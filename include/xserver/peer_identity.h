@@ -19,6 +19,15 @@
 // already ptrace any of them, so this is the boundary that matters.
 namespace fbx::xserver::peer {
 
+// The peer's process id, or 0 if unknown.
+inline pid_t pid(int fd) {
+    struct xucred xu{};
+    socklen_t len = sizeof(xu);
+    if (::getsockopt(fd, 0 /* SOL_LOCAL */, LOCAL_PEERCRED, &xu, &len) != 0 || xu.cr_version != XUCRED_VERSION || xu.cr_pid <= 0)
+        return 0;
+    return xu.cr_pid;
+}
+
 // The real path of the peer's executable, or "" if unknown.
 inline std::string executable(int fd) {
     struct xucred xu{};

@@ -56,18 +56,30 @@ std::thread::id                       g_loop_thread;   // where replies are hand
 // address with cookies must not bring back what that site shows its user. Cookies for
 // any other site are left off; a link to another site opens in a new process.
 // (A sandboxed process can't open a second connection: this one is all it has.)
+// A browsing process: the site its cookies are for, whichever of its connections asks
+// (its fetches have one of their own, apart from its window's: they needn't wait for
+// its UI thread), so that none of them can be for another site.
 struct WebClient {
-    std::weak_ptr<IpcSocket> socket;   // the key's own: a reused address is someone else
-    std::string              site;
-    bool                     handed_off = false;   // once: then it's on its way out
+    std::vector<std::weak_ptr<IpcSocket>> sockets;   // its connections (a reused pid is someone else)
+    std::string                           site;
+    bool                                  handed_off = false;   // once: then it's on its way out
 };
-std::unordered_map<const IpcSocket*, WebClient> g_web_clients;
+std::unordered_map<uint64_t, WebClient> g_web_clients;   // by process id (else by connection)
 
 WebClient& webClientLocked(const std::shared_ptr<IpcSocket>& c) {
-    if (g_web_clients.size() >= 256)
-        std::erase_if(g_web_clients, [](const auto& e) { return e.second.socket.expired(); });
-    WebClient& w = g_web_clients[c.get()];
-    if (w.socket.lock() != c) w = WebClient{c, {}};
+    const auto alive = [](const WebClient& w) {
+        return std::any_of(w.sockets.begin(), w.sockets.end(), [](const auto& s) { return !s.expired(); });
+    };
+    if (g_web_clients.size() >= 256) std::erase_if(g_web_clients, [&](const auto& e) { return !alive(e.second); });
+    const pid_t pid = peer::pid(c->fd());
+    const uint64_t key = pid > 0 ? static_cast<uint64_t>(pid) : (uint64_t{1} << 63) | reinterpret_cast<uintptr_t>(c.get());
+    WebClient& w = g_web_clients[key];
+    const bool mine = std::any_of(w.sockets.begin(), w.sockets.end(), [&](const auto& s) { return s.lock() == c; });
+    if (!mine) {
+        if (!alive(w)) w = WebClient{};   // a process gone, its pid someone else's now
+        std::erase_if(w.sockets, [](const auto& s) { return s.expired(); });
+        if (w.sockets.size() < 8) w.sockets.push_back(c);
+    }
     return w;
 }
 
