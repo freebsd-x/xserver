@@ -405,9 +405,24 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::string long_url;
         UniqueFd url_copy;
         const bool post = web && (req.flags_ & shared::kFetchPost);
-        const bool script = web && !post && (req.flags_ & shared::kFetchScript);
+        const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
+        const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
+        if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
-        if (script) {
+        if (doc_cookie) {
+            // "<page url>\nR" or "<page url>\nW<cookie>": the page's address checked like
+            // any other, and below, that it's this process's site; xfetch checks the rest.
+            std::string request;
+            const size_t eol = readLongUrl(fd.get(), request, fetch_policy::kWebMaxUrl + 8192) ? request.find('\n') : std::string::npos;
+            const bool ok = eol != std::string::npos && eol < fetch_policy::kWebMaxUrl && eol + 1 < request.size() &&
+                            (request[eol + 1] == 'R' || request[eol + 1] == 'W');
+            if (!ok || !(url_copy = textFd(request))) {
+                fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+                return;
+            }
+            long_url = request.substr(0, eol);
+            req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchScript);
+        } else if (script) {
             // "<method>\n<url>\n<headers>\n\n<body>": each part checked, and passed on
             // rebuilt from what was checked (nothing the client could slip in after).
             std::string request;
@@ -478,6 +493,10 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (site.empty() || site != w.site) {
                 std::cerr << "[Fetch] no cookies: " << site << " for a process of " << w.site << "\n";
                 req.flags_ &= ~shared::kFetchCookies;
+                if (doc_cookie) {   // another site's cookies: not this process's to read or set
+                    fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+                    return;
+                }
             }
         }
         auto provider = g_provider.lock();

@@ -78,6 +78,7 @@ struct Job {
     // and the page asking would read what it answered.
     std::string cookie_site;
     int hops = 0;
+    bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
 };
 const bool g_trace = std::getenv("FBX_FETCH_TRACE") != nullptr;   // per-request timing to the log
 std::mutex              g_jobs_mu;
@@ -400,6 +401,149 @@ void writeCookies(bool now = false) {
     g_cookies_written = t;
 }
 
+// document.cookie, from curl's jar, as a browser has it: what a script at `url` may
+// read (not HttpOnly, not Secure over http, not expired, its host and path), or one
+// cookie it sets (its own host or a domain of its site, never over an HttpOnly one).
+std::string lowerAscii(std::string v) {
+    for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return v;
+}
+std::string trimmed(std::string_view v) {
+    const size_t b = v.find_first_not_of(" \t"), e = v.find_last_not_of(" \t");
+    return b == std::string_view::npos ? std::string{} : std::string(v.substr(b, e - b + 1));
+}
+struct JarCookie {
+    bool http_only = false, tail = false, secure = false;
+    std::string domain, path, name, value;
+    long long expires = 0;
+};
+std::vector<JarCookie> jarCookies() {
+    std::vector<JarCookie> out;
+    curl_slist* list = nullptr;
+    if (!g_cookie_jar || curl_easy_getinfo(g_cookie_jar, CURLINFO_COOKIELIST, &list) != CURLE_OK) return out;
+    for (curl_slist* l = list; l; l = l->next) {
+        std::string_view line = l->data;
+        JarCookie c;
+        if (line.starts_with("#HttpOnly_")) {
+            c.http_only = true;
+            line.remove_prefix(10);
+        }
+        std::vector<std::string_view> f;
+        size_t at = 0;
+        while (f.size() < 6) {
+            const size_t tab = line.find('\t', at);
+            if (tab == std::string_view::npos) break;
+            f.push_back(line.substr(at, tab - at));
+            at = tab + 1;
+        }
+        if (f.size() != 6) continue;
+        c.domain = lowerAscii(std::string(f[0]));
+        if (c.domain.starts_with('.')) c.domain.erase(0, 1);
+        c.tail = f[1] == "TRUE";
+        c.path = std::string(f[2]);
+        c.secure = f[3] == "TRUE";
+        c.expires = std::strtoll(std::string(f[4]).c_str(), nullptr, 10);
+        c.name = std::string(f[5]);
+        c.value = std::string(line.substr(at));
+        out.push_back(std::move(c));
+    }
+    curl_slist_free_all(list);
+    return out;
+}
+struct PageAddress {
+    bool https = false;
+    std::string host, path;
+};
+PageAddress pageAddress(const std::string& url) {
+    PageAddress a;
+    const size_t s = url.find("://");
+    if (s == std::string::npos) return a;
+    a.https = lowerAscii(url.substr(0, s)) == "https";
+    const size_t end = url.find_first_of("/?#", s + 3);
+    std::string authority = url.substr(s + 3, end == std::string::npos ? std::string::npos : end - s - 3);
+    a.host = lowerAscii(authority.substr(0, authority.find(':')));
+    a.path = end != std::string::npos && url[end] == '/' ? url.substr(end, url.find_first_of("?#", end) - end) : "/";
+    return a;
+}
+bool domainMatches(const std::string& host, const std::string& d) {
+    return host == d || (host.size() > d.size() && host.ends_with(d) && host[host.size() - d.size() - 1] == '.');
+}
+std::string readDocCookie(const std::string& url) {
+    const PageAddress a = pageAddress(url);
+    const long long now = static_cast<long long>(std::time(nullptr));
+    std::vector<JarCookie> shown;
+    for (JarCookie& c : jarCookies()) {
+        if (c.http_only || (c.secure && !a.https) || (c.expires && c.expires <= now)) continue;
+        if (c.tail ? !domainMatches(a.host, c.domain) : a.host != c.domain) continue;
+        const bool under = a.path.starts_with(c.path) && (c.path.size() == a.path.size() || c.path.ends_with('/') || a.path[c.path.size()] == '/');
+        if (under) shown.push_back(std::move(c));
+    }
+    std::stable_sort(shown.begin(), shown.end(), [](const JarCookie& x, const JarCookie& y) { return x.path.size() > y.path.size(); });
+    std::string out;
+    for (const JarCookie& c : shown) {
+        if (!out.empty()) out += "; ";
+        out += c.name.empty() ? c.value : c.name + "=" + c.value;
+    }
+    return out;
+}
+void writeDocCookie(const std::string& url, std::string_view text) {
+    const PageAddress a = pageAddress(url);
+    if (a.host.empty() || text.size() > 4096) return;
+    for (char ch : text)
+        if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) return;   // no tabs, no new lines: one field each
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+        const size_t semi = text.find(';', at);
+        parts.push_back(trimmed(text.substr(at, semi == std::string_view::npos ? std::string_view::npos : semi - at)));
+        if (semi == std::string_view::npos) break;
+        at = semi + 1;
+    }
+    const size_t eq = parts[0].find('=');
+    const std::string name = eq == std::string::npos ? std::string{} : trimmed(parts[0].substr(0, eq));
+    const std::string value = trimmed(eq == std::string::npos ? parts[0] : parts[0].substr(eq + 1));
+    if (name.empty()) return;   // a nameless cookie: curl's jar has no place for it
+    std::string path = a.path.substr(0, std::max<size_t>(1, a.path.rfind('/')));   // its directory, by default
+    std::string domain;
+    bool secure = false;
+    long long expires = 0;   // for the session
+    bool max_age = false;
+    const long long now = static_cast<long long>(std::time(nullptr));
+    for (size_t i = 1; i < parts.size(); ++i) {
+        const size_t e = parts[i].find('=');
+        const std::string k = lowerAscii(trimmed(parts[i].substr(0, e)));
+        const std::string v = e == std::string::npos ? std::string{} : trimmed(parts[i].substr(e + 1));
+        if (k == "path" && v.starts_with('/')) path = v;
+        else if (k == "secure") secure = true;
+        else if (k == "max-age" && !v.empty()) {
+            char* end = nullptr;
+            const long long secs = std::strtoll(v.c_str(), &end, 10);
+            if (*end) continue;
+            max_age = true;
+            expires = secs <= 0 ? 1 : now + std::min(secs, 400LL * 86400);
+        } else if (k == "expires" && !max_age) {
+            const time_t t = curl_getdate(v.c_str(), nullptr);
+            if (t != -1) expires = t <= now ? 1 : static_cast<long long>(t);
+        } else if (k == "domain" && !v.empty()) {
+            domain = lowerAscii(v);
+            if (domain.starts_with('.')) domain.erase(0, 1);
+        }
+    }
+    if (secure && !a.https) return;
+    if (!domain.empty()) {
+        // Its own host or a domain of its site above it, not a public suffix.
+        if (!domainMatches(a.host, domain) || domain.size() < xserver::fetch_policy::registrableDomain(a.host).size()) return;
+    }
+    if ((name.starts_with("__Secure-") || name.starts_with("__Host-")) && !(secure && a.https)) return;
+    if (name.starts_with("__Host-") && (!domain.empty() || path != "/")) return;
+    const std::string host = domain.empty() ? a.host : domain;
+    for (const JarCookie& c : jarCookies())
+        if (c.http_only && c.name == name && c.domain == host && c.path == path) return;   // the server's alone
+    const std::string line = (domain.empty() ? a.host + "\tFALSE\t" : "." + domain + "\tTRUE\t") + path + "\t" + (secure ? "TRUE" : "FALSE") +
+                             "\t" + std::to_string(expires) + "\t" + name + "\t" + value;
+    curl_easy_setopt(g_cookie_jar, CURLOPT_COOKIELIST, line.c_str());
+    g_cookies_dirty = true;
+}
+
 constexpr int kMaxRedirects = 8;
 
 // What a redirect makes of a request, as browsers do it: a 303, and a 301 or 302 after
@@ -447,7 +591,18 @@ void networkLoop() {
             if (job.web) {
                 limit = xserver::fetch_policy::kWebMaxBytes;   // the compositor checked who's asking
             }
-            if (!job.web && !xserver::fetch_policy::knownHost(job.url, &cacheable, &limit)) {
+            if (job.doc_cookie) {
+                // Here, on the thread whose transfers share the jar.
+                if (!g_cookie_jar) {
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Unavailable);
+                } else {
+                    if (job.body.starts_with('W')) writeDocCookie(job.url, std::string_view(job.body).substr(1));
+                    body = job.url + "\ntext/plain\n" + (job.body.starts_with('R') ? readDocCookie(job.url) : std::string{});
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                    r.http_status_ = 200;
+                }
+                finish(job, r, body, now);
+            } else if (!job.web && !xserver::fetch_policy::knownHost(job.url, &cacheable, &limit)) {
                 r.status_ = static_cast<int32_t>(shared::FetchStatus::Denied);
                 finish(job, r, body, now);
             } else if (cacheable && readCache(job.url, body)) {
@@ -622,7 +777,20 @@ int main() {
         std::string url(req.url_);
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
-        if ((req.flags_ & shared::kFetchScript) && job.web) {
+        if ((req.flags_ & shared::kFetchDocCookie) && job.cookies) {
+            // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie>".
+            struct stat st{};
+            const int fd = res->second.get();
+            if (fd < 0 || ::fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > xserver::fetch_policy::kWebMaxUrl + 8192)
+                continue;
+            std::string request(static_cast<size_t>(st.st_size), '\0');
+            if (::pread(fd, request.data(), request.size(), 0) != st.st_size) continue;
+            const size_t eol = request.find('\n');
+            if (eol == std::string::npos || eol + 1 >= request.size()) continue;
+            url = request.substr(0, eol);
+            job.doc_cookie = true;
+            job.body = request.substr(eol + 1);
+        } else if ((req.flags_ & shared::kFetchScript) && job.web) {
             // The compositor's own checked copy: "<method>\n<url>\n<headers>\n\n<body>".
             struct stat st{};
             const int fd = res->second.get();
