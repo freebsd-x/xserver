@@ -67,6 +67,7 @@ private:
         UniqueFd    shm_fd_;
         void*       mapped_buffer_{nullptr};
         size_t      read_offset_{0};   // ring-buffer read position (samples)
+        bool        clocked_{false};   // kAudioStreamClocked: a header, then the ring
         uint32_t    volume_{100};      // per-stream scalar 0-100
         std::string app_name_;         // app identifier (from IpcSocket::appId())
         std::string route_path_;       // output device; "" = default sink

@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/soundcard.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <algorithm>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -271,14 +272,20 @@ void AudioService::audioThreadLoop() noexcept {
                 float stream_scale = global_scale *
                                      static_cast<float>(client->volume_) / 100.0f;
 
-                const int16_t* src =
-                    static_cast<const int16_t*>(client->mapped_buffer_);
+                const size_t head = client->clocked_ ? sizeof(shared::AudioRingHeader) : 0;
+                int16_t* src = reinterpret_cast<int16_t*>(static_cast<uint8_t*>(client->mapped_buffer_) + head);
                 const size_t total_samples =
-                    client->buffer_size_ / sizeof(int16_t);
+                    (client->buffer_size_ - head) / sizeof(int16_t);
 
                 for (size_t i = 0; i < mix_frames * 2; ++i) {
                     o->mix[i] += static_cast<int32_t>(
                         src[(client->read_offset_ + i) % total_samples] * stream_scale);
+                }
+                if (client->clocked_) {
+                    // Played: silent from now on, and where playing is, said.
+                    for (size_t i = 0; i < mix_frames * 2; ++i) src[(client->read_offset_ + i) % total_samples] = 0;
+                    auto* h = static_cast<shared::AudioRingHeader*>(client->mapped_buffer_);
+                    __atomic_store_n(&h->played_samples, __atomic_load_n(&h->played_samples, __ATOMIC_RELAXED) + mix_frames * 2, __ATOMIC_RELEASE);
                 }
                 client->read_offset_ =
                     (client->read_offset_ + mix_frames * 2) % total_samples;
@@ -359,7 +366,16 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ac->shm_fd_       = std::move(fd_opt);
         ac->app_name_     = client->appId().empty() ? "Unknown" : client->appId();
 
-        ac->mapped_buffer_ = ::mmap(nullptr, req.buffer_size_, PROT_READ,
+        // As big as it says, or reading it would fault (SIGBUS past the end of the
+        // memory): the client's word isn't taken for it.
+        struct stat st{};
+        if (::fstat(ac->shm_fd_.get(), &st) != 0 || req.buffer_size_ < 4096 || req.buffer_size_ > (64u << 20) ||
+            static_cast<uint64_t>(st.st_size) < req.buffer_size_) {
+            std::cerr << "[AudioService] OpenStream: bad buffer size.\n";
+            break;
+        }
+        ac->clocked_ = (req.flags_ & kAudioStreamClocked) != 0;
+        ac->mapped_buffer_ = ::mmap(nullptr, req.buffer_size_, ac->clocked_ ? PROT_READ | PROT_WRITE : PROT_READ,
                                     MAP_SHARED, ac->shm_fd_.get(), 0);
         if (ac->mapped_buffer_ == MAP_FAILED) {
             std::cerr << "[AudioService] OpenStream: mmap failed.\n";
