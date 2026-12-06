@@ -235,6 +235,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
                is(DiskOpcode::GetIoStats) || from({"diskmanager"});
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands
         return from({"terminal"});
+    if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only
+        return from({"fbx-session"});
     if (svc == "com.freebsdx.AppManager")
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
                from({"appmanager", "installer"});
@@ -375,6 +377,7 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
 // ─── Dispatcher statics ───────────────────────────────────────────────────────
 
 XBusDispatcher::ShutdownCallback    XBusDispatcher::shutdown_cb_     = nullptr;
+XBusDispatcher::SessionEndCallback  XBusDispatcher::session_end_cb_  = nullptr;
 XBusDispatcher::CursorLockCallback  XBusDispatcher::cursor_lock_cb_  = nullptr;
 XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
 XBusDispatcher::RedrawCallback      XBusDispatcher::redraw_cb_       = nullptr;
@@ -657,6 +660,14 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // System update is shell-only
         if (trusted) UpdateService::ProcessMessage(client, *msg);
         else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted Update service\n";
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Session") == 0) {
+        // (Only fbx-session gets here: appMayCall.) Answered first, then ended.
+        const bool restart = msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Restart);
+        if (restart || msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Stop)) {
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            if (session_end_cb_) session_end_cb_(restart);
+        }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {
         if (msg->opcode_ == 0x02) {

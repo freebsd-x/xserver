@@ -180,6 +180,8 @@ static bool g_flip_pending = false; // single-threaded event loop — no race
 // The displays are powered down (DPMS off) for the idle dark phase: set once its black
 // frame has flipped, cleared (powered up) before anything's drawn again.
 static bool g_dpms_off = false;
+// What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
+static int g_exit_code = 0;
 // When the current page flip was issued. A page-flip completion event clears
 // g_flip_pending; if that event is ever dropped (e.g. a modeset during the
 // greeter→shell handoff), g_flip_pending would otherwise stay true forever and
@@ -204,7 +206,13 @@ static bool g_scene_dirty = true;
 static bool g_seat_active = true;
 
 // Global socket path for consistent access
-static const char* kSocketPath = "/tmp/freebsdx.sock";
+// The XBus socket: $XBUS_SOCKET, or the desktop's usual one. A headless run gets its own
+// (the test harness sets it), so it can run beside the live desktop; main() exports it,
+// and everything started from here (shell, apps, helpers, terminal sessions) inherits it.
+static const char* kSocketPath = [] {
+    const char* env = std::getenv("XBUS_SOCKET");
+    return env && *env ? env : "/tmp/freebsdx.sock";
+}();
 
 // Release every DRM framebuffer object in the cache and clear it.
 // Must be called before DRM master is dropped (i.e. before DrmDevice is destroyed).
@@ -407,6 +415,7 @@ int main(int argc, char** argv) {
     // re-raise for a core. Installed before anything else can crash.
     installCrashHandler("freebsdx");
 
+    ::setenv("XBUS_SOCKET", kSocketPath, 1);
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     // Ignore SIGPIPE: the compositor writes to many client sockets (XBus, greeter,
@@ -424,6 +433,13 @@ int main(int argc, char** argv) {
 
     XBusDispatcher::OnShutdown([&loop]() {
         LOG_INFO("Shutdown requested via XBus.");
+        loop->stop();
+    });
+    // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
+    // kRestartExitCode, which scripts/startx starts the desktop again on.
+    XBusDispatcher::OnSessionEnd([&loop](bool restart) {
+        LOG_INFO("Session {} requested.", restart ? "restart" : "stop");
+        g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
         loop->stop();
     });
 
@@ -2369,5 +2385,5 @@ int main(int argc, char** argv) {
 
     if (udev_ctx) udev_unref(udev_ctx);
     std::cout << "[teardown] complete — exiting.\n" << std::flush;
-    _exit(0);
+    _exit(g_exit_code);
 }

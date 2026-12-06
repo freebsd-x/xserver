@@ -1,3 +1,4 @@
+#include "xserver/xbus_socket_path.h"
 #include "xserver/lock_service.h"
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
@@ -47,7 +48,7 @@ void LockService::spawn_lockscreen() noexcept {
     // process; it could deadlock and leave the screen unlocked — spawn_util.h).
     const pid_t pid = spawn::start(
         spawn::firstExecutable({"./out/lockscreen", "/usr/local/bin/lockscreen"}), "lockscreen", {},
-        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", "/tmp/freebsdx.sock"}}});
+        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", xbusSocket()}}});
     if (pid < 0) std::cerr << "[LockService] couldn't start the lock screen\n";
     lockscreen_pid_ = pid;
 }

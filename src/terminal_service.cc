@@ -110,7 +110,7 @@ uint32_t TerminalService::doCreate(const std::string& name,
             const std::string opener = dir + "/fbx-open";
             if (!dir.empty() && ::access(opener.c_str(), X_OK) == 0) ::setenv("BROWSER", opener.c_str(), 1);
         }
-        ::setenv("XBUS_SOCKET", "/tmp/freebsdx.sock", 1);
+        // (XBUS_SOCKET: inherited from the compositor, which set it to its own.)
         // Text is UTF-8 on this desktop: a session started without a locale (from
         // the compositor's own environment) would have shells show Hangul as raw bytes.
         const char* lang = ::getenv("LANG");

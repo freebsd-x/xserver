@@ -1,3 +1,4 @@
+#include "xserver/xbus_socket_path.h"
 #include "xserver/login_service.h"
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
@@ -179,7 +180,7 @@ void LoginService::spawnGreeter() noexcept {
     // login screen missing — spawn_util.h). ./xlogin is the dev build (builddir/).
     greeter_pid_ = spawn::start(
         spawn::firstExecutable({"./xlogin", "./out/xlogin", "/usr/local/bin/xlogin"}), "xlogin", {},
-        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", "/tmp/freebsdx.sock"}}});
+        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", xbusSocket()}}});
     if (greeter_pid_ < 0) {
         // No greeter binary: straight to the shell (dev workflow without xlogin).
         std::cerr << "[LoginService] no xlogin greeter found — starting the shell directly\n";

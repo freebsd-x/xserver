@@ -74,6 +74,8 @@ public:
     using RedrawCallback        = std::function<void()>;
 
     static void OnShutdown(ShutdownCallback cb)        { shutdown_cb_      = std::move(cb); }
+    using SessionEndCallback    = std::function<void(bool restart)>;
+    static void OnSessionEnd(SessionEndCallback cb)    { session_end_cb_   = std::move(cb); }
     static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
     static void OnCursorShape(CursorShapeCallback cb)  { cursor_shape_cb_  = std::move(cb); }
     static void OnRaise(RaiseCallback cb)              { raise_cb_         = std::move(cb); }
@@ -85,6 +87,7 @@ public:
 
 private:
     static ShutdownCallback    shutdown_cb_;
+    static SessionEndCallback  session_end_cb_;
     static CursorLockCallback  cursor_lock_cb_;
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
