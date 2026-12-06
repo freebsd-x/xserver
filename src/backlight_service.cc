@@ -5,13 +5,17 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <iostream>
 #include <string>
 
 namespace fbx::xserver {
 
-uint32_t BacklightService::current_level_ = 0xFFu; // uninitialised
+std::atomic<uint32_t> BacklightService::current_level_{0xFFu}; // uninitialised
 
 // ── Sysctl helpers ───────────────────────────────────────────────────────────
 
@@ -49,6 +53,68 @@ void BacklightService::writeLevel(uint32_t level) noexcept {
     } else {
         std::cerr << "[BacklightService] no backlight device or ACPI video — not applied\n";
     }
+}
+
+// ── Idle dimming ─────────────────────────────────────────────────────────────
+
+namespace {
+std::mutex g_idle_mutex;
+std::condition_variable g_idle_cv;
+BacklightService::Idle g_idle_wanted = BacklightService::Idle::Active;
+bool g_idle_changed = false;
+std::atomic<int> g_has_device{-1};   // -1 not looked yet
+constexpr uint32_t kDimPercent = 30;  // of the level it was at
+std::atomic<uint32_t> g_saved{0};     // the level idle began at; 0 while not idle
+}  // namespace
+
+void BacklightService::leaveIdleNow() noexcept {
+    if (const uint32_t saved = g_saved.exchange(0)) writeLevel(saved);
+}
+
+bool BacklightService::hasDevice() noexcept { return g_has_device.load() == 1; }
+
+void BacklightService::setIdle(Idle phase) noexcept {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        std::thread([] {
+            // Whether there's a backlight at all: backlight(8) answers, or ACPI video.
+            int b = backlight::parseBrightness(spawnArgvCapture({"backlight"}));
+            int acpi = 0;
+            size_t len = sizeof(acpi);
+            g_has_device = (b >= 0 || sysctlbyname("hw.acpi.video.lcd0.brightness", &acpi, &len, nullptr, 0) == 0) ? 1 : 0;
+            Idle applied = Idle::Active;
+            uint32_t saved = 0;
+            for (;;) {
+                Idle want;
+                {
+                    std::unique_lock<std::mutex> lk(g_idle_mutex);
+                    g_idle_cv.wait(lk, [] { return g_idle_changed; });
+                    g_idle_changed = false;
+                    want = g_idle_wanted;
+                }
+                if (want == applied || g_has_device.load() != 1) {
+                    applied = want;
+                    continue;
+                }
+                if (applied == Idle::Active) {
+                    saved = std::max(1u, getLevel());   // where to come back to
+                    g_saved = saved;
+                }
+                if (want == Idle::Active) {
+                    if (g_saved.exchange(0)) writeLevel(saved);   // (unless shutdown did already)
+                }
+                else if (want == Idle::Dim) writeLevel(std::max(1u, saved * kDimPercent / 100));
+                else writeLevel(0);
+                applied = want;
+            }
+        }).detach();
+    });
+    {
+        std::lock_guard<std::mutex> lk(g_idle_mutex);
+        g_idle_wanted = phase;
+        g_idle_changed = true;
+    }
+    g_idle_cv.notify_one();
 }
 
 // ── step() — called directly from key handler in main.cc ─────────────────────

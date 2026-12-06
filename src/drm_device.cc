@@ -786,6 +786,23 @@ void DrmDevice::showCursorAll() noexcept {
     for (size_t i = 0; i < outputs_.size(); ++i) showCursor(i);
 }
 
+bool DrmDevice::setDpms(bool on) noexcept {
+    bool all = true;
+    for (const auto& out : outputs_) {
+        const DrmObject* conn = nullptr;
+        for (const auto& c : connectors_)
+            if (c.id_ == out.connector_id) { conn = &c; break; }
+        const uint32_t prop = conn ? getPropertyId(*conn, "DPMS") : 0;
+        if (!prop || drmModeConnectorSetProperty(fd_.get(), out.connector_id, prop,
+                                                 on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF) != 0) {
+            std::cerr << "[xserver] DPMS " << (on ? "on" : "off") << " failed on connector " << out.connector_id
+                      << ": " << std::strerror(errno) << "\n";
+            all = false;
+        }
+    }
+    return all;
+}
+
 void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
     if (!cursor_.mapped || cursor_.mapped == MAP_FAILED) return;
 

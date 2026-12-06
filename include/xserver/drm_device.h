@@ -148,6 +148,12 @@ public:
     void hideCursorAll() noexcept;
     void showCursorAll() noexcept;
 
+    // Power the connected displays down (DPMS off) or back up: the connectors' DPMS
+    // property, which the kernel turns into the CRTC off/on keeping the planes as they
+    // were, so what was last shown comes back with them. No flips while off (they'd
+    // fail): the caller stops drawing first. True if every connector took it.
+    bool setDpms(bool on) noexcept;
+
     [[nodiscard]] const std::vector<DrmObject>& connectors() const noexcept { return connectors_; }
     [[nodiscard]] const std::vector<DrmObject>& crtcs() const noexcept { return crtcs_; }
     [[nodiscard]] const std::vector<DrmObject>& planes() const noexcept { return planes_; }

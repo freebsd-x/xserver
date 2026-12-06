@@ -177,6 +177,9 @@ static bool mayRegisterShellSurface(int fd) {
     return peer::isOneOf(fd, {"xshell", "lockscreen", "xlogin"});
 }
 static bool g_flip_pending = false; // single-threaded event loop — no race
+// The displays are powered down (DPMS off) for the idle dark phase: set once its black
+// frame has flipped, cleared (powered up) before anything's drawn again.
+static bool g_dpms_off = false;
 // When the current page flip was issued. A page-flip completion event clears
 // g_flip_pending; if that event is ever dropped (e.g. a modeset during the
 // greeter→shell handoff), g_flip_pending would otherwise stay true forever and
@@ -708,7 +711,18 @@ int main(int argc, char** argv) {
     // Nobody at it: dimmed by the same matrix, then nothing drawn at all.
     IdleService::init({
         .set_phase = [comp, drm_ptr, apply_color_pipeline](idle::Phase p) {
-            const double k = p == idle::Phase::Dim ? 0.35 : 1.0;
+            // Power back up before anything's drawn (a flip to a display that's off fails).
+            if (p != idle::Phase::Off && g_dpms_off) {
+                if (drm_ptr) (void)drm_ptr->setDpms(true);
+                g_dpms_off = false;
+            }
+            // The backlight follows (a real one: not a headless run's, which isn't ours).
+            if (!HeadlessService::isHeadless())
+                BacklightService::setIdle(p == idle::Phase::Dim   ? BacklightService::Idle::Dim
+                                          : p == idle::Phase::Off ? BacklightService::Idle::Off
+                                                                  : BacklightService::Idle::Active);
+            // Dimmed by the picture too only where there's no backlight to dim.
+            const double k = p == idle::Phase::Dim && !BacklightService::hasDevice() ? 0.35 : 1.0;
             if (g_dim_mat[0] != k) {
                 g_dim_mat = {k,0,0, 0,k,0, 0,0,k};
                 apply_color_pipeline();
@@ -725,6 +739,8 @@ int main(int argc, char** argv) {
         .held = [] { return WakeLockService::isActive() || PresentationService::isActive(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
     });
+    // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
+    if (!HeadlessService::isHeadless()) BacklightService::setIdle(BacklightService::Idle::Active);
     ColorFilterService::init([apply_color_pipeline](const std::array<double, 9>& m) {
         g_colorfilter_mat = m;
         apply_color_pipeline();
@@ -1560,6 +1576,12 @@ int main(int argc, char** argv) {
         static bool dark_drawn = false;
         if (!dark) dark_drawn = false;
         bool must_render = dark ? !dark_drawn : g_scene_dirty || animating || (++idle_skip >= 30);
+        // Dark, its black frame shown (its flip done: we're past the wait above): the
+        // displays off, once.
+        if (dark && dark_drawn && !must_render && !g_dpms_off && drm_ptr && !HeadlessService::isHeadless()) {
+            g_dpms_off = true;   // (even if a connector refused: not retried every frame)
+            (void)drm_ptr->setDpms(false);
+        }
         if (must_render && dark) dark_drawn = true;
         // Wrapped (not early-return) so the input drains further below always run.
         if (must_render) {
@@ -2308,6 +2330,13 @@ int main(int argc, char** argv) {
 
     // Make any remaining closeDevice() calls no-ops (no blocking seatd trips).
     if (seat) seat->beginShutdown();
+
+    // Left dark by idle: the displays and backlight back on for the console.
+    if (g_dpms_off && drm_ptr) {
+        (void)drm_ptr->setDpms(true);
+        g_dpms_off = false;
+    }
+    if (!HeadlessService::isHeadless()) BacklightService::leaveIdleNow();
 
     // Drain a possibly-pending page flip so the restore modeset isn't -EBUSY.
     if (g_flip_pending && drm_ptr) {
