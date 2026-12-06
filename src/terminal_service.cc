@@ -9,7 +9,8 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <termios.h>
-#include <libutil.h>   // forkpty on FreeBSD
+#include <libutil.h>
+#include <string>   // forkpty on FreeBSD
 
 // Forward-declared broadcast helper from xbus_dispatcher.cc
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -98,7 +99,22 @@ uint32_t TerminalService::doCreate(const std::string& name,
     if (pid == 0) {
         // Child: exec the user's preferred shell
         ::setenv("TERM", "xterm-256color", 1);
+        ::setenv("COLORTERM", "truecolor", 1);   // (the terminal draws 24-bit colour)
+        // A program opening a browser (Claude Code's sign-in, xdg-open) opens this
+        // desktop's: fbx-open, beside the compositor, asks the shell for the Browser.
+        if (!::getenv("BROWSER")) {
+            char exe[1024];
+            const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
+            std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string();
+            if (const size_t slash = dir.rfind('/'); slash != std::string::npos) dir.resize(slash);
+            const std::string opener = dir + "/fbx-open";
+            if (!dir.empty() && ::access(opener.c_str(), X_OK) == 0) ::setenv("BROWSER", opener.c_str(), 1);
+        }
         ::setenv("XBUS_SOCKET", "/tmp/freebsdx.sock", 1);
+        // Text is UTF-8 on this desktop: a session started without a locale (from
+        // the compositor's own environment) would have shells show Hangul as raw bytes.
+        const char* lang = ::getenv("LANG");
+        if ((!lang || !*lang) && !::getenv("LC_ALL") && !::getenv("LC_CTYPE")) ::setenv("LANG", "C.UTF-8", 1);
         const char* shell = ::getenv("SHELL");
         if (!shell || shell[0] == '\0') shell = "/bin/sh";
         ::execl(shell, shell, nullptr);
