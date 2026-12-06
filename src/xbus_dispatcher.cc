@@ -750,7 +750,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (client->isSandboxed() && is_destroy && !peer::isOneOf(client->fd(), {"terminal"})) {
             std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Terminal DestroySession\n";
         } else {
-            TerminalService::ProcessMessage(client, *msg);
+            TerminalService::ProcessMessage(client, *msg, &fd_opt);
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0) {

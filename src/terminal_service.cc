@@ -1,4 +1,8 @@
 #include "xserver/terminal_service.h"
+#include "xserver/async_shell.h"
+#include "xserver/unique_fd.h"
+#include <sys/stat.h>
+#include <thread>
 #include <algorithm>
 #include <iostream>
 #include <cstring>
@@ -169,10 +173,49 @@ void TerminalService::doDestroy(uint32_t id) noexcept {
 
 // ── ProcessMessage ─────────────────────────────────────────────────────────────
 
+namespace {
+// fbx-open, beside the compositor (as BROWSER is set to in sessions), or "".
+std::string opener() {
+    char exe[1024];
+    const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
+    std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string();
+    const size_t slash = dir.rfind('/');
+    if (slash == std::string::npos) return {};
+    dir.resize(slash);
+    const std::string path = dir + "/fbx-open";
+    return ::access(path.c_str(), X_OK) == 0 ? path : std::string();
+}
+}  // namespace
+
 bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
-                                      const XBusMessage& msg) noexcept {
+                                      const XBusMessage& msg, UniqueFd* fd) noexcept {
     if (std::strcmp(msg.service_name_, "com.freebsdx.Terminal") != 0)
         return false;
+
+    // A link clicked in the terminal (the app is sandboxed: it can't run fbx-open,
+    // nor write the page fbx-open makes for a long address). http(s) only, no
+    // control characters; argv, no shell; off the event loop.
+    if (static_cast<TerminalOpcode>(msg.opcode_) == TerminalOpcode::OpenUrl) {
+        std::string url;
+        if (fd && *fd) {
+            struct stat st{};
+            if (::fstat(fd->get(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 65536) {
+                url.resize(static_cast<size_t>(st.st_size));
+                if (::pread(fd->get(), url.data(), url.size(), 0) != static_cast<ssize_t>(url.size())) url.clear();
+            }
+        } else {
+            const char* p = reinterpret_cast<const char*>(msg.payload_);
+            url.assign(p, ::strnlen(p, sizeof(msg.payload_)));
+        }
+        const bool web = url.starts_with("https://") || url.starts_with("http://");
+        const bool clean = std::none_of(url.begin(), url.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7f; });
+        const std::string open = opener();
+        if (web && clean && !open.empty())
+            std::thread([open, url] { (void)spawnArgvStatus({open, url}); }).detach();
+        else
+            std::cerr << "[TerminalService] OpenUrl refused\n";
+        return true;
+    }
 
     XBusMessage response = msg;
     response.transaction_id_ = msg.transaction_id_;

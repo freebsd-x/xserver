@@ -23,12 +23,15 @@
 
 namespace fbx::xserver {
 
+class UniqueFd;
+
 class TerminalService {
 public:
     // Route an incoming XBus message for "com.freebsdx.Terminal".
     // Returns true if the message was handled.
+    // fd: what came with the message (OpenUrl's address, when it's long).
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client,
-                               const shared::XBusMessage& msg) noexcept;
+                               const shared::XBusMessage& msg, UniqueFd* fd = nullptr) noexcept;
 
     // Called by the XBus dispatcher when a client socket disconnects.
     // Implicitly detaches that client from every session it was attached to.
