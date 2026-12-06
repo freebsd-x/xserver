@@ -758,7 +758,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         ConfigService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Clipboard") == 0) {
-        ClipboardService::ProcessMessage(client, *msg, has_focus);
+        ClipboardService::ProcessMessage(client, *msg, has_focus, &fd_opt);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notification") == 0) {
         NotificationService::ProcessMessage(client, *msg);
