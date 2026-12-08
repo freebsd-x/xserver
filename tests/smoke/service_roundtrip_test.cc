@@ -3795,14 +3795,21 @@ TEST_F(ServiceRoundtrip, LiveCaptionsKeepPrefsButStayOff) {
     EXPECT_EQ(st.font_size_, 2u);
 }
 
-TEST_F(ServiceRoundtrip, CastAndBtAudioHaveNothingToOffer) {
+TEST_F(ServiceRoundtrip, CastScansTheNetworkAndBtAudioHasNothingToOffer) {
     auto p = makePipe();
+    // Scan looks around the local network by mDNS (whatever's there: a consistent page).
     XBusMessage req = makeReq("com.freebsdx.Cast", static_cast<uint32_t>(CastOpcode::Scan), 0x43000001);
     CastService::handleMessage(req, p.svc);
     XBusMessage rep = recvReply(p.peer, "com.freebsdx.Cast", static_cast<uint32_t>(CastOpcode::Scan), 0x43000001);
     CastReceiverPage cp{};
     std::memcpy(&cp, rep.payload_, sizeof(cp));
-    EXPECT_EQ(cp.total_, 0u);
+    EXPECT_LE(cp.count_, 4u);
+    EXPECT_EQ(cp.count_, std::min(cp.total_, 4u));
+    EXPECT_EQ(cp.has_more_, cp.total_ > 4 ? 1u : 0u);
+    for (uint32_t i = 0; i < cp.count_; ++i) {
+        EXPECT_NE(cp.entries_[i].name_[0], '\0');
+        EXPECT_GE(cp.entries_[i].protocol_, 1u);
+    }
 
     uint32_t page = 0;
     req = makeReq("com.freebsdx.BtAudio", static_cast<uint32_t>(BtAudioOpcode::ListDevices), 0x42000001, &page, sizeof(page));
