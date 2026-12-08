@@ -23,15 +23,31 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <string_view>
 
 namespace fbx::xserver::xsessiond {
+
+// The VT number (1-based) of a console tty name: "ttyv0" → 1, "ttyva" → 11
+// (vt(4) names them in hex). 0 for anything else ("pts/3", "console", "").
+inline int vtFromTtyName(std::string_view name) noexcept {
+    if (name.starts_with("/dev/")) name.remove_prefix(5);
+    if (!name.starts_with("ttyv") || name.size() < 5 || name.size() > 6) return 0;
+    int n = 0;
+    for (char c : name.substr(4)) {
+        int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+        if (d < 0) return 0;
+        n = n * 16 + d;
+    }
+    return n + 1;
+}
 
 class SeatOps {
 public:
     virtual ~SeatOps() = default;
-    // Claim the active VT: process-controlled switching, graphics mode, raw
-    // keyboard. false = couldn't (nothing was changed).
-    virtual bool takeVt() = 0;
+    // Claim the VT the owner runs on (its controlling tty; the active VT if it
+    // has none): process-controlled switching, graphics mode, raw keyboard.
+    // false = couldn't (nothing was changed).
+    virtual bool takeVt(int owner_fd) = 0;
     // Give the VT back: text mode, the saved keyboard mode, automatic switching.
     virtual void restoreVt() = 0;
     // Let a pending switch away go ahead (VT_RELDISP 1).
@@ -63,7 +79,7 @@ public:
     int32_t take(int fd) noexcept {
         if (owner_ == fd) return 1;
         if (owner_ >= 0) return -EBUSY;
-        if (!ops_.takeVt()) return -EIO;
+        if (!ops_.takeVt(fd)) return -EIO;
         owner_ = fd;
         state_ = State::Active;
         return 1;
@@ -117,6 +133,9 @@ public:
         owner_ = -1;
         state_ = State::Idle;
     }
+
+    // The daemon is stopping: hand the console back as if the owner had gone.
+    void shutdown() noexcept { if (owner_ >= 0) onDisconnect(owner_); }
 
     // SwitchVt from connection fd. Only the owner may switch.
     int32_t switchTo(int fd, int n) noexcept {

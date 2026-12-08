@@ -18,7 +18,7 @@ public:
     bool take_ok = true;
     bool push_ok = true;
 
-    bool takeVt() override { calls.push_back("take"); return take_ok; }
+    bool takeVt(int fd) override { calls.push_back("take " + std::to_string(fd)); return take_ok; }
     void restoreVt() override { calls.push_back("restore"); }
     void allowRelease() override { calls.push_back("release"); }
     void ackAcquire() override { calls.push_back("acquire"); }
@@ -40,7 +40,7 @@ TEST(XsessiondSeat, TakeClaimsTheVtOnce) {
     EXPECT_EQ(seat.take(7), 1);
     EXPECT_EQ(seat.take(7), 1);           // the owner again: no second claim
     EXPECT_EQ(seat.take(8), -EBUSY);
-    EXPECT_EQ(ops.calls, V{"take"});
+    EXPECT_EQ(ops.calls, V{"take 7"});
     EXPECT_EQ(seat.owner(), 7);
     EXPECT_EQ(seat.state(), SeatController::State::Active);
 }
@@ -157,7 +157,7 @@ TEST(XsessiondSeat, SwitchVtOnlyByTheOwnerAndInRange) {
     EXPECT_EQ(seat.switchTo(7, 0), -EINVAL);
     EXPECT_EQ(seat.switchTo(7, 65), -EINVAL);
     EXPECT_EQ(seat.switchTo(7, 2), 0);
-    EXPECT_EQ(ops.calls, (V{"take", "activate 2"}));
+    EXPECT_EQ(ops.calls, (V{"take 7", "activate 2"}));
 }
 
 TEST(XsessiondSeat, OwnerDisconnectRestoresTheConsole) {
@@ -165,9 +165,9 @@ TEST(XsessiondSeat, OwnerDisconnectRestoresTheConsole) {
     SeatController seat(ops);
     seat.take(7);
     seat.onDisconnect(8);                              // someone else: nothing
-    EXPECT_EQ(ops.calls, V{"take"});
+    EXPECT_EQ(ops.calls, V{"take 7"});
     seat.onDisconnect(7);
-    EXPECT_EQ(ops.calls, (V{"take", "restore"}));
+    EXPECT_EQ(ops.calls, (V{"take 7", "restore"}));
     EXPECT_EQ(seat.owner(), -1);
     EXPECT_EQ(seat.state(), SeatController::State::Idle);
     EXPECT_EQ(seat.take(8), 1);                        // free for the next one
@@ -182,6 +182,34 @@ TEST(XsessiondSeat, CrashMidSwitchStillLetsTheSwitchHappen) {
     seat.onDisconnect(7);                              // died before acking
     EXPECT_EQ(ops.calls, (V{"release", "restore"}));
     EXPECT_EQ(seat.pollTimeoutMs(0), -1);
+}
+
+TEST(XsessiondSeat, ShutdownGivesTheConsoleBack) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.shutdown();                                   // nothing owned: nothing to do
+    EXPECT_TRUE(ops.calls.empty());
+    seat.take(7);
+    seat.onReleaseRequest(0);                          // mid-switch, even
+    ops.calls.clear();
+    seat.shutdown();
+    EXPECT_EQ(ops.calls, (V{"release", "restore"}));
+    EXPECT_EQ(seat.owner(), -1);
+}
+
+TEST(XsessiondSeat, VtFromTtyName) {
+    EXPECT_EQ(vtFromTtyName("ttyv0"), 1);
+    EXPECT_EQ(vtFromTtyName("ttyv1"), 2);
+    EXPECT_EQ(vtFromTtyName("ttyv9"), 10);
+    EXPECT_EQ(vtFromTtyName("ttyva"), 11);
+    EXPECT_EQ(vtFromTtyName("ttyvb"), 12);
+    EXPECT_EQ(vtFromTtyName("/dev/ttyv2"), 3);
+    EXPECT_EQ(vtFromTtyName("ttyv"), 0);
+    EXPECT_EQ(vtFromTtyName("ttyvz"), 0);
+    EXPECT_EQ(vtFromTtyName("ttyvA"), 0);
+    EXPECT_EQ(vtFromTtyName("pts/3"), 0);
+    EXPECT_EQ(vtFromTtyName("console"), 0);
+    EXPECT_EQ(vtFromTtyName(""), 0);
 }
 
 TEST(XsessiondSeat, DisconnectWhileSwitchedAway) {

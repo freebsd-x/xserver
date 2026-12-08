@@ -592,8 +592,9 @@ freeze respectively.
 live seat; the libseat path and the plain broker are unchanged.
 
 ### What it does
-- **TakeSeat** (new opcode 9, cap `kCapVt`): the compositor claims the active VT.
-  xsessiond opens `/dev/ttyv<n-1>` (from `VT_GETACTIVE`), sets
+- **TakeSeat** (new opcode 9, cap `kCapVt`): the compositor claims its VT —
+  the one it runs on (its controlling tty, via the peer pid → `ki_tdev`), or the
+  active one (`VT_GETACTIVE`) if it has none. xsessiond opens `/dev/ttyv<n-1>`, sets
   `VT_SETMODE{VT_PROCESS, relsig=SIGUSR1, acqsig=SIGUSR2, frsig=SIGIO}`,
   `KD_GRAPHICS` and `K_CODE`. One owner at a time (`-EBUSY` otherwise); while
   it's owned, only the owner gets devices, and only while its VT is in front.
@@ -609,6 +610,11 @@ live seat; the libseat path and the plain broker are unchanged.
 - **Owner disconnects** (exit *or crash*): its devices are closed first (DRM
   lastclose gives the display back to the console), then `K_XLATE`, `KD_TEXT`,
   `VT_AUTO`. A crashed compositor no longer leaves a dead console keyboard.
+- **xsessiond stops** (SIGTERM/SIGINT — `service xsessiond stop/restart`, shutdown):
+  every session is ended (PAM, utmpx) and the console handed back before it
+  exits. A compositor still running sees the socket close, stops listening on
+  it (no EOF spin), grabs the console keyboard itself, and keeps drawing.
+- **Coming back** counts as activity: a dark display wakes (DPMS on).
 
 Code: `SeatController` (`include/xserver/xsessiond_seat.h`, pure state machine),
 `NativeSeatOps` (the ioctls, in `daemons/xsessiond/xsessiond.cc`),
@@ -633,8 +639,9 @@ Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
 4. Check: no keystroke leak to the console; Ctrl+Alt+F2 shows the text console
    and Ctrl+Alt+F<n> comes back to a repainted desktop with working input;
    `kill -9` the compositor → the console comes back with a working keyboard.
-5. Recovery if the VT wedges: from ssh, `service xsessiond restart` (vt(4) resets
-   a VT_PROCESS VT whose process is gone), or `vidcontrol -s 1 < /dev/ttyv0`.
+5. Recovery if the VT wedges: from ssh, `service xsessiond restart` (it hands the
+   console back as it stops; vt(4) also drops VT_PROCESS for a dead process), or
+   `vidcontrol -s 1 < /dev/ttyv0`.
 
 Once that passes: make `XSESSIOND_NATIVE_VT=1` the default, then drop seatd and
 libseat (phase 3 of the plan).

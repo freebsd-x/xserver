@@ -520,7 +520,22 @@ int main(int argc, char** argv) {
                 seat = std::move(br_res.value());
                 // Drive dispatch() from the event loop so activation events are
                 // handled; this is what makes the broker path safe on a VT switch.
-                (void)loop->addFd(seat->getFd(), [s = seat.get()]() { (void)s->dispatch(); });
+                // If xsessiond goes away (service stop/restart) its socket reads as
+                // EOF for good — and kqueue would call us for it on every pass.
+                // Stop listening; with the native seat, take the console keyboard
+                // back ourselves (xsessiond restored it as it stopped) and keep
+                // drawing even if a switch was under way.
+                (void)loop->addFd(seat->getFd(), [s = seat.get(), lp = loop.get(), broker]() {
+                    if (s->dispatch()) return;
+                    lp->removeFd(broker->getFd());
+                    LOG_WARN("[seat] lost xsessiond — no more VT switching or device opens");
+                    if (g_native_vt) {
+                        g_native_vt = nullptr;
+                        g_seat_active = true;
+                        g_scene_dirty = true;
+                        grabConsoleKeyboard();
+                    }
+                });
                 // A push read while a request waited for its reply was set aside;
                 // the socket won't read as ready for it again, so look regularly.
                 (void)loop->addTimer(6, 50, [broker]() {
@@ -2378,9 +2393,12 @@ int main(int argc, char** argv) {
             [&input, drm_ptr, apply_color_pipeline]() {
                 g_seat_active = true;
                 g_flip_pending = false;   // a flip in flight when master went never completes
+                // Coming back counts as activity: a dark display wakes (DPMS on)
+                // instead of showing what the console left on it.
+                (void)IdleService::noteInput();
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();
-                    if (IdleService::phase() != idle::Phase::Off) drm_ptr->showCursorAll();
+                    drm_ptr->showCursorAll();
                     apply_color_pipeline();
                 }
                 if (input) input->resume();

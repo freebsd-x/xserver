@@ -33,6 +33,7 @@
 #include <sys/ioccom.h>
 #include <sys/kbio.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 #include <dev/evdev/input.h>
 #include <time.h>
 #include <sys/wait.h>
@@ -528,7 +529,8 @@ int g_sig_pipe[2] = {-1, -1};   // [0] read in the poll loop, [1] written by han
 
 void on_vt_signal(int sig) {
     const int saved = errno;
-    const char c = sig == SIGUSR1 ? 'R' : 'A';
+    // R = release the VT, A = it's ours again, T = stop (SIGTERM/SIGINT).
+    const char c = sig == SIGUSR1 ? 'R' : sig == SIGUSR2 ? 'A' : 'T';
     (void)!::write(g_sig_pipe[1], &c, 1);
     errno = saved;
 }
@@ -553,18 +555,41 @@ void fake_log(const char* line) {
     ::close(f);
 }
 
+// The VT a connection's process runs on (its controlling tty), or 0 if it has
+// none or it isn't a console VT (started from ssh, or by rc without a tty).
+int peer_vt(int fd) {
+    const pid_t pid = fbx::xserver::peer::pid(fd);
+    if (pid <= 0) return 0;
+    struct kinfo_proc kp{};
+    size_t len = sizeof(kp);
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (::sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len != sizeof(kp) ||
+        kp.ki_tdev == NODEV)
+        return 0;
+    char name[64];
+    if (!::devname_r(kp.ki_tdev, S_IFCHR, name, sizeof(name))) return 0;
+    return vtFromTtyName(name);
+}
+
 class NativeSeatOps final : public SeatOps {
 public:
-    bool takeVt() override {
+    bool takeVt(int owner_fd) override {
         if (!g_fake_vt_log.empty()) { fake_log("take"); return true; }
-        // The active VT is the compositor's: it was started on the console the
-        // user is looking at. VT numbers are 1-based; ttyv names are hex.
+        // The compositor's own VT (where startx ran) — never someone else's
+        // console. With no VT of its own, the one the user is looking at.
+        // VT numbers are 1-based; ttyv names are hex.
         int ctl = ::open("/dev/ttyv0", O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (ctl < 0) { std::perror("xsessiond: open /dev/ttyv0"); return false; }
         int active = 0;
         const bool got = ::ioctl(ctl, VT_GETACTIVE, &active) == 0 && active >= 1;
         ::close(ctl);
         if (!got) { std::perror("xsessiond: VT_GETACTIVE"); return false; }
+        if (const int own = peer_vt(owner_fd); own > 0) {
+            if (own != active)
+                std::fprintf(stderr, "xsessiond: compositor's VT %d isn't the one in front (%d)\n",
+                             own, active);
+            active = own;
+        }
         char path[32];
         std::snprintf(path, sizeof(path), "/dev/ttyv%x", active - 1);
         int fd = ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -970,6 +995,10 @@ int main() {
         sa.sa_flags = SA_RESTART;
         ::sigaction(SIGUSR1, &sa, nullptr);
         ::sigaction(SIGUSR2, &sa, nullptr);
+        // Stopping (service xsessiond stop/restart, shutdown) goes through the
+        // loop too, so the console is handed back instead of left raw.
+        ::sigaction(SIGTERM, &sa, nullptr);
+        ::sigaction(SIGINT, &sa, nullptr);
     }
 
     int lfd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -1057,14 +1086,27 @@ int main() {
         }
 
         // VT switch signals, in the order they came.
+        bool stopping = false;
         if (pfds[1].revents & POLLIN) {
             char sig[16];
             ssize_t k;
             while ((k = ::read(g_sig_pipe[0], sig, sizeof(sig))) > 0)
                 for (ssize_t j = 0; j < k; ++j) {
-                    if (sig[j] == 'R') g_seat.onReleaseRequest(now_ms());
-                    else               g_seat.onAcquire();
+                    if (sig[j] == 'R')      g_seat.onReleaseRequest(now_ms());
+                    else if (sig[j] == 'A') g_seat.onAcquire();
+                    else                    stopping = true;
                 }
+        }
+        if (stopping) {
+            // End every session (PAM, utmpx logout, our device copies — the
+            // compositor keeps its own), then give the console back. A running
+            // compositor notices the closed socket and grabs the keyboard itself.
+            std::fprintf(stderr, "xsessiond: stopping\n");
+            for (auto& [cfd, s] : sessions) { session_teardown(s); ::close(cfd); }
+            sessions.clear();
+            g_seat.shutdown();
+            ::unlink(path.c_str());
+            return 0;
         }
         g_seat.onTick(now_ms());
 

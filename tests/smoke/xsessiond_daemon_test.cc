@@ -403,6 +403,31 @@ int main(int argc, char** argv) {
     // --- Liveness ---------------------------------------------------------------
     check("daemon still alive after all connections", ::kill(g_daemon, 0) == 0);
 
+    // --- Stopping (service xsessiond stop) while a compositor owns the seat ---
+    // The console is handed back and the daemon exits cleanly; the compositor
+    // sees its connection close.
+    {
+        auto owner = XsessiondDeviceManager::create();
+        const bool took = owner && (*owner)->takeSeat();
+        check("stop: a compositor owns the seat", took);
+        const int restores = count_line("restore");
+        ::kill(g_daemon, SIGTERM);
+        int status = -1;
+        bool exited = false;
+        for (int i = 0; i < 300 && !exited; ++i) {
+            exited = ::waitpid(g_daemon, &status, WNOHANG) == g_daemon;
+            if (!exited) { struct timespec ts{0, 10 * 1000 * 1000}; ::nanosleep(&ts, nullptr); }
+        }
+        if (exited) g_daemon = -1;
+        check("stop: daemon exits cleanly on SIGTERM",
+              exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        check("stop: console handed back first", count_line("restore") == restores + 1);
+        check("stop: compositor sees the connection close",
+              owner && wait_readable((*owner)->getFd(), 1000) && !(*owner)->dispatch().has_value());
+        struct stat st{};
+        check("stop: socket removed", ::stat(g_sock.c_str(), &st) != 0);
+    }
+
     ::unlink(devfile.c_str());
     ::unlink(cardfile.c_str());
     ::unlink(eventfile.c_str());
