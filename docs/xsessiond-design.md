@@ -694,7 +694,9 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
   while after `kill -9` the kernel puts its console framebuffer back itself
   at DRM last close. Fix (2f9356b): with the native seat a clean exit leaves
   the scanout to the kernel like a crash does (`leaveScanoutToKernel`; no
-  `drmModeSetCrtc`, no early RmFB; the CTM is still reset). Not yet seen live.
+  `drmModeSetCrtc`, no early RmFB; the CTM is still reset). Seen live 2026-12-09: Ctrl+Alt+Esc on the
+  new build gave a readable console; the teardown log no longer frees the
+  framebuffers early (the skip path ran), VT back to `K_XLATE`/`KD_TEXT`.
 - The stuck flips: every "page-flip completion not seen in 200ms" followed a
   slow XBus handler (sockstat etc., up to 830 ms on the event loop). The
   watchdog then flipped again and the late completion cleared the flag for
