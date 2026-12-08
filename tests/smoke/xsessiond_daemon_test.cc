@@ -302,6 +302,25 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- An xsessiond that predates TakeSeat --------------------------------------
+    // Native VT is the compositor's default, so an older daemon must read as
+    // "not taken" (the compositor then keeps its own keyboard grab), not hang
+    // or fail. Such a daemon answers an unknown opcode with Error(-ENOSYS).
+    {
+        int sp[2];
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) == 0) {
+            auto mgr = XsessiondDeviceManager::adopt(sp[0]);
+            ReplyHeader err{}; err.magic = kMagic; err.version = kVersion;
+            err.reply = static_cast<uint16_t>(Reply::Error); err.serial = 4;
+            err.result = -ENOSYS;
+            ::send(sp[1], &err, sizeof(err), MSG_EOR);   // queued ahead of the request
+            check("older daemon: TakeSeat reads as not taken", !mgr->takeSeat());
+            ::close(sp[1]);
+        } else {
+            check("older daemon: socketpair", false);
+        }
+    }
+
     // --- Native seat: xsessiond owns the VT (fake console, real handshake) -------
     // The kernel's release/acquire requests are SIGUSR1/SIGUSR2 to the daemon;
     // here the test sends them. Each VT/device action lands in the fake-VT log.

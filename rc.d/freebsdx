@@ -25,8 +25,8 @@ load_rc_config $name
 # libseat→seatd path (same in-compositor keyboard grab); the compositor also falls
 # back automatically if xsessiond is down. Do NOT add XSESSIOND_LIBSEAT here — that's
 # the daemon-side phase-2b flag (xsessiond as a libseat client of seatd), unproven.
-# XSESSIOND_NATIVE_VT=1 (opt-in, not yet tried live): xsessiond owns the VT itself —
-# VT switching (Ctrl+Alt+Fn), console restored on a crash. docs/xsessiond-design.md §16.
+# By default xsessiond owns the VT itself — VT switching (Ctrl+Alt+Fn), console
+# restored on a crash. XSESSIOND_NATIVE_VT=0 turns that off. docs/xsessiond-design.md §16.
 : ${freebsdx_env:="WAYLAND_DISPLAY=wayland-0"}
 
 command="/usr/local/bin/xserver"

@@ -205,7 +205,7 @@ static bool g_scene_dirty = true;
 // behavior exactly. Only the xsessiond broker backend drives it.
 static bool g_seat_active = true;
 
-// Native seat (opt-in: XSESSIOND_NATIVE_VT=1). xsessiond owns our VT: it does the
+// Native seat (default; XSESSIOND_NATIVE_VT=0 turns it off). xsessiond owns our VT: it does the
 // switching handshake, takes DRM master away / gives it back, revokes input, and
 // restores the console if we exit or crash. Set when it has taken the VT. Then
 // Ctrl+Alt+Fn goes through it (in K_CODE the kernel won't switch on its own),
@@ -508,7 +508,10 @@ int main(int argc, char** argv) {
                            LOG_INFO("[seat] SeatEnable — reacquired seat, repainting"); });
                 // Native seat: let xsessiond own the VT before any device is opened
                 // (it only hands devices to the seat's owner once there is one).
-                if (const char* nv = ::getenv("XSESSIOND_NATIVE_VT"); nv && nv[0] == '1') {
+                // Default on; XSESSIOND_NATIVE_VT=0 keeps the old way (our own
+                // keyboard grab, no VT switching). An older xsessiond that doesn't
+                // know TakeSeat ends up the same way.
+                if (const char* nv = ::getenv("XSESSIOND_NATIVE_VT"); !(nv && nv[0] == '0')) {
                     if (broker->takeSeat()) {
                         g_native_vt = broker;
                         LOG_INFO("[seat] xsessiond owns the VT (native seat: Ctrl+Alt+Fn switches)");

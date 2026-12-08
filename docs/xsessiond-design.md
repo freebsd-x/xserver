@@ -588,8 +588,10 @@ freeze respectively.
 
 ## 16. Native seat — xsessiond does seatd's job (2026-12, phase 1)
 
-§4b/§6 built without seatd or libseat. Opt-in until it has been tried on the
-live seat; the libseat path and the plain broker are unchanged.
+§4b/§6 built without seatd or libseat. On by default since 2026-12-08 (made
+the default before its first live run, at the user's request);
+`XSESSIOND_NATIVE_VT=0` turns it off. An xsessiond without it (older install,
+libseat mode) leaves the compositor on its own keyboard grab, as before.
 
 ### What it does
 - **TakeSeat** (new opcode 9, cap `kCapVt`): the compositor claims its VT —
@@ -630,11 +632,11 @@ Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
   timeout, no opens while away, reopen after, console restored on disconnect,
   the next compositor can take the seat.
 
-### Turning it on (live seat — not yet done)
+### First live run (not yet done)
 1. Install the new daemon: `sudo sh scripts/xsessiond-install.sh` (restarts the
    service; do it with the desktop stopped).
 2. Have a second way in (ssh) before the first try — §14's rule still holds.
-3. Start with `XSESSIOND_NATIVE_VT=1 scripts/startx`. The log should say
+3. Start with `scripts/startx` (`XSESSIOND_NATIVE_VT=0` to opt out). The log should say
    `xsessiond owns the VT`; `xsessiond: took VT n` on the daemon side.
 4. Check: no keystroke leak to the console; Ctrl+Alt+F2 shows the text console
    and Ctrl+Alt+F<n> comes back to a repainted desktop with working input;
@@ -643,5 +645,4 @@ Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
    console back as it stops; vt(4) also drops VT_PROCESS for a dead process), or
    `vidcontrol -s 1 < /dev/ttyv0`.
 
-Once that passes: make `XSESSIOND_NATIVE_VT=1` the default, then drop seatd and
-libseat (phase 3 of the plan).
+Once that passes: drop seatd and libseat (phase 3 of the plan).
