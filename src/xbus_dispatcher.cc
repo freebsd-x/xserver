@@ -142,6 +142,9 @@
 #include <iostream>
 #include <cstring>
 #include <thread>
+#include <functional>
+#include <deque>
+#include <condition_variable>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -306,6 +309,49 @@ static void onWorker(ServiceHandler fn, const shared::XBusMessage& msg,
         fn(msg, client);                  // no thread to be had: do it here
     }
 }
+
+// One worker thread that runs its jobs strictly in arrival order. For a
+// service whose requests must not overtake each other: a brightness slider
+// drag sends Set 50, 60, 70 — on separate threads they could land 70, 60 and
+// leave the screen at 60.
+class SerialWorker {
+public:
+    void post(std::function<void()> job) noexcept {
+        try {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                jobs_.push_back(std::move(job));
+                if (!started_) {
+                    std::thread([this] { run(); }).detach();
+                    started_ = true;          // only once a thread really exists
+                }
+            }
+            cv_.notify_one();
+        } catch (...) {
+            // No memory or no thread. A queued job runs with the next post
+            // that manages to start the worker; never throw into the loop.
+        }
+    }
+
+private:
+    void run() noexcept {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [this] { return !jobs_.empty(); });
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            job();
+        }
+    }
+
+    std::mutex                        mu_;
+    std::condition_variable           cv_;
+    std::deque<std::function<void()>> jobs_;
+    bool                              started_ = false;
+};
 
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
     static constexpr ShellOnlyService kTable[] = {
@@ -816,7 +862,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Backlight write\n";
         } else {
-            BacklightService::ProcessMessage(client, *msg);
+            // backlight(8) runs on every request (~100 ms from the compositor):
+            // off the event loop, but in order (see SerialWorker).
+            // Never destroyed: its thread waits on it until the process exits.
+            static SerialWorker& backlight_worker = *new SerialWorker;
+            backlight_worker.post([m = *msg, client] { BacklightService::ProcessMessage(client, m); });
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Power") == 0) {
@@ -1341,7 +1391,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Energy") == 0) {
-        EnergyService::handleMessage(*msg, client);
+        onWorker(&EnergyService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.ColorProfile") == 0) {
