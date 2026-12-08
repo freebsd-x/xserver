@@ -293,6 +293,20 @@ static Gate gatePermission(const std::shared_ptr<IpcSocket>& client, const share
     return Gate::Deny;
 }
 
+// Hand a request to a worker thread, for handlers that only run a command
+// (sockstat, kldstat, usbconfig…) and reply: on the event loop they held up
+// rendering and input for up to ~0.8 s each (the "slow XBus handler" lines),
+// long enough for page-flip completions to go unread. Same rules as the
+// table's slow flag: nothing that touches compositor, input or IME state.
+static void onWorker(ServiceHandler fn, const shared::XBusMessage& msg,
+                     std::shared_ptr<IpcSocket> client) noexcept {
+    try {
+        std::thread([fn, m = msg, client] { fn(m, client); }).detach();
+    } catch (...) {
+        fn(msg, client);                  // no thread to be had: do it here
+    }
+}
+
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
     static constexpr ShellOnlyService kTable[] = {
         {"com.freebsdx.Services", &RcServicesService::handleMessage, true},
@@ -1220,11 +1234,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.NetConns") == 0) {
-        NetConnService::handleMessage(*msg, client);
+        onWorker(&NetConnService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Netstat") == 0) {
-        NetstatService::handleMessage(*msg, client);
+        onWorker(&NetstatService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SysInfo") == 0) {
@@ -1252,11 +1266,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.UsbDevices") == 0) {
-        UsbDevicesService::handleMessage(*msg, client);
+        onWorker(&UsbDevicesService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.UsbDevice") == 0) {
-        UsbDeviceService::handleMessage(*msg, client);
+        onWorker(&UsbDeviceService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Smart") == 0) {
@@ -1264,7 +1278,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.KernelModules") == 0) {
-        KmodService::handleMessage(*msg, client);
+        onWorker(&KmodService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (const ShellOnlyService* svc = shellOnlyService(msg->service_name_)) {
