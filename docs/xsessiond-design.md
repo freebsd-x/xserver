@@ -614,8 +614,9 @@ libseat mode) leaves the compositor on its own keyboard grab, as before.
 - **SwitchVt** (opcode 10): Ctrl+Alt+F1..F12. In `K_CODE` the kernel doesn't act on
   those keys, so the compositor catches them and xsessiond does `VT_ACTIVATE`.
 - **Owner disconnects** (exit *or crash*): its devices are closed first (DRM
-  lastclose gives the display back to the console), then `K_XLATE`, `KD_TEXT`,
-  `VT_AUTO`. A crashed compositor no longer leaves a dead console keyboard.
+  lastclose gives the display back to the console — on a clean exit too: the
+  compositor doesn't re-point the CRTC itself under the native seat), then
+  `K_XLATE`, `KD_TEXT`, `VT_AUTO`. A crashed compositor no longer leaves a dead console keyboard.
 - **xsessiond stops** (SIGTERM/SIGINT — `service xsessiond stop/restart`, shutdown):
   every session is ended (PAM, utmpx) and the console handed back before it
   exits. A compositor still running sees the socket close, stops listening on
@@ -684,5 +685,22 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
 - Crash: `kill -9` of the compositor (no cleanup of its own). Within 2 s
   xsessiond had VT 2 back to `K_XLATE`, `KD_TEXT`, `VT_AUTO`; xsessiond kept
   running, startx ended, the login shell on ttyv1 was back.
-- Still to check by hand: the Ctrl+Alt+Fn keys themselves, and what the
-  screen showed (desktop after the switch back, console after the crash).
+- By hand (user): Ctrl+Alt+F1 from the desktop and Alt+F2 back both work;
+  the console after the crash was readable and took input.
+- Clean exit (Ctrl+Alt+Esc / SIGTERM): VT state came back right (within
+  0.5 s), but the **last desktop frame stayed frozen** over the console. The
+  compositor's own restore (`drmModeSetCrtc` to the saved console buffer) is
+  unchecked and fails behind a stuck page flip (the log had `Device busy`),
+  while after `kill -9` the kernel puts its console framebuffer back itself
+  at DRM last close. Fix (2f9356b): with the native seat a clean exit leaves
+  the scanout to the kernel like a crash does (`leaveScanoutToKernel`; no
+  `drmModeSetCrtc`, no early RmFB; the CTM is still reset). Not yet seen live.
+- The stuck flips: every "page-flip completion not seen in 200ms" followed a
+  slow XBus handler (sockstat etc., up to 830 ms on the event loop). The
+  watchdog then flipped again and the late completion cleared the flag for
+  the new flip, so the next commit hit `-EBUSY`. Fixed by reading waiting
+  DRM events before declaring a flip lost (4de813f) and by running those
+  handlers on worker threads (fa03448).
+- VT 1 filling with `linux: … unsupported madvise behav 22` is the Linux
+  ABI layer's console logging (`compat.linux.debug`), not the seat;
+  `sysctl compat.linux.debug=0` silences it.
