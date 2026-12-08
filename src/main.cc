@@ -2422,8 +2422,13 @@ int main(int argc, char** argv) {
     // any of which can wedge in the kernel and hang shutdown forever, freezing
     // the seat before the CRTC is handed back. The kernel reclaims our fds, GPU
     // allocations and DRM master on _exit; xsessiond sees the disconnect. The only
-    // thing the kernel will NOT do for us is re-point the CRTC at the console
-    // framebuffer, so that one step we must do ourselves, up front.
+    // thing the kernel may not do for us is re-point the CRTC at the console
+    // framebuffer, so without the native seat we do that ourselves, up front.
+    // With it we don't: the kernel restores its console framebuffer when the
+    // last DRM handle closes (proven by the kill -9 test), while our own
+    // restore modeset could fail behind a stuck page flip and freeze the last
+    // desktop frame over the console (seen live after Ctrl+Alt+Esc). So the
+    // clean exit takes the crash path for the display.
 
     // Make any remaining closeDevice() calls local (no blocking daemon trips).
     if (seat) seat->beginShutdown();
@@ -2442,7 +2447,8 @@ int main(int argc, char** argv) {
             drm_ptr->handleEvent();
     }
 
-    releaseFbCache(drm_ptr);
+    if (g_native_vt && drm_ptr) drm_ptr->leaveScanoutToKernel();
+    else releaseFbCache(drm_ptr);       // native seat: freed at close, like a crash
 
     // Restore the saved console CRTC and drop DRM master. ~DrmDevice's per-device
     // closeDevice is now a no-op (beginShutdown), so this does not block.

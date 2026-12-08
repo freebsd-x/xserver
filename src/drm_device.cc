@@ -89,6 +89,11 @@ void DrmDevice::restoreSavedCrtcs() noexcept {
 
     for (auto& s : saved_crtcs_) {
         if (!s.crtc) continue;
+        if (!restore_scanout_) {          // the kernel does it at last close
+            drmModeFreeCrtc(s.crtc);
+            s.crtc = nullptr;
+            continue;
+        }
         // drmModeSetCrtc reprograms the CRTC with the saved mode + framebuffer
         // (the fbcon buffer, still owned by the kernel). A zero buffer_id means
         // the CRTC was disabled before us; pass it through to disable cleanly.

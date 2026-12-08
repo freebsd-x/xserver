@@ -165,6 +165,14 @@ public:
     // state instead of a black/frozen last-frame. Idempotent.
     void restoreSavedCrtcs() noexcept;
 
+    // Don't re-point the CRTCs ourselves on the way out: leave it to the
+    // kernel, which puts its console framebuffer back on screen when the last
+    // DRM handle closes (as after a crash). Under xsessiond's native seat this
+    // is the reliable path; our own drmModeSetCrtc could fail (-EBUSY behind a
+    // stuck flip) and leave the last desktop frame frozen over the console.
+    // The colour transform is still reset.
+    void leaveScanoutToKernel() noexcept { restore_scanout_ = false; }
+
 private:
     std::expected<void, std::error_code> enableAtomic() noexcept;
     void buildOutputAssignments(drmModeRes* res) noexcept;
@@ -177,6 +185,7 @@ private:
         drmModeCrtc* crtc{nullptr};
     };
     std::vector<SavedCrtc> saved_crtcs_;
+    bool restore_scanout_ = true;
 
     static constexpr uint32_t kCursorSize = 64;
 
