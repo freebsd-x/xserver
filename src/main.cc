@@ -189,6 +189,21 @@ static int g_exit_code = 0;
 // on the last frame (a black screen). The watchdog below force-clears a flip that
 // hasn't completed in well over a frame so one lost event self-heals.
 static std::chrono::steady_clock::time_point g_flip_issued{};
+
+// Read any DRM events (page-flip completions) already waiting on the device,
+// without blocking past wait_ms. The flip watchdog calls it before deciding a
+// flip was lost: after the event loop was busy (a slow handler) the completion
+// is usually just sitting unread. Declaring that flip lost and issuing another
+// let the late completion clear g_flip_pending for the NEW flip, so the frame
+// after it was committed too early and failed with -EBUSY.
+static void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept {
+    if (!drm) return;
+    struct pollfd pfd{drm->fd(), POLLIN, 0};
+    while (poll(&pfd, 1, wait_ms) > 0 && (pfd.revents & POLLIN)) {
+        drm->handleEvent();
+        wait_ms = 0;
+    }
+}
 // Set whenever something that affects the screen changes (a client frame, input,
 // a window add/remove). The render timer composites+flips only when this is set
 // (or an animation is in flight), so a *static* scene stops page-flipping and
@@ -1567,8 +1582,11 @@ int main(int argc, char** argv) {
             // otherwise wedge the display black forever) — force-clear and re-render.
             auto waited = std::chrono::steady_clock::now() - g_flip_issued;
             if (waited < std::chrono::milliseconds(200)) return;
-            LOG_WARN("[flip] page-flip completion not seen in 200ms — recovering (dropped event?)");
-            g_flip_pending = false;
+            drainDrmEvents(drm_ptr, 0);       // a busy loop, not a lost event?
+            if (g_flip_pending) {
+                LOG_WARN("[flip] page-flip completion not seen in 200ms — recovering (dropped event?)");
+                g_flip_pending = false;
+            }
         }
 
         float dx = 0, dy = 0, dw = 0, dh = 0;
@@ -2441,11 +2459,7 @@ int main(int argc, char** argv) {
     if (!HeadlessService::isHeadless()) BacklightService::leaveIdleNow();
 
     // Drain a possibly-pending page flip so the restore modeset isn't -EBUSY.
-    if (g_flip_pending && drm_ptr) {
-        struct pollfd pfd{drm_ptr->fd(), POLLIN, 0};
-        if (poll(&pfd, 1, 100) > 0 && (pfd.revents & POLLIN))
-            drm_ptr->handleEvent();
-    }
+    if (g_flip_pending) drainDrmEvents(drm_ptr, 100);
 
     if (g_native_vt && drm_ptr) drm_ptr->leaveScanoutToKernel();
     else releaseFbCache(drm_ptr);       // native seat: freed at close, like a crash
