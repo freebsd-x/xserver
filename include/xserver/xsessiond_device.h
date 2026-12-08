@@ -4,9 +4,11 @@
 
 #include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace fbx::xserver {
 
@@ -62,11 +64,30 @@ public:
         on_enable_  = std::move(on_enable);
     }
 
+    // Native seat: ask xsessiond to own this VT (switching, graphics mode, raw
+    // keyboard, console restored when we go). true = it does — the caller must
+    // then not grab the console keyboard itself. false = it doesn't here (an
+    // older daemon, libseat mode, or another owner); nothing changed.
+    bool takeSeat() noexcept;
+    // Switch to VT n (1-based), for Ctrl+Alt+Fn. Only after takeSeat().
+    std::expected<void, std::error_code> switchVt(int n) noexcept;
+
+    // Whether a SeatDisable/SeatEnable read while waiting for a reply is still
+    // to be handled (dispatch() handles it). The event loop polls this, since
+    // the socket won't read as ready for an event already taken off it.
+    [[nodiscard]] bool hasPendingActivation() const noexcept { return !pending_.empty(); }
+
 private:
     explicit XsessiondDeviceManager(int fd) noexcept : fd_(fd) {}
+    void handleActivation(uint16_t reply) noexcept;
     int          fd_;
     ActivationFn on_disable_;
     ActivationFn on_enable_;
+    // Activation pushes that arrived ahead of a synchronous reply, in order.
+    std::vector<uint16_t> pending_;
+    // Our copy of each leased fd (device id → fd), closed by closeDevice() as
+    // libseat_close_device does — callers release their UniqueFd before it.
+    std::map<int, int> fds_;
 };
 
 } // namespace fbx::xserver

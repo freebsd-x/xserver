@@ -62,21 +62,35 @@ bool send_request(int fd, Opcode op, uint32_t serial, const std::string& f1) noe
            == static_cast<ssize_t>(msg.size());
 }
 
+// A seat-activation push (SeatDisable/SeatEnable): unsolicited, so it can
+// arrive while a request waits for its reply. Those are set aside in order.
+bool is_push(const ReplyHeader& rep) noexcept {
+    return rep.serial == kPushSerial &&
+           (rep.reply == static_cast<uint16_t>(Reply::SeatDisable) ||
+            rep.reply == static_cast<uint16_t>(Reply::SeatEnable));
+}
+
 // Receive a plain reply datagram (no ancillary fd). Returns result or a
-// negative sentinel on protocol error.
+// negative sentinel on protocol error. Pushes read meanwhile go to pending.
 constexpr int32_t kReplyError = -1000;
-int32_t recv_reply(int fd, Reply expect) noexcept {
-    ReplyHeader rep{};
-    ssize_t r = ::recv(fd, &rep, sizeof(rep), 0);
-    if (r != static_cast<ssize_t>(sizeof(rep))) return kReplyError;
-    if (rep.magic != kMagic || rep.version != kVersion) return kReplyError;
-    if (rep.reply != static_cast<uint16_t>(expect)) return kReplyError;
-    return rep.result;
+int32_t recv_reply(int fd, Reply expect, std::vector<uint16_t>& pending) noexcept {
+    for (;;) {
+        ReplyHeader rep{};
+        ssize_t r = ::recv(fd, &rep, sizeof(rep), 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r != static_cast<ssize_t>(sizeof(rep))) return kReplyError;
+        if (rep.magic != kMagic || rep.version != kVersion) return kReplyError;
+        if (is_push(rep)) { pending.push_back(rep.reply); continue; }
+        // An older daemon answers an opcode it doesn't know with Error.
+        if (rep.reply == static_cast<uint16_t>(Reply::Error)) return rep.result;
+        if (rep.reply != static_cast<uint16_t>(expect)) return kReplyError;
+        return rep.result;
+    }
 }
 
 // Receive a Device reply, extracting the SCM_RIGHTS fd when result >= 0.
 // Returns the device id (>=0, *passed_fd set) or a negative errno (no fd).
-int32_t recv_device(int fd, int& passed_fd) noexcept {
+int32_t recv_device(int fd, int& passed_fd, std::vector<uint16_t>& pending) noexcept {
     passed_fd = -1;
     ReplyHeader rep{};
     struct iovec io{ &rep, sizeof(rep) };
@@ -85,12 +99,22 @@ int32_t recv_device(int fd, int& passed_fd) noexcept {
         struct cmsghdr align;
     } u{};
     struct msghdr m{};
-    m.msg_iov = &io;
-    m.msg_iovlen = 1;
-    m.msg_control = u.buf;
-    m.msg_controllen = sizeof(u.buf);
-
-    ssize_t r = ::recvmsg(fd, &m, MSG_CMSG_CLOEXEC);
+    ssize_t r;
+    for (;;) {
+        m = msghdr{};
+        m.msg_iov = &io;
+        m.msg_iovlen = 1;
+        m.msg_control = u.buf;
+        m.msg_controllen = sizeof(u.buf);
+        r = ::recvmsg(fd, &m, MSG_CMSG_CLOEXEC);
+        if (r < 0 && errno == EINTR) continue;
+        if (r == static_cast<ssize_t>(sizeof(rep)) && rep.magic == kMagic &&
+            rep.version == kVersion && is_push(rep)) {
+            pending.push_back(rep.reply);
+            continue;
+        }
+        break;
+    }
     if (r != static_cast<ssize_t>(sizeof(rep))) return -EIO;
     if (rep.magic != kMagic || rep.version != kVersion ||
         rep.reply != static_cast<uint16_t>(Reply::Device)) {
@@ -121,8 +145,9 @@ XsessiondDeviceManager::create() noexcept {
         ::close(fd);
         return std::unexpected(std::make_error_code(std::errc::io_error));
     }
-    int32_t caps = recv_reply(fd, Reply::Welcome);
-    if (caps == kReplyError || !(caps & kCapDevice)) {
+    std::vector<uint16_t> none;   // no seat yet, so no pushes
+    int32_t caps = recv_reply(fd, Reply::Welcome, none);
+    if (caps < 0 || !(caps & kCapDevice)) {   // (an Error reply is negative)
         ::close(fd);
         return std::unexpected(std::make_error_code(std::errc::not_supported));
     }
@@ -147,10 +172,11 @@ XsessiondDeviceManager::openDevice(const std::string& path) noexcept {
         return std::unexpected(std::make_error_code(std::errc::io_error));
     }
     int devfd = -1;
-    int32_t res = recv_device(fd_, devfd);
+    int32_t res = recv_device(fd_, devfd, pending_);
     if (res < 0) {
         return std::unexpected(std::error_code(-res, std::generic_category()));
     }
+    fds_[res] = devfd;
     return SeatDevice{ .fd_ = UniqueFd(devfd), .device_id_ = res };
 }
 
@@ -161,8 +187,16 @@ XsessiondDeviceManager::closeDevice(int device_id) noexcept {
     if (!send_request(fd_, Opcode::CloseDevice, 3, id_field)) {
         return std::unexpected(std::make_error_code(std::errc::io_error));
     }
-    int32_t res = recv_reply(fd_, Reply::DeviceClosed);
-    if (res != 1) {
+    int32_t res = recv_reply(fd_, Reply::DeviceClosed, pending_);
+    if (res != 0 && res != 1) {
+        return std::unexpected(std::make_error_code(std::errc::io_error));
+    }
+    // Ours is closed either way: 0 means the daemon had already ended the
+    // lease (input revoked on a VT switch away), which is fine.
+    if (auto it = fds_.find(device_id); it != fds_.end()) {
+        ::close(it->second);
+        fds_.erase(it);
+    } else if (res == 0) {
         return std::unexpected(std::make_error_code(std::errc::no_such_device));
     }
     return {};
@@ -170,6 +204,38 @@ XsessiondDeviceManager::closeDevice(int device_id) noexcept {
 
 int XsessiondDeviceManager::getFd() const noexcept {
     return fd_;
+}
+
+bool XsessiondDeviceManager::takeSeat() noexcept {
+    if (!send_request(fd_, Opcode::TakeSeat, 4, {})) return false;
+    return recv_reply(fd_, Reply::SeatResult, pending_) == 1;
+}
+
+std::expected<void, std::error_code> XsessiondDeviceManager::switchVt(int n) noexcept {
+    uint32_t v = static_cast<uint32_t>(n);
+    std::string f(reinterpret_cast<const char*>(&v), sizeof(v));
+    if (!send_request(fd_, Opcode::SwitchVt, 5, f))
+        return std::unexpected(std::make_error_code(std::errc::io_error));
+    int32_t res = recv_reply(fd_, Reply::SeatResult, pending_);
+    if (res == kReplyError) return std::unexpected(std::make_error_code(std::errc::io_error));
+    if (res < 0) return std::unexpected(std::error_code(-res, std::generic_category()));
+    return {};
+}
+
+void XsessiondDeviceManager::handleActivation(uint16_t reply) noexcept {
+    switch (static_cast<Reply>(reply)) {
+    case Reply::SeatDisable:
+        // Quiesce the GPU first, *then* tell the daemon it may take DRM
+        // master away. Order is the whole point (design §6).
+        if (on_disable_) on_disable_();
+        send_request(fd_, Opcode::DisableAck, kPushSerial, {});
+        break;
+    case Reply::SeatEnable:
+        if (on_enable_) on_enable_();
+        break;
+    default:
+        break;   // ignore stray synchronous replies
+    }
 }
 
 std::expected<void, std::error_code>
@@ -180,6 +246,14 @@ XsessiondDeviceManager::dispatch(int /*timeout_ms*/) noexcept {
     // (serial == kPushSerial). Synchronous request replies (Device/DeviceClosed)
     // are consumed inline by openDevice()/closeDevice() and shouldn't surface
     // here; if one does (races aside), it is ignored rather than mishandled.
+    // Pushes that came in while one of those waited for its reply go first.
+    // (A handler may itself make requests — reopening input — which can set
+    // more aside, hence the loop.)
+    while (!pending_.empty()) {
+        uint16_t next = pending_.front();
+        pending_.erase(pending_.begin());
+        handleActivation(next);
+    }
     for (;;) {
         ReplyHeader rep{};
         ssize_t r = ::recv(fd_, &rep, sizeof(rep), MSG_DONTWAIT);
@@ -196,18 +270,11 @@ XsessiondDeviceManager::dispatch(int /*timeout_ms*/) noexcept {
             rep.magic != kMagic || rep.version != kVersion) {
             continue;   // short/garbled datagram — skip it
         }
-        switch (static_cast<Reply>(rep.reply)) {
-        case Reply::SeatDisable:
-            // Quiesce the GPU first, *then* tell the daemon it may hand DRM
-            // master back to seatd. Order is the whole point (design §6).
-            if (on_disable_) on_disable_();
-            send_request(fd_, Opcode::DisableAck, kPushSerial, {});
-            break;
-        case Reply::SeatEnable:
-            if (on_enable_) on_enable_();
-            break;
-        default:
-            break;   // ignore stray synchronous replies
+        handleActivation(rep.reply);
+        while (!pending_.empty()) {   // set aside by a handler's own requests
+            uint16_t next = pending_.front();
+            pending_.erase(pending_.begin());
+            handleActivation(next);
         }
     }
 }

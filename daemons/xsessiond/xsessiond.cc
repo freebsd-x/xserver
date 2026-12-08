@@ -4,8 +4,11 @@
 // persistent root daemon so the unprivileged compositor can verify a password
 // without a per-check setuid exec (it superseded the setuid xauthcheck helper,
 // since removed). Phase 2a adds device brokering (fd passing over
-// SCM_RIGHTS); later phases add VT switching and session activation behind the
-// same socket.
+// SCM_RIGHTS). It is also the seat daemon (seatd's job): on TakeSeat it owns
+// the compositor's VT — process-controlled switching, graphics mode, raw
+// keyboard — drops DRM master and revokes input when the user switches away,
+// gives master back on return, and restores the console when the compositor
+// exits or crashes (SeatController in xsessiond_seat.h, NativeSeatOps below).
 //
 // Model: a root daemon listens on an AF_UNIX SOCK_SEQPACKET socket and
 // multiplexes all connections in a single process with a poll() event loop,
@@ -20,12 +23,18 @@
 // compositor and everything above it stay unprivileged.
 
 #include "xserver/xsessiond_protocol.h"
+#include "xserver/xsessiond_seat.h"
 #include "xserver/priv_ops.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
 
 #include <security/pam_appl.h>
+#include <sys/consio.h>
+#include <sys/ioccom.h>
+#include <sys/kbio.h>
 #include <sys/sysctl.h>
+#include <dev/evdev/input.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -100,6 +109,9 @@ struct Session {
     // Devices leased to this connection (id → daemon-side fd). Closed on
     // CloseDevice or connection teardown. The peer holds its own SCM_RIGHTS copy.
     std::map<int,int> devices;
+    // What each leased device is (native seat: DRM loses master and input is
+    // revoked while switched away). Same keys as devices.
+    std::map<int,char> kinds;          // 'd' DRM, 'i' input, '?' other
     int           next_dev = 1;
     // libseat mode only (XSESSIOND_LIBSEAT): our device id → seatd's device id,
     // so CloseDevice/teardown can libseat_close_device the right lease.
@@ -204,6 +216,7 @@ void session_teardown(Session& s) {
     }
     for (auto& [id, dfd] : s.devices) ::close(dfd);   // release leased devices
     s.devices.clear();
+    s.kinds.clear();
     if (s.pamh) { pam_end(s.pamh, PAM_SUCCESS); s.pamh = nullptr; }
     s.authed = false;
 }
@@ -402,13 +415,25 @@ std::string device_resolve(const std::string& path, int& err) {
     return {};
 }
 
+// What a resolved device node is: 'd' DRM, 'i' input (evdev), '?' other. By
+// directory on a real seat; by name too, so the test override (a scratch
+// directory) can stand in "card0" / "event0" files for the native-seat test.
+char device_kind(const std::string& rp) {
+    const std::string base = rp.substr(rp.rfind('/') + 1);
+    if (rp.starts_with("/dev/input/") || base.starts_with("event")) return 'i';
+    if (rp.starts_with("/dev/drm/") || rp.starts_with("/dev/dri/") || base.starts_with("card"))
+        return 'd';
+    return '?';
+}
+
 // Open an allowlisted device node directly (default / phase-2a path). Returns an
 // open fd, or a negative errno. In strict (production) mode the target must be a
 // char device (DRM/evdev); the test override relaxes that to pass a scratch file.
-int device_open(const std::string& path) {
+int device_open(const std::string& path, char& kind) {
     int err = 0;
     std::string rp = device_resolve(path, err);
     if (rp.empty()) return err;
+    kind = device_kind(rp);
     // O_NONBLOCK is required: libinput opens evdev nodes non-blocking (it passes
     // O_NONBLOCK in the open_restricted flags) and reads them edge-triggered — a
     // blocking evdev fd makes libinput_udev_assign_seat()/dispatch() hang on the
@@ -441,11 +466,12 @@ std::unordered_map<int, Session>* g_sessions = nullptr;  // set in main(), for c
 
 // libseat-client open: seatd opens the (already allowlisted) node and returns a
 // properly-mastered fd. Returns fd (>=0) and sets libseat_id, or a negative errno.
-int device_open_seatd(const std::string& path, int& libseat_id) {
+int device_open_seatd(const std::string& path, int& libseat_id, char& kind) {
     libseat_id = -1;
     int err = 0;
     std::string rp = device_resolve(path, err);
     if (rp.empty()) return err;
+    kind = device_kind(rp);
     int fd = -1;
     int id = ::libseat_open_device(g_libseat, rp.c_str(), &fd);
     if (id < 0 || fd < 0) { if (fd >= 0) ::close(fd); return -(errno ? errno : EACCES); }
@@ -488,6 +514,188 @@ libseat_seat_listener g_libseat_listener = {
     .enable_seat  = on_libseat_enable,
     .disable_seat = on_libseat_disable,
 };
+
+// --- Native seat: xsessiond does seatd's job itself ---------------------------
+// The VT-switch state machine is SeatController (xsessiond_seat.h); these are
+// the system calls behind it. The kernel asks for and returns the VT with
+// signals (VT_PROCESS: SIGUSR1 = release, SIGUSR2 = acquire), which reach the
+// poll loop through a self-pipe. Not used in libseat mode (seatd owns the VT).
+
+constexpr unsigned long kDrmSetMaster  = _IO('d', 0x1e);   // DRM_IOCTL_SET_MASTER
+constexpr unsigned long kDrmDropMaster = _IO('d', 0x1f);   // DRM_IOCTL_DROP_MASTER
+
+int g_sig_pipe[2] = {-1, -1};   // [0] read in the poll loop, [1] written by handlers
+
+void on_vt_signal(int sig) {
+    const int saved = errno;
+    const char c = sig == SIGUSR1 ? 'R' : 'A';
+    (void)!::write(g_sig_pipe[1], &c, 1);
+    errno = saved;
+}
+
+int64_t now_ms() {
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+// Test mode (XSESSIOND_FAKE_VT=<log file>, read before env scrub): no console
+// is touched; each VT action is appended to the log as one line so the smoke
+// test can follow the handshake. Device ioctls still run (and fail harmlessly
+// on the scratch files) but are logged too.
+std::string g_fake_vt_log;
+
+void fake_log(const char* line) {
+    int f = ::open(g_fake_vt_log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (f < 0) return;
+    std::string l = std::string(line) + "\n";
+    (void)!::write(f, l.data(), l.size());
+    ::close(f);
+}
+
+class NativeSeatOps final : public SeatOps {
+public:
+    bool takeVt() override {
+        if (!g_fake_vt_log.empty()) { fake_log("take"); return true; }
+        // The active VT is the compositor's: it was started on the console the
+        // user is looking at. VT numbers are 1-based; ttyv names are hex.
+        int ctl = ::open("/dev/ttyv0", O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (ctl < 0) { std::perror("xsessiond: open /dev/ttyv0"); return false; }
+        int active = 0;
+        const bool got = ::ioctl(ctl, VT_GETACTIVE, &active) == 0 && active >= 1;
+        ::close(ctl);
+        if (!got) { std::perror("xsessiond: VT_GETACTIVE"); return false; }
+        char path[32];
+        std::snprintf(path, sizeof(path), "/dev/ttyv%x", active - 1);
+        int fd = ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (fd < 0) { std::perror("xsessiond: open VT"); return false; }
+
+        saved_kbmode_ = K_XLATE;
+        (void)::ioctl(fd, KDGKBMODE, &saved_kbmode_);
+        // frsig must be a valid signal on FreeBSD (it's otherwise unused):
+        // SIGIO, which main() ignores.
+        struct vt_mode vm{};
+        vm.mode = VT_PROCESS;
+        vm.relsig = SIGUSR1;
+        vm.acqsig = SIGUSR2;
+        vm.frsig = SIGIO;
+        if (::ioctl(fd, VT_SETMODE, &vm) != 0) {
+            std::perror("xsessiond: VT_SETMODE");
+            ::close(fd);
+            return false;
+        }
+        // Graphics: the console stops drawing over the display. K_CODE: keys
+        // stop reaching the tty as text (FreeBSD has no K_OFF), so nothing typed
+        // into the desktop — a password — leaks into the shell on this VT.
+        if (::ioctl(fd, KDSETMODE, KD_GRAPHICS) != 0) std::perror("xsessiond: KD_GRAPHICS");
+        if (::ioctl(fd, KDSKBMODE, K_CODE) != 0)     std::perror("xsessiond: K_CODE");
+        vt_fd_ = fd;
+        vt_num_ = active;
+        std::fprintf(stderr, "xsessiond: took VT %d\n", active);
+        return true;
+    }
+
+    void restoreVt() override {
+        if (!g_fake_vt_log.empty()) { fake_log("restore"); return; }
+        if (vt_fd_ < 0) return;
+        (void)::ioctl(vt_fd_, KDSKBMODE, saved_kbmode_ == K_CODE ? K_XLATE : saved_kbmode_);
+        (void)::ioctl(vt_fd_, KDSETMODE, KD_TEXT);
+        struct vt_mode vm{};
+        vm.mode = VT_AUTO;
+        (void)::ioctl(vt_fd_, VT_SETMODE, &vm);
+        ::close(vt_fd_);
+        std::fprintf(stderr, "xsessiond: gave VT %d back to the console\n", vt_num_);
+        vt_fd_ = -1;
+        vt_num_ = 0;
+    }
+
+    void allowRelease() override {
+        if (!g_fake_vt_log.empty()) { fake_log("release"); return; }
+        if (vt_fd_ >= 0 && ::ioctl(vt_fd_, VT_RELDISP, VT_TRUE) != 0)
+            std::perror("xsessiond: VT_RELDISP(release)");
+    }
+
+    void ackAcquire() override {
+        if (!g_fake_vt_log.empty()) { fake_log("acquire"); return; }
+        if (vt_fd_ >= 0 && ::ioctl(vt_fd_, VT_RELDISP, VT_ACKACQ) != 0)
+            std::perror("xsessiond: VT_RELDISP(ack)");
+    }
+
+    int activateVt(int n) override {
+        if (!g_fake_vt_log.empty()) {
+            char l[32]; std::snprintf(l, sizeof(l), "activate %d", n); fake_log(l);
+            return 0;
+        }
+        if (vt_fd_ < 0) return -ENODEV;
+        return ::ioctl(vt_fd_, VT_ACTIVATE, n) == 0 ? 0 : -errno;
+    }
+
+    void quiesceDevices(int owner_fd) override {
+        Session* s = session(owner_fd);
+        if (!s) return;
+        for (auto it = s->devices.begin(); it != s->devices.end();) {
+            const int id = it->first, dfd = it->second;
+            const char kind = s->kinds[id];
+            if (kind == 'd') {
+                // Master is held by the open file, which our copy shares with
+                // the compositor's: dropping it here drops it for both.
+                if (::ioctl(dfd, kDrmDropMaster, 0) != 0 && g_fake_vt_log.empty())
+                    std::perror("xsessiond: DRM_IOCTL_DROP_MASTER");
+                if (!g_fake_vt_log.empty()) log_dev("drop-master", id);
+                ++it;
+            } else if (kind == 'i') {
+                // Revoked for the compositor's copy too: a session in the
+                // background can't read keystrokes. Revoked fds are dead, so
+                // the lease ends here; the compositor reopens on SeatEnable.
+                if (::ioctl(dfd, EVIOCREVOKE, 0) != 0 && g_fake_vt_log.empty())
+                    std::perror("xsessiond: EVIOCREVOKE");
+                if (!g_fake_vt_log.empty()) log_dev("revoke", id);
+                ::close(dfd);
+                s->kinds.erase(id);
+                it = s->devices.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void resumeDevices(int owner_fd) override {
+        Session* s = session(owner_fd);
+        if (!s) return;
+        for (const auto& [id, dfd] : s->devices) {
+            if (s->kinds[id] != 'd') continue;
+            if (::ioctl(dfd, kDrmSetMaster, 0) != 0 && g_fake_vt_log.empty())
+                std::perror("xsessiond: DRM_IOCTL_SET_MASTER");
+            if (!g_fake_vt_log.empty()) log_dev("set-master", id);
+        }
+    }
+
+    bool push(int owner_fd, Reply which) override {
+        ReplyHeader h{};
+        h.magic = kMagic; h.version = kVersion;
+        h.reply = static_cast<uint16_t>(which); h.serial = kPushSerial; h.result = 0;
+        // MSG_EOR delimits the SEQPACKET record (see IpcSocket::sendMessage).
+        return ::send(owner_fd, &h, sizeof(h), MSG_NOSIGNAL | MSG_EOR) ==
+               static_cast<ssize_t>(sizeof(h));
+    }
+
+private:
+    static Session* session(int fd) {
+        if (!g_sessions) return nullptr;
+        auto it = g_sessions->find(fd);
+        return it == g_sessions->end() ? nullptr : &it->second;
+    }
+    static void log_dev(const char* what, int id) {
+        char l[48]; std::snprintf(l, sizeof(l), "%s %d", what, id); fake_log(l);
+    }
+
+    int vt_fd_ = -1;
+    int vt_num_ = 0;
+    int saved_kbmode_ = K_XLATE;
+};
+
+NativeSeatOps   g_seat_ops;
+SeatController  g_seat{g_seat_ops};
 
 // Process one received datagram for a connection. Returns false if the
 // connection should be closed (bad framing → fail closed); true to keep it open.
@@ -544,7 +752,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     case Opcode::Hello:
         send_reply(fd, hdr.serial, Reply::Welcome,
                    kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged |
-                   (g_libseat ? kCapActivation : 0));
+                   kCapActivation | (g_libseat ? 0 : kCapVt));
         break;
 
     case Opcode::Authenticate: {
@@ -597,14 +805,21 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         }
         std::string path(reinterpret_cast<const char*>(buf + sizeof(RequestHeader)),
                          hdr.field1_len);
+        // Native seat: only its owner, and only while its VT is in front.
+        if (int32_t gate = g_seat.deviceAccess(fd); gate < 0) {
+            send_reply(fd, hdr.serial, Reply::Device, gate);
+            break;
+        }
         int ls_id = -1;
-        int dfd = g_libseat ? device_open_seatd(path, ls_id) : device_open(path);
+        char kind = '?';
+        int dfd = g_libseat ? device_open_seatd(path, ls_id, kind) : device_open(path, kind);
         if (dfd < 0) {                             // negative errno, no fd
             send_reply(fd, hdr.serial, Reply::Device, dfd);
             break;
         }
         int id = s.next_dev++;
         s.devices[id] = dfd;
+        s.kinds[id] = kind;
         if (g_libseat) s.libseat_ids[id] = ls_id;
         send_device_fd(fd, hdr.serial, id, dfd);
         break;
@@ -625,6 +840,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 s.libseat_ids.erase(li);
             }
             ::close(it->second);                   // our own fd copy
+            s.kinds.erase(it->first);
             s.devices.erase(it);
             send_reply(fd, hdr.serial, Reply::DeviceClosed, 1);
         } else {
@@ -637,9 +853,33 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         // The compositor has quiesced the GPU. Once every notified session has
         // acked, hand DRM master back to seatd to let the VT switch complete.
         // No reply — this only unblocks the daemon-side disable handshake.
-        if (g_disable_pending > 0 && --g_disable_pending == 0 && g_libseat)
-            ::libseat_disable_seat(g_libseat);
+        if (g_libseat) {
+            if (g_disable_pending > 0 && --g_disable_pending == 0)
+                ::libseat_disable_seat(g_libseat);
+        } else {
+            g_seat.onDisableAck(fd);               // native seat
+        }
         break;
+
+    case Opcode::TakeSeat:
+        // In libseat mode seatd owns the VT: 0 = "not here", the compositor
+        // then keeps its own keyboard grab.
+        send_reply(fd, hdr.serial, Reply::SeatResult, g_libseat ? 0 : g_seat.take(fd));
+        break;
+
+    case Opcode::SwitchVt: {
+        int32_t res = -EINVAL;
+        if (g_libseat) {
+            res = -ENOTSUP;
+        } else if (hdr.field1_len == sizeof(uint32_t) &&
+                   sizeof(RequestHeader) + sizeof(uint32_t) <= n) {
+            uint32_t v = 0;
+            std::memcpy(&v, buf + sizeof(RequestHeader), sizeof(v));
+            res = g_seat.switchTo(fd, static_cast<int>(v));
+        }
+        send_reply(fd, hdr.serial, Reply::SeatResult, res);
+        break;
+    }
 
     case Opcode::RunPrivilegedOp: {
         // TRUST MODEL (phase 3): the gate is privops::validateOp (fixed verbs +
@@ -706,12 +946,31 @@ int main() {
     // Phase 2b opt-in (read before scrub wipes environ). Enabling this makes the
     // daemon a libseat client of real seatd; leave it unset for today's behavior.
     const bool want_libseat = ::getenv("XSESSIOND_LIBSEAT") != nullptr;
+    // Test mode for the native seat: log VT actions instead of doing them.
+    if (const char* p = ::getenv("XSESSIOND_FAKE_VT"); p && p[0] == '/') g_fake_vt_log = p;
     load_allowed_compositors();
     scrub_environment();
 
     // Single process now (no per-connection fork), so no SIGCHLD reaping. Ignore
     // SIGPIPE so a client vanishing mid-reply can't take the daemon down.
     ::signal(SIGPIPE, SIG_IGN);
+
+    // Native seat: the kernel asks for / returns the VT with SIGUSR1 / SIGUSR2
+    // (see NativeSeatOps); the handler only writes a byte to this pipe, which
+    // the poll loop reads. SIGIO is VT_SETMODE's required-but-unused frsig.
+    if (::pipe2(g_sig_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+        std::perror("xsessiond: pipe");
+        return 1;
+    }
+    ::signal(SIGIO, SIG_IGN);
+    {
+        struct sigaction sa{};
+        sa.sa_handler = on_vt_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        ::sigaction(SIGUSR1, &sa, nullptr);
+        ::sigaction(SIGUSR2, &sa, nullptr);
+    }
 
     int lfd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (lfd < 0) { std::perror("xsessiond: socket"); return 1; }
@@ -766,35 +1025,52 @@ int main() {
     // devices), drop from the map, close the fd.
     auto drop = [&](int fd) {
         if (auto it = sessions.find(fd); it != sessions.end()) {
-            session_teardown(it->second);
+            session_teardown(it->second);          // devices closed first...
             sessions.erase(it);
         }
+        g_seat.onDisconnect(fd);                   // ...then the console back
         ::close(fd);
     };
 
-    // Layout of pfds each pass: [0] = listen fd; [1] = libseat fd (only in
-    // libseat mode); then one entry per connection. first_conn marks where the
-    // connection entries start so the serve loop never treats the listen/seat fd
-    // as a connection (dropping the seat fd would close libseat's socket).
+    // Layout of pfds each pass: [0] = listen fd; [1] = the VT-signal pipe;
+    // [2] = libseat fd (only in libseat mode); then one entry per connection.
+    // first_conn marks where the connection entries start so the serve loop
+    // never treats one of those as a connection (dropping the seat fd would
+    // close libseat's socket).
     const int  seat_fd    = g_libseat ? ::libseat_get_fd(g_libseat) : -1;
-    const size_t first_conn = (seat_fd >= 0) ? 2 : 1;
+    const size_t first_conn = (seat_fd >= 0) ? 3 : 2;
 
     std::vector<struct pollfd> pfds;
     for (;;) {
         pfds.clear();
         pfds.push_back(pollfd{ lfd, POLLIN, 0 });
+        pfds.push_back(pollfd{ g_sig_pipe[0], POLLIN, 0 });
         if (seat_fd >= 0) pfds.push_back(pollfd{ seat_fd, POLLIN, 0 });
         for (const auto& [cfd, s] : sessions) pfds.push_back(pollfd{ cfd, POLLIN, 0 });
 
-        if (::poll(pfds.data(), pfds.size(), -1) < 0) {
+        // Sleep until something happens — or until a switch away that's
+        // waiting for the compositor's DisableAck runs out of patience.
+        if (::poll(pfds.data(), pfds.size(), g_seat.pollTimeoutMs(now_ms())) < 0) {
             if (errno == EINTR) continue;
             std::perror("xsessiond: poll");
             continue;
         }
 
+        // VT switch signals, in the order they came.
+        if (pfds[1].revents & POLLIN) {
+            char sig[16];
+            ssize_t k;
+            while ((k = ::read(g_sig_pipe[0], sig, sizeof(sig))) > 0)
+                for (ssize_t j = 0; j < k; ++j) {
+                    if (sig[j] == 'R') g_seat.onReleaseRequest(now_ms());
+                    else               g_seat.onAcquire();
+                }
+        }
+        g_seat.onTick(now_ms());
+
         // Pump seatd first: libseat_dispatch runs the enable/disable callbacks,
         // which may push activation to the connections we serve below.
-        if (seat_fd >= 0 && (pfds[1].revents & POLLIN)) {
+        if (seat_fd >= 0 && (pfds[2].revents & POLLIN)) {
             if (::libseat_dispatch(g_libseat, 0) < 0)
                 std::perror("xsessiond: libseat_dispatch");
         }

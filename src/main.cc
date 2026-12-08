@@ -205,6 +205,13 @@ static bool g_scene_dirty = true;
 // behavior exactly. Only the xsessiond broker backend drives it.
 static bool g_seat_active = true;
 
+// Native seat (opt-in: XSESSIOND_NATIVE_VT=1). xsessiond owns our VT: it does the
+// switching handshake, takes DRM master away / gives it back, revokes input, and
+// restores the console if we exit or crash. Set when it has taken the VT. Then
+// Ctrl+Alt+Fn goes through it (in K_CODE the kernel won't switch on its own),
+// and we don't grab the console keyboard ourselves (xsessiond already has).
+static XsessiondDeviceManager* g_native_vt = nullptr;
+
 // Global socket path for consistent access
 // The XBus socket: $XBUS_SOCKET, or the desktop's usual one. A headless run gets its own
 // (the test harness sets it), so it can run beside the live desktop; main() exports it,
@@ -499,10 +506,26 @@ int main(int argc, char** argv) {
                            LOG_INFO("[seat] SeatDisable — GPU quiesced (VT switched away)"); },
                     []() { g_seat_active = true; g_scene_dirty = true;
                            LOG_INFO("[seat] SeatEnable — reacquired seat, repainting"); });
+                // Native seat: let xsessiond own the VT before any device is opened
+                // (it only hands devices to the seat's owner once there is one).
+                if (const char* nv = ::getenv("XSESSIOND_NATIVE_VT"); nv && nv[0] == '1') {
+                    if (broker->takeSeat()) {
+                        g_native_vt = broker;
+                        LOG_INFO("[seat] xsessiond owns the VT (native seat: Ctrl+Alt+Fn switches)");
+                    } else {
+                        LOG_WARN("[seat] xsessiond didn't take the VT (older daemon / libseat mode) — "
+                                 "keeping our own keyboard grab, no VT switching");
+                    }
+                }
                 seat = std::move(br_res.value());
                 // Drive dispatch() from the event loop so activation events are
                 // handled; this is what makes the broker path safe on a VT switch.
                 (void)loop->addFd(seat->getFd(), [s = seat.get()]() { (void)s->dispatch(); });
+                // A push read while a request waited for its reply was set aside;
+                // the socket won't read as ready for it again, so look regularly.
+                (void)loop->addTimer(6, 50, [broker]() {
+                    if (broker->hasPendingActivation()) (void)broker->dispatch();
+                });
                 LOG_INFO("[seat] device broker: xsessiond (default; XSESSIOND_USE_BROKER)");
             } else {
                 LOG_ERROR("[seat] xsessiond broker unavailable — falling back to libseat");
@@ -1700,6 +1723,22 @@ int main(int argc, char** argv) {
         // --- Any input: not idle ---
         if (IdleService::noteInput()) return;   // it woke a dark screen, no more
 
+        // --- Ctrl+Alt+F1..F12: switch VT (native seat only). Before the greeter /
+        // lock redirects, so it works from those too (another VT asks for its own
+        // login). The key never reaches a client. ---
+        if (g_native_vt && msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0 &&
+            (msg.modifiers_ & 6) == 6 /* Ctrl+Alt */) {
+            const int key = msg.value_a_;
+            const int vt = (key >= 59 && key <= 68) ? key - 58          // KEY_F1..F10
+                         : (key == 87 || key == 88) ? key - 76          // KEY_F11, F12
+                         : 0;
+            if (vt) {
+                if (auto r = g_native_vt->switchVt(vt); !r)
+                    LOG_WARN("[seat] switch to VT {} failed: {}", vt, r.error().message());
+                return;
+            }
+        }
+
         // Always track the hardware cursor on pointer motion, even
         // when input is redirected to the greeter or lock screen —
         // otherwise the cursor freezes on those screens (it's a DRM
@@ -2322,7 +2361,33 @@ int main(int argc, char** argv) {
     // Silence the console tty so physical keystrokes go only to the compositor
     // (via evdev), not also to the shell on this VT. Real seat only. Restored in
     // teardown. See grabConsoleKeyboard().
-    if (!headless) grabConsoleKeyboard();
+    if (!headless && !g_native_vt) grabConsoleKeyboard();
+
+    // Native seat: the full VT-switch reactions, now that DRM and input exist.
+    // Away: stop drawing (the render timer checks g_seat_active) and close input
+    // — xsessiond revokes it anyway — before the DisableAck lets master go.
+    // Back: the console used the display meanwhile, so set the mode again, then
+    // cursor, colour pipeline, input, and a full repaint.
+    if (g_native_vt) {
+        g_native_vt->setActivationHandlers(
+            [&input]() {
+                g_seat_active = false;
+                if (input) input->suspend();
+                LOG_INFO("[seat] switched away — GPU quiet, input closed");
+            },
+            [&input, drm_ptr, apply_color_pipeline]() {
+                g_seat_active = true;
+                g_flip_pending = false;   // a flip in flight when master went never completes
+                if (drm_ptr) {
+                    (void)drm_ptr->forceEnableDisplay();
+                    if (IdleService::phase() != idle::Phase::Off) drm_ptr->showCursorAll();
+                    apply_color_pipeline();
+                }
+                if (input) input->resume();
+                g_scene_dirty = true;
+                LOG_INFO("[seat] back on our VT — display set up again, repainting");
+            });
+    }
 
     std::cout << "FreeBSD-X Master is up and running.\n" << std::flush;
     loop->run();

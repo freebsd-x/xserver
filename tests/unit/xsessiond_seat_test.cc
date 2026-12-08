@@ -1,0 +1,200 @@
+// SeatController (xsessiond's native seat) against a recording SeatOps: the VT
+// switch handshake, the ack timeout, ownership, and giving the console back.
+// The daemon end-to-end (real signals, real socket) is in xsessiond_smoke_test.
+
+#include "xserver/xsessiond_seat.h"
+
+#include <gtest/gtest.h>
+#include <string>
+#include <vector>
+
+using namespace fbx::xserver::xsessiond;
+
+namespace {
+
+class RecordingOps : public SeatOps {
+public:
+    std::vector<std::string> calls;
+    bool take_ok = true;
+    bool push_ok = true;
+
+    bool takeVt() override { calls.push_back("take"); return take_ok; }
+    void restoreVt() override { calls.push_back("restore"); }
+    void allowRelease() override { calls.push_back("release"); }
+    void ackAcquire() override { calls.push_back("acquire"); }
+    int activateVt(int n) override { calls.push_back("activate " + std::to_string(n)); return 0; }
+    void quiesceDevices(int fd) override { calls.push_back("quiesce " + std::to_string(fd)); }
+    void resumeDevices(int fd) override { calls.push_back("resume " + std::to_string(fd)); }
+    bool push(int fd, Reply which) override {
+        calls.push_back(std::string(which == Reply::SeatDisable ? "disable " : "enable ") +
+                        std::to_string(fd));
+        return push_ok;
+    }
+};
+
+using V = std::vector<std::string>;
+
+TEST(XsessiondSeat, TakeClaimsTheVtOnce) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    EXPECT_EQ(seat.take(7), 1);
+    EXPECT_EQ(seat.take(7), 1);           // the owner again: no second claim
+    EXPECT_EQ(seat.take(8), -EBUSY);
+    EXPECT_EQ(ops.calls, V{"take"});
+    EXPECT_EQ(seat.owner(), 7);
+    EXPECT_EQ(seat.state(), SeatController::State::Active);
+}
+
+TEST(XsessiondSeat, FailedTakeLeavesNoOwner) {
+    RecordingOps ops;
+    ops.take_ok = false;
+    SeatController seat(ops);
+    EXPECT_EQ(seat.take(7), -EIO);
+    EXPECT_EQ(seat.owner(), -1);
+    EXPECT_EQ(seat.deviceAccess(7), 0);   // plain broker rules still apply
+}
+
+TEST(XsessiondSeat, SwitchAwayWaitsForTheAck) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    ops.calls.clear();
+
+    seat.onReleaseRequest(1000);
+    EXPECT_EQ(ops.calls, V{"disable 7"});              // nothing let go yet
+    EXPECT_EQ(seat.state(), SeatController::State::Releasing);
+    EXPECT_EQ(seat.pollTimeoutMs(1500), 1500);
+
+    seat.onDisableAck(8);                              // not the owner: ignored
+    EXPECT_EQ(seat.state(), SeatController::State::Releasing);
+
+    seat.onDisableAck(7);
+    EXPECT_EQ(ops.calls, (V{"disable 7", "quiesce 7", "release"}));
+    EXPECT_EQ(seat.state(), SeatController::State::Inactive);
+    EXPECT_EQ(seat.pollTimeoutMs(1500), -1);
+}
+
+TEST(XsessiondSeat, UnansweredReleaseGoesAheadAtTheDeadline) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    ops.calls.clear();
+
+    seat.onReleaseRequest(1000);
+    seat.onTick(1000 + SeatController::kAckTimeoutMs - 1);
+    EXPECT_EQ(seat.state(), SeatController::State::Releasing);
+    EXPECT_EQ(seat.pollTimeoutMs(1000 + SeatController::kAckTimeoutMs - 1), 1);
+    seat.onTick(1000 + SeatController::kAckTimeoutMs);
+    EXPECT_EQ(ops.calls, (V{"disable 7", "quiesce 7", "release"}));
+    EXPECT_EQ(seat.state(), SeatController::State::Inactive);
+
+    seat.onDisableAck(7);                              // late ack: nothing more
+    EXPECT_EQ(ops.calls.size(), 3u);
+}
+
+TEST(XsessiondSeat, ReleaseWithNobodyToTellIsImmediate) {
+    RecordingOps ops;
+    ops.push_ok = false;
+    SeatController seat(ops);
+    seat.take(7);
+    ops.calls.clear();
+    seat.onReleaseRequest(0);
+    EXPECT_EQ(ops.calls, (V{"disable 7", "quiesce 7", "release"}));
+}
+
+TEST(XsessiondSeat, SwitchBackResumesThenTellsTheOwner) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.onReleaseRequest(0);
+    seat.onDisableAck(7);
+    ops.calls.clear();
+
+    seat.onAcquire();
+    EXPECT_EQ(ops.calls, (V{"acquire", "resume 7", "enable 7"}));
+    EXPECT_EQ(seat.state(), SeatController::State::Active);
+}
+
+TEST(XsessiondSeat, AcquireWhileActiveIsOnlyAcknowledged) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    ops.calls.clear();
+    seat.onAcquire();
+    EXPECT_EQ(ops.calls, V{"acquire"});
+}
+
+TEST(XsessiondSeat, NoOwnerIgnoresKernelRequests) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.onReleaseRequest(0);
+    seat.onAcquire();
+    seat.onTick(99999);
+    EXPECT_TRUE(ops.calls.empty());
+}
+
+TEST(XsessiondSeat, DeviceAccessFollowsOwnerAndState) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    EXPECT_EQ(seat.deviceAccess(7), 0);
+    seat.take(7);
+    EXPECT_EQ(seat.deviceAccess(7), 0);
+    EXPECT_EQ(seat.deviceAccess(8), -EBUSY);
+    seat.onReleaseRequest(0);
+    EXPECT_EQ(seat.deviceAccess(7), -EAGAIN);         // waiting for the ack
+    seat.onDisableAck(7);
+    EXPECT_EQ(seat.deviceAccess(7), -EAGAIN);         // switched away
+    seat.onAcquire();
+    EXPECT_EQ(seat.deviceAccess(7), 0);
+}
+
+TEST(XsessiondSeat, SwitchVtOnlyByTheOwnerAndInRange) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    EXPECT_EQ(seat.switchTo(7, 2), -EPERM);           // nobody owns it
+    seat.take(7);
+    EXPECT_EQ(seat.switchTo(8, 2), -EPERM);
+    EXPECT_EQ(seat.switchTo(7, 0), -EINVAL);
+    EXPECT_EQ(seat.switchTo(7, 65), -EINVAL);
+    EXPECT_EQ(seat.switchTo(7, 2), 0);
+    EXPECT_EQ(ops.calls, (V{"take", "activate 2"}));
+}
+
+TEST(XsessiondSeat, OwnerDisconnectRestoresTheConsole) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.onDisconnect(8);                              // someone else: nothing
+    EXPECT_EQ(ops.calls, V{"take"});
+    seat.onDisconnect(7);
+    EXPECT_EQ(ops.calls, (V{"take", "restore"}));
+    EXPECT_EQ(seat.owner(), -1);
+    EXPECT_EQ(seat.state(), SeatController::State::Idle);
+    EXPECT_EQ(seat.take(8), 1);                        // free for the next one
+}
+
+TEST(XsessiondSeat, CrashMidSwitchStillLetsTheSwitchHappen) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.onReleaseRequest(0);
+    ops.calls.clear();
+    seat.onDisconnect(7);                              // died before acking
+    EXPECT_EQ(ops.calls, (V{"release", "restore"}));
+    EXPECT_EQ(seat.pollTimeoutMs(0), -1);
+}
+
+TEST(XsessiondSeat, DisconnectWhileSwitchedAway) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.onReleaseRequest(0);
+    seat.onDisableAck(7);
+    ops.calls.clear();
+    seat.onDisconnect(7);
+    EXPECT_EQ(ops.calls, V{"restore"});
+    seat.onAcquire();                                  // no owner now: ignored
+    EXPECT_EQ(ops.calls, V{"restore"});
+}
+
+} // namespace

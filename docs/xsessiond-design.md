@@ -585,3 +585,56 @@ event-loop/background threads otherwise fork a child that deadlocks on a libc st
 lock and wedges IPC). These three fixes are what make the default launch path usable
 end to end; a regression in any of them reintroduces a leak, a handoff crash, or a
 freeze respectively.
+
+## 16. Native seat — xsessiond does seatd's job (2026-12, phase 1)
+
+§4b/§6 built without seatd or libseat. Opt-in until it has been tried on the
+live seat; the libseat path and the plain broker are unchanged.
+
+### What it does
+- **TakeSeat** (new opcode 9, cap `kCapVt`): the compositor claims the active VT.
+  xsessiond opens `/dev/ttyv<n-1>` (from `VT_GETACTIVE`), sets
+  `VT_SETMODE{VT_PROCESS, relsig=SIGUSR1, acqsig=SIGUSR2, frsig=SIGIO}`,
+  `KD_GRAPHICS` and `K_CODE`. One owner at a time (`-EBUSY` otherwise); while
+  it's owned, only the owner gets devices, and only while its VT is in front.
+- **Switch away** (SIGUSR1 → self-pipe → poll loop): push `SeatDisable`, wait for
+  `DisableAck` (at most 2 s, so a hung compositor can't trap the user), then
+  `DRM_IOCTL_DROP_MASTER` on the leased DRM fds, `EVIOCREVOKE` on the input fds
+  (they're then dead; the lease ends), `VT_RELDISP(1)`.
+- **Switch back** (SIGUSR2): `VT_RELDISP(VT_ACKACQ)`, `DRM_IOCTL_SET_MASTER`, push
+  `SeatEnable`. The compositor sets the mode again (`forceEnableDisplay`), the
+  cursor and colour pipeline, reopens input (`libinput_resume`), repaints.
+- **SwitchVt** (opcode 10): Ctrl+Alt+F1..F12. In `K_CODE` the kernel doesn't act on
+  those keys, so the compositor catches them and xsessiond does `VT_ACTIVATE`.
+- **Owner disconnects** (exit *or crash*): its devices are closed first (DRM
+  lastclose gives the display back to the console), then `K_XLATE`, `KD_TEXT`,
+  `VT_AUTO`. A crashed compositor no longer leaves a dead console keyboard.
+
+Code: `SeatController` (`include/xserver/xsessiond_seat.h`, pure state machine),
+`NativeSeatOps` (the ioctls, in `daemons/xsessiond/xsessiond.cc`),
+`XsessiondDeviceManager::takeSeat/switchVt` (client), `g_native_vt` in `main.cc`.
+Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
+
+### Tests
+- `xserver_xsessiond_seat_test` (unit): the state machine against recorded ops —
+  ack, timeout, ownership, crash mid-switch, disconnect while away.
+- `xsessiond smoke`: the real daemon with `XSESSIOND_FAKE_VT=<log>` (VT actions
+  logged instead of done; read before env scrub, like `XSESSIOND_DEV_PREFIX`),
+  driven with real SIGUSR1/SIGUSR2: order drop/revoke → release, the 2 s
+  timeout, no opens while away, reopen after, console restored on disconnect,
+  the next compositor can take the seat.
+
+### Turning it on (live seat — not yet done)
+1. Install the new daemon: `sudo sh scripts/xsessiond-install.sh` (restarts the
+   service; do it with the desktop stopped).
+2. Have a second way in (ssh) before the first try — §14's rule still holds.
+3. Start with `XSESSIOND_NATIVE_VT=1 scripts/startx`. The log should say
+   `xsessiond owns the VT`; `xsessiond: took VT n` on the daemon side.
+4. Check: no keystroke leak to the console; Ctrl+Alt+F2 shows the text console
+   and Ctrl+Alt+F<n> comes back to a repainted desktop with working input;
+   `kill -9` the compositor → the console comes back with a working keyboard.
+5. Recovery if the VT wedges: from ssh, `service xsessiond restart` (vt(4) resets
+   a VT_PROCESS VT whose process is gone), or `vidcontrol -s 1 < /dev/ttyv0`.
+
+Once that passes: make `XSESSIOND_NATIVE_VT=1` the default, then drop seatd and
+libseat (phase 3 of the plan).

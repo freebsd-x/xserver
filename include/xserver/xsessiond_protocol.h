@@ -60,6 +60,19 @@ enum class Opcode : uint16_t {
     // privops::validateOp and performs ONLY known verbs with safe args — never
     // an arbitrary command. → PrivilegedResult.
     RunPrivilegedOp = 8, // field1=verb, field2=arg    → PrivilegedResult
+    // Native seat (VT) control — xsessiond's own seatd role, no seatd needed.
+    // TakeSeat: the compositor claims the active VT. The daemon switches it to
+    // process-controlled switching (VT_PROCESS), graphics mode and raw keyboard,
+    // then relays VT switches as SeatDisable/SeatEnable pushes, drops/regains
+    // DRM master and revokes input around them, and restores the text console
+    // when this connection closes (even on a crash). One owner at a time.
+    // → SeatResult: 1 = VT taken, 0 = not available here (e.g. libseat mode),
+    // negative errno on failure (-EBUSY: another connection owns the seat).
+    TakeSeat     = 9,   // no fields                  → SeatResult
+    // SwitchVt: switch to VT n (1-based; Ctrl+Alt+Fn). In K_CODE mode the
+    // kernel doesn't act on those keys itself, so the compositor asks. Only the
+    // seat owner may. field1 = 4-byte n (host order). → SeatResult 0 / -errno.
+    SwitchVt     = 10,  // field1=vt number           → SeatResult
 };
 
 enum class Reply : uint16_t {
@@ -78,6 +91,8 @@ enum class Reply : uint16_t {
     SeatEnable    = 7,  // serial = 0, result = 0 (push)
     // Privilege broker: result = 0 on success, or a negative errno-ish code.
     PrivilegedResult = 8,
+    // TakeSeat / SwitchVt reply — see those opcodes.
+    SeatResult    = 9,
     Error         = 0xFFFF, // result = negative errno-ish code
 };
 
@@ -91,6 +106,7 @@ inline constexpr int32_t kCapSession      = 1 << 1;
 inline constexpr int32_t kCapDevice       = 1 << 2;
 inline constexpr int32_t kCapActivation   = 1 << 3;  // relays SeatDisable/Enable
 inline constexpr int32_t kCapPrivileged   = 1 << 4;  // runs allowlisted root ops
+inline constexpr int32_t kCapVt           = 1 << 5;  // TakeSeat / SwitchVt (native VT)
 
 // Request datagram: RequestHeader, then field1_len bytes, then field2_len bytes.
 struct RequestHeader {

@@ -35,6 +35,12 @@ public:
     InputManager& operator=(InputManager&&) noexcept = default;
 
     [[nodiscard]] int getFd() const noexcept;
+
+    // VT switch: close every input device (suspend) when the seat goes away,
+    // reopen them (resume) when it comes back. The seat daemon revokes input
+    // fds while we're switched away, so the old ones can't be kept.
+    void suspend() noexcept;
+    void resume() noexcept;
     [[nodiscard]] std::expected<std::vector<shared::InputMessage>, std::error_code> dispatch() noexcept;
 
     // Must be called once after the DRM output resolution is known so that

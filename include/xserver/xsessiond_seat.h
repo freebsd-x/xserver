@@ -1,0 +1,150 @@
+#pragma once
+
+// xsessiond's native seat: the VT-switch state machine (seatd's job, done by
+// xsessiond itself). Pure logic, no system calls: everything that touches the
+// console or a device goes through SeatOps, so the daemon plugs in the real
+// FreeBSD ioctls and the unit test plugs in a recorder. Header-only so the
+// daemon (which links nothing of the compositor) and the test share it.
+//
+// The seat has one owner: the compositor connection that sent TakeSeat. While
+// it owns the seat, a VT switch goes:
+//
+//   away:  kernel asks to release (SIGUSR1)
+//            → push SeatDisable to the owner, wait for its DisableAck
+//              (or kAckTimeoutMs, so a hung compositor can't trap the user)
+//            → drop DRM master, revoke input fds, let the switch happen
+//   back:  kernel hands the VT back (SIGUSR2)
+//            → acknowledge, give DRM master back, push SeatEnable
+//
+// When the owner's connection closes — a clean exit or a crash — the console
+// is put back (text mode, normal keyboard, automatic switching).
+
+#include "xserver/xsessiond_protocol.h"
+
+#include <cerrno>
+#include <cstdint>
+
+namespace fbx::xserver::xsessiond {
+
+class SeatOps {
+public:
+    virtual ~SeatOps() = default;
+    // Claim the active VT: process-controlled switching, graphics mode, raw
+    // keyboard. false = couldn't (nothing was changed).
+    virtual bool takeVt() = 0;
+    // Give the VT back: text mode, the saved keyboard mode, automatic switching.
+    virtual void restoreVt() = 0;
+    // Let a pending switch away go ahead (VT_RELDISP 1).
+    virtual void allowRelease() = 0;
+    // Acknowledge getting the VT back (VT_RELDISP VT_ACKACQ).
+    virtual void ackAcquire() = 0;
+    // Switch to VT n (1-based). 0 or a negative errno.
+    virtual int activateVt(int n) = 0;
+    // The owner's devices: drop DRM master and revoke input before a switch
+    // away; take DRM master back after the switch back.
+    virtual void quiesceDevices(int owner_fd) = 0;
+    virtual void resumeDevices(int owner_fd) = 0;
+    // Send a SeatDisable/SeatEnable push. false = it couldn't be sent.
+    virtual bool push(int owner_fd, Reply which) = 0;
+};
+
+class SeatController {
+public:
+    enum class State { Idle, Active, Releasing, Inactive };
+    static constexpr int64_t kAckTimeoutMs = 2000;
+
+    explicit SeatController(SeatOps& ops) noexcept : ops_(ops) {}
+
+    [[nodiscard]] State state() const noexcept { return state_; }
+    [[nodiscard]] int owner() const noexcept { return owner_; }
+
+    // TakeSeat from connection fd. 1 = taken, -EBUSY = someone else owns it,
+    // -EIO = the VT couldn't be claimed. Taking it again as the owner is fine.
+    int32_t take(int fd) noexcept {
+        if (owner_ == fd) return 1;
+        if (owner_ >= 0) return -EBUSY;
+        if (!ops_.takeVt()) return -EIO;
+        owner_ = fd;
+        state_ = State::Active;
+        return 1;
+    }
+
+    // The kernel wants the VT (someone switched away).
+    void onReleaseRequest(int64_t now_ms) noexcept {
+        if (state_ != State::Active) return;
+        if (ops_.push(owner_, Reply::SeatDisable)) {
+            state_ = State::Releasing;
+            deadline_ms_ = now_ms + kAckTimeoutMs;
+        } else {
+            finishRelease();          // nobody to wait for
+        }
+    }
+
+    // The owner says it has stopped touching the GPU.
+    void onDisableAck(int fd) noexcept {
+        if (fd == owner_ && state_ == State::Releasing) finishRelease();
+    }
+
+    // Called every loop pass: a release whose ack never came goes ahead anyway.
+    void onTick(int64_t now_ms) noexcept {
+        if (state_ == State::Releasing && now_ms >= deadline_ms_) finishRelease();
+    }
+
+    // How long the event loop may sleep (ms), or -1 for no deadline.
+    [[nodiscard]] int pollTimeoutMs(int64_t now_ms) const noexcept {
+        if (state_ != State::Releasing) return -1;
+        int64_t left = deadline_ms_ - now_ms;
+        return left <= 0 ? 0 : static_cast<int>(left);
+    }
+
+    // The kernel gave the VT back.
+    void onAcquire() noexcept {
+        if (owner_ < 0) return;
+        ops_.ackAcquire();
+        if (state_ != State::Inactive) return;   // never let go of it: nothing to undo
+        ops_.resumeDevices(owner_);
+        state_ = State::Active;
+        (void)ops_.push(owner_, Reply::SeatEnable);
+    }
+
+    // A connection closed. If it owned the seat, hand the console back. The
+    // daemon closes the connection's devices first, so the display is the
+    // console's again by the time the VT goes back to text mode.
+    void onDisconnect(int fd) noexcept {
+        if (fd != owner_) return;
+        if (state_ == State::Releasing) ops_.allowRelease();   // don't strand the switch
+        ops_.restoreVt();
+        owner_ = -1;
+        state_ = State::Idle;
+    }
+
+    // SwitchVt from connection fd. Only the owner may switch.
+    int32_t switchTo(int fd, int n) noexcept {
+        if (fd != owner_) return -EPERM;
+        if (n < 1 || n > 64) return -EINVAL;
+        return ops_.activateVt(n);
+    }
+
+    // May connection fd open seat devices now? Not while another connection
+    // owns the seat, and not while the owner is switched away (its devices
+    // would be revoked anyway). With no owner, the plain broker rules apply.
+    [[nodiscard]] int32_t deviceAccess(int fd) const noexcept {
+        if (owner_ < 0) return 0;
+        if (fd != owner_) return -EBUSY;
+        return state_ == State::Active ? 0 : -EAGAIN;
+    }
+
+private:
+    void finishRelease() noexcept {
+        ops_.quiesceDevices(owner_);
+        ops_.allowRelease();
+        state_ = State::Inactive;
+    }
+
+    SeatOps& ops_;
+    State    state_ = State::Idle;
+    int      owner_ = -1;
+    int64_t  deadline_ms_ = 0;
+};
+
+} // namespace fbx::xserver::xsessiond

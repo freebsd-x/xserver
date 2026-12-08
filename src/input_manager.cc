@@ -123,6 +123,20 @@ int InputManager::getFd() const noexcept {
     return libinput_get_fd(libinput_.get());
 }
 
+void InputManager::suspend() noexcept {
+    if (libinput_) libinput_suspend(libinput_.get());   // close_restricted per device
+    // Ctrl+Alt are down when a switch away starts (Ctrl+Alt+Fn) and released on
+    // the other VT, where we don't see it: forget them, or every key after
+    // coming back would be a Ctrl+Alt shortcut.
+    modifiers_ = 0;
+}
+
+void InputManager::resume() noexcept {
+    modifiers_ = 0;
+    if (libinput_ && libinput_resume(libinput_.get()) != 0)
+        std::cerr << "[input_manager] libinput_resume failed\n";
+}
+
 // Per-device config applied at add time: tap-to-click (libinput defaults it off,
 // which makes laptop touchpads feel unclickable) + the current natural-scroll
 // direction.

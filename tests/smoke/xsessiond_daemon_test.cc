@@ -31,6 +31,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fstream>
+#include <vector>
+#include <sstream>
 #include <string>
 #include <unistd.h>
 
@@ -43,6 +46,42 @@ int   g_fails = 0;
 pid_t g_daemon = -1;
 std::string g_sock;
 std::string g_devdir;
+std::string g_vtlog;
+
+// The fake-VT log as lines (the daemon appends one per VT/device action).
+std::vector<std::string> vt_log() {
+    std::vector<std::string> out;
+    std::ifstream f(g_vtlog);
+    for (std::string l; std::getline(f, l);) out.push_back(l);
+    return out;
+}
+
+int count_line(const std::string& want) {
+    int n = 0;
+    for (const auto& l : vt_log()) n += (l == want);
+    return n;
+}
+
+// Wait up to ms for `want` to appear at least `times` times in the log.
+bool wait_line(const std::string& want, int times, int ms) {
+    for (int waited = 0; waited <= ms; waited += 10) {
+        if (count_line(want) >= times) return true;
+        struct timespec ts{0, 10 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
+    }
+    return false;
+}
+
+// Wait up to ms for fd to become readable.
+bool wait_readable(int fd, int ms) {
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, ms) == 1;
+}
+
+int64_t mono_ms() {
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
 
 void check(const char* what, bool ok) {
     std::printf("  %-46s %s\n", what, ok ? "[OK]" : "[FAIL]");
@@ -52,6 +91,7 @@ void check(const char* what, bool ok) {
 void cleanup() {
     if (g_daemon > 0) { ::kill(g_daemon, SIGTERM); ::waitpid(g_daemon, nullptr, 0); }
     if (!g_sock.empty())   ::unlink(g_sock.c_str());
+    if (!g_vtlog.empty())  ::unlink(g_vtlog.c_str());
 }
 
 int connect_sock() {
@@ -105,6 +145,17 @@ int main(int argc, char** argv) {
         if (::sysctl(mib, 4, self, &len, nullptr, 0) == 0) ::setenv("XSESSIOND_COMPOSITOR", self, 1);
     }
     ::setenv("XSESSIOND_DEV_PREFIX", dir, 1);
+    // Native seat in test mode: VT actions are logged, the console untouched.
+    g_vtlog = std::string("/tmp/fbxsessiond_vt_") + std::to_string(getpid()) + ".log";
+    ::unlink(g_vtlog.c_str());
+    ::setenv("XSESSIOND_FAKE_VT", g_vtlog.c_str(), 1);
+    // Stand-ins for a DRM node and an input node (kind is taken from the name).
+    const std::string cardfile  = g_devdir + "card0";
+    const std::string eventfile = g_devdir + "event0";
+    for (const auto& f : {cardfile, eventfile}) {
+        int fd = ::open(f.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600);
+        if (fd >= 0) ::close(fd);
+    }
     std::atexit(cleanup);
 
     // Spawn the daemon.
@@ -128,9 +179,10 @@ int main(int argc, char** argv) {
     std::printf("== xsessiond smoke (daemon pid %d) ==\n", static_cast<int>(g_daemon));
 
     // --- Protocol + capabilities ------------------------------------------------
-    const int want_caps = kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged;
+    const int want_caps = kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged |
+                          kCapActivation | kCapVt;
     int32_t caps = roundtrip(Opcode::Hello, Reply::Welcome, 0, nullptr);
-    check("Hello advertises auth|session|device|privileged caps", caps == want_caps);
+    check("Hello advertises auth|session|device|priv|activation|vt", caps == want_caps);
 
     // --- Single-process multiplexing: N concurrent connections ------------------
     {
@@ -191,6 +243,7 @@ int main(int argc, char** argv) {
                 check("bytes land in the underlying file",
                       r == w && std::strcmp(rb, marker) == 0);
                 check("device id is valid (>0)", dev->device_id_ > 0);
+                (void)dev->fd_.release();   // closeDevice() closes it (as libseat does)
                 check("closeDevice(id) succeeds", (*mgr)->closeDevice(dev->device_id_).has_value());
                 check("closeDevice(unknown id) refused", !(*mgr)->closeDevice(dev->device_id_).has_value());
             }
@@ -249,10 +302,110 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Native seat: xsessiond owns the VT (fake console, real handshake) -------
+    // The kernel's release/acquire requests are SIGUSR1/SIGUSR2 to the daemon;
+    // here the test sends them. Each VT/device action lands in the fake-VT log.
+    {
+        std::printf("  -- native seat --\n");
+        auto mgr_res = XsessiondDeviceManager::create();
+        check("seat: broker connection", mgr_res.has_value());
+        if (mgr_res) {
+            auto& mgr = *mgr_res;
+            int disables = 0, enables = 0;
+            mgr->setActivationHandlers([&] { ++disables; }, [&] { ++enables; });
+
+            check("seat: TakeSeat succeeds", mgr->takeSeat());
+            check("seat: daemon claimed the VT", count_line("take") == 1);
+            check("seat: TakeSeat again by the owner is fine", mgr->takeSeat());
+            check("seat: TakeSeat from another connection is -EBUSY",
+                  roundtrip(Opcode::TakeSeat, Reply::SeatResult, 0, nullptr) == -EBUSY);
+            uint32_t vt3 = 3;
+            check("seat: SwitchVt from another connection is -EPERM",
+                  roundtrip(Opcode::SwitchVt, Reply::SeatResult, sizeof(vt3), &vt3) == -EPERM);
+            check("seat: OpenDevice from another connection is -EBUSY",
+                  roundtrip(Opcode::OpenDevice, Reply::Device,
+                            static_cast<uint32_t>(eventfile.size()), eventfile.data()) == -EBUSY);
+
+            auto card = mgr->openDevice(cardfile);
+            auto ev   = mgr->openDevice(eventfile);
+            check("seat: owner opens a DRM node and an input node", card && ev);
+            const int card_id = card ? card->device_id_ : -1;
+            const int ev_id   = ev ? ev->device_id_ : -1;
+
+            check("seat: SwitchVt(3) by the owner", mgr->switchVt(3).has_value());
+            check("seat: daemon activated VT 3", count_line("activate 3") == 1);
+            check("seat: SwitchVt(0) refused", !mgr->switchVt(0).has_value());
+
+            // Switch away, compositor answers: SeatDisable → ack → master
+            // dropped, input revoked, release allowed (well before the timeout).
+            const int64_t t0 = mono_ms();
+            ::kill(g_daemon, SIGUSR1);
+            check("seat: SeatDisable pushed on release",
+                  wait_readable(mgr->getFd(), 2000) && mgr->dispatch().has_value() && disables == 1);
+            check("seat: release allowed after the ack", wait_line("release", 1, 1500));
+            check("seat: ... promptly (not the 2s timeout)", mono_ms() - t0 < 1500);
+            check("seat: DRM master dropped before release",
+                  count_line("drop-master " + std::to_string(card_id)) == 1);
+            check("seat: input revoked before release",
+                  count_line("revoke " + std::to_string(ev_id)) == 1);
+            {
+                auto log = vt_log();
+                auto at = [&](const std::string& l) {
+                    for (size_t i = 0; i < log.size(); ++i) if (log[i] == l) return static_cast<int>(i);
+                    return -1;
+                };
+                check("seat: order is drop/revoke, then release",
+                      at("drop-master " + std::to_string(card_id)) < at("release") &&
+                      at("revoke " + std::to_string(ev_id)) < at("release"));
+            }
+            check("seat: no device opens while switched away",
+                  !mgr->openDevice(eventfile).has_value());
+
+            // Switch back: acquire acked, master back, SeatEnable pushed.
+            ::kill(g_daemon, SIGUSR2);
+            check("seat: SeatEnable pushed on acquire",
+                  wait_readable(mgr->getFd(), 2000) && mgr->dispatch().has_value() && enables == 1);
+            check("seat: acquire acknowledged", count_line("acquire") == 1);
+            check("seat: DRM master taken back",
+                  count_line("set-master " + std::to_string(card_id)) == 1);
+            // The revoked input lease is gone; the compositor closes its side
+            // (as libinput_suspend would have) and reopens.
+            if (ev) (void)ev->fd_.release();
+            check("seat: closing the revoked input lease is fine",
+                  !ev || mgr->closeDevice(ev_id).has_value());
+            auto ev2 = mgr->openDevice(eventfile);
+            check("seat: input reopens after switching back", ev2.has_value());
+
+            // A compositor that never acks: the switch goes ahead after ~2s.
+            const int64_t t1 = mono_ms();
+            ::kill(g_daemon, SIGUSR1);
+            check("seat: unanswered release still happens", wait_line("release", 2, 4000));
+            const int64_t waited = mono_ms() - t1;
+            check("seat: ... after the ack timeout (~2s)", waited >= 1800 && waited < 4000);
+            (void)mgr->dispatch();   // the late SeatDisable; its ack is now moot
+            ::kill(g_daemon, SIGUSR2);
+            check("seat: back again after the forced release",
+                  wait_readable(mgr->getFd(), 2000) && mgr->dispatch().has_value() && enables == 2);
+
+            if (card) (void)card->fd_.release();
+            if (ev2)  (void)ev2->fd_.release();
+        }
+        // The owner going away (exit or crash) gives the console back.
+        mgr_res = std::unexpected(std::make_error_code(std::errc::io_error));
+        check("seat: console restored when the owner disconnects", wait_line("restore", 1, 2000));
+
+        // And the seat is free for the next compositor.
+        auto next = XsessiondDeviceManager::create();
+        check("seat: the next compositor can take the seat", next && (*next)->takeSeat());
+        check("seat: ... and the VT is claimed again", count_line("take") == 2);
+    }
+
     // --- Liveness ---------------------------------------------------------------
     check("daemon still alive after all connections", ::kill(g_daemon, 0) == 0);
 
     ::unlink(devfile.c_str());
+    ::unlink(cardfile.c_str());
+    ::unlink(eventfile.c_str());
     ::rmdir(g_devdir.c_str());
     std::printf("== %s ==\n", g_fails == 0 ? "SMOKE TEST PASSED" : "SMOKE TEST FAILED");
     return g_fails == 0 ? 0 : 1;
