@@ -120,7 +120,7 @@ private:
     float touch0_prev_x_{-1.0f};
     float touch0_prev_y_{-1.0f};
 
-    // Map to track the libseat device_id and retain UniqueFd ownership.
+    // Map to track the seat's device_id and retain UniqueFd ownership.
     std::unordered_map<int, SeatDevice> open_devices_;
 
     // MUST be the last-declared member so it is destroyed FIRST: libinput_unref()

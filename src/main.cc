@@ -197,12 +197,10 @@ static std::chrono::steady_clock::time_point g_flip_issued{};
 // cost of any missed signal so the display can never wedge.
 static bool g_scene_dirty = true;
 
-// Seat activation gate (phase 2b). True while this session owns the seat; set
-// false on SeatDisable (VT switched away) and true again on SeatEnable. The
-// render timer skips compositing+flipping while inactive, so we never touch the
-// GPU after DRM master has been handed to another VT. Default true: on the
-// libseat path (no activation relay) nothing ever clears it, preserving today's
-// behavior exactly. Only the xsessiond broker backend drives it.
+// Seat activation gate. True while this session owns the seat; set false on
+// SeatDisable (VT switched away) and true again on SeatEnable, both from
+// xsessiond. The render timer skips compositing+flipping while inactive, so we
+// never touch the GPU after DRM master has been handed to another VT.
 static bool g_seat_active = true;
 
 // Native seat (default; XSESSIOND_NATIVE_VT=0 turns it off). xsessiond owns our VT: it does the
@@ -344,9 +342,9 @@ void signal_handler(int sig) {
 // The compositor reads input from evdev/libinput, but the kernel ALSO delivers
 // translated keystrokes to the active VT's tty — so on a real seat every key goes
 // to BOTH the compositor and the shell on that VT (greeter passwords leaking into a
-// console). In the libseat/seatd model the DISPLAY SERVER is responsible for
-// silencing the console keyboard; seatd brokers device fds but never touches
-// KDSKBMODE. FreeBSD has no K_OFF, so we use K_CODE (the tty gets raw keycodes
+// console). Normally xsessiond silences it (it owns the VT); this grab is for
+// when it doesn't — XSESSIOND_NATIVE_VT=0, an older xsessiond, or xsessiond
+// gone mid-session. FreeBSD has no K_OFF, so we use K_CODE (the tty gets raw keycodes
 // instead of ASCII → nothing readable leaks), and restore the saved mode on
 // teardown. The controlling tty is the VT we were launched from (the active
 // console), which is owned by the logged-in user, so no root is needed.
@@ -489,17 +487,20 @@ int main(int argc, char** argv) {
     std::unique_ptr<InputManager> input = nullptr;
 
     if (enable_input && !virtual_boot) {
-        // Seat backend selection. DEFAULT: the xsessiond OpenDevice broker — route
-        // device opening through the xsessiond daemon and pump its connection for
-        // SeatDisable/SeatEnable push events (gating rendering via g_seat_active).
-        // Set XSESSIOND_USE_BROKER=0 to fall back to the libseat-backed SeatManager
-        // (talks to real seatd). If the broker daemon is unavailable we also fall
-        // back to libseat automatically.
-        const char* ub = ::getenv("XSESSIOND_USE_BROKER");
-        bool use_broker = !(ub && ub[0] == '0');
-        if (use_broker) {
+        // The seat comes from xsessiond (it does seatd's job; there is no seatd):
+        // devices through its broker, VT switching through its SeatDisable/
+        // SeatEnable pushes (gating rendering via g_seat_active). Without it there
+        // is no display to drive, so say so and stop.
+        {
             auto br_res = XsessiondDeviceManager::create();
-            if (br_res) {
+            if (!br_res) {
+                LOG_ERROR("[seat] can't reach xsessiond ({}) — it provides the display and "
+                          "input devices. Start it: service xsessiond start",
+                          br_res.error().message());
+                std::cerr << "freebsdx: xsessiond isn't running (service xsessiond start)\n";
+                return 1;
+            }
+            {
                 XsessiondDeviceManager* broker = br_res->get();
                 broker->setActivationHandlers(
                     []() { g_seat_active = false;
@@ -516,7 +517,7 @@ int main(int argc, char** argv) {
                         g_native_vt = broker;
                         LOG_INFO("[seat] xsessiond owns the VT (native seat: Ctrl+Alt+Fn switches)");
                     } else {
-                        LOG_WARN("[seat] xsessiond didn't take the VT (older daemon / libseat mode) — "
+                        LOG_WARN("[seat] xsessiond didn't take the VT (older daemon?) — "
                                  "keeping our own keyboard grab, no VT switching");
                     }
                 }
@@ -544,14 +545,8 @@ int main(int argc, char** argv) {
                 (void)loop->addTimer(6, 50, [broker]() {
                     if (broker->hasPendingActivation()) (void)broker->dispatch();
                 });
-                LOG_INFO("[seat] device broker: xsessiond (default; XSESSIOND_USE_BROKER)");
-            } else {
-                LOG_ERROR("[seat] xsessiond broker unavailable — falling back to libseat");
+                LOG_INFO("[seat] devices from xsessiond");
             }
-        }
-        if (!seat) {
-            auto seat_res = SeatManager::create();
-            if (seat_res) seat = std::move(seat_res.value());
         }
         if (seat) {
             auto drm_res = DrmDevice::create(*seat);
@@ -2423,14 +2418,14 @@ int main(int argc, char** argv) {
     // Recover the seat FIRST and above everything else — restore the console
     // CRTC and drop DRM master — then hard-exit. We deliberately do NOT run the
     // full destructor chain: those destructors do blocking GPU (vkDeviceWaitIdle)
-    // and seatd (libseat_close_device) work, plus we'd wait on child processes,
+    // and seat (closeDevice round trip) work, plus we'd wait on child processes,
     // any of which can wedge in the kernel and hang shutdown forever, freezing
     // the seat before the CRTC is handed back. The kernel reclaims our fds, GPU
-    // allocations and DRM master on _exit; seatd sees the disconnect. The only
+    // allocations and DRM master on _exit; xsessiond sees the disconnect. The only
     // thing the kernel will NOT do for us is re-point the CRTC at the console
     // framebuffer, so that one step we must do ourselves, up front.
 
-    // Make any remaining closeDevice() calls no-ops (no blocking seatd trips).
+    // Make any remaining closeDevice() calls local (no blocking daemon trips).
     if (seat) seat->beginShutdown();
 
     // Left dark by idle: the displays and backlight back on for the console.
@@ -2454,13 +2449,11 @@ int main(int argc, char** argv) {
     std::cout << "[teardown] restoring console (CRTC + drop master)...\n" << std::flush;
     drm.reset();
 
-    // Gracefully close the seat: libseat_close_seat tells seatd we're done, and
-    // seatd restores the VT to text mode. Skipping this (a bare crash or _exit)
-    // leaves the VT in graphics mode, so the console never repaints after we go
-    // dark — which is exactly the "console didn't come back" symptom. This is a
-    // connection-level close, distinct from the per-device closeDevice round
-    // trips that were blocking, so it is safe to run here.
-    std::cout << "[teardown] closing seat (seatd restores the VT)...\n" << std::flush;
+    // Close the seat: dropping the xsessiond connection ends our device leases
+    // and xsessiond puts the VT back to text mode with a normal keyboard (it does
+    // the same if we crash). Without the native seat, restoreConsoleKeyboard()
+    // above already gave the keyboard back.
+    std::cout << "[teardown] closing seat (xsessiond restores the VT)...\n" << std::flush;
     seat.reset();
 
     // Nudge the desktop session to exit (fire-and-forget), then hard-exit so the

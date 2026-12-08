@@ -12,21 +12,17 @@
 
 namespace fbx::xserver {
 
-// An ISeatManager that brokers device fds through xsessiond's native protocol
-// (OpenDevice/CloseDevice + SCM_RIGHTS) instead of talking to seatd via libseat.
-// The root daemon open()s the allowlisted DRM/evdev node and passes the fd back;
-// the unprivileged compositor never opens a privileged node itself.
+// The compositor's seat: devices and VT switching from xsessiond, the root
+// daemon (it does seatd's job; there is no seatd). It open()s the allowlisted
+// DRM/evdev node and passes the fd back over SCM_RIGHTS, so the unprivileged
+// compositor never opens a privileged node itself.
 //
-// Phase 2a landed the device *brokering* half (OpenDevice/CloseDevice + fd
-// passing). Phase 2b adds seat *activation*: when xsessiond runs as a libseat
-// client of real seatd it relays VT-switch events as unsolicited SeatDisable/
-// SeatEnable push datagrams on this connection. dispatch() (driven from the
-// compositor's event loop via getFd()) drains those and invokes the handlers
-// registered with setActivationHandlers(); on SeatDisable it also answers
-// DisableAck so the daemon can hand DRM master back to seatd only after the
-// compositor has quiesced the GPU. Selecting this manager on the live seat is
-// still gated behind an opt-in flag; the default remains the libseat-backed
-// SeatManager. See docs/xsessiond-design.md §4a/§4b, §6, §10.2.
+// After takeSeat() xsessiond owns our VT and tells us about switches with
+// unsolicited SeatDisable/SeatEnable push datagrams on this connection.
+// dispatch() (driven from the compositor's event loop via getFd()) drains those
+// and invokes the handlers registered with setActivationHandlers(); on
+// SeatDisable it also answers DisableAck so the daemon drops DRM master only
+// after the compositor has quiesced the GPU. See docs/xsessiond-design.md §16.
 class XsessiondDeviceManager : public ISeatManager {
 public:
     using ActivationFn = std::function<void()>;
@@ -51,6 +47,9 @@ public:
     std::expected<void, std::error_code>
         closeDevice(int device_id) noexcept override;
     [[nodiscard]] int getFd() const noexcept override;
+    // Teardown: closeDevice() just closes our fd, no round trip, so exit can't
+    // block on the daemon. Closing the connection ends every lease anyway.
+    void beginShutdown() noexcept override { shutting_down_ = true; }
     // Drain any pending seat-activation push events and dispatch them to the
     // handlers below. Non-blocking when called on a readable fd (the event-loop
     // path). Returns an error only if the daemon connection is lost.
@@ -67,7 +66,7 @@ public:
     // Native seat: ask xsessiond to own this VT (switching, graphics mode, raw
     // keyboard, console restored when we go). true = it does — the caller must
     // then not grab the console keyboard itself. false = it doesn't here (an
-    // older daemon, libseat mode, or another owner); nothing changed.
+    // older daemon, or another owner); nothing changed.
     bool takeSeat() noexcept;
     // Switch to VT n (1-based), for Ctrl+Alt+Fn. Only after takeSeat().
     std::expected<void, std::error_code> switchVt(int n) noexcept;
@@ -86,8 +85,9 @@ private:
     // Activation pushes that arrived ahead of a synchronous reply, in order.
     std::vector<uint16_t> pending_;
     // Our copy of each leased fd (device id → fd), closed by closeDevice() as
-    // libseat_close_device does — callers release their UniqueFd before it.
+    // the ISeatManager contract says — callers release their UniqueFd first.
     std::map<int, int> fds_;
+    bool shutting_down_ = false;
 };
 
 } // namespace fbx::xserver

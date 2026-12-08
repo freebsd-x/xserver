@@ -205,7 +205,7 @@ void LoginService::spawnGreeter() noexcept {
 
 void LoginService::endSession() noexcept {
     std::lock_guard<std::mutex> lk(state_mutex_);
-    // Dropping the seatd session records the utmpx logout and closes the PAM
+    // Dropping the xsessiond session records the utmpx logout and closes the PAM
     // session for the user. spawnGreeter() (called by the logout path) re-arms
     // greeter_active_ and shows the login screen again.
     active_session_.reset();

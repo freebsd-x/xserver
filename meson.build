@@ -22,7 +22,6 @@ libdrm_dep    = dependency('libdrm',   required : true)
 gbm_dep       = dependency('gbm',      required : true)
 egl_dep       = dependency('egl',      required : true)
 glesv2_dep    = dependency('glesv2',   required : true)
-libseat_dep   = dependency('libseat',  required : true)
 libinput_dep  = dependency('libinput', required : true)
 libudev_dep   = dependency('libudev',  required : true)
 vulkan_dep    = dependency('vulkan',   required : true)
@@ -71,7 +70,7 @@ executable('xserver',
   include_directories : inc_dir,
   dependencies : [
     libdrm_dep, gbm_dep, egl_dep, glesv2_dep,
-    libseat_dep, libinput_dep, libudev_dep,
+    libinput_dep, libudev_dep,
     vulkan_dep, wayland_server_dep,
     freetype_dep, harfbuzz_dep, fontconfig_dep, libpng_dep,
     thread_dep, xkbcommon_dep,
@@ -80,14 +79,13 @@ executable('xserver',
   install : true,
 )
 
-# xsessiond: unified seat + session daemon (phase 1 = authentication). Runs as
-# root so the unprivileged compositor can verify a password over a socket
-# instead of a per-check setuid exec. Standalone: libpam only. See
-# docs/xsessiond-design.md.
+# xsessiond: the seat + session daemon (auth, sessions, seat devices, VT
+# switching — seatd's job; there is no seatd). Runs as root. Standalone: libpam
+# only. See docs/xsessiond-design.md §16.
 xsessiond_exe = executable('xsessiond',
   ['daemons/xsessiond/xsessiond.cc'],
   include_directories : inc_dir,   # needs xserver/xsessiond_protocol.h
-  dependencies : [libpam_dep, libseat_dep],   # libseat: opt-in phase-2b client mode
+  dependencies : [libpam_dep],
   install      : true,
 )
 
@@ -101,7 +99,6 @@ test('xsessiond smoke',
     'src/xsessiond_client.cc',
     'src/xsessiond_device.cc',
     include_directories : inc_dir,
-    dependencies        : [libseat_dep],
   ),
   args    : [xsessiond_exe],
   suite   : 'smoke',

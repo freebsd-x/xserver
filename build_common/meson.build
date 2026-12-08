@@ -111,7 +111,6 @@ compositor_core_srcs = files(
   '../src/drm_device.cc',
   '../src/cursor_glyphs.cc',
   '../src/event_loop.cc',
-  '../src/seat_manager.cc',
   '../src/input_manager.cc',
   '../src/gamepad_manager.cc',
   '../src/vulkan_compositor.cc',

@@ -60,10 +60,6 @@
 #include <utmpx.h>
 #include <vector>
 
-extern "C" {
-#include <libseat.h>   // phase 2b (opt-in): run as a libseat client of real seatd
-}
-
 extern char** environ;
 
 namespace {
@@ -78,13 +74,6 @@ using namespace fbx::xserver::xsessiond;
 // exercised headlessly against a scratch file. Set once in main().
 std::vector<std::string> g_dev_prefixes;
 bool g_dev_strict = true;   // require S_ISCHR on opened nodes (off in test mode)
-
-// Phase 2b libseat-client state (opt-in, XSESSIOND_LIBSEAT). Declared early so
-// session_teardown() can release seatd leases. Default off — g_libseat stays
-// null and every libseat branch is skipped, preserving the phase-2a behavior.
-libseat* g_libseat        = nullptr;
-bool     g_libseat_active = false;
-int      g_disable_pending = 0;   // outstanding DisableAcks before we ack seatd
 
 // Setuid/daemon hygiene: never trust an inherited environment (PATH, IFS, LD_*,
 // locale) — PAM and libc may consult it. Rebuild a minimal, fixed one.
@@ -114,9 +103,6 @@ struct Session {
     // revoked while switched away). Same keys as devices.
     std::map<int,char> kinds;          // 'd' DRM, 'i' input, '?' other
     int           next_dev = 1;
-    // libseat mode only (XSESSIOND_LIBSEAT): our device id → seatd's device id,
-    // so CloseDevice/teardown can libseat_close_device the right lease.
-    std::map<int,int> libseat_ids;
 };
 
 constexpr const char* kUtLine = "xsess0";  // synthetic line for the GUI seat
@@ -211,10 +197,6 @@ void session_close(Session& s) {
 // Full teardown when the connection ends (explicit EndSession or disconnect).
 void session_teardown(Session& s) {
     session_close(s);
-    if (g_libseat) {                                  // release seatd leases first
-        for (auto& [id, ls] : s.libseat_ids) ::libseat_close_device(g_libseat, ls);
-        s.libseat_ids.clear();
-    }
     for (auto& [id, dfd] : s.devices) ::close(dfd);   // release leased devices
     s.devices.clear();
     s.kinds.clear();
@@ -403,7 +385,7 @@ void send_device_fd(int fd, uint32_t serial, int32_t id, int passfd) {
 // path on success; on failure returns "" and sets err to a negative errno. The
 // path must resolve (realpath, so symlinks/".." can't escape) under an allowed
 // prefix, so a caller can't coax the root daemon into opening, say,
-// /etc/master.passwd. Shared by the raw-open and libseat-client paths.
+// /etc/master.passwd.
 std::string device_resolve(const std::string& path, int& err) {
     err = 0;
     if (path.empty() || path.size() >= PATH_MAX) { err = -EINVAL; return {}; }
@@ -440,7 +422,7 @@ int device_open(const std::string& path, char& kind) {
     // blocking evdev fd makes libinput_udev_assign_seat()/dispatch() hang on the
     // first read with no pending events, which stalls the whole compositor startup.
     // DRM fds are also fine non-blocking (page-flip events are read edge-triggered
-    // from the event loop). This matches what seatd/libseat hand out. The flags the
+    // from the event loop). This matches what seatd/libseat handed out. The flags the
     // client's open_restricted requested are lost across the IPC, so apply the seat
     // daemon's standard set here.
     int dfd = ::open(rp.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
@@ -455,72 +437,14 @@ int device_open(const std::string& path, char& kind) {
     return dfd;
 }
 
-// --- Phase 2b: libseat-client mode (opt-in, XSESSIOND_LIBSEAT) ---------------
-// When enabled the daemon is itself a libseat client of real seatd, so brokered
-// DRM fds carry proper master and seatd's VT-switch activation can be relayed to
-// the compositor. Default OFF (g_libseat stays null → device_open() raw path,
-// today's exact behavior). This path is compile-verified but must be validated
-// on the live seat (Stage C) — it can't run headlessly (opening a seat grabs the
-// seat). See docs/xsessiond-design.md §4b, §6. (g_libseat/g_libseat_active/
-// g_disable_pending are declared earlier so session_teardown() can see them.)
-std::unordered_map<int, Session>* g_sessions = nullptr;  // set in main(), for callbacks
-
-// libseat-client open: seatd opens the (already allowlisted) node and returns a
-// properly-mastered fd. Returns fd (>=0) and sets libseat_id, or a negative errno.
-int device_open_seatd(const std::string& path, int& libseat_id, char& kind) {
-    libseat_id = -1;
-    int err = 0;
-    std::string rp = device_resolve(path, err);
-    if (rp.empty()) return err;
-    kind = device_kind(rp);
-    int fd = -1;
-    int id = ::libseat_open_device(g_libseat, rp.c_str(), &fd);
-    if (id < 0 || fd < 0) { if (fd >= 0) ::close(fd); return -(errno ? errno : EACCES); }
-    libseat_id = id;
-    return fd;
-}
-
-// Push an unsolicited SeatDisable/SeatEnable to every connection that currently
-// holds a leased device (i.e. the compositor owning the seat). Returns the count
-// notified, which bounds how many DisableAcks we then wait for.
-int push_activation(Reply which) {
-    if (!g_sessions) return 0;
-    int n = 0;
-    for (auto& [cfd, s] : *g_sessions) {
-        if (s.devices.empty()) continue;
-        ReplyHeader h{};
-        h.magic = kMagic; h.version = kVersion;
-        h.reply = static_cast<uint16_t>(which); h.serial = kPushSerial; h.result = 0;
-        // MSG_EOR delimits the SEQPACKET record (see IpcSocket::sendMessage).
-        (void)::send(cfd, &h, sizeof(h), MSG_NOSIGNAL | MSG_EOR);
-        ++n;
-    }
-    return n;
-}
-
-void on_libseat_enable(libseat* /*seat*/, void* /*data*/) {
-    g_libseat_active = true;
-    push_activation(Reply::SeatEnable);
-}
-
-void on_libseat_disable(libseat* seat, void* /*data*/) {
-    g_libseat_active = false;
-    // Tell the compositor(s) to quiesce the GPU; only ack the disable down to
-    // seatd once they confirm (DisableAck) so DRM master isn't yanked mid-flip.
-    g_disable_pending = push_activation(Reply::SeatDisable);
-    if (g_disable_pending == 0) ::libseat_disable_seat(seat);   // nobody to wait on
-}
-
-libseat_seat_listener g_libseat_listener = {
-    .enable_seat  = on_libseat_enable,
-    .disable_seat = on_libseat_disable,
-};
+// Every connection's Session, for NativeSeatOps (set in main()).
+std::unordered_map<int, Session>* g_sessions = nullptr;
 
 // --- Native seat: xsessiond does seatd's job itself ---------------------------
 // The VT-switch state machine is SeatController (xsessiond_seat.h); these are
 // the system calls behind it. The kernel asks for and returns the VT with
 // signals (VT_PROCESS: SIGUSR1 = release, SIGUSR2 = acquire), which reach the
-// poll loop through a self-pipe. Not used in libseat mode (seatd owns the VT).
+// poll loop through a self-pipe.
 
 constexpr unsigned long kDrmSetMaster  = _IO('d', 0x1e);   // DRM_IOCTL_SET_MASTER
 constexpr unsigned long kDrmDropMaster = _IO('d', 0x1f);   // DRM_IOCTL_DROP_MASTER
@@ -777,7 +701,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     case Opcode::Hello:
         send_reply(fd, hdr.serial, Reply::Welcome,
                    kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged |
-                   kCapActivation | (g_libseat ? 0 : kCapVt));
+                   kCapActivation | kCapVt);
         break;
 
     case Opcode::Authenticate: {
@@ -835,9 +759,8 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             send_reply(fd, hdr.serial, Reply::Device, gate);
             break;
         }
-        int ls_id = -1;
         char kind = '?';
-        int dfd = g_libseat ? device_open_seatd(path, ls_id, kind) : device_open(path, kind);
+        int dfd = device_open(path, kind);
         if (dfd < 0) {                             // negative errno, no fd
             send_reply(fd, hdr.serial, Reply::Device, dfd);
             break;
@@ -845,7 +768,6 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         int id = s.next_dev++;
         s.devices[id] = dfd;
         s.kinds[id] = kind;
-        if (g_libseat) s.libseat_ids[id] = ls_id;
         send_device_fd(fd, hdr.serial, id, dfd);
         break;
     }
@@ -860,10 +782,6 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         }
         auto it = s.devices.find(id);
         if (it != s.devices.end()) {
-            if (auto li = s.libseat_ids.find(id); li != s.libseat_ids.end()) {
-                ::libseat_close_device(g_libseat, li->second);  // tell seatd
-                s.libseat_ids.erase(li);
-            }
             ::close(it->second);                   // our own fd copy
             s.kinds.erase(it->first);
             s.devices.erase(it);
@@ -875,28 +793,18 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     }
 
     case Opcode::DisableAck:
-        // The compositor has quiesced the GPU. Once every notified session has
-        // acked, hand DRM master back to seatd to let the VT switch complete.
+        // The compositor has quiesced the GPU: the switch away can go ahead.
         // No reply — this only unblocks the daemon-side disable handshake.
-        if (g_libseat) {
-            if (g_disable_pending > 0 && --g_disable_pending == 0)
-                ::libseat_disable_seat(g_libseat);
-        } else {
-            g_seat.onDisableAck(fd);               // native seat
-        }
+        g_seat.onDisableAck(fd);
         break;
 
     case Opcode::TakeSeat:
-        // In libseat mode seatd owns the VT: 0 = "not here", the compositor
-        // then keeps its own keyboard grab.
-        send_reply(fd, hdr.serial, Reply::SeatResult, g_libseat ? 0 : g_seat.take(fd));
+        send_reply(fd, hdr.serial, Reply::SeatResult, g_seat.take(fd));
         break;
 
     case Opcode::SwitchVt: {
         int32_t res = -EINVAL;
-        if (g_libseat) {
-            res = -ENOTSUP;
-        } else if (hdr.field1_len == sizeof(uint32_t) &&
+        if (hdr.field1_len == sizeof(uint32_t) &&
                    sizeof(RequestHeader) + sizeof(uint32_t) <= n) {
             uint32_t v = 0;
             std::memcpy(&v, buf + sizeof(RequestHeader), sizeof(v));
@@ -968,9 +876,6 @@ int main() {
         g_dev_prefixes = { "/dev/drm/", "/dev/dri/", "/dev/input/" };
         g_dev_strict = true;
     }
-    // Phase 2b opt-in (read before scrub wipes environ). Enabling this makes the
-    // daemon a libseat client of real seatd; leave it unset for today's behavior.
-    const bool want_libseat = ::getenv("XSESSIOND_LIBSEAT") != nullptr;
     // Test mode for the native seat: log VT actions instead of doing them.
     if (const char* p = ::getenv("XSESSIOND_FAKE_VT"); p && p[0] == '/') g_fake_vt_log = p;
     load_allowed_compositors();
@@ -1028,27 +933,7 @@ int main() {
     // across insert/rehash, which matters: session_authenticate() stashes
     // &Session as PAM's conv appdata, so the node must not move under it.
     std::unordered_map<int, Session> sessions;
-    g_sessions = &sessions;   // the libseat activation callbacks push to it
-
-    // Phase 2b: become a libseat client of real seatd (opt-in). The initial
-    // enable_seat callback fires during the priming dispatch loop and flips
-    // g_libseat_active. Fatal if requested but unavailable — the operator asked
-    // for the brokered-master path explicitly.
-    if (want_libseat) {
-        g_libseat = ::libseat_open_seat(&g_libseat_listener, nullptr);
-        if (!g_libseat) { std::perror("xsessiond: libseat_open_seat"); return 1; }
-        for (int i = 0; i < 100 && !g_libseat_active; ++i) {
-            if (::libseat_dispatch(g_libseat, 20) < 0) {
-                std::perror("xsessiond: libseat_dispatch (priming)");
-                return 1;
-            }
-        }
-        if (!g_libseat_active) {
-            std::fprintf(stderr, "xsessiond: seat never activated\n");
-            return 1;
-        }
-        std::fprintf(stderr, "xsessiond: libseat-client mode active (seat brokered)\n");
-    }
+    g_sessions = &sessions;   // NativeSeatOps reaches the owner's devices through it
 
     // Close a connection: PAM/session teardown (utmpx logout, close leased
     // devices), drop from the map, close the fd.
@@ -1062,19 +947,14 @@ int main() {
     };
 
     // Layout of pfds each pass: [0] = listen fd; [1] = the VT-signal pipe;
-    // [2] = libseat fd (only in libseat mode); then one entry per connection.
-    // first_conn marks where the connection entries start so the serve loop
-    // never treats one of those as a connection (dropping the seat fd would
-    // close libseat's socket).
-    const int  seat_fd    = g_libseat ? ::libseat_get_fd(g_libseat) : -1;
-    const size_t first_conn = (seat_fd >= 0) ? 3 : 2;
+    // then one entry per connection, from first_conn on.
+    constexpr size_t first_conn = 2;
 
     std::vector<struct pollfd> pfds;
     for (;;) {
         pfds.clear();
         pfds.push_back(pollfd{ lfd, POLLIN, 0 });
         pfds.push_back(pollfd{ g_sig_pipe[0], POLLIN, 0 });
-        if (seat_fd >= 0) pfds.push_back(pollfd{ seat_fd, POLLIN, 0 });
         for (const auto& [cfd, s] : sessions) pfds.push_back(pollfd{ cfd, POLLIN, 0 });
 
         // Sleep until something happens — or until a switch away that's
@@ -1110,13 +990,6 @@ int main() {
         }
         g_seat.onTick(now_ms());
 
-        // Pump seatd first: libseat_dispatch runs the enable/disable callbacks,
-        // which may push activation to the connections we serve below.
-        if (seat_fd >= 0 && (pfds[2].revents & POLLIN)) {
-            if (::libseat_dispatch(g_libseat, 0) < 0)
-                std::perror("xsessiond: libseat_dispatch");
-        }
-
         // Accept new connections first.
         if (pfds[0].revents & POLLIN) {
             int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
@@ -1134,7 +1007,7 @@ int main() {
 
         // Serve existing connections. Iterate the pfds snapshot (not the map),
         // so a drop() mid-pass is safe; indices below first_conn are the listen
-        // (and, in libseat mode, seat) fds handled above. A connection accepted
+        // fd and the signal pipe, handled above. A connection accepted
         // this pass isn't in the snapshot — it waits for the next poll, fine.
         for (size_t i = first_conn; i < pfds.size(); ++i) {
             const short re = pfds[i].revents;

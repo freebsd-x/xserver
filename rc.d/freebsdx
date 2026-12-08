@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # PROVIDE: freebsdx
-# REQUIRE: devd seatd xsessiond zfs
+# REQUIRE: devd xsessiond zfs
 # KEYWORD: nojail
 #
 # Add the following line to /etc/rc.conf to enable freebsdx:
@@ -19,14 +19,10 @@ load_rc_config $name
 
 : ${freebsdx_enable:="NO"}
 : ${freebsdx_user:="wheel"}
-# Default device source: the xsessiond OpenDevice broker (requires xsessiond). The
-# compositor grabs the console keyboard itself (KDSKBMODE K_CODE on its VT) so
-# keystrokes don't leak to the shell. Set XSESSIOND_USE_BROKER=0 to fall back to the
-# libseat→seatd path (same in-compositor keyboard grab); the compositor also falls
-# back automatically if xsessiond is down. Do NOT add XSESSIOND_LIBSEAT here — that's
-# the daemon-side phase-2b flag (xsessiond as a libseat client of seatd), unproven.
-# By default xsessiond owns the VT itself — VT switching (Ctrl+Alt+Fn), console
-# restored on a crash. XSESSIOND_NATIVE_VT=0 turns that off. docs/xsessiond-design.md §16.
+# The seat is xsessiond (required; there is no seatd): display and input devices,
+# the VT (Ctrl+Alt+Fn switches), the console restored on a crash.
+# XSESSIOND_NATIVE_VT=0 in freebsdx_env keeps the devices but leaves the VT to the
+# compositor's own keyboard grab. docs/xsessiond-design.md §16.
 : ${freebsdx_env:="WAYLAND_DISPLAY=wayland-0"}
 
 command="/usr/local/bin/xserver"

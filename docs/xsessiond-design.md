@@ -1,5 +1,9 @@
 # xsessiond — unified seat + session daemon (design sketch)
 
+> **Status (2026-12-08):** xsessiond is the seat. seatd and libseat are gone
+> from FreeBSD-X (§16, "Phase 3"); the sections below that describe seatd or
+> the libseat-client mode are history.
+
 Status: **phase 1 landed (auth + session accounting; daemon-side session *spawn*
 deferred); phase 2a landed (device-broker transport); phase 2b Stages A + B
 landed but dormant (activation wire + libseat-underneath daemon + broker
@@ -646,3 +650,22 @@ Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
    `vidcontrol -s 1 < /dev/ttyv0`.
 
 Once that passes: drop seatd and libseat (phase 3 of the plan).
+
+### Phase 3: seatd and libseat removed (2026-12-08)
+Done at the user's request before the first live run (§16's live steps still
+apply). What changed:
+- **Compositor:** xsessiond is the only seat. No `SeatManager` (libseat), no
+  `XSESSIOND_USE_BROKER`; without xsessiond, `freebsdx` exits saying so (it used
+  to fall back to seatd). `XSESSIOND_NATIVE_VT=0` still turns off VT control
+  and keeps the devices.
+- **xsessiond:** the libseat-client mode (`XSESSIOND_LIBSEAT`, Stage C, §14) is
+  gone; native VT is its only mode. `seat_manager.h` keeps just `ISeatManager`.
+- **Tools:** `freebsdx-diag` / `freebsdx-audit` open devices directly
+  (`DirectSeat`, video group, desktop stopped); `freebsdx-verify` asks xsessiond
+  for its capabilities instead of checking seatd.
+- **Build / setup:** no libseat dependency anywhere (meson, CI package lists);
+  rc.d `freebsdx` requires xsessiond, not seatd; the ISO installs and enables
+  xsessiond; `scripts/startx` stops early if xsessiond isn't running;
+  `stagec-libseat.sh` deleted. `xsessiond-install.sh` points out that seatd can
+  be turned off — it doesn't do it (seatd may serve something else).
+

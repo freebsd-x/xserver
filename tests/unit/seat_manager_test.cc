@@ -4,7 +4,7 @@
 
 namespace fbx::xserver::testing {
 
-// A mock event handler that wraps the libseat integration
+// A mock event handler that wraps the seat integration
 class SeatEventHandler {
 public:
     explicit SeatEventHandler(std::shared_ptr<ISeatManager> seat_manager) noexcept
@@ -28,7 +28,7 @@ class SeatManagerTest : public ::testing::Test {};
 TEST_F(SeatManagerTest, DispatchHandlesVtSwitchFailureGracefully) {
     auto mock_seat = std::make_shared<MockSeatManager>();
     
-    // Simulate a libseat dispatch failure when the user switches VT away
+    // Simulate a seat dispatch failure (e.g. xsessiond went away)
     EXPECT_CALL(*mock_seat, dispatch(0))
         .WillOnce(::testing::Return(std::unexpected(std::make_error_code(std::errc::permission_denied))));
 

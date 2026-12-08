@@ -115,7 +115,7 @@ std::expected<void, std::error_code> InputManager::init() noexcept {
         return std::unexpected(std::make_error_code(std::errc::permission_denied));
     }
     
-    std::cout << "[input_manager] Successfully initialized libinput via seatd.\n";
+    std::cout << "[input_manager] libinput ready (devices from xsessiond).\n";
     return {};
 }
 
@@ -864,7 +864,7 @@ int InputManager::openRestricted(const char* path, int /*flags*/, void* userData
     
     auto res = self->seat_manager_->openDevice(path);
     if (!res) {
-        std::cerr << "[input_manager] libseat failed to open " << path << ": " << res.error().message() << "\n";
+        std::cerr << "[input_manager] couldn't open " << path << ": " << res.error().message() << "\n";
         return -1;
     }
     
@@ -882,7 +882,7 @@ void InputManager::closeRestricted(int fd, void* userData) noexcept {
 
     auto it = self->open_devices_.find(fd);
     if (it != self->open_devices_.end()) {
-        // Release ownership from UniqueFd as libseat_close_device will close it.
+        // Release ownership from UniqueFd: closeDevice() closes it.
         (void)it->second.fd_.release();
         (void)self->seat_manager_->closeDevice(it->second.device_id_);
         self->open_devices_.erase(it);

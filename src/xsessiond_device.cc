@@ -1,8 +1,7 @@
-// Client side of xsessiond device brokering (phase 2a). A XsessiondDeviceManager
-// asks the root daemon to open an allowlisted DRM/evdev node and receives the
-// resulting fd over SCM_RIGHTS, satisfying the same ISeatManager interface the
-// compositor already uses for the libseat-backed SeatManager. See
-// docs/xsessiond-design.md §4a/§10.2 and xserver/xsessiond_protocol.h.
+// Client side of xsessiond's seat: device brokering (OpenDevice/CloseDevice,
+// fds over SCM_RIGHTS) and VT switching (TakeSeat/SwitchVt, SeatDisable/
+// SeatEnable pushes) behind the ISeatManager interface. See
+// docs/xsessiond-design.md §4a, §16 and xserver/xsessiond_protocol.h.
 
 #include "xserver/xsessiond_device.h"
 #include "xserver/xsessiond_protocol.h"
@@ -182,6 +181,10 @@ XsessiondDeviceManager::openDevice(const std::string& path) noexcept {
 
 std::expected<void, std::error_code>
 XsessiondDeviceManager::closeDevice(int device_id) noexcept {
+    if (shutting_down_) {
+        if (auto it = fds_.find(device_id); it != fds_.end()) { ::close(it->second); fds_.erase(it); }
+        return {};
+    }
     uint32_t v = static_cast<uint32_t>(device_id);
     std::string id_field(reinterpret_cast<const char*>(&v), sizeof(v));
     if (!send_request(fd_, Opcode::CloseDevice, 3, id_field)) {

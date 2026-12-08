@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
                 check("bytes land in the underlying file",
                       r == w && std::strcmp(rb, marker) == 0);
                 check("device id is valid (>0)", dev->device_id_ > 0);
-                (void)dev->fd_.release();   // closeDevice() closes it (as libseat does)
+                (void)dev->fd_.release();   // closeDevice() closes it (ISeatManager contract)
                 check("closeDevice(id) succeeds", (*mgr)->closeDevice(dev->device_id_).has_value());
                 check("closeDevice(unknown id) refused", !(*mgr)->closeDevice(dev->device_id_).has_value());
             }

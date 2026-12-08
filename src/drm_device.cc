@@ -64,7 +64,7 @@ DrmDevice::~DrmDevice() noexcept {
         int raw_fd = fd_.release();
         auto res = seat_manager_->closeDevice(device_id_);
         if (!res) {
-            std::cerr << "[xserver] seatd close failed: " << res.error().message() << "\n";
+            std::cerr << "[xserver] seat close failed: " << res.error().message() << "\n";
             ::close(raw_fd);
         }
     }

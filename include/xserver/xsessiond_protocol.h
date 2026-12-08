@@ -47,12 +47,11 @@ enum class Opcode : uint16_t {
     // id (CloseDevice), host order.
     OpenDevice   = 5,   // field1=path                → Device (+ fd via SCM_RIGHTS)
     CloseDevice  = 6,   // field1=device_id           → DeviceClosed
-    // Seat activation (phase 2b). When xsessiond runs as a libseat client of
-    // real seatd it relays VT-switch activation to the compositor as unsolicited
-    // SeatDisable/SeatEnable push replies (below). On SeatDisable the compositor
-    // must quiesce the GPU (stop page-flipping) and answer DisableAck; only then
-    // does the daemon ack the disable down to seatd (drops DRM master). No
-    // fields; the connection holds exactly one seat so no id is needed.
+    // Seat activation. xsessiond tells the seat's owner about VT switches with
+    // unsolicited SeatDisable/SeatEnable push replies (below). On SeatDisable the
+    // compositor must quiesce the GPU (stop page-flipping) and answer
+    // DisableAck; only then does the daemon drop DRM master and let the switch
+    // happen. No fields; the connection holds exactly one seat so no id is needed.
     DisableAck   = 7,   // no fields                  → (no reply; unblocks daemon)
     // Privilege broker (phase 3). The unprivileged compositor asks the root
     // daemon to perform an allowlisted privileged operation (see priv_ops.h):
@@ -66,8 +65,9 @@ enum class Opcode : uint16_t {
     // then relays VT switches as SeatDisable/SeatEnable pushes, drops/regains
     // DRM master and revokes input around them, and restores the text console
     // when this connection closes (even on a crash). One owner at a time.
-    // → SeatResult: 1 = VT taken, 0 = not available here (e.g. libseat mode),
-    // negative errno on failure (-EBUSY: another connection owns the seat).
+    // → SeatResult: 1 = VT taken, negative errno on failure (-EBUSY: another
+    // connection owns the seat; -EIO: the VT couldn't be claimed). A daemon
+    // older than this answers Error(-ENOSYS).
     TakeSeat     = 9,   // no fields                  → SeatResult
     // SwitchVt: switch to VT n (1-based; Ctrl+Alt+Fn). In K_CODE mode the
     // kernel doesn't act on those keys itself, so the compositor asks. Only the
@@ -83,7 +83,7 @@ enum class Reply : uint16_t {
     // ancillary SCM_RIGHTS buffer; result < 0 is a negative errno and no fd.
     Device        = 4,  // result = device id (>=0) + fd, or negative errno
     DeviceClosed  = 5,  // result = 1 closed, 0 unknown id
-    // Unsolicited seat-activation push events (phase 2b). Sent by the daemon on a
+    // Unsolicited seat-activation push events. Sent by the daemon on a
     // VT switch, not in response to any request, with serial = 0. SeatDisable:
     // the seat is being taken away — the compositor must stop touching the GPU
     // and reply DisableAck. SeatEnable: the seat is back — reacquire + repaint.

@@ -19,7 +19,7 @@ public:
     /// Spawn the greeter (xlogin).  Called instead of spawn_shell() at startup.
     static void spawnGreeter() noexcept;
 
-    /// End the active desktop session: drop the seatd session (records the utmpx
+    /// End the active desktop session: drop the xsessiond session (records the utmpx
     /// logout + closes the PAM session) so a fresh login can start. The caller is
     /// responsible for tearing down the desktop process group and re-spawning the
     /// greeter (see the logout path in main.cc).
