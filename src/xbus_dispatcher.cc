@@ -337,7 +337,7 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.BtAudio",         &BtAudioService::handleMessage, true},
         {"com.freebsdx.FileSync",        &FileSyncService::handleMessage, true},
         {"com.freebsdx.LiveCaptions",    &LiveCaptionsService::handleMessage},
-        {"com.freebsdx.Cast",            &CastService::handleMessage},
+        {"com.freebsdx.Cast",            &CastService::handleMessage, true},   // (Scan listens on the network a while)
     };
     for (const auto& e : kTable)
         if (std::strcmp(name, e.name) == 0) return &e;

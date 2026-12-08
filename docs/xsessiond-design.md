@@ -681,6 +681,8 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
   DisableAck (not the 2 s timeout) — "GPU quiet, input closed"; back in
   0.04 s — output set up again, all 8 input devices removed and re-added,
   frames flowing. VT state unchanged afterwards; no errors in the log.
-- Still to check by hand: the Ctrl+Alt+Fn keys themselves; the picture and
-  input after coming back (seen, not logged); `kill -9` of the compositor
-  giving the console back (ends the session).
+- Crash: `kill -9` of the compositor (no cleanup of its own). Within 2 s
+  xsessiond had VT 2 back to `K_XLATE`, `KD_TEXT`, `VT_AUTO`; xsessiond kept
+  running, startx ended, the login shell on ttyv1 was back.
+- Still to check by hand: the Ctrl+Alt+Fn keys themselves, and what the
+  screen showed (desktop after the switch back, console after the crash).

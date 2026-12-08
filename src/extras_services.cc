@@ -1,5 +1,6 @@
 #include "xserver/extras_services.h"
 #include "xserver/extras_parse.h"
+#include "xserver/mdns_browse.h"
 #include "xserver/async_shell.h"
 #include "xserver/config_service.h"
 #include "xserver/shell_util.h"
@@ -9,7 +10,9 @@
 #include "shared/logger.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -264,7 +267,39 @@ void CastService::handleMessage(const shared::XBusMessage& msg,
     constexpr const char* kName = "com.freebsdx.Cast";
     switch (static_cast<O>(msg.opcode_)) {
     case O::Scan: {
-        shared::CastReceiverPage pg{};   // no receivers: nothing can discover them
+        // The receivers on the local network (DNS-SD over mDNS, our own: no avahi-daemon).
+        // One look for page 0; the panel's next pages read what it found.
+        struct Found { std::string name; uint8_t protocol; };
+        static std::mutex mu;
+        static std::vector<Found> found;
+        static std::chrono::steady_clock::time_point looked{};
+        const uint32_t page = readPage(msg);
+        std::vector<Found> list;
+        {
+            std::lock_guard lk(mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (page == 0 || now - looked > std::chrono::seconds(10)) {
+                found.clear();
+                for (const auto& in : mdns::browse({"_googlecast._tcp.local", "_airplay._tcp.local"}, 1500)) {
+                    const bool airplay = in.service.find("_airplay") != std::string::npos;
+                    found.push_back({in.displayName(), static_cast<uint8_t>(airplay ? 1 : 2)});
+                }
+                looked = now;
+                LOG_INFO("Cast: {} receiver(s) on the local network", found.size());
+            }
+            list = found;
+        }
+        shared::CastReceiverPage pg{};
+        constexpr uint32_t kPer = 4;
+        pg.page_     = page;
+        pg.total_    = static_cast<uint32_t>(list.size());
+        for (uint32_t i = page * kPer; i < list.size() && pg.count_ < kPer; ++i) {
+            shared::CastReceiver& r = pg.entries_[pg.count_++];
+            std::strncpy(r.name_, list[i].name.c_str(), sizeof(r.name_) - 1);
+            r.signal_   = 100;   // (on the network: no strength to tell)
+            r.protocol_ = list[i].protocol;
+        }
+        pg.has_more_ = (page + 1) * kPer < list.size() ? 1u : 0u;
         reply(msg, client, kName, msg.opcode_, &pg);
         break;
     }
@@ -274,7 +309,7 @@ void CastService::handleMessage(const shared::XBusMessage& msg,
         break;
     }
     case O::Connect:
-        LOG_WARN("Cast: no Miracast/AirPlay sender is available on this system");
+        LOG_WARN("Cast: receivers are found, but sending the screen to one isn't implemented yet");
         break;
     case O::Disconnect:
         break;
