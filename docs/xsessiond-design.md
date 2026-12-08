@@ -669,3 +669,18 @@ apply). What changed:
   `stagec-libseat.sh` deleted. `xsessiond-install.sh` points out that seatd can
   be turned off — it doesn't do it (seatd may serve something else).
 
+
+### Phase 4: live results (2026-12-08, real seat, phase-3 builds)
+Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
+- Startup: `[seat] xsessiond owns the VT`, devices from xsessiond, 1920x1080
+  output up, libinput on xsessiond's fds. VT 2 read back as `K_CODE`,
+  `KD_GRAPHICS`, `VT_PROCESS` (relsig 30 / acqsig 31 / frsig 23) — the
+  compositor's own VT.
+- VT switch, driven with `VT_ACTIVATE` from a tty the user owns (the same
+  kernel path as Ctrl+Alt+Fn after the key): away in 0.10 s via the
+  DisableAck (not the 2 s timeout) — "GPU quiet, input closed"; back in
+  0.04 s — output set up again, all 8 input devices removed and re-added,
+  frames flowing. VT state unchanged afterwards; no errors in the log.
+- Still to check by hand: the Ctrl+Alt+Fn keys themselves; the picture and
+  input after coming back (seen, not logged); `kill -9` of the compositor
+  giving the console back (ends the session).
