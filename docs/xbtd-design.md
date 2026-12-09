@@ -1,0 +1,137 @@
+# xbtd — FreeBSD-X's own Bluetooth daemon (design)
+
+Status: design, 2026-12-09. Nothing built yet. Name is provisional (see §9).
+
+## 1. Why
+
+On FreeBSD the Bluetooth stack is in the kernel (netgraph: `ng_ubt` → `ng_hci`
+→ `ng_l2cap` → sockets) plus a handful of small root tools: `hccontrol`
+(send one HCI command), `hcsecd` (answers PIN/link-key requests), `sdpd` /
+`sdpcontrol` (service discovery), `bthidd` / `bthidcontrol` (HID). There is no
+daemon that owns the adapter for a desktop: scanning with names and signal
+strength, pairing with a prompt, remembering devices, reconnecting them, and
+telling the UI what changed.
+
+FreeBSD-X's `com.freebsdx.Bluetooth` service (`src/bluetooth_service.cc`)
+currently shells out to those tools. That has three hard limits:
+
+1. **No Secure Simple Pairing (SSP).** FreeBSD's headers define only the
+   legacy PIN commands, and `hcsecd` only answers PIN and link-key requests.
+   Since Bluetooth 2.1 (2007) devices expect SSP (IO capability exchange,
+   "Just Works" or numeric comparison). Most current keyboards, mice and
+   headsets can't pair at all, or only through legacy fallbacks.
+2. **The compositor can't do it.** HCI commands that change the adapter need
+   root (`NG_BTSOCKET_HCI_RAW_PRIVILEGED`); the compositor runs as uid 1001.
+3. **No events.** Shelling out gives a snapshot; the UI never hears that a
+   device connected, dropped, or asked for a pairing confirmation.
+
+Same pattern as xsessiond replacing seatd: one small root daemon that owns the
+hardware, an unprivileged compositor that asks it, a UI that's told what
+happened.
+
+## 2. This machine (2026-12-09)
+
+- Adapter: Intel Wireless 8265 (USB 8087:0a2b). It needs firmware loaded by
+  `iwmbtfw` before it shows up as `ubt0`. `/etc/devd/iwmbtfw.conf` already
+  runs that on attach, but the firmware package **`iwmbt-firmware` is not
+  installed**, so today there is no Bluetooth device at all.
+- Kernel: `ng_ubt`, `ng_hci`, `ng_bluetooth` loaded. `/dev/uinput` exists
+  (for injecting HID devices as evdev, phase 3).
+- Nothing Bluetooth is enabled in rc.conf (no hcsecd/sdpd/bthidd).
+
+## 3. Goals / non-goals
+
+Goals
+- One root daemon owns every local adapter (`ubtN`) through raw HCI sockets.
+- Pairing done properly: SSP (Just Works, numeric comparison, passkey) plus
+  legacy PIN for old devices; link keys stored by xbtd (replaces hcsecd).
+- Device database: paired devices, names, class, last seen, auto-reconnect.
+- HID: Bluetooth keyboards and mice as real evdev devices via `/dev/uinput`,
+  so libinput in the compositor sees them like USB ones (replaces bthidd).
+- Events pushed to the compositor; it relays them to the shell as the
+  existing `DeviceFound` / `DeviceChanged` broadcasts.
+- Keep the existing XBus `BluetoothOpcode` API; only its backend changes.
+
+Non-goals (for now)
+- Bluetooth Low Energy beyond what HID needs (phase 4 investigates).
+- Audio (A2DP/HFP): later phase, needs SBC encoding and an OSS sink.
+- Serving profiles to other devices (we're a central/host only).
+
+## 4. Shape
+
+```
+xshell ──XBus──▶ compositor (uid 1001) ──/var/run/xbtd.sock──▶ xbtd (root)
+                 BluetoothService                                 │
+                                                       raw HCI socket per ubtN
+                                                       L2CAP sockets (HID)
+                                                       /dev/uinput (HID → evdev)
+                                                       /var/db/xbtd/ (keys, devices)
+```
+
+- Separate daemon, not part of xsessiond: Bluetooth is not seat/session state,
+  it has its own lifetime (radio on before login, devices reconnect without
+  a session), and a bug in it must not take the console down with it.
+- Wire protocol: same framing as xsessiond (AF_UNIX SOCK_SEQPACKET, MSG_EOR,
+  fixed header + fields, push messages with serial 0). Shared code where it
+  fits.
+- Who may talk to it: the compositor (peer credentials: uid 1001 and the
+  freebsdx binary), plus root for tooling. Apps never reach it directly; the
+  compositor keeps its existing sandbox checks.
+
+## 5. Protocol (draft)
+
+Requests: `Hello` (caps), `GetAdapters`, `SetPowered`, `StartDiscovery` /
+`StopDiscovery`, `ListDevices`, `Pair`, `CancelPair`, `ConfirmPairing`
+(yes/no, for numeric comparison), `EnterPasskey`, `Connect`, `Disconnect`,
+`Forget`.
+
+Pushes (serial 0): `AdapterChanged`, `DeviceFound` (addr, name, class, RSSI),
+`DeviceChanged` (paired/connected), `PairingRequest` (kind + 6-digit number),
+`PairingDone` (ok / reason).
+
+## 6. HCI work xbtd does itself
+
+- Startup per adapter: `Reset`, read features, `Write_Simple_Pairing_Mode=1`,
+  event mask with the SSP events, class of device, local name, scan enable.
+- Discovery: `Inquiry` with RSSI/extended results, then `Remote_Name_Request`
+  per new device.
+- Pairing: `Authentication_Requested` on a connection; answer
+  `IO_Capability_Request`, `User_Confirmation_Request`,
+  `User_Passkey_Request`, `Link_Key_Request`, `PIN_Code_Request`; store the key
+  from `Link_Key_Notification`. The SSP opcodes/events aren't in FreeBSD's
+  `ng_hci.h`, so xbtd defines them itself (from the Bluetooth Core spec).
+- Packet building/parsing is pure code with unit tests; only a thin layer
+  touches the socket (like `SeatController` / `SeatOps` in xsessiond).
+
+## 7. Phases
+
+0. **Adapter up (needs root, the user):** `pkg install iwmbt-firmware`, then
+   replug/reboot so devd loads the firmware; `ubt0` appears; `hccontrol -n
+   ubt0hci read_bd_addr` works.
+1. **Daemon + adapter + discovery:** xbtd skeleton (socket, rc.d, peer check),
+   adapter power, discovery with names/RSSI, device DB; compositor
+   `BluetoothService` talks to xbtd instead of `hccontrol`. Fake-HCI smoke
+   test (socketpair standing in for the raw socket), unit tests for packets.
+2. **Pairing:** SSP + legacy PIN, link-key store, shell prompt for numeric
+   comparison; hcsecd no longer needed.
+3. **HID:** SDP query for the HID descriptor, L2CAP control/interrupt
+   channels, reports → `/dev/uinput`; reconnect on boot/wake; bthidd no
+   longer needed.
+4. **LE investigation:** what FreeBSD 15's stack supports for LE HID.
+5. **Audio (later):** A2DP sink → OSS.
+
+Each phase ends with a live test on this laptop.
+
+## 8. Risks
+
+- Kernel stack limits: SSP events must pass the raw socket filter and
+  `ng_hci` must forward them unchanged (expected: it passes unknown events
+  up). Checked first in phase 2.
+- Intel 8265 firmware quirks (the adapter resets after the firmware load).
+- LE support in FreeBSD 15's `ng_hci`/`ng_l2cap` may be too thin for LE HID.
+
+## 9. Open questions for the user
+
+- Name: `xbtd` (provisional) or something else.
+- Whether xbtd should start at boot (rc.d, like xsessiond) — recommended,
+  so devices reconnect before login.
