@@ -694,9 +694,16 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
   while after `kill -9` the kernel puts its console framebuffer back itself
   at DRM last close. Fix (2f9356b): with the native seat a clean exit leaves
   the scanout to the kernel like a crash does (`leaveScanoutToKernel`; no
-  `drmModeSetCrtc`, no early RmFB; the CTM is still reset). Seen live 2026-12-09: Ctrl+Alt+Esc on the
-  new build gave a readable console; the teardown log no longer frees the
-  framebuffers early (the skip path ran), VT back to `K_XLATE`/`KD_TEXT`.
+  `drmModeSetCrtc`, no early RmFB; the CTM is still reset). **Wrong, reverted:** live it took two presses —
+  after the first the desktop was gone (clean teardown in the log) but its
+  last frame stayed on screen; the second press, now on the console, is the
+  kernel's debug key, which makes the console driver re-point the display.
+  The kernel does not restore the scanout at DRM close here. Now the
+  compositor restores it itself again, first thing in teardown and before
+  freeing its framebuffers, retrying on `-EBUSY` while reading flip
+  completions, and logs "console scanout restored" or "FAILED". A crashed
+  compositor can't do this: after `kill -9` the console may stay hidden until
+  a key/VT switch (open).
 - The stuck flips: every "page-flip completion not seen in 200ms" followed a
   slow XBus handler (sockstat etc., up to 830 ms on the event loop). The
   watchdog then flipped again and the late completion cleared the flag for
