@@ -100,6 +100,17 @@ public:
     // Flip a Framebuffer to a specific output by index
     [[nodiscard]] std::expected<void, std::error_code> flipOutput(size_t output_idx, uint32_t fb_id, void* user_data = nullptr) noexcept;
 
+    // Copy scanout: for a display that can't show the renderer's buffers directly
+    // (software rendering, or a driver without PRIME import such as xdrm_fb). The
+    // finished frames are copied into dumb buffers, and those are flipped.
+    // Set it before forceEnableDisplay().
+    [[nodiscard]] bool canImportBuffers() const noexcept;
+    void setCopyScanout(bool on) noexcept { copy_scanout_ = on; }
+    [[nodiscard]] bool copyScanout() const noexcept { return copy_scanout_; }
+    // Copy a frame (XRGB8888, the output's size, `stride` bytes per line) and flip to it.
+    [[nodiscard]] std::expected<void, std::error_code> presentPixels(
+        size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data = nullptr) noexcept;
+
     // Physically power on all connected outputs (DPMS ON)
     [[nodiscard]] std::expected<void, std::error_code> forceEnableDisplay() noexcept;
 
@@ -177,6 +188,26 @@ private:
         drmModeCrtc* crtc{nullptr};
     };
     std::vector<SavedCrtc> saved_crtcs_;
+
+    // Copy scanout's buffers, per output: one on screen, one to copy into.
+    struct DumbFrame {
+        uint32_t handle{0}, pitch{0}, fb_id{0};
+        uint64_t size{0};
+        uint8_t* pixels{nullptr};
+    };
+    struct CopyTarget {
+        uint32_t  width{0}, height{0};
+        uint32_t  next{0};            // the buffer to copy into
+        DumbFrame frames[2];
+    };
+    bool copy_scanout_{false};
+    std::vector<CopyTarget> copy_targets_;
+    std::expected<void, std::error_code> createDumbFrame(uint32_t w, uint32_t h, DumbFrame& f) noexcept;
+    void destroyDumbFrame(DumbFrame& f) noexcept;
+    // The output's buffers, (re)made if it has none of its size.
+    std::expected<CopyTarget*, std::error_code> copyTarget(size_t output_idx) noexcept;
+    // Show the whole of fb_id on the output's primary plane.
+    void addPlaneProps(drmModeAtomicReqPtr req, const Output& out, uint32_t fb_id) noexcept;
 
     static constexpr uint32_t kCursorSize = 64;
 

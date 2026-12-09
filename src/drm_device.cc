@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <cstring>
 #include <algorithm>
+#include <libdrm/drm_fourcc.h>
 #include <libdrm/drm_mode.h>
 
 namespace fbx::xserver {
@@ -59,6 +60,9 @@ DrmDevice::~DrmDevice() noexcept {
     // being DRM master, and it leaves the seat usable instead of showing our now
     // freed last frame.
     restoreSavedCrtcs();
+
+    for (auto& t : copy_targets_)
+        for (auto& f : t.frames) destroyDumbFrame(f);
 
     if (seat_manager_ && device_id_ >= 0) {
         (void)drmDropMaster(fd_.get());
@@ -348,11 +352,111 @@ void DrmDevice::handleEvent() noexcept {
     drmHandleEvent(fd_.get(), &ev);
 }
 
+// ───────────────────────────── Copy scanout ───────────────────────────────
+
+bool DrmDevice::canImportBuffers() const noexcept {
+    uint64_t prime = 0;
+    return drmGetCap(fd_.get(), DRM_CAP_PRIME, &prime) == 0 && (prime & DRM_PRIME_CAP_IMPORT);
+}
+
+std::expected<void, std::error_code> DrmDevice::createDumbFrame(uint32_t w, uint32_t h, DumbFrame& f) noexcept {
+    auto fail = [&]() {
+        std::error_code ec(errno, std::generic_category());
+        destroyDumbFrame(f);
+        return std::unexpected(ec);
+    };
+    if (!createDumbBuffer(w, h, 32, f.pitch, f.size, f.handle)) return fail();
+    drm_mode_map_dumb map{};
+    map.handle = f.handle;
+    if (drmIoctl(fd_.get(), DRM_IOCTL_MODE_MAP_DUMB, &map) < 0) return fail();
+    void* p = mmap(nullptr, f.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_.get(),
+                   static_cast<off_t>(map.offset));
+    if (p == MAP_FAILED) return fail();
+    f.pixels = static_cast<uint8_t*>(p);
+    std::memset(f.pixels, 0, f.size);
+    auto fb = addFramebuffer(w, h, DRM_FORMAT_XRGB8888, f.handle, f.pitch);
+    if (!fb) return fail();
+    f.fb_id = *fb;
+    return {};
+}
+
+void DrmDevice::destroyDumbFrame(DumbFrame& f) noexcept {
+    if (f.fb_id) (void)drmModeRmFB(fd_.get(), f.fb_id);
+    if (f.pixels) munmap(f.pixels, f.size);
+    if (f.handle) {
+        drm_mode_destroy_dumb d{};
+        d.handle = f.handle;
+        drmIoctl(fd_.get(), DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+    }
+    f = {};
+}
+
+std::expected<DrmDevice::CopyTarget*, std::error_code> DrmDevice::copyTarget(size_t output_idx) noexcept {
+    if (output_idx >= outputs_.size())
+        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    const ConnectorInfo& mode = outputs_[output_idx].mode;
+    if (copy_targets_.size() <= output_idx) copy_targets_.resize(output_idx + 1);
+    CopyTarget& t = copy_targets_[output_idx];
+    if (t.frames[0].fb_id && t.width == mode.width_ && t.height == mode.height_) return &t;
+
+    for (auto& f : t.frames) destroyDumbFrame(f);
+    t = CopyTarget{};
+    for (auto& f : t.frames) {
+        if (auto r = createDumbFrame(mode.width_, mode.height_, f); !r) {
+            for (auto& made : t.frames) destroyDumbFrame(made);
+            return std::unexpected(r.error());
+        }
+    }
+    t.width = mode.width_;
+    t.height = mode.height_;
+    return &t;
+}
+
+std::expected<void, std::error_code> DrmDevice::presentPixels(
+    size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data) noexcept {
+    auto target = copyTarget(output_idx);
+    if (!target) return std::unexpected(target.error());
+    CopyTarget& t = **target;
+    DumbFrame& f = t.frames[t.next];
+    const size_t line = static_cast<size_t>(t.width) * 4;
+    if (stride < line) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    for (uint32_t y = 0; y < t.height; ++y)
+        std::memcpy(f.pixels + static_cast<size_t>(y) * f.pitch,
+                    pixels + static_cast<size_t>(y) * stride, line);
+    if (auto r = flipOutput(output_idx, f.fb_id, user_data); !r) return r;   // not shown: copied over next time
+    t.next ^= 1;
+    return {};
+}
+
+void DrmDevice::addPlaneProps(drmModeAtomicReqPtr req, const Output& out, uint32_t fb_id) noexcept {
+    const DrmObject& plane_obj = planes_[out.plane_index];
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "FB_ID"),    fb_id);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_ID"),  out.crtc_id);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_X"),    0);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_Y"),    0);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_W"),    out.mode.width_  << 16);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_H"),    out.mode.height_ << 16);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_X"),   0);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_Y"),   0);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_W"),   out.mode.width_);
+    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_H"),   out.mode.height_);
+}
+
 std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
     if (outputs_.empty()) return std::unexpected(std::make_error_code(std::errc::no_such_device));
 
     int enabled = 0;
-    for (auto& out : outputs_) {
+    for (size_t oi = 0; oi < outputs_.size(); ++oi) {
+        auto& out = outputs_[oi];
+        // Copy scanout: there may be no picture on the plane yet (no console framebuffer
+        // to keep showing), and a plane can't be put on a CRTC without one. Show our own
+        // from the start (black, or the last frame).
+        uint32_t first_fb = 0;
+        if (copy_scanout_) {
+            if (auto t = copyTarget(oi)) first_fb = (*t)->frames[(*t)->next ^ 1].fb_id;
+            else std::cerr << "[xserver] Output " << oi << ": no buffers to copy frames into: "
+                           << t.error().message() << "\n";
+        }
         // Create mode blob from the connector's preferred mode.
         uint32_t mode_blob_id = 0;
         drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);
@@ -382,8 +486,11 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
             if (conn_obj_ptr)
                 drmModeAtomicAddProperty(req, out.connector_id,
                     getPropertyId(*conn_obj_ptr, "CRTC_ID"), out.crtc_id);
-            drmModeAtomicAddProperty(req, out.plane_id,
-                getPropertyId(planes_[out.plane_index], "CRTC_ID"), out.crtc_id);
+            if (first_fb != 0)
+                addPlaneProps(req, out, first_fb);
+            else
+                drmModeAtomicAddProperty(req, out.plane_id,
+                    getPropertyId(planes_[out.plane_index], "CRTC_ID"), out.crtc_id);
 
             // commitAtomic frees req internally — safe because we reallocate each loop
             success = commitAtomic(req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
@@ -551,20 +658,9 @@ std::expected<void, std::error_code> DrmDevice::flipOutput(size_t output_idx, ui
     ctx->self         = this;
     ctx->pending_flag = static_cast<bool*>(user_data); // nullptr for secondary outputs
 
-    const DrmObject& plane_obj = planes_[out.plane_index];
     drmModeAtomicReqPtr req = allocateAtomicReq();
     if (!req) return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
-
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "FB_ID"),    fb_id);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_ID"),  out.crtc_id);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_X"),    0);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_Y"),    0);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_W"),    out.mode.width_  << 16);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "SRC_H"),    out.mode.height_ << 16);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_X"),   0);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_Y"),   0);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_W"),   out.mode.width_);
-    drmModeAtomicAddProperty(req, out.plane_id, getPropertyId(plane_obj, "CRTC_H"),   out.mode.height_);
+    addPlaneProps(req, out, fb_id);
 
     if (!commitAtomic(req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, ctx))
         return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));

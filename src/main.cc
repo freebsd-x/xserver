@@ -701,6 +701,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::shared_ptr<VulkanCompositor> comp = std::move(comp_res.value());
+    // Software rendering: the display can't show our buffers, so frames are copied to it.
+    if (drm && comp->isSoftware()) {
+        drm->setCopyScanout(true);
+        LOG_INFO("No GPU: rendering in software, frames copied to the display");
+    } else if (drm && !drm->canImportBuffers()) {
+        LOG_ERROR("The display driver can't show the GPU's buffers (no PRIME import)");
+    }
     // Settings → Developer overlay drives the GPU frame-time overlay (Super+F3).
     DevOverlayService::init([c = comp.get()] { return c->isDebugOverlayVisible(); },
                             [c = comp.get()](bool on) { if (c->isDebugOverlayVisible() != on) c->toggleDebugOverlay(); });
@@ -1672,6 +1679,20 @@ int main(int argc, char** argv) {
         } else {
             // Export and flip each output to the DRM kernel
             for (size_t i = 0; i < num_outputs; ++i) {
+                if (drm_ptr && drm_ptr->copyScanout()) {
+                    auto frame = comp->frameData(i);
+                    if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
+                    auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
+                                                    i == 0 ? &g_flip_pending : nullptr);
+                    if (!r) {
+                        LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
+                    } else if (i == 0) {
+                        g_flip_pending = true;
+                        g_flip_issued = std::chrono::steady_clock::now();
+                        SystemService::incrementFrameCount();
+                    }
+                    continue;
+                }
                 auto export_res = comp->exportTarget(i);
                 if (!export_res) continue;
 

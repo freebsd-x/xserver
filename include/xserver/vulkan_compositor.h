@@ -66,6 +66,7 @@ struct PerOutputTarget {
     std::vector<VkDeviceMemory> target_memory{2, VK_NULL_HANDLE};
     std::vector<VkImageView>    target_view{2, VK_NULL_HANDLE};
     std::vector<VkFramebuffer>  target_framebuffer{2, VK_NULL_HANDLE};
+    std::array<void*, 2>        target_mapped{};   // frameData(): mapped on first use
     uint32_t stride{0};
     uint32_t width{1920};
     uint32_t height{1080};
@@ -133,6 +134,14 @@ public:
     // Backward-compat: exports output 0
     [[nodiscard]] std::expected<int, VulkanError> exportTarget() noexcept;
 
+    // Rendering on the CPU (no usable GPU): frames are ordinary memory, and can't be
+    // handed to the display as a DMABUF.
+    [[nodiscard]] bool isSoftware() const noexcept { return software_; }
+    // The last composited frame, readable by the CPU until the next composite of the
+    // output but one. Software rendering only.
+    struct FrameData { const uint8_t* pixels; uint32_t stride; };
+    [[nodiscard]] std::expected<FrameData, VulkanError> frameData(size_t output_idx) noexcept;
+
     // Reads back pixels from the target image to CPU memory (Testing only)
     [[nodiscard]] std::expected<std::vector<uint32_t>, VulkanError> readbackPixels(uint32_t width, uint32_t height) noexcept;
     [[nodiscard]] std::expected<std::vector<uint8_t>, VulkanError> inspectSurfacePixels(VkImage surface_image, uint32_t width, uint32_t height) noexcept;
@@ -191,6 +200,7 @@ private:
 
     VkInstance instance_{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device_{VK_NULL_HANDLE};
+    bool software_{false};
     VkDevice device_{VK_NULL_HANDLE};
     VkQueue graphics_queue_{VK_NULL_HANDLE};
     uint32_t graphics_queue_family_index_{0};

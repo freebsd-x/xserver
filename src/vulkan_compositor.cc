@@ -201,7 +201,19 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
 
     uint32_t dc = 0; vkEnumeratePhysicalDevices(instance_, &dc, nullptr);
     std::vector<VkPhysicalDevice> devices(dc); vkEnumeratePhysicalDevices(instance_, &dc, devices.data());
+    if (devices.empty()) return std::unexpected(VulkanError::PhysicalDeviceNotFound);
+    // The first GPU; a software renderer (Mesa's lavapipe) only if there is none.
     physical_device_ = devices[0];
+    software_ = true;
+    for (VkPhysicalDevice d : devices) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(d, &props);
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+        physical_device_ = d;
+        software_ = false;
+        break;
+    }
+    if (software_) std::cout << "[VulkanCompositor] No GPU: rendering in software\n";
 
     uint32_t qfc = 0; vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &qfc, nullptr);
     std::vector<VkQueueFamilyProperties> qf(qfc); vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &qfc, qf.data());
@@ -392,7 +404,8 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
             destroyOutputTarget(ot); return std::unexpected(VulkanError::MemoryAllocationFailed);
         }
         VkMemoryRequirements tmr; vkGetImageMemoryRequirements(device_, ot.target_image[i], &tmr);
-        ai.allocationSize = tmr.size; ai.memoryTypeIndex = findMemoryType(tmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        ai.allocationSize = tmr.size; ai.memoryTypeIndex = findMemoryType(tmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+            (software_ ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0));
         if (vkAllocateMemory(device_, &ai, 0, &ot.target_memory[i]) != VK_SUCCESS) {
             std::cerr << "[VulkanCompositor] createTarget: vkAllocateMemory (target[" << i << "]) failed\n";
             destroyOutputTarget(ot); return std::unexpected(VulkanError::MemoryAllocationFailed);
@@ -973,6 +986,24 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     const WindowStack& ws, float cx, float cy, float dx, float dy, float dw, float dh) noexcept
 {
     return composite(0, ws, cx, cy, dx, dy, dw, dh);
+}
+
+std::expected<VulkanCompositor::FrameData, VulkanError> VulkanCompositor::frameData(size_t output_idx) noexcept {
+    if (!software_ || output_idx >= output_targets_.size()) return std::unexpected(VulkanError::ImportFailed);
+    auto& ot = output_targets_[output_idx];
+    if (ot.current_frame == 0) return std::unexpected(VulkanError::ImportFailed);
+    const uint32_t buf_idx = (ot.current_frame - 1) % 2;
+    // (Unmapped by vkFreeMemory, with the target.)
+    if (!ot.target_mapped[buf_idx] &&
+        vkMapMemory(device_, ot.target_memory[buf_idx], 0, VK_WHOLE_SIZE, 0, &ot.target_mapped[buf_idx]) != VK_SUCCESS) {
+        ot.target_mapped[buf_idx] = nullptr;
+        return std::unexpected(VulkanError::MemoryAllocationFailed);
+    }
+    VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout layout;
+    vkGetImageSubresourceLayout(device_, ot.target_image[buf_idx], &sub, &layout);
+    return FrameData{static_cast<const uint8_t*>(ot.target_mapped[buf_idx]) + layout.offset,
+                     static_cast<uint32_t>(layout.rowPitch)};
 }
 
 std::expected<int, VulkanError> VulkanCompositor::exportTarget(size_t output_idx) noexcept {
