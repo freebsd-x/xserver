@@ -1,0 +1,313 @@
+// xblued smoke test: the real daemon, the real client, and this test playing
+// the Bluetooth controller over a socketpair (XBLUED_FAKE_HCI_FD). Covers the
+// bring-up, state, the device database, discovery with names (EIR and remote
+// name request), forget, power, losing the adapter, the compositor-only
+// check, and a clean stop. Plain exit-code test. Daemon path = argv[1].
+
+#include "xserver/hci.h"
+#include "xserver/xblued_client.h"
+#include "xserver/xblued_protocol.h"
+
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+
+#include <cerrno>
+#include <climits>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <poll.h>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+using namespace fbx::xserver;
+using namespace fbx::xserver::xblued;
+using hci::BdAddr;
+using hci::Packet;
+
+namespace {
+
+int g_failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
+
+std::string g_dir, g_sock, g_db;
+int g_ctrl = -1;            // our end of the controller socketpair
+
+Packet event(uint8_t code, std::vector<uint8_t> params) {
+    Packet p{hci::kEventPkt, code, static_cast<uint8_t>(params.size())};
+    p.insert(p.end(), params.begin(), params.end());
+    return p;
+}
+void emit(const Packet& p) { (void)::send(g_ctrl, p.data(), p.size(), MSG_EOR); }
+void complete(uint16_t opc, std::vector<uint8_t> ret = {0}) {
+    std::vector<uint8_t> p{1, static_cast<uint8_t>(opc), static_cast<uint8_t>(opc >> 8)};
+    p.insert(p.end(), ret.begin(), ret.end());
+    emit(event(hci::ev::CommandComplete, p));
+}
+void status(uint16_t opc, uint8_t st = 0) {
+    emit(event(hci::ev::CommandStatus, {st, 1, static_cast<uint8_t>(opc), static_cast<uint8_t>(opc >> 8)}));
+}
+
+// The next command the daemon sends to the "controller" (opcode), or 0.
+uint16_t nextCommand(Packet* out = nullptr, int timeout_ms = 3000) {
+    pollfd p{g_ctrl, POLLIN, 0};
+    if (::poll(&p, 1, timeout_ms) <= 0) return 0;
+    uint8_t buf[512];
+    const ssize_t n = ::recv(g_ctrl, buf, sizeof(buf), 0);
+    if (n < 4 || buf[0] != hci::kCommandPkt) return 0;
+    if (out) out->assign(buf, buf + n);
+    return static_cast<uint16_t>(buf[1] | (buf[2] << 8));
+}
+
+std::string self_exe() {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char path[PATH_MAX];
+    size_t len = sizeof(path);
+    if (::sysctl(mib, 4, path, &len, nullptr, 0) != 0) return "";
+    return path;
+}
+
+pid_t start_daemon(const char* daemon, const std::string& compositors, int hci_fd) {
+    ::unlink(g_sock.c_str());
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        // Only the daemon's end: with ours open too, closing it in the test
+        // would never look like the adapter going away.
+        ::close(g_ctrl);
+        ::setenv("XBLUED_SOCK", g_sock.c_str(), 1);
+        ::setenv("XBLUED_DB", g_db.c_str(), 1);
+        ::setenv("XBLUED_COMPOSITOR", compositors.c_str(), 1);
+        ::setenv("XBLUED_FAKE_HCI_FD", std::to_string(hci_fd).c_str(), 1);
+        ::execl(daemon, daemon, nullptr);
+        _exit(127);
+    }
+    for (int i = 0; i < 100 && ::access(g_sock.c_str(), F_OK) != 0; ++i) ::usleep(20000);
+    return pid;
+}
+
+int stop_daemon(pid_t pid) {
+    ::kill(pid, SIGTERM);
+    int st = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (::waitpid(pid, &st, WNOHANG) == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        ::usleep(20000);
+    }
+    ::kill(pid, SIGKILL);
+    ::waitpid(pid, &st, 0);
+    return -2;
+}
+
+// Wait for a push of this kind (pumping the client), up to timeout_ms.
+std::optional<Message> waitPush(Client& c, Reply kind, int timeout_ms = 3000) {
+    for (int waited = 0; waited <= timeout_ms; waited += 10) {
+        c.pump();
+        while (auto m = c.nextPush())
+            if (m->hdr.kind == static_cast<uint16_t>(kind)) return m;
+        pollfd p{c.fd(), POLLIN, 0};
+        ::poll(&p, 1, 10);
+    }
+    return std::nullopt;
+}
+
+const BdAddr kPaired = *BdAddr::parse("00:1A:7D:DA:71:13");
+const BdAddr kKeys   = *BdAddr::parse("AC:DE:48:00:11:22");
+const BdAddr kPhones = *BdAddr::parse("F0:F0:F0:00:00:01");
+
+Packet eirHit(const BdAddr& a, int8_t rssi, const std::string& name, uint32_t cod) {
+    std::vector<uint8_t> p{1};
+    p.insert(p.end(), a.b.begin(), a.b.end());
+    p.insert(p.end(), {1, 0, static_cast<uint8_t>(cod), static_cast<uint8_t>(cod >> 8),
+                       static_cast<uint8_t>(cod >> 16), 0x34, 0x12, static_cast<uint8_t>(rssi)});
+    std::vector<uint8_t> eir(240, 0);
+    eir[0] = static_cast<uint8_t>(name.size() + 1);
+    eir[1] = 0x09;
+    std::memcpy(eir.data() + 2, name.data(), name.size());
+    p.insert(p.end(), eir.begin(), eir.end());
+    return event(hci::ev::ExtendedInquiryResult, p);
+}
+Packet rssiHit(const BdAddr& a, int8_t rssi, uint32_t cod) {
+    std::vector<uint8_t> p{1};
+    p.insert(p.end(), a.b.begin(), a.b.end());
+    p.insert(p.end(), {1, 0, static_cast<uint8_t>(cod), static_cast<uint8_t>(cod >> 8),
+                       static_cast<uint8_t>(cod >> 16), 0x78, 0x56, static_cast<uint8_t>(rssi)});
+    return event(hci::ev::InquiryResultWithRssi, p);
+}
+
+std::string read_file(const std::string& p) {
+    std::ifstream in(p);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) { std::fprintf(stderr, "usage: %s <xblued>\n", argv[0]); return 2; }
+    const char* daemon = argv[1];
+    char tmpl[] = "/tmp/xblued-smoke.XXXXXX";
+    if (!::mkdtemp(tmpl)) { std::perror("mkdtemp"); return 2; }
+    g_dir = tmpl;
+    g_sock = g_dir + "/xblued.sock";
+    g_db = g_dir + "/devices";
+    {
+        std::ofstream db(g_db);
+        db << "# test\n" << kPaired.str() << "\t002540\tOld Keyboard\n";
+    }
+    const std::string me = self_exe();
+    CHECK(!me.empty());
+
+    // ── Run 1: we are the compositor ────────────────────────────────────────
+    int sp[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) { std::perror("socketpair"); return 2; }
+    g_ctrl = sp[0];
+    pid_t pid = start_daemon(daemon, me, sp[1]);
+    ::close(sp[1]);
+
+    // Bring-up: six commands, one at a time.
+    const uint16_t expect[] = {hci::op::Reset, hci::op::ReadBdAddr, hci::op::WriteInquiryMode,
+                               hci::op::WriteClassOfDevice, hci::op::WriteLocalName, hci::op::WriteScanEnable};
+    for (uint16_t opc : expect) {
+        const uint16_t got = nextCommand();
+        CHECK(got == opc);
+        if (got == hci::op::ReadBdAddr) complete(got, {0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11});
+        else complete(got);
+    }
+
+    auto c = Client::connect(g_sock);
+    CHECK(c != nullptr);
+    if (!c) { stop_daemon(pid); return 1; }
+    CHECK(c->caps() & kCapDiscovery);
+
+    auto st = c->state();
+    CHECK(st && st->present && st->powered && !st->discovering);
+    if (st) {
+        BdAddr a;
+        std::memcpy(a.b.data(), st->addr, 6);
+        CHECK(a.str() == "11:22:33:44:55:66");
+        CHECK(std::string(st->name) == "fake0hci");
+    }
+
+    auto devs = c->devices();
+    CHECK(devs && devs->size() == 1);
+    if (devs && !devs->empty()) {
+        CHECK(std::string((*devs)[0].name) == "Old Keyboard");
+        CHECK((*devs)[0].flags & kDevPaired);
+    }
+
+    // Discovery.
+    CHECK(c->startDiscovery() == 0);
+    Packet cmd;
+    CHECK(nextCommand(&cmd) == hci::op::Inquiry);
+    status(hci::op::Inquiry);
+    auto ch = waitPush(*c, Reply::AdapterChanged);
+    CHECK(ch && ch->payload.size() == sizeof(AdapterInfo) &&
+          reinterpret_cast<const AdapterInfo*>(ch->payload.data())->discovering == 1);
+
+    emit(eirHit(kKeys, -45, "MX Keys", 0x002540));
+    auto f1 = waitPush(*c, Reply::DeviceFound);
+    CHECK(f1 && std::string(reinterpret_cast<const DeviceInfo*>(f1->payload.data())->name) == "MX Keys");
+    emit(rssiHit(kPhones, -71, 0x240404));
+    auto f2 = waitPush(*c, Reply::DeviceFound);
+    CHECK(f2 && reinterpret_cast<const DeviceInfo*>(f2->payload.data())->rssi == -71);
+
+    emit(event(hci::ev::InquiryComplete, {0}));
+    CHECK(waitPush(*c, Reply::DiscoveryDone).has_value());
+    CHECK(nextCommand(&cmd) == hci::op::RemoteNameRequest);
+    CHECK(cmd.size() >= 10 && std::memcmp(cmd.data() + 4, kPhones.b.data(), 6) == 0);
+    status(hci::op::RemoteNameRequest);
+    {
+        std::vector<uint8_t> p{0};
+        p.insert(p.end(), kPhones.b.begin(), kPhones.b.end());
+        std::vector<uint8_t> name(248, 0);
+        std::memcpy(name.data(), "WH-1000XM4", 10);
+        p.insert(p.end(), name.begin(), name.end());
+        emit(event(hci::ev::RemoteNameRequestComplete, p));
+    }
+    auto f3 = waitPush(*c, Reply::DeviceFound);
+    CHECK(f3 && std::string(reinterpret_cast<const DeviceInfo*>(f3->payload.data())->name) == "WH-1000XM4");
+
+    devs = c->devices();
+    CHECK(devs && devs->size() == 3);
+    if (devs && devs->size() == 3) {
+        CHECK((*devs)[0].flags & kDevPaired);                 // paired first
+        CHECK(!((*devs)[1].flags & kDevPaired) && ((*devs)[1].flags & kDevInRange));
+    }
+
+    // Forget the paired one: gone from the list and the database.
+    CHECK(c->forget(kPaired.b.data()) == 0);
+    CHECK(c->forget(kPaired.b.data()) == -ENOENT);
+    CHECK(read_file(g_db).find(kPaired.str()) == std::string::npos);
+    devs = c->devices();
+    CHECK(devs && devs->size() == 2);
+
+    // Power off: scans off, discovery refused.
+    CHECK(c->setPowered(false) == 0);
+    CHECK(nextCommand(&cmd) == hci::op::WriteScanEnable && cmd.size() == 5 && cmd[4] == 0);
+    complete(hci::op::WriteScanEnable);
+    CHECK(c->startDiscovery() == -ENETDOWN);
+    CHECK(c->setPowered(true) == 0);
+    CHECK(nextCommand(&cmd) == hci::op::WriteScanEnable && cmd.size() == 5 && cmd[4] == 2);
+    complete(hci::op::WriteScanEnable);
+
+    // The adapter goes away.
+    ::close(g_ctrl);
+    g_ctrl = -1;
+    bool gone = false;
+    for (int i = 0; i < 5 && !gone; ++i) {
+        auto m = waitPush(*c, Reply::AdapterChanged, 1000);
+        gone = m && reinterpret_cast<const AdapterInfo*>(m->payload.data())->present == 0;
+    }
+    CHECK(gone);
+    st = c->state();
+    CHECK(st && !st->present);
+    CHECK(c->startDiscovery() == -ENODEV);
+
+    c.reset();
+    CHECK(stop_daemon(pid) == 0);
+    CHECK(::access(g_sock.c_str(), F_OK) != 0);               // socket removed on stop
+
+    // ── Run 2: not the compositor ───────────────────────────────────────────
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) { std::perror("socketpair"); return 2; }
+    g_ctrl = sp[0];
+    pid = start_daemon(daemon, "/usr/bin/true", sp[1]);
+    ::close(sp[1]);
+    CHECK(Client::connect(g_sock) == nullptr);
+    {
+        // By hand: Hello says caps 0, anything else is refused.
+        const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::strncpy(addr.sun_path, g_sock.c_str(), sizeof(addr.sun_path) - 1);
+        CHECK(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        Header h{kMagic, kVersion, static_cast<uint16_t>(Opcode::StartDiscovery), 7, 0, 0};
+        CHECK(::send(fd, &h, sizeof(h), MSG_EOR) == static_cast<ssize_t>(sizeof(h)));
+        Header r{};
+        pollfd p{fd, POLLIN, 0};
+        CHECK(::poll(&p, 1, 2000) == 1 && ::recv(fd, &r, sizeof(r), 0) == static_cast<ssize_t>(sizeof(r)));
+        CHECK(r.kind == static_cast<uint16_t>(Reply::Error) && r.result == -EPERM && r.serial == 7);
+        ::close(fd);
+    }
+    // ...and the refused client never reached the controller.
+    uint16_t opc;
+    int inquiries = 0;
+    while ((opc = nextCommand(nullptr, 300)) != 0) {
+        if (opc == hci::op::Inquiry) ++inquiries;
+        complete(opc);
+    }
+    CHECK(inquiries == 0);
+    ::close(g_ctrl);
+    CHECK(stop_daemon(pid) == 0);
+
+    ::unlink(g_db.c_str());
+    ::rmdir(g_dir.c_str());
+    if (g_failures) { std::fprintf(stderr, "xblued smoke: %d failure(s)\n", g_failures); return 1; }
+    std::printf("xblued smoke: all checks passed\n");
+    return 0;
+}

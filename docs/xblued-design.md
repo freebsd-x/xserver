@@ -1,6 +1,8 @@
-# xbtd — FreeBSD-X's own Bluetooth daemon (design)
+# xblued — FreeBSD-X's own Bluetooth daemon (design)
 
-Status: design, 2026-12-09. Nothing built yet. Name is provisional (see §9).
+Status: phase 1 built and tested headless (2026-12-09); not yet run on the
+real adapter (it needs its firmware first, phase 0). Name: **xblued**
+(chosen by the user); starts at boot.
 
 ## 1. Why
 
@@ -44,7 +46,7 @@ happened.
 Goals
 - One root daemon owns every local adapter (`ubtN`) through raw HCI sockets.
 - Pairing done properly: SSP (Just Works, numeric comparison, passkey) plus
-  legacy PIN for old devices; link keys stored by xbtd (replaces hcsecd).
+  legacy PIN for old devices; link keys stored by xblued (replaces hcsecd).
 - Device database: paired devices, names, class, last seen, auto-reconnect.
 - HID: Bluetooth keyboards and mice as real evdev devices via `/dev/uinput`,
   so libinput in the compositor sees them like USB ones (replaces bthidd).
@@ -60,12 +62,12 @@ Non-goals (for now)
 ## 4. Shape
 
 ```
-xshell ──XBus──▶ compositor (uid 1001) ──/var/run/xbtd.sock──▶ xbtd (root)
+xshell ──XBus──▶ compositor (uid 1001) ──/var/run/xblued.sock──▶ xblued (root)
                  BluetoothService                                 │
                                                        raw HCI socket per ubtN
                                                        L2CAP sockets (HID)
                                                        /dev/uinput (HID → evdev)
-                                                       /var/db/xbtd/ (keys, devices)
+                                                       /var/db/xblued/ (keys, devices)
 ```
 
 - Separate daemon, not part of xsessiond: Bluetooth is not seat/session state,
@@ -89,7 +91,7 @@ Pushes (serial 0): `AdapterChanged`, `DeviceFound` (addr, name, class, RSSI),
 `DeviceChanged` (paired/connected), `PairingRequest` (kind + 6-digit number),
 `PairingDone` (ok / reason).
 
-## 6. HCI work xbtd does itself
+## 6. HCI work xblued does itself
 
 - Startup per adapter: `Reset`, read features, `Write_Simple_Pairing_Mode=1`,
   event mask with the SSP events, class of device, local name, scan enable.
@@ -99,7 +101,7 @@ Pushes (serial 0): `AdapterChanged`, `DeviceFound` (addr, name, class, RSSI),
   `IO_Capability_Request`, `User_Confirmation_Request`,
   `User_Passkey_Request`, `Link_Key_Request`, `PIN_Code_Request`; store the key
   from `Link_Key_Notification`. The SSP opcodes/events aren't in FreeBSD's
-  `ng_hci.h`, so xbtd defines them itself (from the Bluetooth Core spec).
+  `ng_hci.h`, so xblued defines them itself (from the Bluetooth Core spec).
 - Packet building/parsing is pure code with unit tests; only a thin layer
   touches the socket (like `SeatController` / `SeatOps` in xsessiond).
 
@@ -108,9 +110,9 @@ Pushes (serial 0): `AdapterChanged`, `DeviceFound` (addr, name, class, RSSI),
 0. **Adapter up (needs root, the user):** `pkg install iwmbt-firmware`, then
    replug/reboot so devd loads the firmware; `ubt0` appears; `hccontrol -n
    ubt0hci read_bd_addr` works.
-1. **Daemon + adapter + discovery:** xbtd skeleton (socket, rc.d, peer check),
+1. **Daemon + adapter + discovery:** xblued skeleton (socket, rc.d, peer check),
    adapter power, discovery with names/RSSI, device DB; compositor
-   `BluetoothService` talks to xbtd instead of `hccontrol`. Fake-HCI smoke
+   `BluetoothService` talks to xblued instead of `hccontrol`. Fake-HCI smoke
    test (socketpair standing in for the raw socket), unit tests for packets.
 2. **Pairing:** SSP + legacy PIN, link-key store, shell prompt for numeric
    comparison; hcsecd no longer needed.
@@ -130,8 +132,37 @@ Each phase ends with a live test on this laptop.
 - Intel 8265 firmware quirks (the adapter resets after the firmware load).
 - LE support in FreeBSD 15's `ng_hci`/`ng_l2cap` may be too thin for LE HID.
 
-## 9. Open questions for the user
+## 9. Decided
 
-- Name: `xbtd` (provisional) or something else.
-- Whether xbtd should start at boot (rc.d, like xsessiond) — recommended,
-  so devices reconnect before login.
+- Name: **xblued**. Starts at boot (rc.d `xblued`, `REQUIRE: DAEMON`,
+  `BEFORE: freebsdx`), so devices can reconnect before anyone logs in.
+
+## 10. Phase 1 as built
+
+- `include/xserver/hci.h`: HCI command builders and event parsers (inquiry
+  results in all three forms, EIR names, remote names, command complete /
+  status), address parsing, class of device → kind.
+- `include/xserver/xblued_adapter.h`: the `Adapter` state machine (one command
+  in flight, 2 s command timeout, discovery, name lookups after discovery with
+  a 10 s timeout each, power, losing the adapter) and the paired-device
+  database format.
+- `daemons/xblued/xblued.cc`: socket, peer check (root or an allowed
+  compositor binary, `XBLUED_COMPOSITOR`), `bt_devopen` + an all-events filter,
+  retry every 3 s until the adapter exists, atomic database writes, clean stop
+  on SIGTERM. Test mode: `XBLUED_FAKE_HCI_FD`.
+- `src/xblued_client.cc`: client used by the compositor and the smoke test.
+- Compositor: `BluetoothService` sends GetState / SetEnabled / Scan / StopScan /
+  ListDevices / Forget to xblued and turns its DeviceFound pushes into XBus
+  broadcasts (background thread, second connection). Without xblued it falls
+  back to the old hccontrol path; Pair / Connect / Disconnect stay there until
+  phases 2–3.
+- Install: `sudo sh scripts/xblued-install.sh` (binary, rc.d, rc.conf,
+  `/var/db/xblued`).
+- Tests: `xserver_xblued_test` (16 unit tests: packet layouts, malformed input,
+  bring-up order, discovery + names, cancel, refusal, power, timeouts, losing
+  the adapter, database) and `xblued smoke` (the real daemon with the test as
+  the controller: bring-up, state, database, discovery with EIR and remote
+  names, forget, power, adapter loss, non-compositor refused, clean stop).
+
+Not yet: power state isn't remembered across restarts; the real adapter is
+untested (phase 0).

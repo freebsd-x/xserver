@@ -11,8 +11,10 @@ namespace fbx::xserver {
 
 class IpcSocket;
 
-// com.freebsdx.Bluetooth — adapter management and device discovery/pairing
-// using FreeBSD hccontrol(8), hcsecd(8), and bthidd(8) CLI tools.
+// com.freebsdx.Bluetooth — adapter management and device discovery/pairing.
+// Through xblued (FreeBSD-X's Bluetooth daemon) when it's installed; otherwise
+// (and for pairing/connecting until xblued has them) FreeBSD's hccontrol(8),
+// hcsecd(8) and bthidd(8) tools.
 //
 // Scan runs hccontrol inquiry in a background thread; discovered devices
 // are broadcast as DeviceFound messages. Known/paired devices are
@@ -23,6 +25,9 @@ public:
                                const shared::XBusMessage& msg) noexcept;
 
 private:
+    // Through xblued when it's installed; false = use the legacy CLI path.
+    static bool processWithXblued(const std::shared_ptr<IpcSocket>& client,
+                                  const shared::XBusMessage& msg) noexcept;
     // CLI helpers (popen-based, same pattern as PrintService)
     static std::string runCmd(std::vector<std::string> args) noexcept;
     static bool adapterPresent() noexcept;

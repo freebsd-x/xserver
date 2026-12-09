@@ -1,0 +1,40 @@
+#!/bin/sh
+#
+# PROVIDE: xblued
+# REQUIRE: DAEMON
+# BEFORE: freebsdx
+# KEYWORD: nojail shutdown
+#
+# xblued — FreeBSD-X's Bluetooth daemon. Runs as root and owns the Bluetooth
+# adapter (raw HCI): power, discovery, device names, paired devices. The
+# compositor asks it over /var/run/xblued.sock. Starts at boot, before any
+# login, and waits for the adapter if it isn't there yet (firmware still
+# loading, USB adapter not plugged in).
+# See core/xserver/docs/xblued-design.md.
+#
+# Enable in /etc/rc.conf:
+#   xblued_enable="YES"
+
+. /etc/rc.subr
+
+name="xblued"
+rcvar="xblued_enable"
+
+load_rc_config $name
+
+: ${xblued_enable:="NO"}
+# The compositor binaries allowed to use the daemon (':'-separated absolute
+# paths). Root may always connect; every other client is refused.
+: ${xblued_compositor:="/usr/local/bin/freebsdx:/usr/local/bin/xserver"}
+# The adapter's HCI node (ubt0hci for the first USB adapter).
+: ${xblued_node:="ubt0hci"}
+xblued_env="XBLUED_COMPOSITOR=${xblued_compositor} XBLUED_NODE=${xblued_node}"
+
+pidfile="/var/run/xblued.pid"
+procname="/usr/local/bin/xblued"
+
+# xblued runs in the foreground; daemonize it via daemon(8), log to syslog.
+command="/usr/sbin/daemon"
+command_args="-f -p ${pidfile} -t ${name} -S -T ${name} ${procname}"
+
+run_rc_command "$1"

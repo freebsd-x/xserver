@@ -2,6 +2,11 @@
 #include "xserver/ipc_socket.h"
 #include "xserver/shell_util.h"
 #include "xserver/async_shell.h"
+#include "xserver/hci.h"
+#include "xserver/xblued_client.h"
+#include <chrono>
+#include <poll.h>
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <iostream>
@@ -12,6 +17,94 @@
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 
 namespace fbx::xserver {
+
+// ── xblued ────────────────────────────────────────────────────────────────────
+// With xblued (FreeBSD-X's Bluetooth daemon, root) installed, everything it
+// does goes to it: adapter state, power, discovery, the device list, forget.
+// Requests use one connection (called from the event loop; xblued answers at
+// once). Its events — devices found while scanning — come in on a second
+// connection read by a background thread and go out as the usual DeviceFound
+// broadcasts. Without xblued the old hccontrol path below still works; pairing
+// and connecting stay on it until xblued's phases 2 and 3.
+namespace {
+
+int64_t steadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::mutex g_xb_mutex;
+std::unique_ptr<xblued::Client> g_xb;          // requests
+int64_t g_xb_next_try = 0;
+
+// The request connection, (re)connecting at most every 5 s. Hold g_xb_mutex.
+xblued::Client* xbluedLocked() {
+    if (g_xb && g_xb->broken()) g_xb.reset();
+    if (!g_xb && steadyMs() >= g_xb_next_try) {
+        g_xb_next_try = steadyMs() + 5000;
+        g_xb = xblued::Client::connect();
+        if (g_xb) g_xb->keepPushes(false);
+    }
+    return g_xb.get();
+}
+
+uint32_t rssiPercent(const xblued::DeviceInfo& d) {
+    if (!(d.flags & xblued::kDevHasRssi)) return 0;
+    const int dbm = std::clamp<int>(d.rssi, -100, -40);   // -100 dBm → 0, -40 dBm → 100
+    return static_cast<uint32_t>((dbm + 100) * 100 / 60);
+}
+
+shared::BluetoothDevice toShared(const xblued::DeviceInfo& d) {
+    shared::BluetoothDevice out{};
+    hci::BdAddr a;
+    std::memcpy(a.b.data(), d.addr, 6);
+    const std::string addr = a.str();
+    std::strncpy(out.addr_.str_, addr.c_str(), sizeof(out.addr_.str_) - 1);
+    const char* name = d.name[0] ? d.name : addr.c_str();
+    std::strncpy(out.name_, name, sizeof(out.name_) - 1);
+    out.paired_    = (d.flags & xblued::kDevPaired) ? 1u : 0u;
+    out.connected_ = (d.flags & xblued::kDevConnected) ? 1u : 0u;
+    out.rssi_      = rssiPercent(d);
+    return out;
+}
+
+void broadcastDevice(shared::BluetoothOpcode op, const shared::BluetoothDevice& d) {
+    shared::XBusMessage b{};
+    b.magic_ = shared::XBUS_MAGIC;
+    std::strncpy(b.service_name_, "com.freebsdx.Bluetooth", sizeof(b.service_name_) - 1);
+    b.opcode_ = static_cast<uint32_t>(op);
+    std::memcpy(b.payload_, &d, sizeof(d));
+    BroadcastXBusMessage(b);
+}
+
+// Background: xblued's events → XBus broadcasts. Reconnects if xblued restarts.
+void startXbluedEvents() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            for (;;) {
+                auto c = xblued::Client::connect();
+                if (!c) { std::this_thread::sleep_for(std::chrono::seconds(5)); continue; }
+                while (!c->broken()) {
+                    pollfd p{c->fd(), POLLIN, 0};
+                    (void)::poll(&p, 1, 1000);
+                    if (!c->pump()) break;
+                    while (auto m = c->nextPush()) {
+                        if (m->hdr.kind == static_cast<uint16_t>(xblued::Reply::DeviceFound) &&
+                            m->payload.size() == sizeof(xblued::DeviceInfo)) {
+                            xblued::DeviceInfo d{};
+                            std::memcpy(&d, m->payload.data(), sizeof(d));
+                            broadcastDevice(shared::BluetoothOpcode::DeviceFound, toShared(d));
+                        }
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }).detach();
+    });
+}
+
+}  // namespace
 
 std::atomic<bool> BluetoothService::scanning_{false};
 std::vector<shared::BluetoothDevice> BluetoothService::known_devices_;
@@ -166,12 +259,104 @@ void BluetoothService::runScan() noexcept {
     std::cout << "[BluetoothService] Inquiry complete\n";
 }
 
+// ── Through xblued ────────────────────────────────────────────────────────────
+// true = handled (replied); false = xblued isn't there or this request stays on
+// the legacy path (Connect / Disconnect / Pair, until phases 2–3).
+bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& client,
+                                         const shared::XBusMessage& msg) noexcept {
+    using namespace shared;
+    const auto op = static_cast<BluetoothOpcode>(msg.opcode_);
+    if (op == BluetoothOpcode::Connect || op == BluetoothOpcode::Disconnect || op == BluetoothOpcode::Pair)
+        return false;
+
+    std::lock_guard<std::mutex> lk(g_xb_mutex);
+    xblued::Client* xb = xbluedLocked();
+    if (!xb) return false;
+
+    XBusMessage resp = msg;
+    std::memset(resp.payload_, 0, sizeof(resp.payload_));
+    auto stateReply = [&]() -> bool {
+        auto a = xb->state();
+        if (!a) return false;
+        BluetoothState st{};
+        st.present_  = a->present;
+        st.enabled_  = a->present && a->powered;
+        st.scanning_ = a->discovering;
+        std::memcpy(resp.payload_, &st, sizeof(st));
+        return true;
+    };
+    auto send = [&] { (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}); };
+
+    switch (op) {
+    case BluetoothOpcode::GetState:
+        if (!stateReply()) return false;
+        send();
+        return true;
+    case BluetoothOpcode::SetEnabled: {
+        BluetoothEnableRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        const int32_t r = xb->setPowered(req.enabled_ != 0);
+        if (r == -EIO) return false;
+        std::cout << "[BluetoothService] xblued: power " << (req.enabled_ ? "on" : "off")
+                  << " (" << r << ")\n";
+        if (!stateReply()) return false;
+        send();
+        return true;
+    }
+    case BluetoothOpcode::Scan: {
+        const int32_t r = xb->startDiscovery();
+        if (r == -EIO) return false;
+        if (r != 0) std::cout << "[BluetoothService] xblued: discovery refused (" << r << ")\n";
+        send();
+        return true;
+    }
+    case BluetoothOpcode::StopScan:
+        if (xb->stopDiscovery() == -EIO) return false;
+        send();
+        return true;
+    case BluetoothOpcode::ListDevices: {
+        auto devs = xb->devices();
+        if (!devs) return false;
+        uint32_t page = 0;
+        std::memcpy(&page, msg.payload_, sizeof(page));
+        BluetoothDevicePage pg{};
+        pg.page_  = page;
+        pg.total_ = static_cast<uint32_t>(devs->size());
+        if (page < devs->size()) {
+            pg.count_      = 1;
+            pg.devices_[0] = toShared((*devs)[page]);
+            pg.has_more_   = (page + 1 < devs->size()) ? 1u : 0u;
+        }
+        std::memcpy(resp.payload_, &pg, sizeof(pg));
+        send();
+        return true;
+    }
+    case BluetoothOpcode::Forget: {
+        BluetoothDeviceRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.addr_.str_[sizeof(req.addr_.str_) - 1] = '\0';
+        auto a = hci::BdAddr::parse(req.addr_.str_);
+        if (!a) { send(); return true; }
+        const int32_t r = xb->forget(a->b.data());
+        if (r == -EIO) return false;
+        std::cout << "[BluetoothService] xblued: forget " << req.addr_.str_ << " (" << r << ")\n";
+        send();
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 // ── ProcessMessage ────────────────────────────────────────────────────────────
 
 void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                       const shared::XBusMessage& msg) noexcept {
     using namespace shared;
     XBusMessage resp = msg;
+
+    startXbluedEvents();
+    if (processWithXblued(client, msg)) return;
 
     switch (static_cast<BluetoothOpcode>(msg.opcode_)) {
 
