@@ -15,7 +15,7 @@ void WindowDecorator::drawRect(VkCommandBuffer cmd,
                                float r, float g, float b, float a) noexcept {
     // Solid push-constant layout (40 bytes used, pipeline_layout_flat_ supports 48):
     //   vec2 pos, vec2 size, vec2 screen_size, vec4 color
-    float pc[10] = { x, y, w, h, (float)screen_w_, (float)screen_h_, r, g, b, a };
+    float pc[10] = { x, y, w, h, screen_w_, screen_h_, r, g, b, a };
     vkCmdPushConstants(cmd, solid_layout_,
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
         0, 40, pc);
@@ -34,7 +34,7 @@ void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
     // Rounded push-constant layout (48 bytes, matches pipeline_layout_flat_):
     //   vec2 pos, vec2 size, vec2 screen_size, float radius, float pad, vec4 color
     float pc[12] = { x, y, w, h,
-                     (float)screen_w_, (float)screen_h_,
+                     screen_w_, screen_h_,
                      radius, 0.0f,
                      r, g, b, a };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rounded_pipeline_);
@@ -202,7 +202,7 @@ void WindowDecorator::drawTitle(VkCommandBuffer cmd, const Window& window,
 
         float pc[14] = {
             gx, gy, gw, gh,
-            static_cast<float>(screen_w_), static_cast<float>(screen_h_),
+            screen_w_, screen_h_,
             tr, tg, tb, 1.0f,
             m->atlas_u_, m->atlas_v_,
             m->width_ / atlas_w, m->height_ / atlas_h

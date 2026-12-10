@@ -280,8 +280,7 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
     if (auto res = createTarget(0, 1920, 1080); !res) return res;
 
     decorator_ = std::make_unique<WindowDecorator>(
-        device_, render_pass_, solid_pipeline_, pipeline_layout_flat_,
-        output_targets_[0].width, output_targets_[0].height);
+        device_, render_pass_, solid_pipeline_, pipeline_layout_flat_);
     decorator_->setRoundedPipeline(rounded_pipeline_);
 
     initTitleTextPipeline();
@@ -823,6 +822,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     float scale = ws.getOutputScale(output_idx);
     float logical_w = static_cast<float>(ot.width)  / scale;
     float logical_h = static_cast<float>(ot.height) / scale;
+    if (decorator_) decorator_->setScreenSize(logical_w, logical_h);
 
     // Desktop wallpaper: background texture drawn below every window. The quad is
     // sized per fit_mode (overflow is clipped by the scissor; letterboxed areas keep

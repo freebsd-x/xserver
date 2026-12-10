@@ -41,12 +41,13 @@ public:
         VkDevice device,
         VkRenderPass render_pass,
         VkPipeline solid_pipeline,
-        VkPipelineLayout solid_layout,
-        uint32_t screen_w,
-        uint32_t screen_h) noexcept
+        VkPipelineLayout solid_layout) noexcept
         : device_(device), render_pass_(render_pass),
-          solid_pipeline_(solid_pipeline), solid_layout_(solid_layout),
-          screen_w_(screen_w), screen_h_(screen_h) {}
+          solid_pipeline_(solid_pipeline), solid_layout_(solid_layout) {}
+
+    // The size, in logical pixels, of the output drawn to. Set before decorating its
+    // windows: the frame is placed by it, as the window's content is.
+    void setScreenSize(float w, float h) noexcept { screen_w_ = w; screen_h_ = h; }
 
     // Renders macOS-style SSD chrome (shadow, title bar, traffic lights, title).
     // is_focused: true when this window has keyboard focus (colours the traffic lights).
@@ -89,8 +90,8 @@ private:
     [[maybe_unused]] VkRenderPass     render_pass_;
     VkPipeline       solid_pipeline_;
     VkPipelineLayout solid_layout_;
-    uint32_t         screen_w_;
-    uint32_t         screen_h_;
+    float            screen_w_{0.0f};
+    float            screen_h_{0.0f};
 
     VkPipeline rounded_pipeline_{VK_NULL_HANDLE};
 
