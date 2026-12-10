@@ -3,6 +3,9 @@
 #include <iostream>
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
+#include <optional>
+#include <utility>
 #include <csignal>
 #include <cstdlib>
 #include <unistd.h>
@@ -261,6 +264,8 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
 
     std::vector<shared::InputMessage> messages;
     libinput_event* event;
+    // For absolute motion: where the pointer will be once the messages so far are handled.
+    std::optional<std::pair<float, float>> pointer;
 
     while ((event = libinput_get_event(libinput_.get())) != nullptr) {
         auto type = libinput_event_get_type(event);
@@ -285,6 +290,25 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
                 .type_ = shared::InputEventType::MouseMove,
                 .value_a_ = static_cast<int32_t>(libinput_event_pointer_get_dx(motion)),
                 .value_b_ = static_cast<int32_t>(libinput_event_pointer_get_dy(motion)),
+                .modifiers_ = modifiers_
+            });
+            if (pointer) {
+                pointer->first  += static_cast<float>(messages.back().value_a_);
+                pointer->second += static_cast<float>(messages.back().value_b_);
+            }
+        } else if (type == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE && pointer_query_) {
+            auto* motion = libinput_event_get_pointer_event(event);
+            if (!pointer) pointer = pointer_query_();
+            const auto dx = static_cast<int32_t>(std::lround(
+                libinput_event_pointer_get_absolute_x_transformed(motion, screen_w_) - pointer->first));
+            const auto dy = static_cast<int32_t>(std::lround(
+                libinput_event_pointer_get_absolute_y_transformed(motion, screen_h_) - pointer->second));
+            pointer->first  += static_cast<float>(dx);
+            pointer->second += static_cast<float>(dy);
+            messages.push_back({
+                .type_ = shared::InputEventType::MouseMove,
+                .value_a_ = dx,
+                .value_b_ = dy,
                 .modifiers_ = modifiers_
             });
         } else if (type == LIBINPUT_EVENT_POINTER_BUTTON) {

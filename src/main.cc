@@ -578,6 +578,7 @@ int main(int argc, char** argv) {
             if (input_res) {
                 input = std::move(input_res.value());
                 input->setScreenSize(screen_w, screen_h);
+                input->setPointerQuery([] { return std::pair{cursor_x, cursor_y}; });
             }
         }
     } else {

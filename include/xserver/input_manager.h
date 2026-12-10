@@ -7,6 +7,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include <libudev.h>
 #include <functional>
+#include <utility>
 #include <map>
 #include <string>
 #include <vector>
@@ -46,6 +47,9 @@ public:
     // Must be called once after the DRM output resolution is known so that
     // touch/stylus absolute coordinates can be scaled to screen pixels.
     void setScreenSize(uint32_t w, uint32_t h) noexcept { screen_w_ = w; screen_h_ = h; }
+    // Where the pointer is now. Needed for devices that say where to put it (a virtual
+    // machine's mouse) rather than how far to move it: MouseMove messages are deltas.
+    void setPointerQuery(std::function<std::pair<float, float>()> q) { pointer_query_ = std::move(q); }
 
     // Natural (reverse) scroll direction, applied to every device that supports
     // it — new devices at add time and existing ones immediately. Driven by
@@ -113,6 +117,7 @@ private:
     std::unique_ptr<xkb_state,   decltype(&xkb_state_unref)>   xkb_state_{nullptr, &xkb_state_unref};
 
     // Screen dimensions used to transform touch/stylus absolute coordinates.
+    std::function<std::pair<float, float>()> pointer_query_;
     uint32_t screen_w_{1920};
     uint32_t screen_h_{1080};
 
