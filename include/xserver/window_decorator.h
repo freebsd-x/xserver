@@ -22,6 +22,7 @@ constexpr float kCornerRadius   = 10.0f;  // macOS-style rounded window top corn
 constexpr float kButtonDiameter = 12.0f;  // traffic-light circle diameter
 constexpr float kBtnCX0         = 16.0f;  // close button centre x from window left
 constexpr float kBtnSpacing     = 20.0f;  // centre-to-centre between buttons
+constexpr float kShadowReach    = 30.0f;  // how far the shadow goes, at most (see decorate())
 constexpr float kResizeHandle   =  6.0f;  // hit-zone width for resize edges
 
 // Hit-test bounds (top-left of each button's bounding box, relative to window.position_).

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "xserver/scene_damage.h"
 #include "xserver/unique_fd.h"
 #include "xserver/window_decorator.h"
 #include "xserver/gpu_profiler.h"
@@ -71,6 +72,17 @@ struct PerOutputTarget {
     uint32_t width{1920};
     uint32_t height{1080};
     uint32_t current_frame{0};
+    // Software rendering draws only what changed since the last frame.
+    SceneTracker scene;
+    DamageRegion damage;       // what the last composite() drew
+    struct Backdrop {          // all that a frame shows besides windows
+        VkImage wallpaper{VK_NULL_HANDLE};
+        uint32_t fit{0};
+        bool locked{false}, blank{false};
+        float scale{0};
+        bool operator==(const Backdrop&) const = default;
+    } backdrop;
+    bool overlay_shown{false};
 };
 
 class VulkanCompositor {
@@ -142,6 +154,12 @@ public:
     struct FrameData { const uint8_t* pixels; uint32_t stride; };
     [[nodiscard]] std::expected<FrameData, VulkanError> frameData(size_t output_idx) noexcept;
 
+    // The parts of the output the last composite() drew; none if nothing had changed
+    // (and then it's the same frame as before). Software rendering only.
+    [[nodiscard]] const std::vector<PixelRect>& drawnRects(size_t output_idx) const noexcept;
+    // The next frame is drawn whole.
+    void damageAll() noexcept { for (auto& ot : output_targets_) ot.scene.reset(); }
+
     // Reads back pixels from the target image to CPU memory (Testing only)
     [[nodiscard]] std::expected<std::vector<uint32_t>, VulkanError> readbackPixels(uint32_t width, uint32_t height) noexcept;
     [[nodiscard]] std::expected<std::vector<uint8_t>, VulkanError> inspectSurfacePixels(VkImage surface_image, uint32_t width, uint32_t height) noexcept;
@@ -197,6 +215,17 @@ private:
     std::expected<VkShaderModule, VulkanError> createShaderModule(const std::string& filename) const noexcept;
     uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) const noexcept;
     void destroyOutputTarget(PerOutputTarget& ot) noexcept;
+    // Which of an output's two buffers holds its last frame. (On the CPU there's only
+    // ever one: it's copied to the screen, and the next frame is drawn over it.)
+    [[nodiscard]] uint32_t lastBuffer(const PerOutputTarget& ot) const noexcept {
+        return software_ || ot.current_frame == 0 ? 0 : (ot.current_frame - 1) % 2;
+    }
+    // What's to be drawn again, of the windows and everything else.
+    void findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
+                    float scale, float scene_offset) noexcept;
+    // FBX_CHECK_DAMAGE: draw the frame whole too, and complain if it's another.
+    void checkDamage(PerOutputTarget& ot, size_t output_idx, const WindowStack& ws) noexcept;
+    bool checking_damage_{false};   // composite() is drawing that
 
     VkInstance instance_{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device_{VK_NULL_HANDLE};

@@ -216,6 +216,8 @@ static void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept {
 // whole screen blink on the login greeter. A periodic safety redraw bounds the
 // cost of any missed signal so the display can never wedge.
 static bool g_scene_dirty = true;
+// Show the next frame whatever it holds (the display may not be showing ours).
+static bool g_show_whole = true;
 
 // Seat activation gate. True while this session owns the seat; set false on
 // SeatDisable (VT switched away) and true again on SeatEnable, both from
@@ -525,7 +527,7 @@ int main(int argc, char** argv) {
                 broker->setActivationHandlers(
                     []() { g_seat_active = false;
                            LOG_INFO("[seat] SeatDisable — GPU quiesced (VT switched away)"); },
-                    []() { g_seat_active = true; g_scene_dirty = true;
+                    []() { g_seat_active = true; g_scene_dirty = true; g_show_whole = true;
                            LOG_INFO("[seat] SeatEnable — reacquired seat, repainting"); });
                 // Native seat: let xsessiond own the VT before any device is opened
                 // (it only hands devices to the seat's owner once there is one).
@@ -556,7 +558,7 @@ int main(int argc, char** argv) {
                     if (g_native_vt) {
                         g_native_vt = nullptr;
                         g_seat_active = true;
-                        g_scene_dirty = true;
+                        g_scene_dirty = g_show_whole = true;
                         grabConsoleKeyboard();
                     }
                 });
@@ -814,7 +816,7 @@ int main(int argc, char** argv) {
                 else drm_ptr->showCursorAll();
             }
             dark = p == idle::Phase::Off;
-            g_scene_dirty = true;
+            g_scene_dirty = g_show_whole = true;
         },
         .held = [] { return WakeLockService::isActive() || PresentationService::isActive(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
@@ -1000,6 +1002,7 @@ int main(int argc, char** argv) {
                 // CRTCs by the forceEnableDisplay() modeset above, so drmModeRmFB
                 // is now safe. New fb_ids are created on the next render frame.
                 releaseFbCache(drm_ptr);
+                g_show_whole = true;
 
                 // Rebuild window manager and display broker output layout.
                 // setOutputLayout preserves existing per-output scale factors.
@@ -1702,6 +1705,14 @@ int main(int argc, char** argv) {
 
         comp->setFocusedSurface(focused_surface);
         comp->setLocked(LockService::isLocked());
+        // (Whole now and then in any case, so that nothing missed stays missed.)
+        static auto last_whole = std::chrono::steady_clock::now();
+        if (const auto now = std::chrono::steady_clock::now(); g_show_whole || now - last_whole > std::chrono::seconds(5)) {
+            comp->damageAll();
+            g_show_whole = false;
+            last_whole = now;
+        }
+        bool nothing_new = false;   // the first output: nothing changed, so nothing to show
         for (size_t i = 0; i < num_outputs; ++i) {
             (void)comp->composite(i, window_stack, cursor_x, cursor_y, dx, dy, dw, dh);
         }
@@ -1715,11 +1726,14 @@ int main(int argc, char** argv) {
             // Export and flip each output to the DRM kernel
             for (size_t i = 0; i < num_outputs; ++i) {
                 if (drm_ptr && drm_ptr->copyScanout()) {
+                    const auto& drawn = comp->drawnRects(i);
+                    if (drawn.empty()) { if (i == 0) nothing_new = true; continue; }
                     auto frame = comp->frameData(i);
                     if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
                     auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
-                                                    i == 0 ? &g_flip_pending : nullptr);
+                                                    i == 0 ? &g_flip_pending : nullptr, &drawn);
                     if (!r) {
+                        g_show_whole = g_scene_dirty = true;
                         LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
                     } else if (i == 0) {
                         g_flip_pending = true;
@@ -1767,7 +1781,8 @@ int main(int argc, char** argv) {
         }
             // No display, so no page flip to report: this frame is as presented as it
             // gets. Wayland apps wait for this before they draw again.
-            if (!drm_ptr) {
+            // (Nor if the frame turned out the same as the last.)
+            if (!drm_ptr || nothing_new) {
                 timespec now{};
                 clock_gettime(CLOCK_MONOTONIC, &now);
                 shared::PresentFeedback fb{};
@@ -2396,11 +2411,21 @@ int main(int argc, char** argv) {
         (void)loop->addFd(input->getFd(), [&]() {
             auto msgs_res = input->dispatch();
             if (msgs_res) {
-                if (!msgs_res.value().empty())
-                    g_scene_dirty = true;  // input may move the cursor / focus ring
+                const uint32_t focused_before = focused_surface;
                 for (auto& msg : msgs_res.value()) {
                     handle_input(msg);
                 }
+                if (msgs_res.value().empty()) return;
+                // A pointer that only moves changes nothing we draw: the display's own
+                // cursor moves by itself, and an app that reacts sends a frame. (Drawn
+                // by a CPU, a screenful per mouse event was all it got done.)
+                const bool only_moved = std::ranges::all_of(msgs_res.value(), [](const auto& m) {
+                    return m.type_ == InputEventType::MouseMove; });
+                const bool we_draw_it = !drm_ptr || comp->isGpuCursorEnabled() ||
+                    GetDnDState().active || window_stack.isDragging() ||
+                    std::ranges::any_of(window_stack.getWindows(), &Window::is_resizing_);
+                if (!only_moved || we_draw_it || focused_surface != focused_before)
+                    g_scene_dirty = true;
             }
         });
     }

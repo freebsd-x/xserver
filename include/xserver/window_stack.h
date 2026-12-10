@@ -78,6 +78,7 @@ struct Window {
 
     xkit::Offset damage_pos_{0, 0};
     xkit::Size damage_size_{0, 0};
+    bool damage_full_{false};    // all of it changed
 
     struct {
         xkit::Offset position_{0, 0};
@@ -610,6 +611,19 @@ public:
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
+                    // (A subsurface's dx, dy are where it goes.)
+                    if (w.surface_image_ == VK_NULL_HANDLE || w.frame_w_ != width || w.frame_h_ != height ||
+                        w.is_subsurface_ || dw <= 0 || dh <= 0) {
+                        w.damage_full_ = true;
+                    } else if (w.damage_size_.width_ <= 0) {
+                        w.damage_pos_  = {dx, dy};
+                        w.damage_size_ = {dw, dh};
+                    } else {   // another frame since we last drew
+                        const float x1 = std::max(w.damage_pos_.x_ + w.damage_size_.width_, dx + dw);
+                        const float y1 = std::max(w.damage_pos_.y_ + w.damage_size_.height_, dy + dh);
+                        w.damage_pos_  = {std::min(w.damage_pos_.x_, dx), std::min(w.damage_pos_.y_, dy)};
+                        w.damage_size_ = {x1 - w.damage_pos_.x_, y1 - w.damage_pos_.y_};
+                    }
                     w.surface_image_ = image;
                     w.frame_w_ = width;
                     w.frame_h_ = height;
@@ -618,8 +632,6 @@ public:
                     if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_) {
                         w.target_size_ = {(float)width, (float)height};
                     }
-                    w.damage_pos_  = {dx, dy};
-                    w.damage_size_ = {dw, dh};
                 }
             }
         }
@@ -667,7 +679,10 @@ public:
 
     void clearDamage() noexcept {
         for (auto& ws : workspaces_) {
-            for (auto& w : ws.windows_) w.damage_size_ = {0, 0};
+            for (auto& w : ws.windows_) {
+                w.damage_size_ = {0, 0};
+                w.damage_full_ = false;
+            }
         }
     }
 

@@ -413,16 +413,29 @@ std::expected<DrmDevice::CopyTarget*, std::error_code> DrmDevice::copyTarget(siz
 }
 
 std::expected<void, std::error_code> DrmDevice::presentPixels(
-    size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data) noexcept {
+    size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data,
+    const std::vector<PixelRect>* changed) noexcept {
     auto target = copyTarget(output_idx);
     if (!target) return std::unexpected(target.error());
     CopyTarget& t = **target;
     DumbFrame& f = t.frames[t.next];
     const size_t line = static_cast<size_t>(t.width) * 4;
     if (stride < line) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-    for (uint32_t y = 0; y < t.height; ++y)
-        std::memcpy(f.pixels + static_cast<size_t>(y) * f.pitch,
-                    pixels + static_cast<size_t>(y) * stride, line);
+    // Each buffer is a frame or more behind: what changed since is copied, not just what
+    // changed now.
+    const auto width = static_cast<int32_t>(t.width), height = static_cast<int32_t>(t.height);
+    for (DumbFrame& each : t.frames) {
+        if (!changed) each.all_stale = true;
+        else for (const PixelRect& r : *changed) each.stale.add(r.clipped(width, height));
+    }
+    const std::vector<PixelRect> all{{0, 0, width, height}};
+    for (const PixelRect& r : f.all_stale ? all : f.stale.rects())
+        for (int32_t y = r.y0; y < r.y1; ++y)
+            std::memcpy(f.pixels + static_cast<size_t>(y) * f.pitch + static_cast<size_t>(r.x0) * 4,
+                        pixels + static_cast<size_t>(y) * stride + static_cast<size_t>(r.x0) * 4,
+                        static_cast<size_t>(r.x1 - r.x0) * 4);
+    f.all_stale = false;
+    f.stale.clear();
     if (auto r = flipOutput(output_idx, f.fb_id, user_data); !r) return r;   // not shown: copied over next time
     t.next ^= 1;
     return {};

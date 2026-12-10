@@ -771,6 +771,30 @@ void VulkanCompositor::setWallpaper(const std::string& path, uint32_t fit_mode) 
               << decoded->width_ << "x" << decoded->height_ << ")\n";
 }
 
+// The pixels a rectangle of the desktop touches, and one around (it may be drawn scaled).
+static PixelRect pixelRect(float x, float y, float w, float h, float scale) noexcept {
+    const auto px = [scale](float v) { return std::clamp(v * scale, -100000.0f, 100000.0f); };
+    return {static_cast<int32_t>(std::floor(px(x))) - 1, static_cast<int32_t>(std::floor(px(y))) - 1,
+            static_cast<int32_t>(std::ceil(px(x + w))) + 1, static_cast<int32_t>(std::ceil(px(y + h))) + 1};
+}
+
+// All that drawing a window may touch: its content, and its frame and shadow.
+static PixelRect windowBounds(const Window& w, float scale, float offset) noexcept {
+    const bool has_geom = w.geom_w_ > 0;
+    const float x = w.position_.x_ + offset, y = w.position_.y_;
+    PixelRect r = pixelRect(x - (has_geom ? static_cast<float>(w.geom_x_) : 0.0f),
+                            y - (has_geom ? static_cast<float>(w.geom_y_) : 0.0f),
+                            w.size_.width_, w.size_.height_, scale);
+    if (w.is_shell_ || w.is_subsurface_ || w.layer_ >= 0) return r;
+    // (The frame doesn't move with the scene. A narrow window's title sticks out of it.)
+    const float cw = has_geom ? static_cast<float>(w.geom_w_) : w.size_.width_;
+    const float ch = has_geom ? static_cast<float>(w.geom_h_) : w.size_.height_;
+    const float title = 80.0f + 24.0f * static_cast<float>(w.title_.size());
+    return r.united(pixelRect(w.position_.x_ - kShadowReach, y - kTitleBarHeight - kShadowReach,
+                              std::max(cw, title) + 2 * kShadowReach,
+                              ch + kTitleBarHeight + 2 * kShadowReach, scale));
+}
+
 std::expected<void, VulkanError> VulkanCompositor::composite(
     size_t output_idx,
     const WindowStack& ws,
@@ -781,6 +805,16 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     if (output_idx >= output_targets_.size())
         return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
+    // Use per-output filtered + coordinate-adjusted window list
+    const auto windows = ws.getWindowsForOutput(output_idx);
+    const PixelRect whole{0, 0, static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height)};
+    std::vector<PixelRect> rects{whole};
+    if (software_ && !checking_damage_) {
+        findDamage(ot, output_idx, windows, ws.getOutputScale(output_idx), ws.scene_offset_);
+        rects = ot.damage.rects();
+        if (rects.empty()) return {};   // the last frame is still right
+    }
+    const bool partial = rects.size() != 1 || rects[0] != whole;
 
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,0,command_pool_,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
     VkCommandBuffer cmd; vkAllocateCommandBuffers(device_, &ai, &cmd);
@@ -801,19 +835,23 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         pfn_begin_label_(cmd, &lbl);
     }
 
-    uint32_t buf_idx = ot.current_frame % 2;
+    const uint32_t buf_idx = software_ ? (checking_damage_ ? 1 : 0) : ot.current_frame % 2;
     // Desktop background. The shell renders a transparent desktop and sits above
     // app windows, so this clear colour is the wallpaper shown behind every app.
     VkClearValue cv;
     cv.color.float32[0] = 0.04f; cv.color.float32[1] = 0.10f; cv.color.float32[2] = 0.18f; cv.color.float32[3] = 1.0f;
     if (locked_ || blank_) cv.color.float32[0] = cv.color.float32[1] = cv.color.float32[2] = 0.0f;
     VkRenderPassBeginInfo rpb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,0,render_pass_,ot.target_framebuffer[buf_idx],{{0,0},{ot.width,ot.height}},1,&cv};
+    if (partial) {   // over the last frame
+        rpb.renderPass = render_pass_load_;
+        PixelRect around;
+        for (const PixelRect& r : rects) around = around.united(r);
+        rpb.renderArea = {{around.x0, around.y0}, {static_cast<uint32_t>(around.x1 - around.x0), static_cast<uint32_t>(around.y1 - around.y0)}};
+    }
     vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport vp{0, 0, (float)ot.width, (float)ot.height, 0, 1};
     vkCmdSetViewport(cmd, 0, 1, &vp);
-    VkRect2D scissor = {{0,0},{ot.width,ot.height}};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     // HiDPI: window positions are in logical pixels; convert to physical via scale.
     // Passing (physical / scale) as the NDC normalizer makes the shader compute
@@ -823,6 +861,15 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     float logical_w = static_cast<float>(ot.width)  / scale;
     float logical_h = static_cast<float>(ot.height) / scale;
     if (decorator_) decorator_->setScreenSize(logical_w, logical_h);
+
+    for (const PixelRect& rect : rects) {
+    const VkRect2D scissor = {{rect.x0, rect.y0}, {static_cast<uint32_t>(rect.x1 - rect.x0), static_cast<uint32_t>(rect.y1 - rect.y0)}};
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    if (partial) {
+        const VkClearAttachment clear{VK_IMAGE_ASPECT_COLOR_BIT, 0, cv};
+        const VkClearRect where{scissor, 0, 1};
+        vkCmdClearAttachments(cmd, 1, &clear, 1, &where);
+    }
 
     // Desktop wallpaper: background texture drawn below every window. The quad is
     // sized per fit_mode (overflow is clipped by the scissor; letterboxed areas keep
@@ -868,10 +915,9 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         }
     }
 
-    // Use per-output filtered + coordinate-adjusted window list
-    auto windows = ws.getWindowsForOutput(output_idx);
     for (const auto& w : windows) {
         if (w.surface_image_ == VK_NULL_HANDLE) continue;
+        if (partial && !windowBounds(w, scale, w.is_shell_ ? 0.0f : ws.scene_offset_).intersects(rect)) continue;
         if (blank_ || (locked_ && w.surface_id_ != shared::kLockSurfaceId)) continue;
         auto it = descriptor_sets_.find(w.surface_image_);
         if (it != descriptor_sets_.end() && graphics_pipeline_ != VK_NULL_HANDLE) {
@@ -901,6 +947,8 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
             }
         }
     }
+
+    }   // each rect
 
     // ── iOS-style GPU cursor blob (touchpad/tablet mode only) ──────────────────
     if (!blank_ && gpu_cursor_enabled_ && cursor_pipeline_ != VK_NULL_HANDLE) {
@@ -952,13 +1000,15 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 2, copy_barriers);
 
-    VkImageCopy region{
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-        {ot.width, ot.height, 1}
-    };
+    std::vector<VkImageCopy> regions;
+    for (const PixelRect& r : rects)
+        regions.push_back({
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {r.x0, r.y0, 0},
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {r.x0, r.y0, 0},
+            {static_cast<uint32_t>(r.x1 - r.x0), static_cast<uint32_t>(r.y1 - r.y0), 1}
+        });
     vkCmdCopyImage(cmd, ot.render_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL,
-                        ot.target_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                        ot.target_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(regions.size()), regions.data());
 
     // GPU timestamp: frame end (bottom-of-pipe), close debug label.
     if (profiler) profiler->endFrame(cmd);
@@ -977,8 +1027,107 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     }
 
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+    if (checking_damage_) return {};
     ++ot.current_frame;
+    static const bool check = std::getenv("FBX_CHECK_DAMAGE") != nullptr;
+    if (check && software_ && !gpu_cursor_enabled_) checkDamage(ot, output_idx, ws);
     return {};
+}
+
+void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
+                                  float scale, float scene_offset) noexcept {
+    const PerOutputTarget::Backdrop backdrop{wallpaper_image_, wallpaper_fit_, locked_, blank_, scale};
+    static const bool always = std::getenv("FBX_FULL_REDRAW") != nullptr;
+    if (always || backdrop != ot.backdrop || gpu_cursor_enabled_ || (debug_overlay_visible_ && output_idx == 0) || ot.overlay_shown)
+        ot.scene.reset();
+    ot.backdrop = backdrop;
+    ot.overlay_shown = gpu_cursor_enabled_ || (debug_overlay_visible_ && output_idx == 0);
+
+    std::vector<SceneItem> items;
+    items.reserve(windows.size());
+    for (const Window& w : windows) {
+        if (blank_ || (locked_ && w.surface_id_ != shared::kLockSurfaceId)) continue;
+        const float offset = w.is_shell_ ? 0.0f : scene_offset;
+        SceneItem it;
+        it.id = w.surface_id_;
+        it.x = w.position_.x_ - (w.geom_w_ > 0 ? static_cast<float>(w.geom_x_) : 0.0f) + offset;
+        it.y = w.position_.y_ - (w.geom_w_ > 0 ? static_cast<float>(w.geom_y_) : 0.0f);
+        it.w = w.size_.width_;
+        it.h = w.size_.height_;
+        it.opacity = w.opacity_;
+        it.focused = !w.is_shell_ && w.surface_id_ == focused_surface_id_;
+        it.drawn = w.surface_image_ != VK_NULL_HANDLE;
+        it.geometry[0] = static_cast<uint32_t>(w.geom_x_);
+        it.geometry[1] = static_cast<uint32_t>(w.geom_y_);
+        it.geometry[2] = static_cast<uint32_t>(w.geom_w_);
+        it.geometry[3] = static_cast<uint32_t>(w.geom_h_);
+        it.title = w.title_;
+        it.bounds = windowBounds(w, scale, offset);
+        if (w.damage_full_) {
+            it.content = it.bounds;
+        } else if (w.damage_size_.width_ > 0 && w.frame_w_ > 0 && w.frame_h_ > 0) {
+            // In its frame's pixels; its frame may be drawn at another size.
+            const float sx = it.w / static_cast<float>(w.frame_w_), sy = it.h / static_cast<float>(w.frame_h_);
+            it.content = pixelRect(it.x + w.damage_pos_.x_ * sx, it.y + w.damage_pos_.y_ * sy,
+                                   w.damage_size_.width_ * sx, w.damage_size_.height_ * sy, scale);
+        }
+        items.push_back(std::move(it));
+    }
+    ot.damage = ot.scene.update(std::move(items), static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height));
+}
+
+const std::vector<PixelRect>& VulkanCompositor::drawnRects(size_t output_idx) const noexcept {
+    static const std::vector<PixelRect> kNone;
+    return output_idx < output_targets_.size() ? output_targets_[output_idx].damage.rects() : kNone;
+}
+
+void VulkanCompositor::checkDamage(PerOutputTarget& ot, size_t output_idx, const WindowStack& ws) noexcept {
+    checking_damage_ = true;
+    (void)composite(output_idx, ws);
+    checking_damage_ = false;
+    const uint8_t* at[2];
+    for (int i = 0; i < 2; ++i) {
+        if (!ot.target_mapped[i] &&
+            vkMapMemory(device_, ot.target_memory[i], 0, VK_WHOLE_SIZE, 0, &ot.target_mapped[i]) != VK_SUCCESS) {
+            ot.target_mapped[i] = nullptr;
+            return;
+        }
+        VkImageSubresource sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout layout;
+        vkGetImageSubresourceLayout(device_, ot.target_image[i], &sub, &layout);
+        at[i] = static_cast<const uint8_t*>(ot.target_mapped[i]) + layout.offset;
+    }
+    PixelRect wrong;
+    uint32_t first[2]{};
+    int64_t count = 0;
+    for (uint32_t y = 0; y < ot.height; ++y) {
+        const auto* a = reinterpret_cast<const uint32_t*>(at[0] + static_cast<size_t>(y) * ot.stride);
+        const auto* b = reinterpret_cast<const uint32_t*>(at[1] + static_cast<size_t>(y) * ot.stride);
+        if (std::memcmp(a, b, static_cast<size_t>(ot.width) * 4) == 0) continue;
+        for (uint32_t x = 0; x < ot.width; ++x)
+            if (a[x] != b[x]) {
+                if (!count) { first[0] = a[x]; first[1] = b[x]; }
+                ++count;
+                const auto px = static_cast<int32_t>(x), py = static_cast<int32_t>(y);
+                wrong = wrong.united({px, py, px + 1, py + 1});
+            }
+    }
+    static uint64_t frames = 0, partial = 0;
+    ++frames;
+    partial += ot.damage.rects().size() != 1 || ot.damage.rects()[0].area() != static_cast<int64_t>(ot.width) * ot.height;
+    if (count) {
+        std::cout << "[damage] drawn:";
+        for (const PixelRect& r : ot.damage.rects()) std::cout << " " << r.x0 << "," << r.y0 << " - " << r.x1 << "," << r.y1;
+        std::cout << "; windows:";
+        for (const Window& w : ws.getWindowsForOutput(output_idx))
+            std::cout << " " << w.surface_id_ << (w.damage_full_ ? " (new)" : w.damage_size_.width_ > 0 ? " (changed)" : "");
+        std::cout << "\n[damage] first wrong: " << std::hex << first[0] << " not " << first[1] << std::dec << "\n";
+    }
+    if (count)
+        std::cout << "[damage] WRONG frame " << ot.current_frame << ": " << count << " pixels in "
+                  << wrong.x0 << "," << wrong.y0 << " - " << wrong.x1 << "," << wrong.y1 << "\n" << std::flush;
+    if (frames % 20 == 0)
+        std::cout << "[damage] " << frames << " frames checked, " << partial << " of them partial\n" << std::flush;
 }
 
 // Backward-compat wrapper
@@ -992,7 +1141,7 @@ std::expected<VulkanCompositor::FrameData, VulkanError> VulkanCompositor::frameD
     if (!software_ || output_idx >= output_targets_.size()) return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
     if (ot.current_frame == 0) return std::unexpected(VulkanError::ImportFailed);
-    const uint32_t buf_idx = (ot.current_frame - 1) % 2;
+    const uint32_t buf_idx = lastBuffer(ot);
     // (Unmapped by vkFreeMemory, with the target.)
     if (!ot.target_mapped[buf_idx] &&
         vkMapMemory(device_, ot.target_memory[buf_idx], 0, VK_WHOLE_SIZE, 0, &ot.target_mapped[buf_idx]) != VK_SUCCESS) {
@@ -1009,7 +1158,7 @@ std::expected<VulkanCompositor::FrameData, VulkanError> VulkanCompositor::frameD
 std::expected<int, VulkanError> VulkanCompositor::exportTarget(size_t output_idx) noexcept {
     if (output_idx >= output_targets_.size()) return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
-    uint32_t buf_idx = (ot.current_frame - 1) % 2;
+    const uint32_t buf_idx = lastBuffer(ot);
     VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,0,ot.target_memory[buf_idx],VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
     int fd = -1; auto fp = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(device_, "vkGetMemoryFdKHR");
     if (!fp || fp(device_, &gi, &fd) != VK_SUCCESS) return std::unexpected(VulkanError::ImportFailed);
@@ -1027,7 +1176,7 @@ VulkanCompositor::captureToShm(size_t output_idx) noexcept {
         return std::unexpected(VulkanError::ImportFailed);
 
     auto& ot = output_targets_[output_idx];
-    uint32_t buf_idx = (ot.current_frame > 0) ? (ot.current_frame - 1) % 2 : 0;
+    const uint32_t buf_idx = lastBuffer(ot);
     uint32_t w = ot.width, h = ot.height;
     uint32_t stride = w * 4; // XRGB8888 = 4 bytes/pixel
     VkDeviceSize total = static_cast<VkDeviceSize>(stride) * h;
@@ -1145,7 +1294,7 @@ std::expected<std::vector<uint32_t>, VulkanError> VulkanCompositor::readbackPixe
     // Read from the buffer that held the most-recently composited frame.
     // composite() writes to target_image[(current_frame-1) % 2] and then
     // increments current_frame, so the last written slot is:
-    uint32_t last_idx = (ot.current_frame == 0) ? 0 : (ot.current_frame - 1) % 2;
+    const uint32_t last_idx = lastBuffer(ot);
     VkDeviceSize s = static_cast<VkDeviceSize>(w) * h * 4;
     VkBuffer sb; VkDeviceMemory sm;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,0,0,s,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0};

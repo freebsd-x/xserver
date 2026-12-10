@@ -120,6 +120,40 @@ TEST_F(CopyScanout, FramesReachTheScreen) {
     }
 }
 
+// Only what changed is copied, and each of the two buffers gets what the other did.
+TEST_F(CopyScanout, OnlyWhatChangedIsCopied) {
+    drm->setCopyScanout(true);
+    ASSERT_TRUE(drm->forceEnableDisplay());
+    bool pending = true;
+    const auto show = [&](const std::vector<uint8_t>& f, const std::vector<fbx::xserver::PixelRect>& changed) {
+        auto r = drm->presentPixels(0, f.data(), kStride, &pending, &changed);
+        vblank();
+        return r.has_value();
+    };
+    // The first into each is all of it, whatever's said.
+    ASSERT_TRUE(show(frame(1), {{0, 0, 1, 1}}));
+    EXPECT_EQ(1u << 16 | (H - 1) << 8 | (W - 1), at(W - 1, H - 1));
+    ASSERT_TRUE(show(frame(2), {{0, 0, int(W), int(H)}}));
+    EXPECT_EQ(2u << 16 | 7 << 8 | 7, at(7, 7));
+    // (The buffer frame 1 went to lacks frame 2's change too: all of it.)
+    ASSERT_TRUE(show(frame(3), {{10, 10, 20, 20}}));
+    EXPECT_EQ(3u << 16 | 7 << 8 | 7, at(7, 7));
+    ASSERT_TRUE(show(frame(4), {{30, 30, 40, 40}}));
+    EXPECT_EQ(4u << 16 | 35 << 8 | 35, at(35, 35));
+    EXPECT_EQ(4u << 16 | 15 << 8 | 15, at(15, 15));
+    EXPECT_EQ(2u << 16 | 7 << 8 | 7, at(7, 7));        // unchanged, and so not copied
+    EXPECT_EQ(2u << 16 | 10 << 8 | 50, at(50, 10));
+    // Off the screen's edges: no further.
+    ASSERT_TRUE(show(frame(5), {{-5, -5, 2, 2}, {int(W) - 2, int(H) - 2, int(W) + 9, int(H) + 9}}));
+    EXPECT_EQ(5u << 16, at(0, 0));
+    EXPECT_EQ(5u << 16 | (H - 1) << 8 | (W - 1), at(W - 1, H - 1));
+    // Nothing said: all of it.
+    auto f = frame(6);
+    ASSERT_TRUE(drm->presentPixels(0, f.data(), kStride, &pending));
+    vblank();
+    EXPECT_EQ(6u << 16 | 7 << 8 | 7, at(7, 7));
+}
+
 // Too early (the last flip isn't done): refused, and the next frame is fine.
 TEST_F(CopyScanout, AFrameTooEarlyIsRefused) {
     drm->setCopyScanout(true);

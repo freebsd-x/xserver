@@ -1,5 +1,6 @@
 #pragma once
 
+#include "xserver/scene_damage.h"
 #include "xserver/unique_fd.h"
 #include <string>
 #include <memory>
@@ -108,8 +109,10 @@ public:
     void setCopyScanout(bool on) noexcept { copy_scanout_ = on; }
     [[nodiscard]] bool copyScanout() const noexcept { return copy_scanout_; }
     // Copy a frame (XRGB8888, the output's size, `stride` bytes per line) and flip to it.
+    // `changed`: the only parts that differ from the frame before.
     [[nodiscard]] std::expected<void, std::error_code> presentPixels(
-        size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data = nullptr) noexcept;
+        size_t output_idx, const uint8_t* pixels, uint32_t stride, void* user_data = nullptr,
+        const std::vector<PixelRect>* changed = nullptr) noexcept;
 
     // Physically power on all connected outputs (DPMS ON)
     [[nodiscard]] std::expected<void, std::error_code> forceEnableDisplay() noexcept;
@@ -194,6 +197,9 @@ private:
         uint32_t handle{0}, pitch{0}, fb_id{0};
         uint64_t size{0};
         uint8_t* pixels{nullptr};
+        // What has changed since it was last copied into: all of it, at first.
+        bool all_stale{true};
+        DamageRegion stale;
     };
     struct CopyTarget {
         uint32_t  width{0}, height{0};
