@@ -35,6 +35,7 @@
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <dev/evdev/input.h>
+#include <termios.h>
 #include <time.h>
 #include <sys/wait.h>
 #include <spawn.h>
@@ -499,26 +500,69 @@ class NativeSeatOps final : public SeatOps {
 public:
     bool takeVt(int owner_fd) override {
         if (!g_fake_vt_log.empty()) { fake_log("take"); return true; }
-        // The compositor's own VT (where startx ran) — never someone else's
-        // console. With no VT of its own, the one the user is looking at.
+        // A VT of the desktop's own: a free one, with no shell on it. Even in K_CODE
+        // the kernel hands each key to the VT's tty (as its key code), so on the VT
+        // startx was run from, whatever was typed into the desktop also reached the
+        // shell there: the "2" key is code 3, Ctrl+C; "=" is code 13, Return; others
+        // are letters and punctuation. Only if there's no free VT: the compositor's
+        // own (where startx ran), or the one the user is looking at.
         // VT numbers are 1-based; ttyv names are hex.
         int ctl = ::open("/dev/ttyv0", O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (ctl < 0) { std::perror("xsessiond: open /dev/ttyv0"); return false; }
         int active = 0;
         const bool got = ::ioctl(ctl, VT_GETACTIVE, &active) == 0 && active >= 1;
+        if (!got) { std::perror("xsessiond: VT_GETACTIVE"); ::close(ctl); return false; }
+        const int free_vt = openFreeVt(ctl);
         ::close(ctl);
-        if (!got) { std::perror("xsessiond: VT_GETACTIVE"); return false; }
+        if (free_vt > 0) {
+            home_vt_ = active;
+            return claimVt(free_vt);
+        }
+        std::fprintf(stderr, "xsessiond: no free VT; using the compositor's own\n");
         if (const int own = peer_vt(owner_fd); own > 0) {
             if (own != active)
                 std::fprintf(stderr, "xsessiond: compositor's VT %d isn't the one in front (%d)\n",
                              own, active);
             active = own;
         }
-        char path[32];
-        std::snprintf(path, sizeof(path), "/dev/ttyv%x", active - 1);
-        int fd = ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
-        if (fd < 0) { std::perror("xsessiond: open VT"); return false; }
+        home_vt_ = 0;
+        vt_fd_ = openVt(active);
+        if (vt_fd_ < 0) { std::perror("xsessiond: open VT"); return false; }
+        return claimVt(active);
+    }
 
+private:
+    static int openVt(int n) {
+        char path[32];
+        std::snprintf(path, sizeof(path), "/dev/ttyv%x", n - 1);
+        return ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    }
+
+    // Open a VT nothing uses (vt_fd_) and bring it to the front. Its number, or 0.
+    int openFreeVt(int ctl) {
+        int n = 0;
+        if (::ioctl(ctl, VT_OPENQRY, &n) != 0 || n < 1) return 0;
+        const int fd = openVt(n);
+        if (fd < 0) return 0;
+        if (::ioctl(fd, VT_ACTIVATE, n) == 0) {
+            // Not VT_WAITACTIVE: it waits for ever if the VT in front won't let go.
+            for (int i = 0; i < 100; ++i) {
+                int now = 0;
+                if (::ioctl(fd, VT_GETACTIVE, &now) == 0 && now == n) {
+                    vt_fd_ = fd;
+                    return n;
+                }
+                ::usleep(10'000);
+            }
+        }
+        std::fprintf(stderr, "xsessiond: couldn't switch to VT %d\n", n);
+        ::close(fd);
+        return 0;
+    }
+
+    // Take over VT n, open as vt_fd_.
+    bool claimVt(int n) {
+        const int fd = vt_fd_;
         saved_kbmode_ = K_XLATE;
         (void)::ioctl(fd, KDGKBMODE, &saved_kbmode_);
         // frsig must be a valid signal on FreeBSD (it's otherwise unused):
@@ -530,19 +574,29 @@ public:
         vm.frsig = SIGIO;
         if (::ioctl(fd, VT_SETMODE, &vm) != 0) {
             std::perror("xsessiond: VT_SETMODE");
+            if (home_vt_ > 0) (void)::ioctl(fd, VT_ACTIVATE, home_vt_);
             ::close(fd);
+            vt_fd_ = -1;
             return false;
+        }
+        // Key codes are only bytes: none of them interrupts or echoes.
+        if (::tcgetattr(fd, &saved_tio_) == 0) {
+            tio_saved_ = true;
+            struct termios raw = saved_tio_;
+            ::cfmakeraw(&raw);
+            (void)::tcsetattr(fd, TCSANOW, &raw);
         }
         // Graphics: the console stops drawing over the display. K_CODE: keys
         // stop reaching the tty as text (FreeBSD has no K_OFF), so nothing typed
         // into the desktop — a password — leaks into the shell on this VT.
         if (::ioctl(fd, KDSETMODE, KD_GRAPHICS) != 0) std::perror("xsessiond: KD_GRAPHICS");
         if (::ioctl(fd, KDSKBMODE, K_CODE) != 0)     std::perror("xsessiond: K_CODE");
-        vt_fd_ = fd;
-        vt_num_ = active;
-        std::fprintf(stderr, "xsessiond: took VT %d\n", active);
+        vt_num_ = n;
+        std::fprintf(stderr, "xsessiond: took VT %d\n", n);
         return true;
     }
+
+public:
 
     void restoreVt() override {
         if (!g_fake_vt_log.empty()) { fake_log("restore"); return; }
@@ -552,6 +606,13 @@ public:
         struct vt_mode vm{};
         vm.mode = VT_AUTO;
         (void)::ioctl(vt_fd_, VT_SETMODE, &vm);
+        if (tio_saved_) (void)::tcsetattr(vt_fd_, TCSAFLUSH, &saved_tio_);
+        tio_saved_ = false;
+        // Back to the console the desktop was started from, if it's still in front.
+        int now = 0;
+        if (home_vt_ > 0 && ::ioctl(vt_fd_, VT_GETACTIVE, &now) == 0 && now == vt_num_)
+            (void)::ioctl(vt_fd_, VT_ACTIVATE, home_vt_);
+        home_vt_ = 0;
         ::close(vt_fd_);
         std::fprintf(stderr, "xsessiond: gave VT %d back to the console\n", vt_num_);
         vt_fd_ = -1;
@@ -640,6 +701,9 @@ private:
 
     int vt_fd_ = -1;
     int vt_num_ = 0;
+    int home_vt_ = 0;              // the VT in front before ours (0: we took that one)
+    struct termios saved_tio_{};
+    bool tio_saved_ = false;
     int saved_kbmode_ = K_XLATE;
 };
 
