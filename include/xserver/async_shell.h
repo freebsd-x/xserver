@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <cstdio>
 #include <spawn.h>
@@ -117,16 +118,18 @@ public:
     // Returns the cached stdout of the program `args` (argv, no shell),
     // refreshing it on a detached thread. Never blocks. The refresh is
     // hard-capped with timeout(1) so a hung command can't leak a stuck thread.
-    std::string get(std::vector<std::string> args, int timeout_sec = 4) {
-        auto e = refresh(std::move(args), timeout_sec);
+    // `fresh_for`: what it said that recently will do (what's polled every second or
+    // so needn't be a new process each time).
+    std::string get(std::vector<std::string> args, int timeout_sec = 4, std::chrono::seconds fresh_for = {}) {
+        auto e = refresh(std::move(args), timeout_sec, fresh_for);
         std::lock_guard<std::mutex> lk(e->out_mtx);
         return e->output;
     }
 
     // Did the program's last (cached) run exit 0? Same never-blocking refresh
     // as get(); false until a first run has finished.
-    bool succeeded(std::vector<std::string> args, int timeout_sec = 4) {
-        auto e = refresh(std::move(args), timeout_sec);
+    bool succeeded(std::vector<std::string> args, int timeout_sec = 4, std::chrono::seconds fresh_for = {}) {
+        auto e = refresh(std::move(args), timeout_sec, fresh_for);
         std::lock_guard<std::mutex> lk(e->out_mtx);
         return e->exit_code == 0;
     }
@@ -136,10 +139,11 @@ private:
         std::mutex        out_mtx;
         std::string       output;
         int               exit_code = -1;
+        std::chrono::steady_clock::time_point ran{};   // (out_mtx too) when it last finished
         std::atomic<bool> inflight{false};
     };
 
-    std::shared_ptr<Entry> refresh(std::vector<std::string> args, int timeout_sec) {
+    std::shared_ptr<Entry> refresh(std::vector<std::string> args, int timeout_sec, std::chrono::seconds fresh_for) {
         std::string key;
         for (const auto& a : args) { key += a; key += '\x1f'; }
         std::shared_ptr<Entry> e;
@@ -148,6 +152,10 @@ private:
             auto& slot = cache_[key];
             if (!slot) slot = std::make_shared<Entry>();
             e = slot;
+        }
+        if (fresh_for.count() > 0) {
+            std::lock_guard<std::mutex> lk(e->out_mtx);
+            if (e->ran != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - e->ran < fresh_for) return e;
         }
         bool expected = false;
         if (e->inflight.compare_exchange_strong(expected, true)) {
@@ -158,6 +166,7 @@ private:
                     std::lock_guard<std::mutex> lk(e->out_mtx);
                     e->output = std::move(out);
                     e->exit_code = code;
+                    e->ran = std::chrono::steady_clock::now();
                 }
                 e->inflight.store(false, std::memory_order_release);
             }).detach();

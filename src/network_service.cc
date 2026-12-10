@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -70,7 +71,7 @@ static std::string runCmd(std::vector<std::string> args) noexcept {
     // Never block the compositor's event loop: wpa_cli/ifconfig can hang when
     // wpa_supplicant isn't responding. Return the cached output and refresh it
     // on a background thread (see AsyncShellCache).
-    return g_asyncShell.get(std::move(args));
+    return g_asyncShell.get(std::move(args), 4, std::chrono::seconds(5));
 }
 
 // ── GetStatus ─────────────────────────────────────────────────────────────────
@@ -120,22 +121,16 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
                      ConfigService::get("net.last_ssid", "").c_str(),
                      sizeof(status.current_ssid_) - 1);
 
-    // Cumulative RX/TX bytes from netstat -ibn (link-layer counters).
-    // FreeBSD netstat -ibn format (link line):
-    //   Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll
-    if (!iface.empty()) {
-        std::string nb = runCmd({"netstat", "-ibn", "-I", iface});
-        auto pos = nb.find("<Link#");
-        if (pos != std::string::npos) {
-            size_t ls = nb.rfind('\n', pos);
-            ls = (ls == std::string::npos) ? 0 : ls + 1;
-            std::istringstream row(nb.substr(ls, nb.find('\n', pos) - ls));
-            std::string tok;
-            for (int f = 0; row >> tok; ++f) {
-                if (f == 7) { try { status.rx_bytes_ = std::stoull(tok); } catch (...) {} }
-                if (f == 10) { try { status.tx_bytes_ = std::stoull(tok); } catch (...) {} break; }
-            }
+    // Bytes received and sent so far: the interface's own counters.
+    if (ifaddrs* all = nullptr; !iface.empty() && ::getifaddrs(&all) == 0) {
+        for (const ifaddrs* a = all; a; a = a->ifa_next) {
+            if (!a->ifa_addr || a->ifa_addr->sa_family != AF_LINK || !a->ifa_data || iface != a->ifa_name) continue;
+            const auto* d = static_cast<const if_data*>(a->ifa_data);
+            status.rx_bytes_ = d->ifi_ibytes;
+            status.tx_bytes_ = d->ifi_obytes;
+            break;
         }
+        ::freeifaddrs(all);
     }
 
     return status;

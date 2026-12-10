@@ -119,11 +119,11 @@ std::string BluetoothService::runCmd(std::vector<std::string> args) noexcept {
 }
 
 bool BluetoothService::adapterPresent() noexcept {
-    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_bd_addr"});   // cached exit status
+    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_bd_addr"}, 4, std::chrono::seconds(10));   // cached exit status
 }
 
 bool BluetoothService::adapterEnabled() noexcept {
-    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_local_features"});
+    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_local_features"}, 4, std::chrono::seconds(10));
 }
 
 void BluetoothService::setEnabled(bool on) noexcept {

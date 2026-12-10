@@ -2,6 +2,7 @@
 #include "xserver/backlight.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
+#include <chrono>
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <algorithm>
@@ -136,7 +137,15 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case BacklightOpcode::GetBrightness: {
         BacklightState st{};
-        st.level_ = getLevel();
+        // The shell asks every second, and asking the device is a process run while the
+        // desktop waits: what we know will do, but for a look now and then.
+        static auto looked = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (current_level_ == 0xFFu || now - looked > std::chrono::seconds(30)) {
+            (void)getLevel();
+            looked = now;
+        }
+        st.level_ = current_level_;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
