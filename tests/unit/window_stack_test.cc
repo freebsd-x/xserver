@@ -451,3 +451,35 @@ TEST_F(WindowStackTest, ModalBlocksHitTestOnOtherWindows) {
 }
 
 } // namespace fbx::xserver::testing
+
+// ─── What changed since the last frame ────────────────────────────────────────
+
+TEST(WindowStackDamage, ANewWindowIsAllNew) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 100, 80);
+    EXPECT_TRUE(ws.getWindows().front().damage_full_);
+    ws.clearDamage();
+    EXPECT_FALSE(ws.getWindows().front().damage_full_);
+    // Another in its place, before the next frame.
+    ws.removeWindow(1);
+    ws.addWindow(1, VK_NULL_HANDLE, 100, 80);
+    EXPECT_TRUE(ws.getWindows().front().damage_full_);
+}
+
+TEST(WindowStackDamage, FramesAddUp) {
+    fbx::xserver::WindowStack ws;
+    const auto image = reinterpret_cast<VkImage>(uintptr_t{1});
+    ws.addWindow(1, image, 100, 80);
+    ws.updateSurface(1, image, 100, 80, 0, 0, 100, 80);
+    ws.clearDamage();
+    ws.updateSurface(1, image, 100, 80, 10, 10, 5, 5);
+    ws.updateSurface(1, image, 100, 80, 40, 20, 10, 10);
+    const auto& w = ws.getWindows().front();
+    EXPECT_FALSE(w.damage_full_);
+    EXPECT_FLOAT_EQ(10, w.damage_pos_.x_);
+    EXPECT_FLOAT_EQ(10, w.damage_pos_.y_);
+    EXPECT_FLOAT_EQ(40, w.damage_size_.width_);
+    EXPECT_FLOAT_EQ(20, w.damage_size_.height_);
+    ws.updateSurface(1, image, 120, 80, 0, 0, 1, 1);   // another size
+    EXPECT_TRUE(ws.getWindows().front().damage_full_);
+}

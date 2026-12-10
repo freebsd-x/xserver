@@ -78,7 +78,8 @@ struct Window {
 
     xkit::Offset damage_pos_{0, 0};
     xkit::Size damage_size_{0, 0};
-    bool damage_full_{false};    // all of it changed
+    bool damage_full_{true};     // all of it changed (as for a window just added: one
+                                 // just gone may have had its id and its place)
 
     struct {
         xkit::Offset position_{0, 0};
