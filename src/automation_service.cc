@@ -86,7 +86,7 @@ std::optional<shared::InputMessage> AutomationService::ProcessMessage(std::share
         if (comp && stack) {
             for (const auto& w : stack->getWindows()) {
                 if (w.surface_id_ == surface_id) {
-                    auto pixels = comp->inspectSurfacePixels(w.surface_image_, w.size_.width_, w.size_.height_);
+                    auto pixels = comp->inspectSurfacePixels(w.surface_image_, w.frame_w_, w.frame_h_);
                     if (pixels) {
                         std::strncpy(reinterpret_cast<char*>(response.payload_), "PIXELS_CAPTURED", 255);
                     }

@@ -255,6 +255,82 @@ TEST_F(WindowStackTest, MaximizeToggleRestores) {
     EXPECT_FLOAT_EQ(w.target_size_.height_, 300.0f);
 }
 
+// ── Windows whose app draws at the size it's told ─────────────────────────────
+
+using Clock = std::chrono::steady_clock;
+
+TEST_F(WindowStackTest, FramesDontUndoAResize) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setResizes(1);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 400, 300);
+    stack_.maximizeWindow(1);
+    const auto target = stack_.getWindows()[0].target_size_;
+    stack_.updateSurface(1, VK_NULL_HANDLE, 400, 300);   // drawn before it knew
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.width_, target.width_);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.height_, target.height_);
+
+    // One that doesn't resize when told is the size of its frames, as ever.
+    stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.updateSurface(2, VK_NULL_HANDLE, 500, 350);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[1].target_size_.width_, 500.0f);
+    const auto told = stack_.takeSizesToTell(Clock::now());
+    for (const auto& t : told) EXPECT_EQ(t.surface_id, 1u);
+}
+
+TEST_F(WindowStackTest, TellsTheAppItsNewSizeOnce) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setResizes(1);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 400, 300);
+    const auto now = Clock::now();
+    EXPECT_TRUE(stack_.takeSizesToTell(now).empty());   // it has the size it was given
+    stack_.maximizeWindow(1);
+    const auto told = stack_.takeSizesToTell(now);
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 1920u);
+    EXPECT_EQ(told[0].height, 1080u - 28u - 72u);   // (its title bar, and the dock)
+    EXPECT_TRUE(stack_.takeSizesToTell(now).empty());
+    stack_.maximizeWindow(1);   // and back
+    stack_.updateSurface(1, VK_NULL_HANDLE, 1920, 980);
+    const auto back = stack_.takeSizesToTell(now);
+    ASSERT_EQ(back.size(), 1u);
+    EXPECT_EQ(back[0].width, 400u);
+    EXPECT_EQ(back[0].height, 300u);
+}
+
+TEST_F(WindowStackTest, TheNextSizeWaitsForAFrame) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setResizes(1);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 400, 300);
+    auto now = Clock::now();
+    const auto at = stack_.getWindows()[0].position_;
+    stack_.startResize(1, {at.x_ + 400, at.y_ + 300}, 8 | 2);
+    (void)stack_.updateResize({at.x_ + 500, at.y_ + 350});
+    auto told = stack_.takeSizesToTell(now);
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 500u);
+    EXPECT_EQ(told[0].height, 350u);
+    (void)stack_.updateResize({at.x_ + 520, at.y_ + 350});
+    (void)stack_.updateResize({at.x_ + 560, at.y_ + 350});
+    EXPECT_TRUE(stack_.takeSizesToTell(now).empty());        // it hasn't drawn at 500 yet
+    stack_.updateSurface(1, VK_NULL_HANDLE, 500, 350);
+    told = stack_.takeSizesToTell(now);
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 560u);                          // the last, not the ones between
+    // One that doesn't draw is told all the same, after a while.
+    (void)stack_.updateResize({at.x_ + 600, at.y_ + 350});
+    EXPECT_TRUE(stack_.takeSizesToTell(now).empty());
+    told = stack_.takeSizesToTell(now + std::chrono::seconds(1));
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 600u);
+    // No smaller than it can lay itself out in.
+    (void)stack_.updateResize({at.x_ - 900, at.y_ - 900});
+    stack_.endResize();
+    told = stack_.takeSizesToTell(now + std::chrono::seconds(2));
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 320u);
+    EXPECT_EQ(told[0].height, 200u);
+}
+
 TEST_F(WindowStackTest, SnapLeftHalf) {
     // Default output is 1920×1080
     stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);

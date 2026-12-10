@@ -126,7 +126,12 @@ static std::unordered_map<uint32_t, VkImage> g_surface_images;
 // while the client draws into the other — no tearing from reading a buffer
 // mid-rewrite. These are the OWNING handles for dmabuf surfaces (released on
 // disconnect/close); g_surface_images stays the owner for solid-color surfaces.
-static std::unordered_map<uint32_t, std::array<VkImage, 2>> g_surface_buffers;
+// `generation`: which pair of the client's they are (a resized window's are new ones).
+struct SurfaceBuffers {
+    std::array<VkImage, 2> images{};
+    uint32_t generation = 0;
+};
+static std::unordered_map<uint32_t, SurfaceBuffers> g_surface_buffers;
 static std::unordered_map<uint32_t, uint32_t> g_fb_cache;
 static std::unordered_set<uint32_t> g_subsurface_ids;   // surfaces created via wl_subcompositor
 static std::unordered_set<uint32_t> g_layer_surface_ids; // surfaces created via zwlr_layer_shell
@@ -139,7 +144,7 @@ static std::unordered_set<uint32_t> g_layer_surface_ids; // surfaces created via
 static void releaseSurfaceImages(VulkanCompositor* comp, uint32_t id) {
     auto bit = g_surface_buffers.find(id);
     if (bit != g_surface_buffers.end()) {
-        for (VkImage img : bit->second) if (img != VK_NULL_HANDLE) comp->releaseImage(img);
+        for (VkImage img : bit->second.images) if (img != VK_NULL_HANDLE) comp->releaseImage(img);
         g_surface_buffers.erase(bit);
         g_surface_images.erase(id);   // alias into the buffers just freed — not owned
         return;
@@ -1326,6 +1331,7 @@ int main(int argc, char** argv) {
                             win_h = std::min<uint32_t>(820u,  static_cast<uint32_t>(full_h * 0.80f));
                             window_stack.addWindow(r->surface_id_, VK_NULL_HANDLE,
                                                    static_cast<float>(win_w), static_cast<float>(win_h));
+                            if (r->stride_ == shared::kResizes) window_stack.setResizes(r->surface_id_);
                         }
                         g_surface_clients[r->surface_id_] = c_sock;
                         if (!is_s) {
@@ -1333,7 +1339,7 @@ int main(int argc, char** argv) {
                             RebuildAndBroadcastWindowList(&window_stack);
                         }
                         RenderMessage a{};
-                        a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride();
+                        a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
                         (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
                     } else if (r->status_ == RenderMessageStatus::FrameReady) {
                         static int frame_ready_count = 0;
@@ -1354,10 +1360,26 @@ int main(int argc, char** argv) {
                             // The client is drawing into the OTHER buffer now, so
                             // the scanout never samples a buffer mid-rewrite.
                             uint32_t bi = r->buffer_index_ & 1;
-                            auto& bufs = g_surface_buffers[r->surface_id_]; // value-inits to {NULL,NULL}
-                            if (bufs[bi] == VK_NULL_HANDLE) {
+                            const uint32_t generation = r->buffer_index_ >> 1;
+                            const bool sane = r->width_ > 0 && r->height_ > 0 && r->width_ <= 16384 && r->height_ <= 16384;
+                            auto& held = g_surface_buffers[r->surface_id_]; // value-inits to {NULL,NULL}
+                            auto& bufs = held.images;
+                            // A resized window's new buffers: imported again, and the old
+                            // ones let go (nothing's being drawn from them: composite()
+                            // waits for the GPU). One that can't be leaves the old shown.
+                            const bool renewed = generation != held.generation;
+                            if (sane && (renewed || bufs[bi] == VK_NULL_HANDLE)) {
                                 auto i = comp->importExternalBuffer(f.release(), r->width_, r->height_);
-                                if (i) bufs[bi] = i.value();
+                                if (i) {
+                                    if (renewed)
+                                        for (VkImage& old : bufs)
+                                            if (old != VK_NULL_HANDLE) comp->releaseImage(std::exchange(old, VK_NULL_HANDLE));
+                                    held.generation = generation;
+                                    bufs[bi] = i.value();
+                                } else if (renewed) {
+                                    std::cerr << "[xserver] Can't import surface " << r->surface_id_ << "'s resized buffer\n";
+                                    return;
+                                }
                             }
                             if (bufs[bi] != VK_NULL_HANDLE) {
                                 g_surface_images[r->surface_id_] = bufs[bi]; // active alias (non-owning)
@@ -1470,7 +1492,8 @@ int main(int argc, char** argv) {
         auto resize_res = window_stack.updateResize({cursor_x, cursor_y});
         if (resize_res) {
             auto [rsid, rsize] = *resize_res;
-            if (g_surface_clients.contains(rsid)) {
+            // (One that resizes when told is told in the frame loop, at its own pace.)
+            if (g_surface_clients.contains(rsid) && !window_stack.resizes(rsid)) {
                 RenderMessage cfg{
                     .surface_id_ = rsid,
                     .status_     = RenderMessageStatus::ConfigureRequest,
@@ -1606,6 +1629,17 @@ int main(int argc, char** argv) {
             last_cursor_x = cursor_x; last_cursor_y = cursor_y;
         }
 
+        // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
+        for (const auto& told : window_stack.takeSizesToTell(std::chrono::steady_clock::now())) {
+            const auto client = g_surface_clients.find(told.surface_id);
+            if (client == g_surface_clients.end()) continue;
+            RenderMessage cfg{};
+            cfg.surface_id_ = told.surface_id;
+            cfg.status_ = RenderMessageStatus::ConfigureRequest;
+            cfg.width_ = told.width;
+            cfg.height_ = told.height;
+            (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        }
         MotionEngine::step(0.016f, window_stack);
         for (const auto& w : window_stack.getWindows()) {
             if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||

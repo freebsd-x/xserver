@@ -3,6 +3,7 @@
 #include "xkit/layout.h"
 #include "xserver/window_layout.h"
 #include "shared/protocol.h"
+#include <chrono>
 #include <vector>
 #include <optional>
 #include <algorithm>
@@ -92,6 +93,14 @@ struct Window {
     // the geometry top-left aligns with position_. Shadows outside the
     // geometry rect are visible but do not receive SSD chrome.
     int32_t geom_x_{0}, geom_y_{0}, geom_w_{0}, geom_h_{0};
+
+    // The size of the client's last frame.
+    uint32_t frame_w_{0}, frame_h_{0};
+    // Its client draws at the size it's told (protocol.h's kResizes): target_size_ is
+    // ours to decide, and a frame doesn't change it. What it was last told, and when.
+    bool     resizes_{false};
+    uint32_t told_w_{0}, told_h_{0};
+    std::chrono::steady_clock::time_point told_at_{};
 };
 
 class Workspace {
@@ -516,16 +525,18 @@ public:
             float new_x = w.resize_pos_start_.x_;
             float new_w = w.resize_size_start_.width_;
             float new_h = w.resize_size_start_.height_;
+            // An app that lays itself out again needs room to; others are only scaled.
+            const float min_w = w.resizes_ ? 320.0f : 120.0f, min_h = w.resizes_ ? 200.0f : 80.0f;
 
             if (w.resize_edges_ & 4) {          // left edge
                 new_w = w.resize_size_start_.width_ - dx;
-                new_w = std::max(new_w, 120.0f);
+                new_w = std::max(new_w, min_w);
                 new_x = w.resize_pos_start_.x_ + w.resize_size_start_.width_ - new_w;
             } else if (w.resize_edges_ & 8) {   // right edge
-                new_w = std::max(w.resize_size_start_.width_ + dx, 120.0f);
+                new_w = std::max(w.resize_size_start_.width_ + dx, min_w);
             }
             if (w.resize_edges_ & 2) {          // bottom edge
-                new_h = std::max(w.resize_size_start_.height_ + dy, 80.0f);
+                new_h = std::max(w.resize_size_start_.height_ + dy, min_h);
             }
 
             w.target_position_ = {new_x, w.resize_pos_start_.y_};
@@ -600,7 +611,11 @@ public:
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
                     w.surface_image_ = image;
-                    if (ws.layout_mode_ == LayoutMode::Floating) {
+                    w.frame_w_ = width;
+                    w.frame_h_ = height;
+                    // (A frame drawn before the client knew its window's new size put
+                    // the old one back.)
+                    if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_) {
                         w.target_size_ = {(float)width, (float)height};
                     }
                     w.damage_pos_  = {dx, dy};
@@ -608,6 +623,46 @@ public:
                 }
             }
         }
+    }
+
+    // This window's client draws at the size it's told; its first is the one it has.
+    void setResizes(uint32_t surface_id) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id || w.is_subsurface_ || w.is_shell_) continue;
+                w.resizes_ = true;
+                w.told_w_ = toldSize(w.target_size_.width_);
+                w.told_h_ = toldSize(w.target_size_.height_);
+            }
+    }
+
+    [[nodiscard]] bool resizes(uint32_t surface_id) const noexcept {
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id) return w.resizes_;
+        return false;
+    }
+
+    struct Told { uint32_t surface_id, width, height; };
+    // The windows whose client is to be told a new size now (and it's taken as told). One
+    // at a time each: the next once it has drawn at the last (a drag makes many, and each
+    // is new buffers and a layout), or has taken too long to.
+    [[nodiscard]] std::vector<Told> takeSizesToTell(std::chrono::steady_clock::time_point now) noexcept {
+        constexpr auto kPatience = std::chrono::milliseconds(250);
+        std::vector<Told> out;
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (!w.resizes_) continue;
+                const uint32_t width = toldSize(w.target_size_.width_), height = toldSize(w.target_size_.height_);
+                if (width == w.told_w_ && height == w.told_h_) continue;
+                const bool drawn = w.frame_w_ == w.told_w_ && w.frame_h_ == w.told_h_;
+                if (!drawn && now - w.told_at_ < kPatience) continue;
+                w.told_w_ = width;
+                w.told_h_ = height;
+                w.told_at_ = now;
+                out.push_back({w.surface_id_, width, height});
+            }
+        return out;
     }
 
     void clearDamage() noexcept {
@@ -803,7 +858,7 @@ public:
                         out_h = outputs_[w.output_idx_].height_;
                     }
                     w.target_position_ = {x_off, 28.0f};
-                    w.target_size_     = {out_w, out_h - 28.0f};
+                    w.target_size_     = {out_w, usableHeight(out_h)};
                     w.is_maximized_    = true;
                 }
             }
@@ -827,7 +882,7 @@ public:
             w.target_position_ = (direction < 0)
                 ? xkit::Offset{x_off,            28.0f}
                 : xkit::Offset{x_off + half_w,   28.0f};
-            w.target_size_     = {half_w, out_h - 28.0f};
+            w.target_size_     = {half_w, usableHeight(out_h)};
             w.is_maximized_    = false;
             return;
         }
@@ -848,7 +903,7 @@ public:
                 out_h = outputs_[w.output_idx_].height_;
             }
             float half_w  = out_w * 0.5f;
-            float usable_h = out_h - 28.0f; // below taskbar
+            float usable_h = usableHeight(out_h);
             float half_h  = usable_h * 0.5f;
             w.target_position_ = {
                 (col < 0) ? x_off : x_off + half_w,
@@ -958,6 +1013,18 @@ public:
     float scene_velocity_{0.0f};
 
 private:
+    // The height a window filling its output has: under its title bar, above the shell's
+    // dock (which is drawn over windows: it hid the bottom of a maximized one).
+    [[nodiscard]] static float usableHeight(float out_h) noexcept {
+        constexpr float kTitleBar = 28.0f, kDock = 72.0f;
+        return std::max(120.0f, out_h - kTitleBar - kDock);
+    }
+
+    // A size as a client's told it: whole pixels, and one a buffer can have.
+    [[nodiscard]] static uint32_t toldSize(float v) noexcept {
+        return static_cast<uint32_t>(std::lround(std::clamp(v, 64.0f, 16384.0f)));
+    }
+
     // Returns the index of the output that contains global x coordinate.
     [[nodiscard]] uint32_t outputForX(float x) const noexcept {
         for (uint32_t i = 0; i < outputs_.size(); ++i) {
