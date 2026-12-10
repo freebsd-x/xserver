@@ -36,6 +36,7 @@
 #include <sys/user.h>
 #include <dev/evdev/input.h>
 #include <termios.h>
+#include <ttyent.h>
 #include <time.h>
 #include <sys/wait.h>
 #include <spawn.h>
@@ -538,10 +539,23 @@ private:
         return ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
     }
 
+    static constexpr int kMaxVt = 12;   // vt(4)'s VT_MAXWINDOWS
+
+    static bool hasLoginPrompt(int n) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "ttyv%x", n - 1);
+        const struct ttyent* t = ::getttynam(name);
+        return t && (t->ty_status & TTY_ON);
+    }
+
     // Open a VT nothing uses (vt_fd_) and bring it to the front. Its number, or 0.
     int openFreeVt(int ctl) {
         int n = 0;
         if (::ioctl(ctl, VT_OPENQRY, &n) != 0 || n < 1) return 0;
+        // During boot a VT can be free only because its login prompt hasn't started
+        // yet. Go past the ones /etc/ttys gives one.
+        while (hasLoginPrompt(n))
+            if (++n > kMaxVt) return 0;
         const int fd = openVt(n);
         if (fd < 0) return 0;
         if (::ioctl(fd, VT_ACTIVATE, n) == 0) {
