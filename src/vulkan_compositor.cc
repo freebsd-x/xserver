@@ -370,7 +370,8 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
                                     : VK_FORMAT_B8G8R8A8_UNORM;
 
     VkImageCreateInfo ri{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,0,0,VK_IMAGE_TYPE_2D,render_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,0,0,VK_IMAGE_TYPE_2D,target_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_LINEAR,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
+    VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,&ei,0,VK_IMAGE_TYPE_2D,target_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_LINEAR,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
     VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,&ex,0,0};
     VkComponentMapping ident = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
@@ -476,8 +477,10 @@ uint32_t VulkanCompositor::getDrmFormat(size_t output_idx) const noexcept {
 }
 
 std::expected<VkImage, VulkanError> VulkanCompositor::importExternalBuffer(int fd, uint32_t w, uint32_t h) noexcept {
+    // (Made just as xkit's VulkanEngine::createTarget makes it, or a GPU may lay it out
+    // differently here.)
     VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,&ei,0,VK_IMAGE_TYPE_2D,VK_FORMAT_B8G8R8A8_UNORM,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_SAMPLED_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,&ei,0,VK_IMAGE_TYPE_2D,VK_FORMAT_B8G8R8A8_UNORM,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
     VkImage img; if (vkCreateImage(device_, &ii, 0, &img) != VK_SUCCESS) return std::unexpected(VulkanError::ImportFailed);
     VkMemoryRequirements imr; vkGetImageMemoryRequirements(device_, img, &imr);
     VkImportMemoryFdInfoKHR im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,fd};
@@ -1016,7 +1019,9 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
 
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO,0,0,0,0,1,&cmd,0,0};
-    vkQueueSubmit(graphics_queue_, 1, &si, 0); vkQueueWaitIdle(graphics_queue_);
+    VkResult drawn = vkQueueSubmit(graphics_queue_, 1, &si, 0);
+    if (drawn == VK_SUCCESS) drawn = vkQueueWaitIdle(graphics_queue_);
+    if (drawn == VK_ERROR_DEVICE_LOST) return std::unexpected(VulkanError::DeviceLost);
 
     // Read back timestamps after the GPU finishes.
     if (profiler) {

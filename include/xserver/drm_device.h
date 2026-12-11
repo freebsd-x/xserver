@@ -90,6 +90,8 @@ public:
     [[nodiscard]] std::expected<uint32_t, std::error_code> createDumbBuffer(uint32_t width, uint32_t height, uint32_t bpp, uint32_t& pitch, uint64_t& size, uint32_t& handle) noexcept;
     [[nodiscard]] std::expected<uint32_t, std::error_code> addFramebuffer(uint32_t width, uint32_t height, uint32_t pixel_format, uint32_t handle, uint32_t pitch) noexcept;
     [[nodiscard]] std::expected<uint32_t, std::error_code> importFdAndAddFb(int client_fd, uint32_t width, uint32_t height, uint32_t pixel_format, uint32_t pitch) noexcept;
+    // Could this output show it? Nothing changes on the screen.
+    [[nodiscard]] bool canShow(size_t output_idx, uint32_t fb_id) noexcept;
     void handleEvent() noexcept;
 
     // Register a callback invoked from handleEvent() for every completed page flip.
@@ -104,7 +106,6 @@ public:
     // Copy scanout: for a display that can't show the renderer's buffers directly
     // (software rendering, or a driver without PRIME import such as xdrm_fb). The
     // finished frames are copied into dumb buffers, and those are flipped.
-    // Set it before forceEnableDisplay().
     [[nodiscard]] bool canImportBuffers() const noexcept;
     void setCopyScanout(bool on) noexcept { copy_scanout_ = on; }
     [[nodiscard]] bool copyScanout() const noexcept { return copy_scanout_; }

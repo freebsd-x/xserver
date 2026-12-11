@@ -187,6 +187,15 @@ static bool g_flip_pending = false; // single-threaded event loop — no race
 static bool g_dpms_off = false;
 // What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
 static int g_exit_code = 0;
+// The same, but for a GPU that has stopped: scripts/startx starts the desktop again,
+// rendering in software.
+static constexpr int kSoftwareExitCode = 76;
+// Vulkan is to leave the GPU alone, here and in all that's started from here: the loader
+// looks for lavapipe only.
+static constexpr const char* kDriversVar = "VK_LOADER_DRIVERS_SELECT";
+static bool renderInSoftware() noexcept {
+    return !std::getenv(kDriversVar) && ::setenv(kDriversVar, "lvp_icd*", 1) == 0;
+}
 // When the current page flip was issued. A page-flip completion event clears
 // g_flip_pending; if that event is ever dropped (e.g. a modeset during the
 // greeter→shell handoff), g_flip_pending would otherwise stay true forever and
@@ -240,6 +249,23 @@ static const char* kSocketPath = [] {
     const char* env = std::getenv("XBUS_SOCKET");
     return env && *env ? env : "/tmp/freebsdx.sock";
 }();
+
+// Can the display show what the compositor draws?
+static bool displayShowsFrames(DrmDevice& drm, VulkanCompositor& comp) noexcept {
+    if (!drm.canImportBuffers()) { LOG_ERROR("The display driver doesn't take buffers (no PRIME import)"); return false; }
+    if (drm.outputs().empty()) return true;
+    const auto& mode = drm.outputs()[0].mode;
+    if (!comp.createTarget(0, mode.width_, mode.height_)) return false;
+    auto fd = comp.exportTarget(0);
+    if (!fd) { LOG_ERROR("The GPU's frames can't be passed to the display"); return false; }
+    auto fb = drm.importFdAndAddFb(*fd, mode.width_, mode.height_, comp.getDrmFormat(0), comp.getStride(0));
+    close(*fd);
+    if (!fb) { LOG_ERROR("The display doesn't take the GPU's frames: {}", fb.error().message()); return false; }
+    const bool ok = drm.canShow(0, *fb);
+    if (!ok) LOG_ERROR("The display can't show the GPU's frames ({} bytes per line)", comp.getStride(0));
+    (void)drmModeRmFB(drm.fd(), *fb);
+    return ok;
+}
 
 // Release every DRM framebuffer object in the cache and clear it.
 // Must be called before DRM master is dropped (i.e. before DrmDevice is destroyed).
@@ -704,6 +730,15 @@ int main(int argc, char** argv) {
 
     std::cout << "[xserver] Initializing Vulkan Compositor...\n" << std::flush;
     auto comp_res = VulkanCompositor::create();
+    if (!comp_res && renderInSoftware()) {
+        LOG_ERROR("The GPU can't be used: trying to render in software");
+        comp_res = VulkanCompositor::create();
+    }
+    if (drm) (void)drm->forceEnableDisplay();
+    if (comp_res && drm && !(*comp_res)->isSoftware() && !displayShowsFrames(*drm, **comp_res) && renderInSoftware()) {
+        comp_res.value().reset();
+        comp_res = VulkanCompositor::create();
+    }
     if (!comp_res) {
         LOG_ERROR("Failed to init Vulkan Compositor.");
         return 1;
@@ -713,8 +748,8 @@ int main(int argc, char** argv) {
     if (drm && comp->isSoftware()) {
         drm->setCopyScanout(true);
         LOG_INFO("No GPU: rendering in software, frames copied to the display");
-    } else if (drm && !drm->canImportBuffers()) {
-        LOG_ERROR("The display driver can't show the GPU's buffers (no PRIME import)");
+    } else if (drm) {
+        LOG_INFO("Rendering on the GPU, its frames shown as they are");
     }
     // Settings → Developer overlay drives the GPU frame-time overlay (Super+F3).
     DevOverlayService::init([c = comp.get()] { return c->isDebugOverlayVisible(); },
@@ -837,7 +872,6 @@ int main(int argc, char** argv) {
     });
 
     if (drm) {
-        (void)drm->forceEnableDisplay();
         (void)loop->addFd(drm->fd(), [&]() { if(drm_ptr) drm_ptr->handleEvent(); });
 
         // Create per-output Vulkan render targets for outputs beyond the primary.
@@ -1714,7 +1748,13 @@ int main(int argc, char** argv) {
         }
         bool nothing_new = false;   // the first output: nothing changed, so nothing to show
         for (size_t i = 0; i < num_outputs; ++i) {
-            (void)comp->composite(i, window_stack, cursor_x, cursor_y, dx, dy, dw, dh);
+            auto drawn = comp->composite(i, window_stack, cursor_x, cursor_y, dx, dy, dw, dh);
+            if (!drawn && drawn.error() == VulkanError::DeviceLost) {
+                LOG_ERROR("The GPU has stopped: the desktop has to start again, in software");
+                g_exit_code = kSoftwareExitCode;
+                g_loop->stop();
+                return;
+            }
         }
         window_stack.clearDamage();
 

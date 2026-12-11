@@ -336,7 +336,18 @@ std::expected<uint32_t, std::error_code> DrmDevice::addFramebuffer(uint32_t widt
 std::expected<uint32_t, std::error_code> DrmDevice::importFdAndAddFb(int client_fd, uint32_t width, uint32_t height, uint32_t pixel_format, uint32_t pitch) noexcept {
     uint32_t bo_handle;
     if (drmPrimeFDToHandle(fd_.get(), client_fd, &bo_handle) != 0) return std::unexpected(std::error_code(errno, std::generic_category()));
-    return addFramebuffer(width, height, pixel_format, bo_handle, pitch);
+    auto fb = addFramebuffer(width, height, pixel_format, bo_handle, pitch);
+    // The framebuffer keeps the buffer; with our handle too it would never be freed.
+    (void)drmCloseBufferHandle(fd_.get(), bo_handle);
+    return fb;
+}
+
+bool DrmDevice::canShow(size_t output_idx, uint32_t fb_id) noexcept {
+    if (output_idx >= outputs_.size() || !outputs_[output_idx].active) return false;
+    drmModeAtomicReqPtr req = allocateAtomicReq();
+    if (!req) return false;
+    addPlaneProps(req, outputs_[output_idx], fb_id);
+    return commitAtomic(req, DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
 }
 
 void DrmDevice::handleEvent() noexcept {
@@ -461,15 +472,13 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
     int enabled = 0;
     for (size_t oi = 0; oi < outputs_.size(); ++oi) {
         auto& out = outputs_[oi];
-        // Copy scanout: there may be no picture on the plane yet (no console framebuffer
-        // to keep showing), and a plane can't be put on a CRTC without one. Show our own
-        // from the start (black, or the last frame).
+        // There may be no picture on the plane yet (no console framebuffer to keep
+        // showing), and a plane can't be put on a CRTC without one. Show our own from
+        // the start (black, or the last copied frame).
         uint32_t first_fb = 0;
-        if (copy_scanout_) {
-            if (auto t = copyTarget(oi)) first_fb = (*t)->frames[(*t)->next ^ 1].fb_id;
-            else std::cerr << "[xserver] Output " << oi << ": no buffers to copy frames into: "
-                           << t.error().message() << "\n";
-        }
+        if (auto t = copyTarget(oi)) first_fb = (*t)->frames[(*t)->next ^ 1].fb_id;
+        else std::cerr << "[xserver] Output " << oi << ": no buffers for a first picture: "
+                       << t.error().message() << "\n";
         // Create mode blob from the connector's preferred mode.
         uint32_t mode_blob_id = 0;
         drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);

@@ -55,7 +55,8 @@ enum class VulkanError {
     LogicalDeviceCreationFailed,
     ExtensionNotSupported,
     ImportFailed,
-    MemoryAllocationFailed
+    MemoryAllocationFailed,
+    DeviceLost
 };
 
 // Resources for one physical display output (double-buffered).
