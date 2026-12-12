@@ -106,6 +106,8 @@ void VulkanCompositor::destroyOutputTarget(PerOutputTarget& ot) noexcept {
 VulkanCompositor::~VulkanCompositor() noexcept {
     if (device_) {
         vkDeviceWaitIdle(device_);
+        frame_waiter_.reset();
+        if (frame_fence_) vkDestroyFence(device_, frame_fence_, nullptr);
 
         // Persist pipeline cache before destroying it.
         savePipelineCache();
@@ -354,6 +356,8 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
     auto& ot = output_targets_[output_idx];
 
     // Destroy any existing resources for this slot
+    settleFrame();
+    frame_void_ = true;
     destroyOutputTarget(ot);
     ot = PerOutputTarget{};
     ot.width = w; ot.height = h;
@@ -1020,16 +1024,19 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO,0,0,0,0,1,&cmd,0,0};
     VkResult drawn = vkQueueSubmit(graphics_queue_, 1, &si, 0);
-    if (drawn == VK_SUCCESS) drawn = vkQueueWaitIdle(graphics_queue_);
+    const bool later = frame_waiter_ != nullptr && drawn == VK_SUCCESS;
+    if (drawn == VK_SUCCESS && !later) drawn = vkQueueWaitIdle(graphics_queue_);
     if (drawn == VK_ERROR_DEVICE_LOST) return std::unexpected(VulkanError::DeviceLost);
+    if (later) {
+        if (!frame_busy_) frame_void_ = false;
+        frame_busy_ = true;
+        frame_cmds_.emplace_back(output_idx, cmd);
+        ++ot.current_frame;
+        return {};
+    }
 
     // Read back timestamps after the GPU finishes.
-    if (profiler) {
-        profiler->resolveFrame();
-        // Feed the primary output's frame time to com.freebsdx.FramePerf.
-        if (output_idx == 0)
-            FramePerfService::publish(profiler->lastMs(), profiler->frameCount());
-    }
+    readFrameTime(output_idx);
 
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
     if (checking_damage_) return {};
@@ -1037,6 +1044,52 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     static const bool check = std::getenv("FBX_CHECK_DAMAGE") != nullptr;
     if (check && software_ && !gpu_cursor_enabled_) checkDamage(ot, output_idx, ws);
     return {};
+}
+
+void VulkanCompositor::readFrameTime(size_t output_idx) noexcept {
+    GpuProfiler* profiler = output_idx < gpu_profilers_.size() ? gpu_profilers_[output_idx].get() : nullptr;
+    if (!profiler) return;
+    profiler->resolveFrame();
+    // Feed the primary output's frame time to com.freebsdx.FramePerf.
+    if (output_idx == 0) FramePerfService::publish(profiler->lastMs(), profiler->frameCount());
+}
+
+bool VulkanCompositor::deferFrames() noexcept {
+    if (frame_waiter_) return true;
+    const VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+    if (software_ || (!frame_fence_ && vkCreateFence(device_, &fci, nullptr, &frame_fence_) != VK_SUCCESS)) return false;
+    auto waiter = std::make_unique<FrameWaiter>([this] {
+        if (vkWaitForFences(device_, 1, &frame_fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) frame_lost_ = true;
+    });
+    if (waiter->fd() < 0) return false;
+    frame_waiter_ = std::move(waiter);
+    return true;
+}
+
+std::expected<void, VulkanError> VulkanCompositor::submitFrame() noexcept {
+    if (!frame_busy_) return {};
+    vkResetFences(device_, 1, &frame_fence_);   // (the thread is done with it)
+    if (vkQueueSubmit(graphics_queue_, 0, nullptr, frame_fence_) != VK_SUCCESS)   // after all before it
+        return std::unexpected(VulkanError::DeviceLost);
+    frame_waiter_->begin();
+    return {};
+}
+
+std::expected<bool, VulkanError> VulkanCompositor::takeFrame() noexcept {
+    if (!frame_waiter_ || !frame_waiter_->taken()) return false;
+    const bool shown = !frame_void_ && !frame_lost_;
+    for (const auto& [output_idx, cmd] : frame_cmds_) {
+        if (shown) readFrameTime(output_idx);
+        vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+    }
+    frame_cmds_.clear();
+    frame_busy_ = false;
+    if (frame_lost_) return std::unexpected(VulkanError::DeviceLost);
+    return shown;
+}
+
+void VulkanCompositor::settleFrame() noexcept {
+    if (frame_busy_) vkQueueWaitIdle(graphics_queue_);
 }
 
 void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
@@ -1375,6 +1428,7 @@ uint32_t VulkanCompositor::findMemoryType(uint32_t f, VkMemoryPropertyFlags p) c
 void VulkanCompositor::trimOutputs(size_t count) noexcept {
     if (!device_ || count >= output_targets_.size()) return;
     vkDeviceWaitIdle(device_);
+    frame_void_ = true;
     for (size_t i = count; i < output_targets_.size(); ++i)
         destroyOutputTarget(output_targets_[i]);
     output_targets_.resize(count);
@@ -1383,6 +1437,7 @@ void VulkanCompositor::trimOutputs(size_t count) noexcept {
 
 void VulkanCompositor::releaseImage(VkImage image) noexcept {
     if (descriptor_sets_.contains(image)) {
+        settleFrame();
         auto& res = descriptor_sets_[image];
         vkDestroyImageView(device_, res.view_, nullptr);
         vkFreeMemory(device_, res.memory_, nullptr);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "xserver/frame_waiter.h"
+#include <atomic>
 #include "xserver/scene_damage.h"
 #include "xserver/unique_fd.h"
 #include "xserver/window_decorator.h"
@@ -142,6 +144,17 @@ public:
         float damage_width = 1920.0f, float damage_height = 1080.0f
     ) noexcept;
 
+    // Frames that nobody waits for: composite() returns while the GPU still draws.
+    // After one for each output, submitFrame(); then frameFd() is readable when they're
+    // done, and takeFrame() says if they're to be shown (not if their buffers have been
+    // replaced). Until then, frameBusy(), and no other may be drawn.
+    bool deferFrames() noexcept;
+    [[nodiscard]] bool framesDeferred() const noexcept { return frame_waiter_ != nullptr; }
+    [[nodiscard]] std::expected<void, VulkanError> submitFrame() noexcept;
+    [[nodiscard]] int frameFd() const noexcept { return frame_waiter_ ? frame_waiter_->fd() : -1; }
+    [[nodiscard]] std::expected<bool, VulkanError> takeFrame() noexcept;
+    [[nodiscard]] bool frameBusy() const noexcept { return frame_busy_; }
+
     // Per-output: export the last composited frame as a DMABUF fd
     [[nodiscard]] std::expected<int, VulkanError> exportTarget(size_t output_idx) noexcept;
     // Backward-compat: exports output 0
@@ -228,6 +241,15 @@ private:
     void checkDamage(PerOutputTarget& ot, size_t output_idx, const WindowStack& ws) noexcept;
     bool checking_damage_{false};   // composite() is drawing that
 
+    // The GPU is done with the deferred frame's images, which are about to go.
+    void settleFrame() noexcept;
+    void readFrameTime(size_t output_idx) noexcept;
+    bool frame_busy_{false};        // deferred, and not taken yet
+    bool frame_void_{false};        // and not to be shown
+    std::vector<std::pair<size_t, VkCommandBuffer>> frame_cmds_;   // per output drawn
+    VkFence frame_fence_{VK_NULL_HANDLE};
+    std::atomic<bool> frame_lost_{false};
+
     VkInstance instance_{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device_{VK_NULL_HANDLE};
     bool software_{false};
@@ -313,6 +335,7 @@ private:
 
     // Per-output GPU timestamp profilers (indexed by output_idx)
     std::vector<std::unique_ptr<GpuProfiler>> gpu_profilers_;
+    std::unique_ptr<FrameWaiter> frame_waiter_;   // waits for frame_fence_
     bool debug_overlay_visible_{false};
 
     // VK_EXT_debug_utils function pointers (null when extension unavailable)

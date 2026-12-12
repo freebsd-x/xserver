@@ -28,6 +28,7 @@
 #include "xserver/window_stack.h"
 #include "xserver/window_decorator.h"
 #include "xserver/vulkan_compositor.h"
+#include "shared/gpu_order.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/audio_service.h"
@@ -1625,9 +1626,88 @@ int main(int argc, char** argv) {
     });
 
 
+    // Show what the compositor drew, on each output.
+    const auto show_frames = [comp, drm_ptr](size_t num_outputs, bool& nothing_new) {
+        // Export and flip each output to the DRM kernel
+        for (size_t i = 0; i < num_outputs; ++i) {
+            if (drm_ptr && drm_ptr->copyScanout()) {
+                const auto& drawn = comp->drawnRects(i);
+                if (drawn.empty()) { if (i == 0) nothing_new = true; continue; }
+                auto frame = comp->frameData(i);
+                if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
+                auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
+                                                i == 0 ? &g_flip_pending : nullptr, &drawn);
+                if (!r) {
+                    g_show_whole = g_scene_dirty = true;
+                    LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
+                } else if (i == 0) {
+                    g_flip_pending = true;
+                    g_flip_issued = std::chrono::steady_clock::now();
+                    SystemService::incrementFrameCount();
+                }
+                continue;
+            }
+            auto export_res = comp->exportTarget(i);
+            if (!export_res) continue;
+
+            uint32_t fb_id = 0;
+            uint32_t buf_idx = (comp->getCurrentFrame(i) - 1) % 2;
+            uint32_t cache_key = static_cast<uint32_t>(i) * 1000000u + buf_idx;
+
+            if (g_fb_cache.contains(cache_key)) {
+                fb_id = g_fb_cache[cache_key];
+            } else if (drm_ptr && i < drm_ptr->outputs().size()) {
+                const auto& out = drm_ptr->outputs()[i];
+                auto fb_res = drm_ptr->importFdAndAddFb(
+                    export_res.value(), out.mode.width_, out.mode.height_,
+                    comp->getDrmFormat(i), comp->getStride(i));
+                if (fb_res) {
+                    fb_id = fb_res.value();
+                    g_fb_cache[cache_key] = fb_id;
+                } else {
+                    LOG_ERROR("Output {}: failed to import compositor buffer: {}", i, fb_res.error().message());
+                }
+            }
+
+            if (fb_id != 0 && drm_ptr) {
+                // Only gate the frame-rate on the primary output's page flip.
+                // Secondary outputs fire-and-forget (nullptr user_data).
+                void* flip_user_data = (i == 0) ? &g_flip_pending : nullptr;
+                auto flip_res = drm_ptr->flipOutput(i, fb_id, flip_user_data);
+                if (flip_res) {
+                    if (i == 0) { g_flip_pending = true; g_flip_issued = std::chrono::steady_clock::now(); }
+                    if (i == 0) SystemService::incrementFrameCount();
+                } else {
+                    LOG_ERROR("Output {}: DRM page flip failed: {}", i, flip_res.error().message());
+                }
+            }
+            close(export_res.value());
+        }
+    };
+    const auto gpu_stopped = [] {
+        LOG_ERROR("The GPU has stopped: the desktop has to start again, in software");
+        g_exit_code = kSoftwareExitCode;
+        g_loop->stop();
+    };
+    // Where drawing can be left to the GPU, a frame is shown once it has been drawn, and
+    // everything else goes on meanwhile.
+    if (drm_ptr && !HeadlessService::isHeadless() && shared::gpuKeepsOrder() && comp->deferFrames()) {
+        (void)loop->addFd(comp->frameFd(), [comp, drm_ptr, show_frames, gpu_stopped]() {
+            const auto done = comp->takeFrame();
+            if (!done) return gpu_stopped();
+            if (!*done || !g_seat_active || g_dpms_off) {
+                g_scene_dirty = true;
+                return;
+            }
+            bool nothing_new = false;
+            show_frames(std::min(drm_ptr->outputs().size(), comp->outputCount()), nothing_new);
+        });
+        LOG_INFO("Nothing waits for the GPU to draw");
+    }
+
     // Defined with the input loop below; the frame timer feeds it injected input.
     std::function<void(shared::InputMessage&)> handle_input;
-    (void)loop->addTimer(1, 16, [comp, screen_w, screen_h, drm_ptr, &process_pointer_motion, &handle_input]() {
+    (void)loop->addTimer(1, 16, [comp, screen_w, screen_h, drm_ptr, show_frames, gpu_stopped, &process_pointer_motion, &handle_input]() {
         // Screen reader: say which window has focus ("Settings, window") when it
         // changes — also once its title arrives, since a new window is focused
         // before its app sets the title.
@@ -1644,6 +1724,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
+        if (comp->frameBusy()) return;   // the last one's still being drawn
         if (g_flip_pending) {
             // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
             // hasn't in 200ms, its completion event was dropped (a lost flip would
@@ -1750,11 +1831,13 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < num_outputs; ++i) {
             auto drawn = comp->composite(i, window_stack, cursor_x, cursor_y, dx, dy, dw, dh);
             if (!drawn && drawn.error() == VulkanError::DeviceLost) {
-                LOG_ERROR("The GPU has stopped: the desktop has to start again, in software");
-                g_exit_code = kSoftwareExitCode;
-                g_loop->stop();
+                gpu_stopped();
                 return;
             }
+        }
+        if (comp->frameBusy() && !comp->submitFrame()) {
+            gpu_stopped();
+            return;
         }
         window_stack.clearDamage();
 
@@ -1762,62 +1845,8 @@ int main(int argc, char** argv) {
         // there is no DRM device to scan out to, so just count the frame.
         if (HeadlessService::isHeadless()) {
             HeadlessService::incrementFrameCount();
-        } else {
-            // Export and flip each output to the DRM kernel
-            for (size_t i = 0; i < num_outputs; ++i) {
-                if (drm_ptr && drm_ptr->copyScanout()) {
-                    const auto& drawn = comp->drawnRects(i);
-                    if (drawn.empty()) { if (i == 0) nothing_new = true; continue; }
-                    auto frame = comp->frameData(i);
-                    if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
-                    auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
-                                                    i == 0 ? &g_flip_pending : nullptr, &drawn);
-                    if (!r) {
-                        g_show_whole = g_scene_dirty = true;
-                        LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
-                    } else if (i == 0) {
-                        g_flip_pending = true;
-                        g_flip_issued = std::chrono::steady_clock::now();
-                        SystemService::incrementFrameCount();
-                    }
-                    continue;
-                }
-                auto export_res = comp->exportTarget(i);
-                if (!export_res) continue;
-
-                uint32_t fb_id = 0;
-                uint32_t buf_idx = (comp->getCurrentFrame(i) - 1) % 2;
-                uint32_t cache_key = static_cast<uint32_t>(i) * 1000000u + buf_idx;
-
-                if (g_fb_cache.contains(cache_key)) {
-                    fb_id = g_fb_cache[cache_key];
-                } else if (drm_ptr && i < drm_ptr->outputs().size()) {
-                    const auto& out = drm_ptr->outputs()[i];
-                    auto fb_res = drm_ptr->importFdAndAddFb(
-                        export_res.value(), out.mode.width_, out.mode.height_,
-                        comp->getDrmFormat(i), comp->getStride(i));
-                    if (fb_res) {
-                        fb_id = fb_res.value();
-                        g_fb_cache[cache_key] = fb_id;
-                    } else {
-                        LOG_ERROR("Output {}: failed to import compositor buffer: {}", i, fb_res.error().message());
-                    }
-                }
-
-                if (fb_id != 0 && drm_ptr) {
-                    // Only gate the frame-rate on the primary output's page flip.
-                    // Secondary outputs fire-and-forget (nullptr user_data).
-                    void* flip_user_data = (i == 0) ? &g_flip_pending : nullptr;
-                    auto flip_res = drm_ptr->flipOutput(i, fb_id, flip_user_data);
-                    if (flip_res) {
-                        if (i == 0) { g_flip_pending = true; g_flip_issued = std::chrono::steady_clock::now(); }
-                        if (i == 0) SystemService::incrementFrameCount();
-                    } else {
-                        LOG_ERROR("Output {}: DRM page flip failed: {}", i, flip_res.error().message());
-                    }
-                }
-                close(export_res.value());
-            }
+        } else if (!comp->frameBusy()) {
+            show_frames(num_outputs, nothing_new);
         }
             // No display, so no page flip to report: this frame is as presented as it
             // gets. Wayland apps wait for this before they draw again.

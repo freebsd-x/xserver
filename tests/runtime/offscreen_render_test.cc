@@ -15,6 +15,7 @@
 #include "xserver/vulkan_compositor.h"
 #include "xserver/window_stack.h"
 #include <gtest/gtest.h>
+#include <poll.h>
 #include <cstdint>
 #include <vector>
 
@@ -500,6 +501,56 @@ TEST_F(OffscreenRenderTest, RepositionedWindowUpdatesPixels) {
 
     EXPECT_EQ(px(buf2, 32, 32), clear_color_)   << "old position must now be clear";
     EXPECT_NE(px(buf2, 224, 224), clear_color_)  << "new position centre must be drawn";
+}
+
+// Last: frames stay deferred after it.
+TEST_F(OffscreenRenderTest, ZDeferredFrames) {
+    if (compositor_->isSoftware()) {
+        EXPECT_FALSE(compositor_->deferFrames());
+        GTEST_SKIP() << "no GPU";
+    }
+    ASSERT_TRUE(compositor_->deferFrames());
+    const auto done = [&] {
+        pollfd p{compositor_->frameFd(), POLLIN, 0};
+        EXPECT_EQ(1, ::poll(&p, 1, 5000));
+        const auto r = compositor_->takeFrame();
+        EXPECT_TRUE(r.has_value());
+        return r.value_or(false);
+    };
+    uint32_t before = 0;
+    for (int i = 0; i < 20; ++i) {
+        VkImage img = makeSolid(i % 2 ? 0xFFFF0000u : 0xFF0000FFu);
+        WindowStack stack;
+        addWindow(stack, img, 1, 0.0f, 0.0f, (float)kW, (float)kH);
+        ASSERT_TRUE(compositor_->composite(stack).has_value());
+        EXPECT_TRUE(compositor_->frameBusy());
+        ASSERT_TRUE(compositor_->submitFrame().has_value());
+        if (i % 3 == 0) {   // its picture goes while it's drawn
+            compositor_->releaseImage(img);
+            std::erase(owned_images_, img);
+        }
+        EXPECT_TRUE(done());
+        EXPECT_FALSE(compositor_->frameBusy());
+        EXPECT_FALSE(*compositor_->takeFrame());   // only once
+        const auto buf = readback();
+        ASSERT_EQ(buf.size(), kW * kH);
+        EXPECT_NE(px(buf, kW / 2, kH / 2), clear_color_);
+        EXPECT_NE(px(buf, kW / 2, kH / 2), before);
+        before = px(buf, kW / 2, kH / 2);
+    }
+    // Not shown, if its buffers are no more; but the next one.
+    WindowStack empty;
+    ASSERT_TRUE(compositor_->composite(empty).has_value());
+    ASSERT_TRUE(compositor_->submitFrame().has_value());
+    ASSERT_TRUE(compositor_->createTarget(kW, kH).has_value());
+    EXPECT_FALSE(done());
+    ASSERT_TRUE(compositor_->composite(empty).has_value());
+    ASSERT_TRUE(compositor_->submitFrame().has_value());
+    EXPECT_TRUE(done());
+    EXPECT_EQ(px(readback(), 1, 1), clear_color_);
+    // And one that's still being drawn at the end.
+    ASSERT_TRUE(compositor_->composite(empty).has_value());
+    ASSERT_TRUE(compositor_->submitFrame().has_value());
 }
 
 } // namespace fbx::xserver::testing
