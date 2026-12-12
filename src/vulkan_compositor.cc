@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <libdrm/drm_fourcc.h>
+#include <algorithm>
 #include <chrono>
 
 namespace fbx::xserver {
@@ -224,8 +225,32 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
 
     float qp = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,graphics_queue_family_index_,1,&qp};
-    const char* dext[] = { VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, "VK_KHR_external_memory_fd" };
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,0,0,1,&qci,0,0,4,dext,0};
+    std::vector<const char*> dext = { VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, "VK_KHR_external_memory_fd" };
+    // Frames in a layout the screen takes too (tiles), handed over as dma-bufs.
+    // (FBX_SCANOUT_TILES=0: drawn apart and copied into linear buffers, as before.)
+    const char* tiles = std::getenv("FBX_SCANOUT_TILES");
+    if (!software_ && !(tiles && std::strcmp(tiles, "0") == 0)) {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> have(n);
+        vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &n, have.data());
+        int found = 0;
+        for (const auto& e : have)
+            found += std::strcmp(e.extensionName, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0 ||
+                     std::strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) == 0;
+        if (found == 2) {
+            dext.push_back(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+            dext.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+            has_modifiers_ = true;
+            for (const auto& e : have)
+                if (std::strcmp(e.extensionName, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) == 0) {
+                    dext.push_back(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+                    foreign_family_ = VK_QUEUE_FAMILY_FOREIGN_EXT;
+                }
+        }
+    }
+    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,0,0,1,&qci,0,0,
+        static_cast<uint32_t>(dext.size()),dext.data(),0};
     if (vkCreateDevice(physical_device_, &dci, 0, &device_) != VK_SUCCESS) return std::unexpected(VulkanError::LogicalDeviceCreationFailed);
     vkGetDeviceQueue(device_, graphics_queue_family_index_, 0, &graphics_queue_);
 
@@ -383,7 +408,17 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
     XASSERT(device_ != VK_NULL_HANDLE, "VulkanCompositor::createTarget called before init()");
     XASSERT(render_pass_ != VK_NULL_HANDLE, "render_pass_ must exist before createTarget()");
 
-    for (int i = 0; i < 2; ++i) {
+    // Straight into what the screen shows, if it takes a layout the GPU draws in.
+    if (has_modifiers_ && !hdr && output_idx < scanout_modifiers_.size() &&
+        !scanout_modifiers_[output_idx].empty()) {
+        if (!createDirectTarget(ot, scanout_modifiers_[output_idx])) {
+            destroyOutputTarget(ot);
+            ot = PerOutputTarget{};
+            ot.width = w; ot.height = h;
+        }
+    }
+
+    for (int i = 0; i < 2 && !ot.direct; ++i) {
         // Optimal Render Target (always 8-bit for render pass compatibility)
         if (vkCreateImage(device_, &ri, 0, &ot.render_image[i]) != VK_SUCCESS) {
             std::cerr << "[VulkanCompositor] createTarget: vkCreateImage (render[" << i << "]) failed\n";
@@ -429,11 +464,13 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
         }
     }
 
-    // Query stride from the linear scanout image
-    VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-    VkSubresourceLayout layout;
-    vkGetImageSubresourceLayout(device_, ot.target_image[0], &subresource, &layout);
-    ot.stride = static_cast<uint32_t>(layout.rowPitch);
+    // Query stride from the linear scanout image (createDirectTarget() has its own)
+    if (!ot.direct) {
+        VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout layout;
+        vkGetImageSubresourceLayout(device_, ot.target_image[0], &subresource, &layout);
+        ot.stride = static_cast<uint32_t>(layout.rowPitch);
+    }
 
     // Transition all images to VK_IMAGE_LAYOUT_GENERAL
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,0,command_pool_,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
@@ -441,13 +478,12 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
     VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,0,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,0};
     vkBeginCommandBuffer(cmd, &cbi);
 
-    VkImageMemoryBarrier barriers[4] = {
-        {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,0,0,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.render_image[0],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}},
-        {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,0,0,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.target_image[0],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}},
-        {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,0,0,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.render_image[1],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}},
-        {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,0,0,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.target_image[1],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}}
-    };
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0, 4, barriers);
+    std::vector<VkImageMemoryBarrier> barriers;
+    for (VkImage img : {ot.render_image[0], ot.target_image[0], ot.render_image[1], ot.target_image[1]})
+        if (img != VK_NULL_HANDLE)   // (no render images when drawn straight into the target)
+            barriers.push_back({VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,0,0,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,img,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}});
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0,
+                         static_cast<uint32_t>(barriers.size()), barriers.data());
 
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO,0,0,0,0,1,&cmd,0,0};
@@ -455,7 +491,9 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
 
     std::cout << "[xserver] Output " << output_idx << " target created: "
-              << w << "x" << h << " stride=" << ot.stride << "\n";
+              << w << "x" << h << " stride=" << ot.stride;
+    if (ot.direct) std::cout << ", drawn straight into it (layout 0x" << std::hex << ot.modifier << std::dec << ")";
+    std::cout << "\n";
 
     // Create / replace the per-output GPU profiler.
     if (output_idx >= gpu_profilers_.size())
@@ -472,6 +510,112 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
 // Backward-compat wrapper
 std::expected<void, VulkanError> VulkanCompositor::createTarget(uint32_t w, uint32_t h) noexcept {
     return createTarget(0, w, h, false);
+}
+
+bool VulkanCompositor::createDirectTarget(PerOutputTarget& ot, const std::vector<uint64_t>& offered) noexcept {
+    const VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM;
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // What the GPU can draw in, of those, in one plane (no compression planes) and
+    // passed on as a dma-buf; Mesa picks the best of them.
+    VkDrmFormatModifierPropertiesListEXT ml{VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+    VkFormatProperties2 fp{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, &ml};
+    vkGetPhysicalDeviceFormatProperties2(physical_device_, fmt, &fp);
+    std::vector<VkDrmFormatModifierPropertiesEXT> mp(ml.drmFormatModifierCount);
+    ml.pDrmFormatModifierProperties = mp.data();
+    vkGetPhysicalDeviceFormatProperties2(physical_device_, fmt, &fp);
+    std::vector<uint64_t> mods;
+    for (const auto& m : mp) {
+        if (m.drmFormatModifier == 0 || m.drmFormatModifierPlaneCount != 1 ||
+            !(m.drmFormatModifierTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) ||
+            std::find(offered.begin(), offered.end(), m.drmFormatModifier) == offered.end())
+            continue;
+        VkPhysicalDeviceExternalImageFormatInfo xi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+            nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        VkPhysicalDeviceImageDrmFormatModifierInfoEXT mi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+            &xi, m.drmFormatModifier, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+        VkPhysicalDeviceImageFormatInfo2 ifi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, &mi, fmt,
+            VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage, 0};
+        VkExternalImageFormatProperties xp{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+        VkImageFormatProperties2 ip{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, &xp};
+        if (vkGetPhysicalDeviceImageFormatProperties2(physical_device_, &ifi, &ip) != VK_SUCCESS ||
+            ip.imageFormatProperties.maxExtent.width < ot.width ||
+            ip.imageFormatProperties.maxExtent.height < ot.height ||
+            !(xp.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT))
+            continue;
+        mods.push_back(m.drmFormatModifier);
+    }
+    if (mods.empty()) return false;
+    auto getMod = reinterpret_cast<PFN_vkGetImageDrmFormatModifierPropertiesEXT>(
+        vkGetDeviceProcAddr(device_, "vkGetImageDrmFormatModifierPropertiesEXT"));
+    if (!getMod) return false;
+    const VkComponentMapping ident{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                   VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+    for (int i = 0; i < 2; ++i) {
+        VkImageDrmFormatModifierListCreateInfoEXT li{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            nullptr, static_cast<uint32_t>(mods.size()), mods.data()};
+        VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, &li,
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,&ei,0,VK_IMAGE_TYPE_2D,fmt,{ot.width,ot.height,1},1,1,
+            VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,usage,VK_SHARING_MODE_EXCLUSIVE,0,0,
+            VK_IMAGE_LAYOUT_UNDEFINED};
+        if (vkCreateImage(device_, &ii, nullptr, &ot.target_image[i]) != VK_SUCCESS) return false;
+        VkImageDrmFormatModifierPropertiesEXT ip{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
+        if (getMod(device_, ot.target_image[i], &ip) != VK_SUCCESS) return false;
+        if (i == 1 && ip.drmFormatModifier != ot.modifier) return false;   // both alike
+        ot.modifier = ip.drmFormatModifier;
+        const VkImageSubresource sub{VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+        VkSubresourceLayout l;
+        vkGetImageSubresourceLayout(device_, ot.target_image[i], &sub, &l);
+        if (l.offset != 0 || l.rowPitch > UINT32_MAX) return false;
+        ot.stride = static_cast<uint32_t>(l.rowPitch);
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(device_, ot.target_image[i], &mr);
+        VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, ot.target_image[i],
+                                          VK_NULL_HANDLE};
+        VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, &ded,
+                                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &ex, mr.size,
+                                findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                    (mappable_targets_ ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT : 0))};
+        if (vkAllocateMemory(device_, &ai, nullptr, &ot.target_memory[i]) != VK_SUCCESS ||
+            vkBindImageMemory(device_, ot.target_image[i], ot.target_memory[i], 0) != VK_SUCCESS)
+            return false;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,0,0,ot.target_image[i],VK_IMAGE_VIEW_TYPE_2D,
+                                 fmt,ident,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        if (vkCreateImageView(device_, &vi, nullptr, &ot.target_view[i]) != VK_SUCCESS) return false;
+        VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,0,0,render_pass_,1,&ot.target_view[i],
+                                   ot.width,ot.height,1};
+        if (vkCreateFramebuffer(device_, &fi, nullptr, &ot.target_framebuffer[i]) != VK_SUCCESS) return false;
+    }
+    ot.direct = true;
+    return true;
+}
+
+void VulkanCompositor::handOver(VkCommandBuffer cmd, PerOutputTarget& ot, uint32_t idx, bool away) noexcept {
+    if (!ot.direct || ot.handed_over[idx] == away) return;
+    // A queue family transfer: on release Mesa leaves the picture as the layout
+    // says (resolving its own compression); on taking it back, it knows that.
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+        away ? VkAccessFlags(VK_ACCESS_MEMORY_WRITE_BIT) : VkAccessFlags(0),
+        away ? VkAccessFlags(0) : VkAccessFlags(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+        away ? graphics_queue_family_index_ : foreign_family_,
+        away ? foreign_family_ : graphics_queue_family_index_,
+        ot.target_image[idx], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         away ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &b);
+    ot.handed_over[idx] = away;
+}
+
+void VulkanCompositor::setScanoutModifiers(size_t output_idx, std::vector<uint64_t> modifiers) noexcept {
+    if (output_idx >= scanout_modifiers_.size()) scanout_modifiers_.resize(output_idx + 1);
+    scanout_modifiers_[output_idx] = std::move(modifiers);
+}
+
+uint64_t VulkanCompositor::getModifier(size_t output_idx) const noexcept {
+    return output_idx < output_targets_.size() ? output_targets_[output_idx].modifier : 0;
 }
 
 uint32_t VulkanCompositor::getDrmFormat(size_t output_idx) const noexcept {
@@ -843,6 +987,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     }
 
     const uint32_t buf_idx = software_ ? (checking_damage_ ? 1 : 0) : ot.current_frame % 2;
+    handOver(cmd, ot, buf_idx, false);   // back from the display
     // Desktop background. The shell renders a transparent desktop and sits above
     // app windows, so this clear colour is the wallpaper shown behind every app.
     VkClearValue cv;
@@ -1000,6 +1145,10 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
 
     vkCmdEndRenderPass(cmd);
 
+    if (ot.direct) {
+        // Drawn where the screen reads it: to the display, as it reads it.
+        handOver(cmd, ot, buf_idx, true);
+    } else {
     // Blit from optimal render target to linear scanout target
     VkImageMemoryBarrier copy_barriers[2] = {
         {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.render_image[buf_idx],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}},
@@ -1016,6 +1165,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         });
     vkCmdCopyImage(cmd, ot.render_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL,
                         ot.target_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(regions.size()), regions.data());
+    }
 
     // GPU timestamp: frame end (bottom-of-pipe), close debug label.
     if (profiler) profiler->endFrame(cmd);
@@ -1217,7 +1367,8 @@ std::expected<int, VulkanError> VulkanCompositor::exportTarget(size_t output_idx
     if (output_idx >= output_targets_.size()) return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
     const uint32_t buf_idx = lastBuffer(ot);
-    VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,0,ot.target_memory[buf_idx],VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+    VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,0,ot.target_memory[buf_idx],
+        ot.direct ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
     int fd = -1; auto fp = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(device_, "vkGetMemoryFdKHR");
     if (!fp || fp(device_, &gi, &fd) != VK_SUCCESS) return std::unexpected(VulkanError::ImportFailed);
     return fd;
@@ -1287,6 +1438,8 @@ VulkanCompositor::captureToShm(size_t output_idx) noexcept {
         vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
     };
 
+    const bool shown = ot.handed_over[buf_idx];
+    handOver(cmd, ot, buf_idx, false);
     barrier(VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
             VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1300,6 +1453,7 @@ VulkanCompositor::captureToShm(size_t output_idx) noexcept {
     barrier(VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    if (shown) handOver(cmd, ot, buf_idx, true);
 
     vkEndCommandBuffer(cmd);
 
@@ -1364,10 +1518,13 @@ std::expected<std::vector<uint32_t>, VulkanError> VulkanCompositor::readbackPixe
     VkCommandBuffer cmd; vkAllocateCommandBuffers(device_, &cai, &cmd);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,0,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,0};
     vkBeginCommandBuffer(cmd, &bi);
+    const bool shown = ot.handed_over[last_idx];
+    handOver(cmd, ot, last_idx, false);
     VkImageMemoryBarrier tb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,0,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,ot.target_image[last_idx],{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &tb);
     VkBufferImageCopy r{0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{w,h,1}};
     vkCmdCopyImageToBuffer(cmd, ot.target_image[last_idx], VK_IMAGE_LAYOUT_GENERAL, sb, 1, &r);
+    if (shown) handOver(cmd, ot, last_idx, true);
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO,0,0,0,0,1,&cmd,0,0};
     vkQueueSubmit(graphics_queue_, 1, &si, 0); vkQueueWaitIdle(graphics_queue_);
@@ -1375,6 +1532,24 @@ std::expected<std::vector<uint32_t>, VulkanError> VulkanCompositor::readbackPixe
     std::vector<uint32_t> p(w * h); std::memcpy(p.data(), d, static_cast<size_t>(s));
     vkUnmapMemory(device_, sm); vkDestroyBuffer(device_, sb, 0); vkFreeMemory(device_, sm, 0);
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd); return p;
+}
+
+std::expected<std::vector<uint8_t>, VulkanError> VulkanCompositor::rawTarget() noexcept {
+    if (output_targets_.empty()) return std::unexpected(VulkanError::ImportFailed);
+    auto& ot = output_targets_[0];
+    const uint32_t idx = lastBuffer(ot);
+    vkQueueWaitIdle(graphics_queue_);
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(device_, ot.target_image[idx], &mr);
+    void* p = ot.target_mapped[idx];
+    const bool mapped_here = p == nullptr;
+    if (mapped_here && vkMapMemory(device_, ot.target_memory[idx], 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS)
+        return std::unexpected(VulkanError::MemoryAllocationFailed);
+    VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, ot.target_memory[idx], 0, VK_WHOLE_SIZE};
+    vkInvalidateMappedMemoryRanges(device_, 1, &range);
+    std::vector<uint8_t> bytes(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + mr.size);
+    if (mapped_here) vkUnmapMemory(device_, ot.target_memory[idx]);
+    return bytes;
 }
 
 std::expected<std::vector<uint8_t>, VulkanError> VulkanCompositor::inspectSurfacePixels(VkImage surface_image, uint32_t w, uint32_t h) noexcept {

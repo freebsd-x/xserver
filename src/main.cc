@@ -256,16 +256,34 @@ static bool displayShowsFrames(DrmDevice& drm, VulkanCompositor& comp) noexcept 
     if (!drm.canImportBuffers()) { LOG_ERROR("The display driver doesn't take buffers (no PRIME import)"); return false; }
     if (drm.outputs().empty()) return true;
     const auto& mode = drm.outputs()[0].mode;
-    if (!comp.createTarget(0, mode.width_, mode.height_)) return false;
-    auto fd = comp.exportTarget(0);
-    if (!fd) { LOG_ERROR("The GPU's frames can't be passed to the display"); return false; }
-    auto fb = drm.importFdAndAddFb(*fd, mode.width_, mode.height_, comp.getDrmFormat(0), comp.getStride(0));
-    close(*fd);
-    if (!fb) { LOG_ERROR("The display doesn't take the GPU's frames: {}", fb.error().message()); return false; }
-    const bool ok = drm.canShow(0, *fb);
-    if (!ok) LOG_ERROR("The display can't show the GPU's frames ({} bytes per line)", comp.getStride(0));
-    (void)drmModeRmFB(drm.fd(), *fb);
-    return ok;
+    // Drawn straight into what the screen shows, in a layout it takes (tiles), if
+    // the GPU draws in one; else drawn apart and copied into a linear buffer.
+    for (size_t i = 0; i < drm.outputs().size(); ++i)
+        comp.setScanoutModifiers(i, drm.scanoutModifiers(i, DRM_FORMAT_XRGB8888));
+    for (int tries = 0; tries < 2; ++tries) {
+        if (!comp.createTarget(0, mode.width_, mode.height_)) return false;
+        auto fd = comp.exportTarget(0);
+        if (!fd) { LOG_ERROR("The GPU's frames can't be passed to the display"); return false; }
+        auto fb = drm.importFdAndAddFb(*fd, mode.width_, mode.height_, comp.getDrmFormat(0), comp.getStride(0),
+                                       comp.getModifier(0));
+        close(*fd);
+        bool ok = fb.has_value() && drm.canShow(0, *fb);
+        if (fb) (void)drmModeRmFB(drm.fd(), *fb);
+        if (ok) {
+            if (comp.getModifier(0) != 0)
+                LOG_INFO("The GPU draws straight into what the screen shows (layout {:#x})", comp.getModifier(0));
+            return true;
+        }
+        if (comp.getModifier(0) == 0) {
+            if (!fb) LOG_ERROR("The display doesn't take the GPU's frames: {}", fb.error().message());
+            else LOG_ERROR("The display can't show the GPU's frames ({} bytes per line)", comp.getStride(0));
+            return false;
+        }
+        LOG_WARN("The display doesn't show the GPU's layout {:#x}: copying frames into linear ones",
+                 comp.getModifier(0));
+        for (size_t i = 0; i < drm.outputs().size(); ++i) comp.setScanoutModifiers(i, {});
+    }
+    return false;
 }
 
 // Release every DRM framebuffer object in the cache and clear it.
@@ -1660,7 +1678,7 @@ int main(int argc, char** argv) {
                 const auto& out = drm_ptr->outputs()[i];
                 auto fb_res = drm_ptr->importFdAndAddFb(
                     export_res.value(), out.mode.width_, out.mode.height_,
-                    comp->getDrmFormat(i), comp->getStride(i));
+                    comp->getDrmFormat(i), comp->getStride(i), comp->getModifier(i));
                 if (fb_res) {
                     fb_id = fb_res.value();
                     g_fb_cache[cache_key] = fb_id;

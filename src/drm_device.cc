@@ -333,13 +333,42 @@ std::expected<uint32_t, std::error_code> DrmDevice::addFramebuffer(uint32_t widt
     return fb_id;
 }
 
-std::expected<uint32_t, std::error_code> DrmDevice::importFdAndAddFb(int client_fd, uint32_t width, uint32_t height, uint32_t pixel_format, uint32_t pitch) noexcept {
+std::expected<uint32_t, std::error_code> DrmDevice::importFdAndAddFb(int client_fd, uint32_t width, uint32_t height, uint32_t pixel_format, uint32_t pitch, uint64_t modifier) noexcept {
     uint32_t bo_handle;
     if (drmPrimeFDToHandle(fd_.get(), client_fd, &bo_handle) != 0) return std::unexpected(std::error_code(errno, std::generic_category()));
-    auto fb = addFramebuffer(width, height, pixel_format, bo_handle, pitch);
+    std::expected<uint32_t, std::error_code> fb;
+    if (modifier == DRM_FORMAT_MOD_LINEAR) {
+        fb = addFramebuffer(width, height, pixel_format, bo_handle, pitch);
+    } else {
+        uint32_t fb_id = 0;
+        const uint32_t handles[4] = {bo_handle}, pitches[4] = {pitch}, offsets[4] = {};
+        const uint64_t mods[4] = {modifier};
+        if (drmModeAddFB2WithModifiers(fd_.get(), width, height, pixel_format, handles, pitches, offsets, mods,
+                                       &fb_id, DRM_MODE_FB_MODIFIERS) != 0)
+            fb = std::unexpected(std::error_code(errno, std::generic_category()));
+        else
+            fb = fb_id;
+    }
     // The framebuffer keeps the buffer; with our handle too it would never be freed.
     (void)drmCloseBufferHandle(fd_.get(), bo_handle);
     return fb;
+}
+
+std::vector<uint64_t> DrmDevice::scanoutModifiers(size_t output_idx, uint32_t format) const noexcept {
+    std::vector<uint64_t> out;
+    if (output_idx >= outputs_.size()) return out;
+    const Output& o = outputs_[output_idx];
+    if (o.plane_index >= planes_.size()) return out;
+    const auto it = planes_[o.plane_index].props_.find("IN_FORMATS");
+    if (it == planes_[o.plane_index].props_.end() || it->second.value_ == 0) return out;
+    drmModePropertyBlobRes* blob = drmModeGetPropertyBlob(fd_.get(), static_cast<uint32_t>(it->second.value_));
+    if (!blob) return out;
+    drmModeFormatModifierIterator iter{};
+    while (drmModeFormatModifierBlobIterNext(blob, &iter))
+        if (iter.fmt == format && iter.mod != DRM_FORMAT_MOD_LINEAR && iter.mod != DRM_FORMAT_MOD_INVALID)
+            out.push_back(iter.mod);
+    drmModeFreePropertyBlob(blob);
+    return out;
 }
 
 bool DrmDevice::canShow(size_t output_idx, uint32_t fb_id) noexcept {

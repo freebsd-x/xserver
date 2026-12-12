@@ -16,7 +16,9 @@
 #include "xserver/window_stack.h"
 #include <gtest/gtest.h>
 #include <poll.h>
+#include <unistd.h>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace fbx::xserver::testing {
@@ -504,6 +506,74 @@ TEST_F(OffscreenRenderTest, RepositionedWindowUpdatesPixels) {
 }
 
 // Last: frames stay deferred after it.
+// Drawn straight into a tiled target (the layout the screen takes too), the
+// picture is the one drawn apart and copied into a linear target.
+TEST_F(OffscreenRenderTest, TiledTargetGivesTheSamePicture) {
+    if (compositor_->isSoftware()) GTEST_SKIP() << "no GPU";
+    VkImage red = makeSolid(0xFFFF0000u), green = makeSolid(0xFF00FF00u);
+    ASSERT_NE(red, VK_NULL_HANDLE);
+    ASSERT_NE(green, VK_NULL_HANDLE);
+    WindowStack stack;
+    addWindow(stack, red, 1, 10.0f, 20.0f, 100.0f, 90.0f);
+    addWindow(stack, green, 2, 60.0f, 70.0f, 150.0f, 120.0f);
+    stack.getWindowsMutable()[1].opacity_ = 0.5f;
+    const auto draw = [&] {
+        compositor_->damageAll();
+        EXPECT_TRUE(compositor_->composite(stack).has_value());
+        EXPECT_TRUE(compositor_->composite(stack).has_value());   // both buffers
+        return readback();
+    };
+    const auto linear = draw();
+    ASSERT_EQ(0u, compositor_->getModifier(0));
+    // Intel's X and Y tiles: what xdrm_intel and i915 show.
+    compositor_->setScanoutModifiers(0, {(1ull << 56) | 1, (1ull << 56) | 2});
+    compositor_->mappableTargets(true);
+    ASSERT_TRUE(compositor_->createTarget(kW, kH).has_value());
+    compositor_->mappableTargets(false);
+    const uint64_t mod = compositor_->getModifier(0);
+    if (mod == 0) {
+        compositor_->setScanoutModifiers(0, {});
+        GTEST_SKIP() << "this GPU draws in neither";
+    }
+    EXPECT_TRUE(mod == ((1ull << 56) | 1) || mod == ((1ull << 56) | 2)) << std::hex << mod;
+    EXPECT_EQ(0u, compositor_->getStride(0) % 128);
+    const auto tiled = draw();
+    ASSERT_EQ(linear.size(), tiled.size());
+    EXPECT_TRUE(linear == tiled);
+    // And in memory as the display reads it: Intel's tiles (4 KB; X 512 bytes by
+    // 8 rows, Y 128 by 32 in 16-byte columns), not however the GPU keeps it.
+    auto raw = compositor_->rawTarget();
+    ASSERT_TRUE(raw.has_value());
+    const uint32_t pitch = compositor_->getStride(0);
+    uint32_t wrong = 0;
+    for (uint32_t y = 0; y < kH; ++y)
+        for (uint32_t x = 0; x < kW; ++x) {
+            const uint32_t bx = x * 4;
+            const uint32_t at = mod == ((1ull << 56) | 1)
+                ? ((y / 8) * (pitch / 512) + bx / 512) * 4096 + (y % 8) * 512 + bx % 512
+                : ((y / 32) * (pitch / 128) + bx / 128) * 4096 + (bx % 128) / 16 * 512 + (y % 32) * 16 + bx % 16;
+            ASSERT_LE(at + 4, raw->size());
+            uint32_t v;
+            std::memcpy(&v, raw->data() + at, 4);
+            wrong += v != px(linear, x, y);
+        }
+    EXPECT_EQ(0u, wrong) << "pixels the display would show wrong";
+    // A small change, drawn over the last frames.
+    stack.getWindowsMutable()[0].position_ = {12.0f, 20.0f};
+    stack.getWindowsMutable()[0].target_position_ = {12.0f, 20.0f};
+    EXPECT_TRUE(compositor_->composite(stack).has_value());
+    const auto moved_tiled = readback();
+    auto fd = compositor_->exportTarget(0);
+    ASSERT_TRUE(fd.has_value());
+    EXPECT_GE(*fd, 0);
+    ::close(*fd);
+    // Back to linear for the tests after this one.
+    compositor_->setScanoutModifiers(0, {});
+    ASSERT_TRUE(compositor_->createTarget(kW, kH).has_value());
+    EXPECT_EQ(0u, compositor_->getModifier(0));
+    EXPECT_TRUE(moved_tiled == draw());
+}
+
 TEST_F(OffscreenRenderTest, ZDeferredFrames) {
     if (compositor_->isSoftware()) {
         EXPECT_FALSE(compositor_->deferFrames());

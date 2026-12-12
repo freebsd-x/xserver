@@ -72,6 +72,14 @@ struct PerOutputTarget {
     std::vector<VkFramebuffer>  target_framebuffer{2, VK_NULL_HANDLE};
     std::array<void*, 2>        target_mapped{};   // frameData(): mapped on first use
     uint32_t stride{0};
+    // Drawn straight into the target, in a layout the screen also takes (a DRM
+    // format modifier: Intel's tiles, say); else drawn in render_image and copied
+    // into a linear target (modifier 0).
+    bool direct{false};
+    uint64_t modifier{0};
+    // Handed over to the display (another device: Mesa may keep its own picture
+    // compressed until then), and to be taken back before the GPU uses it again.
+    std::array<bool, 2> handed_over{};
     uint32_t width{1920};
     uint32_t height{1080};
     uint32_t current_frame{0};
@@ -155,6 +163,13 @@ public:
     [[nodiscard]] std::expected<bool, VulkanError> takeFrame() noexcept;
     [[nodiscard]] bool frameBusy() const noexcept { return frame_busy_; }
 
+    // The layouts (DRM format modifiers) the screen of an output takes besides
+    // linear, from its plane's IN_FORMATS: createTarget() then draws straight into
+    // one the GPU can draw in, if there is one. Empty: linear, and a copy.
+    void setScanoutModifiers(size_t output_idx, std::vector<uint64_t> modifiers) noexcept;
+    // The layout of the output's frames (DRM format modifier; 0 is linear).
+    [[nodiscard]] uint64_t getModifier(size_t output_idx = 0) const noexcept;
+
     // Per-output: export the last composited frame as a DMABUF fd
     [[nodiscard]] std::expected<int, VulkanError> exportTarget(size_t output_idx) noexcept;
     // Backward-compat: exports output 0
@@ -176,6 +191,11 @@ public:
 
     // Reads back pixels from the target image to CPU memory (Testing only)
     [[nodiscard]] std::expected<std::vector<uint32_t>, VulkanError> readbackPixels(uint32_t width, uint32_t height) noexcept;
+    // The bytes of output 0's last frame as the display reads them (Testing only;
+    // GPU memory the CPU can map, else an error).
+    [[nodiscard]] std::expected<std::vector<uint8_t>, VulkanError> rawTarget() noexcept;
+    // Testing only: direct targets in memory the CPU can map, for rawTarget().
+    void mappableTargets(bool yes) noexcept { mappable_targets_ = yes; }
     [[nodiscard]] std::expected<std::vector<uint8_t>, VulkanError> inspectSurfacePixels(VkImage surface_image, uint32_t width, uint32_t height) noexcept;
 
     uint32_t getFrameChecksum() noexcept;
@@ -253,6 +273,14 @@ private:
     VkInstance instance_{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device_{VK_NULL_HANDLE};
     bool software_{false};
+    bool has_modifiers_{false};     // images in a DRM layout, passed on as dma-bufs
+    uint32_t foreign_family_{VK_QUEUE_FAMILY_EXTERNAL};   // whom the display's images go to
+    bool mappable_targets_{false};
+    // A direct target's image to the display (away) or back to the GPU.
+    void handOver(VkCommandBuffer cmd, PerOutputTarget& ot, uint32_t idx, bool away) noexcept;
+    std::vector<std::vector<uint64_t>> scanout_modifiers_;   // per output
+    // Two images straight from the GPU in one of `offered`; false if it can't.
+    bool createDirectTarget(PerOutputTarget& ot, const std::vector<uint64_t>& offered) noexcept;
     VkDevice device_{VK_NULL_HANDLE};
     VkQueue graphics_queue_{VK_NULL_HANDLE};
     uint32_t graphics_queue_family_index_{0};
