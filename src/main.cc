@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "xserver/fetch_broker.h"
+#include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
 #include "xserver/drm_device.h"
 #include "xserver/event_loop.h"
@@ -131,6 +132,7 @@ static std::unordered_map<uint32_t, VkImage> g_surface_images;
 struct SurfaceBuffers {
     std::array<VkImage, 2> images{};
     uint32_t generation = 0;
+    int shown = -1;   // the one composited from now on (-1: neither yet)
 };
 static std::unordered_map<uint32_t, SurfaceBuffers> g_surface_buffers;
 static std::unordered_map<uint32_t, uint32_t> g_fb_cache;
@@ -142,7 +144,22 @@ static std::unordered_set<uint32_t> g_layer_surface_ids; // surfaces created via
 // g_surface_images then holds only a NON-owning alias to the active one, so we
 // release from g_surface_buffers and must not double-free that alias. A
 // solid-color surface instead owns its single image directly in g_surface_images.
+// Buffers the compositor is done with, for clients that wait for them (BufferReleased).
+static fbx::xserver::BufferReleases g_releases;
+static void sendReleases() {
+    for (const auto& rel : g_releases.take()) {
+        const auto it = g_surface_clients.find(rel.surface);
+        if (it == g_surface_clients.end() || !it->second) continue;
+        RenderMessage m{};
+        m.surface_id_ = rel.surface;
+        m.status_ = RenderMessageStatus::BufferReleased;
+        m.buffer_index_ = rel.index;
+        (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    }
+}
+
 static void releaseSurfaceImages(VulkanCompositor* comp, uint32_t id) {
+    g_releases.drop(id);   // its buffers are gone: nothing to release
     auto bit = g_surface_buffers.find(id);
     if (bit != g_surface_buffers.end()) {
         for (VkImage img : bit->second.images) if (img != VK_NULL_HANDLE) comp->releaseImage(img);
@@ -1209,6 +1226,7 @@ int main(int argc, char** argv) {
                     for (uint32_t id : to_remove) {
                         window_stack.removeWindow(id);
                         releaseSurfaceImages(comp.get(), id);
+                        g_releases.forget(id);
                         g_surface_clients.erase(id);
                         g_subsurface_ids.erase(id);
                         g_layer_surface_ids.erase(id);
@@ -1390,6 +1408,8 @@ int main(int argc, char** argv) {
                             if (r->stride_ == shared::kResizes) window_stack.setResizes(r->surface_id_);
                         }
                         g_surface_clients[r->surface_id_] = c_sock;
+                        g_releases.forget(r->surface_id_);   // (an id used before)
+                        if (r->buffer_index_ == shared::kReleases) g_releases.want(r->surface_id_);
                         if (!is_s) {
                             focused_surface = r->surface_id_;
                             RebuildAndBroadcastWindowList(&window_stack);
@@ -1397,6 +1417,13 @@ int main(int argc, char** argv) {
                         RenderMessage a{};
                         a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
                         (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
+                        if (r->buffer_index_ == shared::kReleases) {   // "I send releases" (protocol.h)
+                            RenderMessage hello{};
+                            hello.surface_id_ = r->surface_id_;
+                            hello.status_ = RenderMessageStatus::BufferReleased;
+                            hello.buffer_index_ = shared::kReleases;
+                            (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&hello), sizeof(hello)});
+                        }
                     } else if (r->status_ == RenderMessageStatus::FrameReady) {
                         static int frame_ready_count = 0;
                         if (frame_ready_count++ % 60 == 0) std::cout << "[xserver] FrameReady received from ID: " << r->surface_id_ << " (Valid FD: " << (f.isValid() ? "YES" : "NO") << ")\n";
@@ -1427,9 +1454,12 @@ int main(int argc, char** argv) {
                             if (sane && (renewed || bufs[bi] == VK_NULL_HANDLE)) {
                                 auto i = comp->importExternalBuffer(f.release(), r->width_, r->height_);
                                 if (i) {
-                                    if (renewed)
+                                    if (renewed) {
                                         for (VkImage& old : bufs)
                                             if (old != VK_NULL_HANDLE) comp->releaseImage(std::exchange(old, VK_NULL_HANDLE));
+                                        g_releases.drop(r->surface_id_);   // the old pair's are moot
+                                        held.shown = -1;
+                                    }
                                     held.generation = generation;
                                     bufs[bi] = i.value();
                                 } else if (renewed) {
@@ -1438,6 +1468,14 @@ int main(int argc, char** argv) {
                                 }
                             }
                             if (bufs[bi] != VK_NULL_HANDLE) {
+                                // The buffer shown before is read by nothing drawn from now
+                                // on; a frame the GPU is still drawing may read it, though.
+                                // (One that couldn't be replaced stays shown: no release.)
+                                if (held.shown >= 0 && held.shown != static_cast<int>(bi)) {
+                                    g_releases.switchedOff(r->surface_id_, (held.generation << 1) | static_cast<uint32_t>(held.shown), comp->frameBusy());
+                                    sendReleases();
+                                }
+                                held.shown = static_cast<int>(bi);
                                 g_surface_images[r->surface_id_] = bufs[bi]; // active alias (non-owning)
                                 window_stack.updateSurface(r->surface_id_, bufs[bi], r->width_, r->height_, r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_);
                             }
@@ -1496,6 +1534,7 @@ int main(int argc, char** argv) {
                             focused_surface = g_surface_clients.contains(parent) ? parent : 999u;
                         RebuildAndBroadcastWindowList(&window_stack);
                         releaseSurfaceImages(comp.get(), r->surface_id_);
+                        g_releases.forget(r->surface_id_);
                         if (g_surface_clients.contains(r->surface_id_)) g_surface_clients.erase(r->surface_id_);
                         g_subsurface_ids.erase(r->surface_id_);
                         g_layer_surface_ids.erase(r->surface_id_);
@@ -1715,6 +1754,8 @@ int main(int argc, char** argv) {
         (void)loop->addFd(comp->frameFd(), [comp, drm_ptr, show_frames, gpu_stopped]() {
             const auto done = comp->takeFrame();
             if (!done) return gpu_stopped();
+            g_releases.frameDone();   // nothing in flight reads what was switched off
+            sendReleases();
             if (!*done || !g_seat_active || g_dpms_off) {
                 g_scene_dirty = true;
                 return;
