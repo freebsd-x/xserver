@@ -782,11 +782,11 @@ int main(int argc, char** argv) {
     RemoteDesktopService::setCompositor(comp.get());
 
     // Desktop wallpaper: the compositor draws the configured image as the
-    // background below all windows. Falls back to the branding wallpaper when the
-    // user hasn't set one. Live changes arrive via com.freebsdx.Wallpaper/SetWallpaper.
+    // background below all windows. None until the user sets one: the clear colour
+    // is the same dark blue the branding image was, without a full-screen texture.
+    // Live changes arrive via com.freebsdx.Wallpaper/SetWallpaper.
     {
-        std::string wp = ConfigService::get(
-            "wallpaper", "core/shell/Resources/Branding/wallpaper.svg");
+        std::string wp = ConfigService::get("wallpaper", "");
         uint32_t fit = 0;  // Cover by default
         try { fit = static_cast<uint32_t>(std::stoul(ConfigService::get("wallpaper.fit", "0"))); }
         catch (...) {}
