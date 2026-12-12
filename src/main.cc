@@ -1840,12 +1840,11 @@ int main(int argc, char** argv) {
 
         comp->setFocusedSurface(focused_surface);
         comp->setLocked(LockService::isLocked());
-        // (Whole now and then in any case, so that nothing missed stays missed.)
-        static auto last_whole = std::chrono::steady_clock::now();
-        if (const auto now = std::chrono::steady_clock::now(); g_show_whole || now - last_whole > std::chrono::seconds(5)) {
+        // (Not also every few seconds, just in case: a still screen is then never
+        // flipped, and the display can stay in self refresh and deep sleep.)
+        if (g_show_whole) {
             comp->damageAll();
             g_show_whole = false;
-            last_whole = now;
         }
         bool nothing_new = false;   // the first output: nothing changed, so nothing to show
         for (size_t i = 0; i < num_outputs; ++i) {
