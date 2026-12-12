@@ -1665,6 +1665,8 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
+            // Nothing changed: the frame on the screen is still right.
+            if (comp->drawnRects(i).empty()) { if (i == 0) nothing_new = true; continue; }
             auto export_res = comp->exportTarget(i);
             if (!export_res) continue;
 

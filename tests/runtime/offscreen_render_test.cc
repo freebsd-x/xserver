@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <poll.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -571,7 +572,93 @@ TEST_F(OffscreenRenderTest, TiledTargetGivesTheSamePicture) {
     compositor_->setScanoutModifiers(0, {});
     ASSERT_TRUE(compositor_->createTarget(kW, kH).has_value());
     EXPECT_EQ(0u, compositor_->getModifier(0));
-    EXPECT_TRUE(moved_tiled == draw());
+    const auto moved_whole = draw();
+    ASSERT_EQ(moved_whole.size(), moved_tiled.size());
+    uint32_t differ = 0, x0 = kW, y0 = kH, x1 = 0, y1 = 0;
+    for (uint32_t y = 0; y < kH; ++y)
+        for (uint32_t x = 0; x < kW; ++x)
+            if (px(moved_whole, x, y) != px(moved_tiled, x, y)) {
+                ++differ;
+                x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
+            }
+    EXPECT_EQ(0u, differ) << "in " << x0 << "," << y0 << " - " << x1 << "," << y1 << ", e.g. "
+                          << std::hex << (differ ? px(moved_tiled, x0, y0) : 0) << " not "
+                          << (differ ? px(moved_whole, x0, y0) : 0);
+}
+
+// On the GPU only what changed is drawn again, in whichever of the two buffers
+// is next: the picture must be the one drawn whole, frame after frame.
+TEST_F(OffscreenRenderTest, GpuDrawsOnlyWhatChanged) {
+    if (compositor_->isSoftware()) GTEST_SKIP() << "no GPU";
+    auto other = VulkanCompositor::create();
+    ASSERT_TRUE(other.has_value());
+    VulkanCompositor& whole = **other;
+    ASSERT_TRUE(whole.createTarget(kW, kH).has_value());
+    std::vector<VkImage> theirs;
+    const auto solid = [&](uint32_t argb) {
+        auto img = whole.createSolidColorImage(argb);
+        EXPECT_TRUE(img.has_value());
+        theirs.push_back(img.value_or(VK_NULL_HANDLE));
+        return std::pair{makeSolid(argb), theirs.back()};
+    };
+    WindowStack a, b;   // drawn in parts; drawn whole
+    const auto add = [&](uint32_t id, uint32_t argb, float x, float y, float w, float h, bool shell) {
+        auto [ia, ib] = solid(argb);
+        addWindow(a, ia, id, x, y, w, h);
+        addWindow(b, ib, id, x, y, w, h);
+        a.getWindowsMutable().back().is_shell_ = b.getWindowsMutable().back().is_shell_ = shell;
+    };
+    const auto each = [&](auto&& f) { f(a); f(b); };
+    const auto find = [](WindowStack& s, uint32_t id) -> Window& {
+        for (Window& w : s.getWindowsMutable()) if (w.surface_id_ == id) return w;
+        return s.getWindowsMutable().front();
+    };
+    add(1, 0xFF203040u, 0, 0, kW, kH, true);
+    add(2, 0xFFFF0000u, 20, 40, 100, 80, false);
+    add(3, 0xFF00FF00u, 120, 120, 90, 70, false);
+    int frame = 0, partial = 0;
+    const auto check = [&](const char* what) {
+        SCOPED_TRACE(what);
+        ASSERT_TRUE(compositor_->composite(a).has_value());
+        const auto& drawn = compositor_->drawnRects(0);
+        partial += drawn.size() != 1 || drawn[0].area() != int64_t(kW) * kH;
+        whole.damageAll();
+        ASSERT_TRUE(whole.composite(b).has_value());
+        a.clearDamage();
+        b.clearDamage();
+        const auto pa = readback();
+        auto pb = whole.readbackPixels(kW, kH);
+        ASSERT_TRUE(pb.has_value());
+        uint32_t differ = 0;
+        for (size_t i = 0; i < pa.size(); ++i) differ += pa[i] != (*pb)[i];
+        EXPECT_EQ(0u, differ) << "frame " << frame;
+        ++frame;
+    };
+    compositor_->damageAll();
+    check("the first");
+    check("the same again");   // into the other buffer
+    for (int i = 1; i <= 3; ++i) {
+        each([&](WindowStack& s) { Window& w = find(s, 2); w.position_ = w.target_position_ = {20.0f + i * 7, 40.0f}; });
+        check("moved");
+    }
+    each([&](WindowStack& s) { find(s, 3).opacity_ = 0.5f; });
+    check("fading");
+    add(4, 0xFF0000FFu, 60, 150, 50, 50, false);
+    check("a new one");
+    each([&](WindowStack& s) { s.removeWindow(2); });
+    check("one gone");
+    {   // new content in a part of one
+        auto [ia, ib] = solid(0xFFFFFF00u);
+        a.updateSurface(3, ia, 1, 1, 0, 0, 0, 0);
+        b.updateSurface(3, ib, 1, 1, 0, 0, 0, 0);
+    }
+    check("new content");
+    check("after that, in the other buffer");
+    // Nothing changed: nothing drawn, and nothing to show.
+    ASSERT_TRUE(compositor_->composite(a).has_value());
+    EXPECT_TRUE(compositor_->drawnRects(0).empty());
+    EXPECT_GE(partial, 5) << "drawn in parts";
+    for (VkImage i : theirs) whole.releaseImage(i);
 }
 
 TEST_F(OffscreenRenderTest, ZDeferredFrames) {

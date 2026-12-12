@@ -85,7 +85,10 @@ struct PerOutputTarget {
     uint32_t current_frame{0};
     // Software rendering draws only what changed since the last frame.
     SceneTracker scene;
-    DamageRegion damage;       // what the last composite() drew
+    DamageRegion damage;       // what changed for the last composite()
+    // On the GPU the two buffers take turns: what changed while the other one was
+    // drawn, to be drawn in this one too.
+    std::array<DamageRegion, 2> missed;
     struct Backdrop {          // all that a frame shows besides windows
         VkImage wallpaper{VK_NULL_HANDLE};
         uint32_t fit{0};

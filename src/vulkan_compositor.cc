@@ -960,10 +960,21 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     const auto windows = ws.getWindowsForOutput(output_idx);
     const PixelRect whole{0, 0, static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height)};
     std::vector<PixelRect> rects{whole};
-    if (software_ && !checking_damage_) {
+    if (!checking_damage_) {
         findDamage(ot, output_idx, windows, ws.getOutputScale(output_idx), ws.scene_offset_);
         rects = ot.damage.rects();
         if (rects.empty()) return {};   // the last frame is still right
+        if (!software_) {
+            // This buffer shows the frame before last: what changed since.
+            const uint32_t b = ot.current_frame % 2;
+            DamageRegion draw = ot.missed[b];
+            for (const PixelRect& r : ot.damage.rects()) {
+                draw.add(r);
+                ot.missed[1 - b].add(r);
+            }
+            ot.missed[b].clear();
+            rects = draw.rects();
+        }
     }
     const bool partial = rects.size() != 1 || rects[0] != whole;
 
@@ -991,7 +1002,9 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     // Desktop background. The shell renders a transparent desktop and sits above
     // app windows, so this clear colour is the wallpaper shown behind every app.
     VkClearValue cv;
-    cv.color.float32[0] = 0.04f; cv.color.float32[1] = 0.10f; cv.color.float32[2] = 0.18f; cv.color.float32[3] = 1.0f;
+    // (In whole 8-bit steps, 10/26/46: cleared whole or in parts it then comes out the same.)
+    cv.color.float32[0] = 10.0f / 255; cv.color.float32[1] = 26.0f / 255; cv.color.float32[2] = 46.0f / 255;
+    cv.color.float32[3] = 1.0f;
     if (locked_ || blank_) cv.color.float32[0] = cv.color.float32[1] = cv.color.float32[2] = 0.0f;
     VkRenderPassBeginInfo rpb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,0,render_pass_,ot.target_framebuffer[buf_idx],{{0,0},{ot.width,ot.height}},1,&cv};
     if (partial) {   // over the last frame
