@@ -24,6 +24,7 @@ struct Now {
     bool locked = false;
     bool held = false;              // something (a video) holds idle off
     bool at_greeter = false;        // nobody's logged in: nothing to lock
+    bool lid_closed = false;        // the laptop's lid: nobody can see the screen
 };
 
 // A warning before either, while it can still be called off with a key.
@@ -36,6 +37,13 @@ struct Decision {
 
 inline Decision decide(const Settings& s, const Now& n) noexcept {
     Decision d;
+    // Lid closed: dark at once, whatever holds it on; locked too where it would lock
+    // by itself (auto-lock on), as when walking away.
+    if (n.lid_closed) {
+        d.phase = Phase::Off;
+        d.lock = !n.locked && !n.at_greeter && s.lock_secs != 0;
+        return d;
+    }
     if (n.locked) {
         // Nothing holds a locked screen on. (Locked by hand: from then, or the last input.)
         if (s.off_secs == 0) return d;

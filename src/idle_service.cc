@@ -21,6 +21,7 @@ Clock::time_point g_last_input = Clock::now();
 Clock::time_point g_locked_at;
 bool g_was_locked = false;
 idle::Phase g_phase = idle::Phase::Active;
+bool g_lid_closed = false;
 // Who holds idle off: each client once, however often it asks, and not beyond its end.
 std::vector<std::weak_ptr<IpcSocket>> g_holders;
 
@@ -63,9 +64,25 @@ idle::Phase IdleService::phase() noexcept { return g_phase; }
 
 bool IdleService::noteInput() noexcept {
     g_last_input = Clock::now();
+    // Lid closed (a key brushed as it shut, an external keyboard): it stays dark, and
+    // the key goes nowhere.
+    if (g_lid_closed) return true;
     const bool woke = g_phase == idle::Phase::Off;
     setPhase(idle::Phase::Active);
     return woke;
+}
+
+bool IdleService::lidClosed() noexcept { return g_lid_closed; }
+
+void IdleService::setLid(bool closed) noexcept {
+    if (closed == g_lid_closed) return;
+    g_lid_closed = closed;
+    std::cout << "[Idle] Lid " << (closed ? "closed" : "opened") << "\n" << std::flush;
+    if (!closed) {
+        g_last_input = Clock::now();
+        setPhase(idle::Phase::Active);
+    }
+    tick();   // now, not within the second
 }
 
 void IdleService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
@@ -91,6 +108,7 @@ void IdleService::tick() noexcept {
     n.locked_secs = locked ? secondsSince(g_locked_at) : 0;
     n.held = held;
     n.at_greeter = g_hooks.at_greeter && g_hooks.at_greeter();
+    n.lid_closed = g_lid_closed;
 
     const idle::Decision d = idle::decide(s, n);
     if (d.lock && !locked) {

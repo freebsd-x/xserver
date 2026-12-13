@@ -284,6 +284,10 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             auto it = std::find(devices_.begin(), devices_.end(), dev);
             if (it != devices_.end()) { libinput_device_unref(*it); devices_.erase(it); }
             if (on_devices_changed_) on_devices_changed_();
+        } else if (type == LIBINPUT_EVENT_SWITCH_TOGGLE) {
+            auto* sw = libinput_event_get_switch_event(event);
+            if (libinput_event_switch_get_switch(sw) == LIBINPUT_SWITCH_LID && on_lid_)
+                on_lid_(libinput_event_switch_get_switch_state(sw) == LIBINPUT_SWITCH_STATE_ON);
         } else if (type == LIBINPUT_EVENT_POINTER_MOTION) {
             auto* motion = libinput_event_get_pointer_event(event);
             messages.push_back({

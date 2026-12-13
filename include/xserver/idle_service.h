@@ -26,6 +26,11 @@ public:
     [[nodiscard]] static bool noteInput() noexcept;
 
     static void tick() noexcept;   // once a second
+
+    // The laptop's lid closed or opened. Closed: dark at once (and locked if auto-lock
+    // is on); input meanwhile does not light it. Opened: as any input.
+    static void setLid(bool closed) noexcept;
+    [[nodiscard]] static bool lidClosed() noexcept;
     static void onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept;
 
     [[nodiscard]] static idle::Phase phase() noexcept;

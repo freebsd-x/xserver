@@ -80,6 +80,8 @@ public:
 
     // Called after a device is added or removed.
     void setOnDevicesChanged(std::function<void()> cb) noexcept { on_devices_changed_ = std::move(cb); }
+    // The laptop's lid: true closed, false opened.
+    void setOnLid(std::function<void(bool)> cb) noexcept { on_lid_ = std::move(cb); }
 
     static int openRestricted(const char* path, int flags, void* userData) noexcept;
     static void closeRestricted(int fd, void* userData) noexcept;
@@ -103,6 +105,7 @@ private:
     bool     pointer_tap_{true};       // tap-to-click on touchpads
     std::map<uint32_t, inputdev::Override> device_overrides_;  // by device id
     std::function<void()> on_devices_changed_;
+    std::function<void(bool)> on_lid_;
     // A touchpad is identified by tap capability (matches applyDeviceConfig).
     static bool isTouchpad(libinput_device* dev) noexcept;
     // Apply the current pointer prefs to one device (accel speed/profile + tap).

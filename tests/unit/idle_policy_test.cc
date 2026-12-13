@@ -71,3 +71,23 @@ TEST(Idle, LockedByHandGoesDarkAfterAWhileAndInputBringsItBack) {
     EXPECT_EQ(locked(30, 30).phase, Phase::Off);
     EXPECT_EQ(locked(0, 300).phase, Phase::Active);
 }
+
+TEST(Idle, LidClosedIsDarkAtOnceAndLocks) {
+    Now n;
+    n.lid_closed = true;
+    EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Off);
+    EXPECT_TRUE(decide({600, 600, 30}, n).lock);
+    n.held = true;                                    // a video does not keep it on
+    EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Off);
+    EXPECT_EQ(decide({0, 0, 30}, n).phase, Phase::Off);   // nor "never"
+    EXPECT_FALSE(decide({0, 0, 30}, n).lock);         // auto-lock off: not locked
+    n.at_greeter = true;
+    EXPECT_FALSE(decide({600, 600, 30}, n).lock);     // nobody to lock out
+    n.at_greeter = false;
+    n.locked = true;
+    EXPECT_FALSE(decide({600, 600, 30}, n).lock);     // already
+    EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Off);
+    n.lid_closed = false;                             // opened: the lock screen is seen
+    n.locked_secs = 1000;
+    EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Active);
+}

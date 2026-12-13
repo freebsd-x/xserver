@@ -737,6 +737,8 @@ int main(int argc, char** argv) {
             if (in) in->setDeviceOverride(id, sens, adaptive);
         });
     if (input) input->setOnDevicesChanged([] { InputDeviceService::notifyDevicesChanged(); });
+    // (Not a headless run's: the machine's lid isn't its screen.)
+    if (input && !g_headless) input->setOnLid([](bool closed) { IdleService::setLid(closed); });
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); });
     NotifScheduleService::setExtraHold([] { return PresentationService::isActive(); });
@@ -894,6 +896,15 @@ int main(int argc, char** argv) {
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
     if (!HeadlessService::isHeadless()) BacklightService::setIdle(BacklightService::Idle::Active);
+    // Started with the lid closed: dark from the start (libinput reports changes only).
+    // Not a headless run's business: the lid isn't its screen. (g_headless, from the
+    // command line: HeadlessService isn't up yet here.)
+    if (!g_headless) {
+        int lid = 1;
+        size_t len = sizeof(lid);
+        if (sysctlbyname("dev.acpi_lid.0.state", &lid, &len, nullptr, 0) == 0 && lid == 0)
+            IdleService::setLid(true);
+    }
     ColorFilterService::init([apply_color_pipeline](const std::array<double, 9>& m) {
         g_colorfilter_mat = m;
         apply_color_pipeline();
