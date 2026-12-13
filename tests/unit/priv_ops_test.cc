@@ -179,6 +179,13 @@ TEST(PrivOps, AdBlockApplyIsOnlyOnOrOff) {
     EXPECT_FALSE(validateOp(kAdBlockApply, "0.0.0.0 ads.example.com"));
 }
 
+TEST(PrivOps, PowerSuspendIsOnlyS3) {
+    EXPECT_TRUE(knownVerb(kPowerSuspend));
+    EXPECT_TRUE(validateOp(kPowerSuspend, "3"));
+    for (const char* bad : {"", "4", "5", "S3", "3 ", "-s 5", "3;reboot"})
+        EXPECT_FALSE(validateOp(kPowerSuspend, bad)) << bad;   // not hibernate, not off
+}
+
 // ── What the broker refuses to touch as root ─────────────────────────────────
 
 TEST(PrivOps, KmodUnloadRefusesProtectedModules) {

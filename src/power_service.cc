@@ -1,4 +1,5 @@
 #include "xserver/power_service.h"
+#include "xserver/sleep_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/lock_service.h"
 #include "xserver/power_profile_service.h"
@@ -112,17 +113,17 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
 
     case PowerOpcode::Suspend:
+        // Locks, waits for the locked screen to be shown, then xsessiond
+        // suspends (acpiconf as the user did nothing: it needs root).
         std::cout << "[PowerService] Suspend requested\n";
-        LockService::lock(); // lock before suspending
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        (void)fbx::xserver::spawnArgvRun({"acpiconf", "-s", "3"});
+        if (!SleepService::now("power menu")) std::cout << "[PowerService] already going to sleep\n";
         break;
 
     case PowerOpcode::Hibernate:
-        std::cout << "[PowerService] Hibernate requested\n";
-        LockService::lock(); // lock before hibernating
+        // FreeBSD's S4 doesn't resume dependably: not offered.
+        std::cout << "[PowerService] Hibernate isn't supported\n";
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        (void)fbx::xserver::spawnArgvRun({"acpiconf", "-s", "4"});
         break;
 
     case PowerOpcode::Reboot:

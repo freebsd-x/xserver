@@ -297,6 +297,18 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         return runFixed("/sbin/ifconfig", {"ifconfig", ifname.c_str(), arg.back() == '1' ? "up" : "down"}) == 0
                ? 0 : -EIO;
     }
+    if (verb == kPowerSuspend) {
+        // Asks ACPI for S3; acpiconf returns at once, devd's rc.suspend acks
+        // and the kernel sleeps. At most once per 5 s awake (CLOCK_MONOTONIC
+        // stops while asleep), so nothing can keep a machine bouncing in and
+        // out of sleep.
+        static timespec last{};
+        timespec now{};
+        ::clock_gettime(CLOCK_MONOTONIC, &now);
+        if (last.tv_sec != 0 && now.tv_sec - last.tv_sec < 5) return -EBUSY;
+        last = now;
+        return runFixed("/usr/sbin/acpiconf", {"acpiconf", "-s", "3"}) == 0 ? 0 : -EIO;
+    }
     if (verb == kKmodUnload) {
         // `kldunload -n <name>`. The name is validated ([A-Za-z0-9._-], alnum
         // first) and passed as its own argv element after -n, so it can be

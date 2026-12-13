@@ -159,6 +159,7 @@ xbus_service_srcs = files(
   '../src/print_service.cc',
   '../src/security_context_service.cc',
   '../src/power_service.cc',
+  '../src/sleep_service.cc',
   '../src/backlight_service.cc',
   '../src/bluetooth_service.cc',
   '../src/xblued_client.cc',

@@ -25,6 +25,7 @@ inline constexpr const char* kJailRemove       = "jail.remove";        // arg = 
 inline constexpr const char* kFirewallBlockIn  = "firewall.blockin";   // arg = "1": load the block-all-inbound ruleset
 inline constexpr const char* kWlanState        = "net.wlan";           // arg = "wlanN:0" (down) / "wlanN:1" (up)
 inline constexpr const char* kAdBlockApply     = "adblock.apply";      // arg = "1" (apply the user's list) / "0" (remove)
+inline constexpr const char* kPowerSuspend     = "power.suspend";      // arg = "3": sleep (S3)
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
@@ -32,7 +33,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kServiceStart    || v == kServiceStop ||
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
-           v == kAdBlockApply;
+           v == kAdBlockApply    || v == kPowerSuspend;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -163,6 +164,10 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         // Exactly "0"/"1". The domains never travel in the arg: the daemon reads
         // the caller's own list file (see xsessiond) and re-validates every name.
         return arg == "0" || arg == "1";
+    }
+    if (verb == kPowerSuspend) {
+        // S3 only: the one sleep state FreeBSD resumes from dependably.
+        return arg == "3";
     }
     return false;   // unknown verb
 }

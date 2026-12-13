@@ -33,6 +33,9 @@
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/audio_service.h"
+#include "xserver/sleep_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
 #include "xserver/screenshot_service.h"
 #include "xserver/user_services.h"
 #include "xserver/device_services.h"
@@ -203,6 +206,16 @@ static bool g_flip_pending = false; // single-threaded event loop — no race
 // The displays are powered down (DPMS off) for the idle dark phase: set once its black
 // frame has flipped, cleared (powered up) before anything's drawn again.
 static bool g_dpms_off = false;
+// Frames shown locked or dark (nothing of the desktop in them): SleepService
+// waits for one before it suspends, so waking never shows the desktop.
+static bool g_composing_secure = false;            // the frame being composed is
+static std::atomic<uint64_t> g_secure_frames{0};
+static std::atomic<bool> g_last_shown_secure{false};
+static std::atomic<bool> g_redraw_asked{false};    // from another thread
+static void noteShown() noexcept {
+    g_last_shown_secure = g_composing_secure;
+    if (g_composing_secure) ++g_secure_frames;
+}
 // What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
 static int g_exit_code = 0;
 // The same, but for a GPU that has stopped: scripts/startx starts the desktop again,
@@ -746,6 +759,24 @@ int main(int argc, char** argv) {
         NotifSoundService::setPlayer(nullptr);
         BacklightService::setSilent();
     }
+    // Sleep (power menu): lock, a locked frame shown, then xsessiond suspends
+    // as root. A headless run only says it would: the machine isn't its own.
+    SleepService::init({
+        .at_greeter = [] { return LoginService::isGreeterActive(); },
+        .lock = [] { LockService::lock(); },
+        .redraw = [] { g_redraw_asked = true; },
+        .secure_frames = [] { return g_secure_frames.load(); },
+        .secure_now = [] { return g_last_shown_secure.load(); },
+        .suspend = []() -> int {
+            if (g_headless) {
+                std::cout << "[Sleep] suspend (headless: not done)\n";
+                return 0;
+            }
+            const int r = runPrivilegedOp(privops::kPowerSuspend, "3");
+            if (r == kBrokerUnreachable) std::cerr << "[Sleep] xsessiond isn't running: can't sleep\n";
+            return r;
+        },
+    });
     // (Not a headless run's: the machine's lid isn't its screen.)
     if (input && !g_headless) input->setOnLid([](bool closed) { IdleService::setLid(closed); });
     // Mic mute gates the input at the OSS mixer.
@@ -1705,6 +1736,7 @@ int main(int argc, char** argv) {
 
     // Show what the compositor drew, on each output.
     const auto show_frames = [comp, drm_ptr](size_t num_outputs, bool& nothing_new) {
+        noteShown();
         // Export and flip each output to the DRM kernel
         for (size_t i = 0; i < num_outputs; ++i) {
             if (drm_ptr && drm_ptr->copyScanout()) {
@@ -1877,6 +1909,7 @@ int main(int argc, char** argv) {
         static int idle_skip = 0;
         // Locked or unlocked since the last frame: drawn now, not at the next safety redraw
         // (the desktop stayed up for half a second).
+        if (g_redraw_asked.exchange(false)) g_scene_dirty = true;
         static bool drawn_locked = false;
         if (LockService::isLocked() != drawn_locked) {
             drawn_locked = !drawn_locked;
@@ -1901,6 +1934,7 @@ int main(int argc, char** argv) {
 
         comp->setFocusedSurface(focused_surface);
         comp->setLocked(LockService::isLocked());
+        g_composing_secure = LockService::isLocked() || dark;
         // (Not also every few seconds, just in case: a still screen is then never
         // flipped, and the display can stay in self refresh and deep sleep.)
         if (g_show_whole) {
@@ -1925,6 +1959,7 @@ int main(int argc, char** argv) {
         // there is no DRM device to scan out to, so just count the frame.
         if (HeadlessService::isHeadless()) {
             HeadlessService::incrementFrameCount();
+            noteShown();
         } else if (!comp->frameBusy()) {
             show_frames(num_outputs, nothing_new);
         }
