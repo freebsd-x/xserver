@@ -1,6 +1,7 @@
 #include "xserver/shell_input_region.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/peer_identity.h"
+#include "xserver/xbus_policy.h"
 #include "xserver/consent_broker.h"
 #include "xserver/desktop_services.h"
 #include "xserver/vulkan_compositor.h"
@@ -175,34 +176,9 @@ struct ShellOnlyService {
 };
 
 // ── Who may call what ────────────────────────────────────────────────────────
-// Services only the shell (or the lock screen / greeter, also trusted shell
-// surfaces) uses. Several change the system through the root broker (firewall,
-// DNS, Wi-Fi, audio device), hold secrets (Keychain, SavedWifi, clipboard
-// history), grant permissions (AppSandbox) or act on other processes (Process,
-// VirtualKeyboard). Any app could call them before; now only the shell may.
-// (Short names: "com.freebsdx." + name.)
-static bool shellOnlyName(std::string_view service) noexcept {
-    static constexpr std::string_view kNames[] = {
-        "A11ySettings", "A11yPanel", "AirplaneMode", "AppSandbox", "AudioOutput", "AutoBrightness", "BatteryDrain",
-        "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter", "CursorSize",
-        "DNS", "DataSaver", "DiskUsage", "DisplayArrange", "DisplayScale", "DnsConfig",
-        "DoNotDisturb", "Dock", "Energy", "Firewall", "FocusMode", "FramePerf",
-        "GameMode", "Gesture", "GpuMonitor", "GpuStats", "KeyboardBacklight", "Keychain",
-        "Keymap", "License", "Location", "LocationServices", "Login", "MemPressure",
-        "MicMute", "MonoAudio", "MountedVolumes", "NetConns", "Netstat", "NightLight",
-        "NightShift", "OptStorage", "Packages", "PkgUpdates", "Pointer", "Privacy",
-        "Process", "Proxy", "ReduceMotion", "RefreshRate", "RotationLock", "SavedWifi",
-        "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
-        "SpatialAudio", "StageManager", "Stylus", "SysInfo", "SysLog", "SystemSounds",
-        "TextSize", "Thermal", "Timezone", "Touchpad", "Tray", "TrueTone",
-        "TrustedDevices", "UpdateChannel", "Usb", "UsbDevice", "UsbDevices", "VirtualKeyboard",
-        "WakeLock", "WakeOnLan",
-    };
-    constexpr std::string_view kPrefix = "com.freebsdx.";
-    if (!service.starts_with(kPrefix)) return false;
-    service.remove_prefix(kPrefix.size());
-    return std::find(std::begin(kNames), std::end(kNames), service) != std::end(kNames);
-}
+// Which services an app may address at all, and which are the shell's
+// alone: xbus_policy.h (the shell-only ones change the system through the
+// root broker, hold secrets, grant permissions or act on other processes).
 
 // Services apps use, where some operations change the system or reach other
 // apps: those are limited to the built-in app that needs them (identified by
@@ -634,6 +610,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     if (data.size() < sizeof(shared::XBusMessage)) return {false, std::nullopt};
     const auto* msg = reinterpret_cast<const shared::XBusMessage*>(data.data());
     if (msg->magic_ != shared::XBUS_MAGIC) return {false, std::nullopt};
+    if (!xbus_policy::wellFormed(*msg)) {   // before any strcmp on the name
+        std::cerr << "[XBusDispatcher] DENIED: a service name with no end, from "
+                  << (client->appId().empty() ? "unknown" : client->appId()) << "\n";
+        return {true, std::nullopt};   // dropped: not to be read as another kind of message
+    }
 
     const bool trusted = client->isTrusted(); // true only for the shell (surface 999)
 
@@ -680,7 +661,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                   << " (subscribe/query) from an app\n";
         return {true, std::nullopt};
     }
-    if (!trusted && (shellOnlyName(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    if (!trusted && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);
