@@ -30,6 +30,7 @@ AudioService::~AudioService() noexcept {
 // ── /dev/mixer helpers ────────────────────────────────────────────────────────
 
 int AudioService::readMixerVolume() noexcept {
+    if (silent_) return master_vol_.load();
     int fd = ::open("/dev/mixer", O_RDONLY);
     if (fd < 0) return master_vol_.load();
     int vol = 0;
@@ -41,6 +42,7 @@ int AudioService::readMixerVolume() noexcept {
 }
 
 void AudioService::writeMixerVolume(int level) noexcept {
+    if (silent_) return;
     int fd = ::open("/dev/mixer", O_RDWR);
     if (fd < 0) return;
     int vol = (level << 8) | level; // both channels
@@ -53,7 +55,7 @@ void AudioService::writeMixerVolume(int level) noexcept {
 bool AudioService::init() noexcept {
     if (running_) return true;
 
-    dsp_fd_ = ::open(default_sink_path_.c_str(), O_WRONLY | O_NONBLOCK);
+    dsp_fd_ = ::open(silent_ ? "/dev/null" : default_sink_path_.c_str(), O_WRONLY | O_NONBLOCK);
     if (dsp_fd_ < 0) {
         std::cerr << "[AudioService] Failed to open " << default_sink_path_
                   << ". Audio will be disabled.\n";
@@ -250,7 +252,7 @@ void AudioService::audioThreadLoop() noexcept {
             Output& o = it->second;
             if (inserted) {
                 if (path == init_path && dsp_fd_ >= 0) { o.fd = dsp_fd_; o.owned = false; }
-                else o.fd = openOutput(path, dsp_sample_rate_);
+                else o.fd = openOutput(silent_ ? "/dev/null" : path, dsp_sample_rate_);
                 if (o.fd < 0) std::cerr << "[AudioService] Can't open " << path << "\n";
                 o.mix.assign(mix_frames * 2, 0);
                 o.equalizer.configure(eq_gains, static_cast<double>(dsp_sample_rate_));

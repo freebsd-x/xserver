@@ -22,6 +22,11 @@ public:
     bool init() noexcept;
     void shutdown() noexcept;
 
+    // A headless run's: the machine's sound card and mixer are not its own.
+    // Every stream is mixed and clocked as ever (so video keeps time) but
+    // written to /dev/null, and the volume lives here only. Before init().
+    void setSilent() noexcept { silent_ = true; }
+
     // Master volume (0-100) via /dev/mixer SOUND_MIXER_WRITE_VOL.
     void setMasterVolume(int level) noexcept;
     void adjustVolume(int delta) noexcept;  // clamp-safe ±delta
@@ -83,6 +88,7 @@ private:
 
     std::atomic<int>  master_vol_{80}; // 0-100, mirrors /dev/mixer
     std::atomic<bool> muted_{false};
+    std::atomic<bool> silent_{false};
     std::mutex            eq_mutex_;
     eq::Gains             eq_gains_{};
     std::atomic<uint32_t> eq_version_{0};
