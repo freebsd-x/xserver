@@ -29,6 +29,7 @@ public:
 
     // Master volume (0-100) via /dev/mixer SOUND_MIXER_WRITE_VOL.
     void setMasterVolume(int level) noexcept;
+    [[nodiscard]] int masterVolume() noexcept { return readMixerVolume(); }   // 0-100
     void adjustVolume(int delta) noexcept;  // clamp-safe ±delta
     void toggleMute() noexcept;
 

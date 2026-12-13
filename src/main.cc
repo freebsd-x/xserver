@@ -740,9 +740,11 @@ int main(int argc, char** argv) {
     // Nor its sound card: audio mixed and clocked as ever, into /dev/null; no
     // notification sounds, the volume not the machine's. (A write to the real
     // card could hold up exit for seconds in the sound driver.)
+    // Nor its backlight: a pretend one (keys, clients, idle dimming on it).
     if (g_headless) {
         AudioService::getInstance().setSilent();
         NotifSoundService::setPlayer(nullptr);
+        BacklightService::setSilent();
     }
     // (Not a headless run's: the machine's lid isn't its screen.)
     if (input && !g_headless) input->setOnLid([](bool closed) { IdleService::setLid(closed); });

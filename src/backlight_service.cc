@@ -18,9 +18,14 @@ namespace fbx::xserver {
 
 std::atomic<uint32_t> BacklightService::current_level_{0xFFu}; // uninitialised
 
+namespace {
+std::atomic<bool> g_silent{false};   // setSilent(): a pretend backlight
+}
+
 // ── Sysctl helpers ───────────────────────────────────────────────────────────
 
 uint32_t BacklightService::getLevel() noexcept {
+    if (g_silent) return current_level_;
     // Prefer the backlight(8) device (/dev/backlight0 is group `video`, which the
     // compositor is already in for DRM — no root needed). Fall back to the ACPI
     // video sysctl on machines that only expose that.
@@ -41,6 +46,7 @@ uint32_t BacklightService::getLevel() noexcept {
 void BacklightService::writeLevel(uint32_t level) noexcept {
     level = std::min(level, 100u);
     current_level_ = level;
+    if (g_silent) return;
     // backlight(8) device first (video group, no root); argv, no shell. ACPI
     // sysctl fallback.
     if (spawnArgvRun({"backlight", std::to_string(level)}) == 0) {
@@ -74,15 +80,23 @@ void BacklightService::leaveIdleNow() noexcept {
 
 bool BacklightService::hasDevice() noexcept { return g_has_device.load() == 1; }
 
+void BacklightService::setSilent() noexcept {
+    g_silent = true;
+    current_level_ = 80;
+    g_has_device = 1;   // (the pretend one: dimmed by it, not by the picture)
+}
+
 void BacklightService::setIdle(Idle phase) noexcept {
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread([] {
             // Whether there's a backlight at all: backlight(8) answers, or ACPI video.
-            int b = backlight::parseBrightness(spawnArgvCapture({"backlight"}));
-            int acpi = 0;
-            size_t len = sizeof(acpi);
-            g_has_device = (b >= 0 || sysctlbyname("hw.acpi.video.lcd0.brightness", &acpi, &len, nullptr, 0) == 0) ? 1 : 0;
+            if (!g_silent) {
+                int b = backlight::parseBrightness(spawnArgvCapture({"backlight"}));
+                int acpi = 0;
+                size_t len = sizeof(acpi);
+                g_has_device = (b >= 0 || sysctlbyname("hw.acpi.video.lcd0.brightness", &acpi, &len, nullptr, 0) == 0) ? 1 : 0;
+            }
             Idle applied = Idle::Active;
             uint32_t saved = 0;
             for (;;) {

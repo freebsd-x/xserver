@@ -1,4 +1,6 @@
 #include "xserver/hardware_service.h"
+#include "xserver/audio_service.h"
+#include "xserver/backlight_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/backlight.h"
 #include "xserver/ipc_socket.h"
@@ -8,41 +10,17 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <iostream>
+#include <algorithm>
 #include <cstring>
 
 namespace fbx::xserver {
 
-// Read master volume (0-100) from /dev/mixer. Returns -1 on failure.
-static int readVolume() noexcept {
-    int fd = open("/dev/mixer", O_RDWR);
-    if (fd < 0) return -1;
-    int vol = 0;
-    if (ioctl(fd, SOUND_MIXER_READ_VOLUME, &vol) < 0) {
-        close(fd);
-        return -1;
-    }
-    close(fd);
-    // vol encodes left channel in low byte, right in high byte; average them.
-    int left  = vol & 0xFF;
-    int right = (vol >> 8) & 0xFF;
-    return (left + right) / 2;
-}
+// Volume and backlight through their services, which know a headless run's
+// aren't the machine's (and keep one notion of each).
+static int readVolume() noexcept { return AudioService::getInstance().masterVolume(); }
 
-// Write master volume (0-100) to /dev/mixer.
 static void writeVolume(uint32_t level) noexcept {
-    if (level > 100) level = 100;
-    int fd = open("/dev/mixer", O_RDWR);
-    if (fd < 0) {
-        std::cerr << "[HardwareService] open(/dev/mixer) failed\n";
-        return;
-    }
-    int vol = static_cast<int>(level) | (static_cast<int>(level) << 8);
-    if (ioctl(fd, SOUND_MIXER_WRITE_VOLUME, &vol) < 0) {
-        std::cerr << "[HardwareService] SOUND_MIXER_WRITE failed\n";
-    } else {
-        std::cout << "[HardwareService] Volume set to: " << level << "%\n";
-    }
-    close(fd);
+    AudioService::getInstance().setMasterVolume(static_cast<int>(std::min(level, 100u)));
 }
 
 bool HardwareService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept {
@@ -59,14 +37,7 @@ bool HardwareService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
         // Callers send a HardwareStatus struct; extract backlight_level_ from it.
         shared::HardwareStatus req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        uint32_t level = req.backlight_level_;
-        if (level > 100) level = 100;
-        int val = static_cast<int>(level);
-        if (sysctlbyname("hw.acpi.video.lcd0.brightness", nullptr, nullptr, &val, sizeof(val)) == 0) {
-            std::cout << "[HardwareService] Backlight set to: " << level << "%\n";
-        } else {
-            std::cerr << "[HardwareService] sysctlbyname for backlight failed (no ACPI video support?)\n";
-        }
+        BacklightService::setLevel(std::min(req.backlight_level_, 100u));
     } else if (msg.opcode_ == static_cast<uint32_t>(shared::HardwareOpcode::GetVolume)) {
         int vol = readVolume();
         if (vol >= 0) status.volume_level_ = static_cast<uint32_t>(vol);
@@ -100,15 +71,8 @@ shared::HardwareStatus HardwareService::getStatus() noexcept {
         status.battery_state_ = static_cast<uint32_t>(state);
     }
 
-    // 3. Query Backlight: ACPI video if present, else backlight(8)
-    //    (/dev/backlight*, group video — what this laptop uses).
-    int brightness = 0;
-    len = sizeof(brightness);
-    if (sysctlbyname("hw.acpi.video.lcd0.brightness", &brightness, &len, nullptr, 0) == 0) {
-        status.backlight_level_ = static_cast<uint32_t>(brightness);
-    } else if (int b = backlight::parseBrightness(spawnArgvCapture({"backlight"})); b >= 0) {
-        status.backlight_level_ = static_cast<uint32_t>(b);
-    }
+    // 3. Backlight: backlight(8) or ACPI video, as BacklightService reads it.
+    status.backlight_level_ = BacklightService::getLevel();
 
     // 4. Query volume from /dev/mixer
     int vol = readVolume();

@@ -32,6 +32,13 @@ public:
     // once the worker has looked, false till then.
     enum class Idle { Active, Dim, Off };
     static void setIdle(Idle phase) noexcept;
+    // A headless run's: the machine's backlight is not its own. A pretend one
+    // instead, in memory (80% to begin with): keys, clients and idle dimming
+    // all work on it, and nothing reaches backlight(8) or ACPI. Before anything
+    // else here.
+    static void setSilent() noexcept;
+    // Set it (0-100), as a client's SetBrightness does.
+    static void setLevel(uint32_t level) noexcept { writeLevel(level); }
     [[nodiscard]] static bool hasDevice() noexcept;
     // Back to the level idle began at, now, on this thread (shutting down: the console
     // mustn't be left dark).
