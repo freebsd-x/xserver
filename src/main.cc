@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "xserver/key_repeat.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
@@ -206,6 +207,8 @@ static bool g_flip_pending = false; // single-threaded event loop — no race
 // The displays are powered down (DPMS off) for the idle dark phase: set once its black
 // frame has flipped, cleared (powered up) before anything's drawn again.
 static bool g_dpms_off = false;
+// Keyboard repeat (a held key types again and again): libinput doesn't make it.
+static fbx::xserver::KeyRepeat g_key_repeat;
 // Frames shown locked or dark (nothing of the desktop in them): SleepService
 // waits for one before it suspends, so waking never shows the desktop.
 static bool g_composing_secure = false;            // the frame being composed is
@@ -1837,6 +1840,8 @@ int main(int argc, char** argv) {
             }
         }
         if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
+        // A held key's repeat, as if typed (before anything here can wait on a frame).
+        if (auto again = g_key_repeat.due(fbx::xserver::KeyRepeat::Clock::now())) handle_input(*again);
         if (comp->frameBusy()) return;   // the last one's still being drawn
         if (g_flip_pending) {
             // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
@@ -2008,6 +2013,8 @@ int main(int argc, char** argv) {
     handle_input = [&](shared::InputMessage& msg) {
         // --- Any input: not idle ---
         if (IdleService::noteInput()) return;   // it woke a dark screen, no more
+        if (msg.type_ == InputEventType::KeyPress)
+            g_key_repeat.note(msg, fbx::xserver::KeyRepeat::Clock::now());
 
         // --- Ctrl+Alt+F1..F12: switch VT (native seat only). Before the greeter /
         // lock redirects, so it works from those too (another VT asks for its own
@@ -2668,6 +2675,7 @@ int main(int argc, char** argv) {
         g_native_vt->setActivationHandlers(
             [&input]() {
                 g_seat_active = false;
+                g_key_repeat.stop();   // its release goes to the other VT
                 if (input) input->suspend();
                 LOG_INFO("[seat] switched away — GPU quiet, input closed");
             },
