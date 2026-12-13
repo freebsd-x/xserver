@@ -47,8 +47,8 @@ void LockService::spawn_lockscreen() noexcept {
     // posix_spawn, not fork + setenv (unsafe after fork in this multi-threaded
     // process; it could deadlock and leave the screen unlocked — spawn_util.h).
     const pid_t pid = spawn::start(
-        spawn::firstExecutable({"./out/lockscreen", "/usr/local/bin/lockscreen"}), "lockscreen", {},
-        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", xbusSocket()}}});
+        spawn::firstExecutable({peer::ownDirectory() + "lockscreen", "/usr/local/bin/lockscreen"}), "lockscreen", {},
+        {.env = {{"XBUS_SOCKET", xbusSocket()}}});
     if (pid < 0) std::cerr << "[LockService] couldn't start the lock screen\n";
     lockscreen_pid_ = pid;
 }

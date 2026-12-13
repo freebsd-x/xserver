@@ -345,10 +345,11 @@ void spawn_shell() {
     // this multi-threaded process — spawn_util.h). xshell leads its own process
     // group so it and every app it launches can be signalled as a unit on
     // shutdown (kill(-g_shell_pid, ...)); its output goes to /tmp/xshell-boot.log.
-    // ./xshell is the dev build (builddir/).
+    // The shell next to this binary (the same build or install), the one the
+    // trust check accepts; libraries come from its RUNPATH, not the cwd.
     g_shell_pid = spawn::start(
-        spawn::firstExecutable({"./xshell", "./out/xshell", "/usr/local/bin/xshell"}), "xshell", {},
-        {.env = {{"LD_LIBRARY_PATH", "./out"}, {"XBUS_SOCKET", kSocketPath}},
+        spawn::firstExecutable({peer::ownDirectory() + "xshell", "/usr/local/bin/xshell"}), "xshell", {},
+        {.env = {{"XBUS_SOCKET", kSocketPath}},
          .stdout_path = "/tmp/xshell-boot.log",
          .new_group = true});
     if (g_shell_pid < 0)
@@ -1222,7 +1223,7 @@ int main(int argc, char** argv) {
     {
         const std::string& own = peer::ownDirectory();
         pid_t fetch_pid = spawn::start(
-            spawn::firstExecutable({own + "xfetch", "./out/xfetch", "/usr/local/bin/xfetch"}), "xfetch", {},
+            spawn::firstExecutable({own + "xfetch", "/usr/local/bin/xfetch"}), "xfetch", {},
             {.env = {{"XBUS_SOCKET", kSocketPath}}, .stdout_path = "/tmp/xfetch.log"});
         if (fetch_pid < 0)
             std::cerr << "[xserver] xfetch not found: sandboxed apps have no network\n";
@@ -1235,7 +1236,7 @@ int main(int argc, char** argv) {
             ::setenv("XDG_RUNTIME_DIR", dir.c_str(), 1);
         }
         pid_t bridge_pid = spawn::start(
-            spawn::firstExecutable({own + "xwayland-bridge", "./out/xwayland-bridge", "/usr/local/bin/xwayland-bridge"}),
+            spawn::firstExecutable({own + "xwayland-bridge", "/usr/local/bin/xwayland-bridge"}),
             "xwayland-bridge", {},
             {.env = {{"XBUS_SOCKET", kSocketPath}, {"XDG_RUNTIME_DIR", std::getenv("XDG_RUNTIME_DIR")}},
              .stdout_path = "/tmp/xwayland-bridge.log"});
@@ -2450,7 +2451,7 @@ int main(int argc, char** argv) {
         if (shortcuts::enabled(shortcuts::kTerminal)
             && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
             && msg.value_b_ != 0 && msg.value_a_ == 28
-            && access("./out/terminal", X_OK) == 0) {
+            && access((peer::ownDirectory() + "terminal").c_str(), X_OK) == 0) {
             // posix_spawn, not fork+setenv: the compositor is
             // multithreaded, and the child may only run
             // async-signal-safe code before exec.
@@ -2460,7 +2461,6 @@ int main(int argc, char** argv) {
                 if (kv.starts_with("LD_LIBRARY_PATH=") || kv.starts_with("XBUS_SOCKET=")) continue;
                 env.emplace_back(kv);
             }
-            env.push_back("LD_LIBRARY_PATH=./out");
             env.push_back(std::string("XBUS_SOCKET=") + kSocketPath);
             std::vector<char*> envp;
             for (auto& kv : env) envp.push_back(kv.data());
@@ -2468,7 +2468,8 @@ int main(int argc, char** argv) {
             char arg0[] = "terminal";
             char* argv[] = {arg0, nullptr};
             pid_t pid = -1;
-            if (posix_spawn(&pid, "./out/terminal", nullptr, nullptr, argv, envp.data()) != 0)
+            const std::string term = peer::ownDirectory() + "terminal";
+            if (posix_spawn(&pid, term.c_str(), nullptr, nullptr, argv, envp.data()) != 0)
                 std::cerr << "[xserver] Super+Enter: can't start the terminal\n";
         }
 

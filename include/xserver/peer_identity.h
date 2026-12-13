@@ -58,15 +58,17 @@ inline const std::string& ownDirectory() {
     return dir;
 }
 
-// Is `exe` one of the desktop's own binaries named `name` — built (./, ./out/,
-// or next to the compositor itself, e.g. a sanitizer build in out-asan/) or
-// installed (/usr/local/bin/)? Trusting the compositor's own directory adds
-// nothing: whoever can write there can already replace the compositor.
+// Is `exe` one of the desktop's own binaries named `name`: next to the
+// compositor itself (its build folder, such as out/ or out-asan/, or its
+// install folder) or installed in /usr/local/bin? Trusting the compositor's
+// own folder adds nothing: whoever can write there can already replace the
+// compositor. Nothing is looked up relative to the working folder: a live
+// desktop installed in root-owned /usr/local/bin must not trust ./out/xshell,
+// which the user (and so any process of theirs) can overwrite.
 inline bool isBuiltin(const std::string& exe, const std::string& name) {
     if (exe.empty()) return false;
     const std::string& own = ownDirectory();
-    for (const std::string& cand : {"./" + name, "./out/" + name, "./out/" + name + "_app",
-                                    own.empty() ? std::string() : own + name,
+    for (const std::string& cand : {own.empty() ? std::string() : own + name,
                                     own.empty() ? std::string() : own + name + "_app",
                                     "/usr/local/bin/" + name}) {
         if (cand.empty()) continue;

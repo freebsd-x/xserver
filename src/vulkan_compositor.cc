@@ -1,3 +1,4 @@
+#include "xserver/peer_identity.h"
 #include "xserver/vulkan_compositor.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/window_decorator.h"
@@ -1586,17 +1587,11 @@ std::expected<VkShaderModule, VulkanError> VulkanCompositor::createShaderModule(
         return std::ifstream(path, std::ios::ate | std::ios::binary);
     };
     std::ifstream file = try_open(f);
-    if (!file.is_open()) {
-        char buf[4096];
-        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-        if (n > 0) {
-            buf[n] = '\0';
-            std::string exe(buf);
-            auto slash = exe.find_last_of('/');
-            if (slash != std::string::npos)
-                file = try_open(exe.substr(0, slash + 1) + f);
-        }
-    }
+    // Next to the binary (a build folder), then where an install puts them
+    // (<prefix>/bin/freebsdx → <prefix>/share/freebsdx/freebsdx.p/).
+    const std::string& own = peer::ownDirectory();
+    if (!file.is_open() && !own.empty()) file = try_open(own + f);
+    if (!file.is_open() && !own.empty()) file = try_open(own + "../share/freebsdx/" + f);
     if (!file.is_open()) {
         std::cerr << "[compositor] shader not found (CWD or exe-relative): " << f << "\n";
         return std::unexpected(VulkanError::ImportFailed);
