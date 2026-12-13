@@ -2683,7 +2683,10 @@ int main(int argc, char** argv) {
                     apply_color_pipeline();
                 }
                 if (input) input->resume();
-                g_scene_dirty = true;
+                // The whole frame, not only what changed: the modeset above
+                // put up our spare buffer, and a still screen (the greeter)
+                // has no damage, so it stayed black until the mouse moved.
+                g_scene_dirty = g_show_whole = true;
                 LOG_INFO("[seat] back on our VT — display set up again, repainting");
             });
     }
