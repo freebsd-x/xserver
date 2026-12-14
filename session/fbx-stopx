@@ -1,0 +1,28 @@
+#!/bin/sh
+# fbx-stopx - stops the live FreeBSD-X desktop (not headless test runs),
+# wherever it was started from (an install or a build folder).
+# From inside the desktop, fbx-session stop does it cleanly.
+
+echo "=> Stopping FreeBSD-X..."
+
+live() {
+    # -x: the process named freebsdx (not freebsdx-diag); -a: also when run
+    # from inside the desktop (its ancestor).
+    for pid in $(pgrep -ax freebsdx); do
+        ps -o command= -p "$pid" | grep -q -- "--headless" || echo "$pid"
+    done
+}
+
+PIDS=$(live)
+[ -n "$PIDS" ] && kill $PIDS 2>/dev/null
+# Its children (shell, apps) end with it; give it a moment.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -z "$(live)" ] && break
+    sleep 0.3
+done
+PIDS=$(live)
+[ -n "$PIDS" ] && kill -9 $PIDS 2>/dev/null
+
+rm -f /tmp/freebsdx.sock
+
+echo "=> Stopped."

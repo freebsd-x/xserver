@@ -351,6 +351,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
             fs::path dest = fs::path(apps_dir_) / bundle_in_tmp.filename();
             try {
+                fs::create_directories(apps_dir_);   // the user's folder may be new
                 if (fs::exists(dest)) fs::remove_all(dest);
                 fs::copy(bundle_in_tmp, dest, fs::copy_options::recursive);
             } catch (const std::exception& ex) {
@@ -383,6 +384,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
             fs::path dest = fs::path(apps_dir_) / fs::path(src_path).filename();
             try {
+                fs::create_directories(apps_dir_);   // the user's folder may be new
                 if (fs::exists(dest)) fs::remove_all(dest);
                 fs::copy(src_path, dest, fs::copy_options::recursive);
             } catch (const std::exception& ex) {

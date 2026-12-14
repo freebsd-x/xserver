@@ -1,7 +1,7 @@
 // fbx-session — stop or restart the FreeBSD-X desktop from a shell.
 //
 //   fbx-session stop       the desktop shuts down (back to the console)
-//   fbx-session restart    it shuts down and scripts/startx starts it again, with
+//   fbx-session restart    it shuts down and fbx-startx starts it again, with
 //                          whatever out/ now holds (after a build)
 //
 // Works in a Terminal on the desktop or from the console it was started on. The

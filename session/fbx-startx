@@ -1,0 +1,162 @@
+#!/bin/sh
+# fbx-startx - starts the FreeBSD-X desktop on this console.
+#
+# Installed (meson install) as <prefix>/bin/fbx-startx; also runs from the
+# source tree (core/xserver/session/fbx-startx). The desktop it starts:
+# $FREEBSDX if set, else the freebsdx next to this script (an install), else
+# /usr/local/bin/freebsdx, else the source tree's out/. xsessiond (root) hands
+# the seat only to compositors listed in xsessiond_compositor in /etc/rc.conf:
+# keep that to the root-owned install, made with
+#     sudo meson install --no-rebuild -C <source>/out
+# Stop it with fbx-stopx; fbx-restartx starts it again with what is installed.
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+SRC_ROOT="$(cd "$SELF_DIR/../../.." 2>/dev/null && pwd)"   # when run from the source tree
+if [ -n "$FREEBSDX" ]; then
+    :
+elif [ -x "$SELF_DIR/freebsdx" ]; then
+    FREEBSDX="$SELF_DIR/freebsdx"
+elif [ -x /usr/local/bin/freebsdx ]; then
+    FREEBSDX=/usr/local/bin/freebsdx
+else
+    FREEBSDX="$SRC_ROOT/out/freebsdx"
+fi
+BUILD_DIR="$(cd "$(dirname "$FREEBSDX")" && pwd)"
+echo "=> Desktop: $FREEBSDX"
+
+# Logs: freebsdx.log (and .prev, the session before) in the state folder.
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
+mkdir -p "$LOG_DIR"
+
+# An installed desktop finds its app bundles in <prefix>/share/freebsdx/apps;
+# a build folder's (out/) in the source tree's apps/, from the tree's root.
+if [ -d "$BUILD_DIR/../share/freebsdx/apps" ]; then
+    cd "$HOME" || exit 1
+else
+    cd "$BUILD_DIR/.." || exit 1
+fi
+
+unset XBUS_SOCKET   # the live desktop serves the usual socket (a test run's is its own)
+rm -f "/tmp/freebsdx.sock"
+rm -f "/tmp/freebsd-x.sock"
+
+# Emergency Cleanup on Ctrl+C
+trap 'echo "\n=> Shutting down..."; "$SELF_DIR/fbx-stopx"; exit' INT TERM
+
+# 0. Make sure the session binaries still resolve their shared libraries.
+# A `pkg upgrade` can bump a system library's soname (e.g. ffmpeg 8->9 moved
+# libavformat.so.62 -> .63) and ninja won't notice, leaving out/ unrunnable.
+echo "=> Checking shared libraries..."
+MISSING=""
+for bin in freebsdx freebsdx-diag xlogin xshell; do
+    [ -x "$BUILD_DIR/$bin" ] || continue
+    libs=$(ldd "$BUILD_DIR/$bin" 2>/dev/null | awk '/not found/ { print $1 }')
+    [ -n "$libs" ] && MISSING="$MISSING $bin: $(echo $libs)
+"
+done
+if [ -n "$MISSING" ]; then
+    echo "----------------------------------------------------"
+    echo "ERROR: Some binaries in $BUILD_DIR need libraries that are no longer installed:"
+    printf "%s" "$MISSING"
+    echo "A system package upgrade probably changed them. Rebuild with:"
+    if [ "$BUILD_DIR" = /usr/local/bin ]; then
+        echo "    ninja -C <source>/out && sudo meson install --no-rebuild -C <source>/out"
+    else
+        echo "    ninja -C $BUILD_DIR"
+    fi
+    echo "----------------------------------------------------"
+    exit 1
+fi
+
+echo "=> Performing Pre-Flight Physical Hardware Diag..."
+if ! "$BUILD_DIR/freebsdx-diag"; then
+    echo "----------------------------------------------------"
+    echo "ERROR: Physical Hardware Sentinel FAILED."
+    echo "Please resolve the issues above before booting."
+    echo "----------------------------------------------------"
+    exit 1
+fi
+
+# 1. Check for display server conflicts
+if pgrep -x "Xorg" > /dev/null || pgrep -x "sway" > /dev/null || [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; then
+    echo "ERROR: A display server is already running ($DISPLAY $WAYLAND_DISPLAY)."
+    echo "FreeBSD-X must be run from a clean TTY (Ctrl+Alt+F2)."
+    echo "Please log out of your current desktop and run this from the console."
+    exit 1
+fi
+
+echo "=> Cleaning up any old instances..."
+"$SELF_DIR/fbx-stopx" 2>/dev/null || true
+
+# No xsessiond, no display: say so now rather than after a failed start.
+if [ ! -S /var/run/xsessiond.sock ]; then
+    echo "ERROR: xsessiond isn't running — it provides the display and input."
+    echo "       Start it: sudo service xsessiond start"
+    echo "       (first time: sudo sh <source>/scripts/xsessiond-install.sh)"
+    exit 1
+fi
+
+echo "=> Starting Master Compositor (freebsdx)..."
+echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
+
+# We run freebsdx in the background but monitor its PID.
+# Redirecting strictly to a file prevents VT/TTY driver conflicts with DRM.
+# The seat is xsessiond (rc.d service; there is no seatd): it hands the
+# compositor its display and input devices, owns the VT (Ctrl+Alt+Fn switches),
+# and gives the console back even if the compositor crashes. If the VT handling
+# misbehaves, XSESSIOND_NATIVE_VT=0 fbx-startx keeps the devices but goes
+# back to the compositor's own keyboard grab. See
+# core/xserver/docs/xsessiond-design.md §16.
+# `fbx-session restart` (fbx-restartx) ends the compositor with 75: it's started again (with what
+# $BUILD_DIR holds now). Anything else ends the session.
+while :; do
+rm -f /tmp/freebsdx.sock
+# Keep the last session's log: starting again used to overwrite it.
+[ -s "$LOG_DIR/freebsdx.log" ] && mv -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.prev"
+"$FREEBSDX" > "$LOG_DIR/freebsdx.log" 2>&1 &
+FREEBSDX_PID=$!
+
+# 2. Wait for Handshake Socket (the loop also catches an early crash)
+echo "=> Waiting for IPC socket (/tmp/freebsdx.sock)..."
+MAX_TRIES=300 # 300 x 0.1s = 30s
+COUNT=0
+while [ ! -S "/tmp/freebsdx.sock" ]; do
+    if ! kill -0 $FREEBSDX_PID 2>/dev/null; then
+        echo "ERROR: Master compositor CRASHED during startup."
+        echo "--- LOG SNIPPET ---"
+        tail -n 20 "$LOG_DIR/freebsdx.log"
+        echo "-------------------"
+        exit 1
+    fi
+    sleep 0.1
+    COUNT=$((COUNT+1))
+    if [ $COUNT -ge $MAX_TRIES ]; then
+        echo "ERROR: Socket timed out. Check $LOG_DIR/freebsdx.log"
+        kill -9 $FREEBSDX_PID
+        exit 1
+    fi
+done
+
+echo "=> Master is READY. GUI Shell is managed by Core Supervisor."
+
+echo "=========================================="
+echo " FreeBSD-X Stack is RUNNING!"
+echo " Logs: $LOG_DIR"
+echo " PRESS Ctrl+C in this terminal or ESC on keyboard to Exit."
+echo "=========================================="
+
+# 3. Wait for processes to exit
+wait $FREEBSDX_PID
+RC=$?
+if [ "$RC" -eq 75 ]; then
+    echo "=> Restarting FreeBSD-X (fbx-session restart)..."
+    continue                  # the log is kept as .prev at the top
+fi
+if [ "$RC" -eq 76 ]; then     # the GPU stopped: on without it
+    echo "=> The GPU stopped. Restarting FreeBSD-X, rendering in software..."
+    cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu"
+    export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
+    continue
+fi
+break
+done

@@ -221,7 +221,7 @@ static void noteShown() noexcept {
 }
 // What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
 static int g_exit_code = 0;
-// The same, but for a GPU that has stopped: scripts/startx starts the desktop again,
+// The same, but for a GPU that has stopped: fbx-startx starts the desktop again,
 // rendering in software.
 static constexpr int kSoftwareExitCode = 76;
 // Vulkan is to leave the GPU alone, here and in all that's started from here: the loader
@@ -542,7 +542,7 @@ int main(int argc, char** argv) {
         loop->stop();
     });
     // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
-    // kRestartExitCode, which scripts/startx starts the desktop again on.
+    // kRestartExitCode, which fbx-startx starts the desktop again on.
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
         LOG_INFO("Session {} requested.", restart ? "restart" : "stop");
         g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
@@ -2622,11 +2622,28 @@ int main(int argc, char** argv) {
         });
     }
 
-    // Load MIME handler registry from app bundles (try both in-tree and build-dir paths).
-    MimeService::loadFromAppsDir("./apps");
-    MimeService::loadFromAppsDir("../apps");
-    AppManagerService::setAppsDir(
-        std::filesystem::exists("./apps") ? "./apps" : "../apps");
+    // App bundles. Installed: the system's in <prefix>/share/freebsdx/apps
+    // (root-owned, read-only) and the user's own, which AppManager installs
+    // into, in ~/.local/share/freebsdx/apps. From a build folder: the source
+    // tree's apps/ (fbx-startx starts it from the tree's root), where
+    // AppManager installs too.
+    {
+        const std::string& own = peer::ownDirectory();
+        const std::string sys = own.empty() ? std::string() : own + "../share/freebsdx/apps";
+        if (!sys.empty() && std::filesystem::exists(sys)) {
+            const char* home = std::getenv("HOME");
+            const char* data = std::getenv("XDG_DATA_HOME");
+            const std::string user = data && *data ? std::string(data) + "/freebsdx/apps"
+                                   : std::string(home ? home : "") + "/.local/share/freebsdx/apps";
+            MimeService::loadFromAppsDir(sys);
+            MimeService::loadFromAppsDir(user);
+            AppManagerService::setAppsDir(user);
+        } else {
+            MimeService::loadFromAppsDir("./apps");
+            MimeService::loadFromAppsDir("../apps");
+            AppManagerService::setAppsDir(std::filesystem::exists("./apps") ? "./apps" : "../apps");
+        }
+    }
 
     // In headless mode clients (tests, CI tools) connect directly;
     // no login greeter or shell should be spawned automatically.
