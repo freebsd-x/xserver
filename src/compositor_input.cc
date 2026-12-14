@@ -1,0 +1,834 @@
+// The compositor: input routing (keyboard, pointer, shortcuts, focus). Moved out of main() (review #8);
+// compositor_loop.h says how the parts fit together.
+
+#include "xserver/compositor_loop.h"
+#include "xserver/compositor_state.h"
+#include <cstdio>
+#include "xserver/fs_noexcept.h"
+#include "xserver/key_repeat.h"
+#include "xserver/fetch_broker.h"
+#include "xserver/buffer_releases.h"
+#include "xserver/crash_handler.h"
+#include "xserver/drm_device.h"
+#include "xserver/event_loop.h"
+#include "xserver/seat_manager.h"
+#include "xserver/xsessiond_device.h"
+#include "xserver/input_manager.h"
+#include <spawn.h>
+#include "xserver/shortcuts.h"
+#include "xserver/shell_input_region.h"
+#include "xserver/peer_identity.h"
+#include "xserver/spawn_util.h"
+#include "xserver/accessibility_service.h"
+#include "xserver/scrolldir_service.h"
+#include "xserver/touchpad_service.h"
+#include "xserver/pointer_service.h"
+#include "xserver/cursor_size_service.h"
+#include "xserver/display_scale_service.h"
+#include "xserver/refresh_rate_service.h"
+#include "xserver/display_arrange_service.h"
+#include "xserver/color_filter_service.h"
+#include "xserver/nightlight_service.h"
+#include <array>
+#include "xserver/micmute_service.h"
+#include "xserver/wakelock_service.h"
+#include "xserver/gps_service.h"
+#include "xserver/window_stack.h"
+#include "xserver/window_decorator.h"
+#include "xserver/vulkan_compositor.h"
+#include "shared/gpu_order.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/xbus_dispatcher.h"
+#include "xserver/audio_service.h"
+#include "xserver/sleep_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/screenshot_service.h"
+#include "xserver/user_services.h"
+#include "xserver/device_services.h"
+#include "xserver/personal_services.h"
+#include "xserver/desktop_services.h"
+#include "xserver/keyboard_shortcuts_service.h"
+#include "xserver/keymap_service.h"
+#include "xserver/color_profile_service.h"
+#include "xserver/opt_storage_service.h"
+#include "xserver/notif_services.h"
+#include "xserver/lock_service.h"
+#include "xserver/idle_service.h"
+#include "xserver/terminal_service.h"
+#include "xserver/login_service.h"
+#include "xserver/session_service.h"
+#include "xserver/udev_monitor.h"
+#include "xserver/display_service.h"
+#include "xserver/ime_service.h"
+#include "xserver/mime_service.h"
+#include "xserver/app_manager_service.h"
+#include <filesystem>
+#include <libudev.h>
+#include "xserver/config_service.h"
+#include "xserver/motion_engine.h"
+#include "xserver/system_service.h"
+#include "xserver/notification_service.h"
+#include "xserver/power_service.h"
+#include "xserver/backlight_service.h"
+#include "xserver/power_profile_service.h"
+#include "xserver/seat_service.h"
+#include "xserver/camera_service.h"
+#include "xserver/tray_service.h"
+#include "xserver/clipboard_history_service.h"
+#include "xserver/security_events_service.h"
+#include "xserver/app_sandbox_service.h"
+#include "xserver/locale_service.h"
+#include "xserver/contacts_service.h"
+#include "xserver/keychain_service.h"
+#include "xserver/notes_service.h"
+#include "xserver/archive_service.h"
+#include "xserver/media_player_service.h"
+#include "xserver/weather_service.h"
+#include "xserver/disk_service.h"
+#include "xserver/font_manager_service.h"
+#include "xserver/gamepad_manager.h"
+#include "xserver/remote_desktop_service.h"
+#include "xserver/calendar_service.h"
+#include "xserver/virtual_keyboard_service.h"
+#include "xserver/headless_service.h"
+#include "xserver/shm_frame.h"
+#include "shared/protocol.h"
+#include "shared/logger.h"
+#include <iostream>
+#include <stdexcept>
+#include <csignal>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/sysctl.h>
+#include <sys/ucred.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/kbio.h>
+#include <vector>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+#include <cstring>
+#include <drm_fourcc.h>
+#include "xwayland-bridge/wayland_bridge.h"
+
+extern "C" char** environ;  // POSIX doesn't guarantee a header declares it
+namespace shared = fbx::shared; // allows shared::XYZ qualified access
+using namespace fbx::shared;    // allows unqualified Logger, RenderMessage, etc.
+using namespace fbx::xserver;
+using namespace fbx::xwayland;
+using namespace fbx;
+namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xbus_dispatcher.cc
+using namespace fbx::xserver::compositor;
+
+namespace fbx::xserver::compositor {
+
+// Shared pointer-motion processing — active-resize drive, server-side
+// hover-cursor arbitration, and the hardware cursor move — run for both real
+// (libinput) and injected input so injected motion drives the same cursor
+// logic. Assumes cursor_x/cursor_y are already updated. The cursor-shape
+// *decision* runs regardless of drm_ptr (so it is observable in headless);
+// only the DRM plane update and hardware cursor move are guarded.
+void processPointerMotion(CompositorContext& c) noexcept {
+    [[maybe_unused]] auto& comp = c.comp;
+    [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
+    [[maybe_unused]] auto& loop = c.loop;
+    // DnD: update the target surface under the cursor (drives copy/move/no_drop
+    // and the DragEnter/DragLeave delivered to clients).
+    {
+        auto& dnd = GetDnDState();
+        if (dnd.active) {
+            fbx::xkit::Offset dpos{cursor_x, cursor_y};
+            uint32_t new_target = window_stack.bodyHitTest(dpos).value_or(UINT32_MAX);
+            if (new_target == dnd.source_surface)
+                new_target = UINT32_MAX;  // ignore drops back on the source
+            if (new_target != dnd.current_target) {
+                if (dnd.current_target != UINT32_MAX &&
+                    g_surface_clients.contains(dnd.current_target)) {
+                    DnDSendToClient(g_surface_clients[dnd.current_target],
+                        shared::DnDOpcode::DragLeave, 0.0f, 0.0f, dnd.mime_type);
+                }
+                if (new_target != UINT32_MAX &&
+                    g_surface_clients.contains(new_target)) {
+                    const auto& wins = window_stack.getWindows();
+                    auto wit = std::find_if(wins.begin(), wins.end(),
+                        [new_target](const Window& w){ return w.surface_id_ == new_target; });
+                    float rx = cursor_x - (wit != wins.end() ? wit->position_.x_ : 0);
+                    float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
+                    DnDSendToClient(g_surface_clients[new_target],
+                        shared::DnDOpcode::DragEnter, rx, ry, dnd.mime_type);
+                }
+                dnd.current_target = new_target;
+            }
+        }
+    }
+
+    auto resize_res = window_stack.updateResize({cursor_x, cursor_y});
+    if (resize_res) {
+        auto [rsid, rsize] = *resize_res;
+        // (One that resizes when told is told in the frame loop, at its own pace.)
+        if (g_surface_clients.contains(rsid) && !window_stack.resizes(rsid)) {
+            RenderMessage cfg{
+                .surface_id_ = rsid,
+                .status_     = RenderMessageStatus::ConfigureRequest,
+                .width_      = static_cast<uint32_t>(rsize.width_),
+                .height_     = static_cast<uint32_t>(rsize.height_)
+            };
+            (void)g_surface_clients[rsid]->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        }
+    }
+
+    uint32_t want = g_cursor_shape;
+    if (GetDnDState().active) {
+        // Reflect the drag-and-drop operation: no valid drop target under the
+        // pointer → not-allowed; over a target → copy (Ctrl held) or move.
+        if (GetDnDState().current_target == UINT32_MAX)
+            want = 14;  // no_drop
+        else
+            want = (g_pointer_modifiers & 2u) ? 12u : 13u;  // Ctrl=copy, else move
+    } else if (resize_res) {
+        // active resize — keep the cursor chosen on hover
+    } else if (window_stack.isDragging()) {
+        want = 1;   // default arrow while moving a window
+    } else if (auto rh = window_stack.resizeHitTest({cursor_x, cursor_y})) {
+        uint32_t e = rh->second;  // edge bitmask: L=4 R=8 B=2
+        if      (e == (2u | 8u)) want = 23;  // bottom-right → se_resize
+        else if (e == (2u | 4u)) want = 24;  // bottom-left  → sw_resize
+        else if (e & 4u)         want = 25;  // left         → w_resize
+        else if (e & 8u)         want = 18;  // right        → e_resize
+        else if (e & 2u)         want = 22;  // bottom       → s_resize
+    } else {
+        auto hit = pointerTarget({cursor_x, cursor_y});
+        uint32_t hov = hit.value_or(UINT32_MAX);
+        bool crossed = (hov != g_hover_surface);
+        g_hover_surface = hov;
+        // Over the bare desktop no app owns the cursor, so it must revert to
+        // the default arrow — otherwise a cursor a client last set (e.g. an
+        // I-beam/hand/wait in shapes 2..11, or a lingering server-owned DnD
+        // 12..14 or grab/resize 17..31 cursor) stays stuck there. Also reset
+        // when crossing onto a new surface.
+        if (!hit || crossed ||
+            (g_cursor_shape >= 12 && g_cursor_shape <= 14) ||
+            (g_cursor_shape >= 17 && g_cursor_shape <= 31))
+            want = 1;
+    }
+    if (want != g_cursor_shape) {
+        g_cursor_shape = want;
+        if (drm_ptr) drm_ptr->setCursorShape(want, window_stack.getOutputScale(0) * g_cursor_size_factor);
+    }
+
+    if (comp) comp->updateCursorPosition(cursor_x, cursor_y);
+    if (drm_ptr) {
+        const auto& layout = window_stack.outputLayout();
+        for (size_t i = 0; i < layout.size(); ++i) {
+            float sc = layout[i].scale_;
+            int32_t lx = static_cast<int32_t>((cursor_x - layout[i].x_offset_) * sc);
+            int32_t ly = static_cast<int32_t>(cursor_y * sc);
+            drm_ptr->moveCursor(i, lx, ly);
+        }
+    }
+}
+
+// One input event from libinput or injected (VNC, the headless harness):
+// shortcuts, focus, pointer routing, delivery to the right surface.
+void handleInput(CompositorContext& c, shared::InputMessage& msg) {
+    [[maybe_unused]] auto& comp = c.comp;
+    [[maybe_unused]] auto& seat = c.seat;
+    [[maybe_unused]] auto& input = c.input;
+    [[maybe_unused]] const uint32_t screen_w = c.screen_w;
+    [[maybe_unused]] const uint32_t screen_h = c.screen_h;
+    // --- Any input: not idle ---
+    if (IdleService::noteInput()) return;   // it woke a dark screen, no more
+    if (msg.type_ == InputEventType::KeyPress)
+        g_key_repeat.note(msg, fbx::xserver::KeyRepeat::Clock::now());
+
+    // --- Ctrl+Alt+F1..F12: switch VT (native seat only). Before the greeter /
+    // lock redirects, so it works from those too (another VT asks for its own
+    // login). The key never reaches a client. ---
+    if (g_native_vt && msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0 &&
+        (msg.modifiers_ & 6) == 6 /* Ctrl+Alt */) {
+        const int key = msg.value_a_;
+        const int vt = (key >= 59 && key <= 68) ? key - 58          // KEY_F1..F10
+                     : (key == 87 || key == 88) ? key - 76          // KEY_F11, F12
+                     : 0;
+        if (vt) {
+            if (auto r = g_native_vt->switchVt(vt); !r)
+                LOG_WARN("[seat] switch to VT {} failed: {}", vt, r.error().message());
+            return;
+        }
+    }
+
+    // Always track the hardware cursor on pointer motion, even
+    // when input is redirected to the greeter or lock screen —
+    // otherwise the cursor freezes on those screens (it's a DRM
+    // plane the compositor owns, not the client's to move).
+    if (msg.type_ == InputEventType::MouseMove &&
+        (LoginService::isGreeterActive() || LockService::isLocked())) {
+        cursor_x = std::clamp(cursor_x + static_cast<float>(msg.value_a_),
+                              0.0f, static_cast<float>(screen_w));
+        cursor_y = std::clamp(cursor_y + static_cast<float>(msg.value_b_),
+                              0.0f, static_cast<float>(screen_h));
+        g_pointer_modifiers = msg.modifiers_;
+        processPointerMotion(c);
+    }
+
+    // ── While login greeter is active, redirect all input to it ────────────
+    if (LoginService::isGreeterActive()) {
+        auto greeter = LoginService::greeterClient();
+        if (greeter) {
+            // The greeter is a fullscreen surface at the origin,
+            // and its client treats incoming mouse coordinates as
+            // absolute (surface-local). libinput motion is a
+            // *relative* delta, though, so forward the tracked
+            // absolute cursor position instead — otherwise the
+            // greeter's cursor stays pinned near (0,0) and clicks
+            // can't land on fields (e.g. the password box).
+            shared::InputMessage gm = msg;
+            if (gm.type_ == InputEventType::MouseMove) {
+                gm.value_a_ = static_cast<int32_t>(cursor_x);
+                gm.value_b_ = static_cast<int32_t>(cursor_y);
+            }
+            (void)greeter->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&gm), sizeof(gm)});
+            return;   // next event
+        }
+    }
+
+    // --- While locked, redirect all input to the lock screen ---
+    if (LockService::isLocked()) {
+        // Allow media keys through even while locked
+        bool is_media_key =
+            msg.type_ == InputEventType::AudioVolumeUp   ||
+            msg.type_ == InputEventType::AudioVolumeDown ||
+            msg.type_ == InputEventType::AudioMute       ||
+            msg.type_ == InputEventType::BrightnessUp    ||
+            msg.type_ == InputEventType::BrightnessDown;
+        if (!is_media_key) {
+            // With no lock screen (starting, or it died) nobody gets it: it went to
+            // the desktop, locked or not.
+            if (auto ls_client = LockService::lockscreenClient()) {
+                // Absolute, as for the greeter: its client takes it for that.
+                shared::InputMessage lm = msg;
+                if (lm.type_ == InputEventType::MouseMove) {
+                    lm.value_a_ = static_cast<int32_t>(cursor_x);
+                    lm.value_b_ = static_cast<int32_t>(cursor_y);
+                }
+                (void)ls_client->sendMessage({reinterpret_cast<const uint8_t*>(&lm), sizeof(lm)});
+            }
+            return;   // next event
+        }
+    }
+
+    // --- Mouse Move ---
+    if (msg.type_ == InputEventType::MouseMove) {
+        cursor_x += static_cast<float>(msg.value_a_);
+        cursor_y += static_cast<float>(msg.value_b_);
+        cursor_x = std::clamp(cursor_x, 0.0f, static_cast<float>(screen_w));
+        cursor_y = std::clamp(cursor_y, 0.0f, static_cast<float>(screen_h));
+        window_stack.updateDrag({cursor_x, cursor_y});
+
+        // Active-resize drive + hover-cursor arbitration + hardware
+        // cursor move (shared with the injected-input path).
+        g_pointer_modifiers = msg.modifiers_;
+        processPointerMotion(c);
+    }
+
+    // --- Mouse Button ---
+    if (msg.type_ == InputEventType::MouseButton) {
+        fbx::xkit::Offset mpos{cursor_x, cursor_y};
+        if (msg.value_b_ == 1) { // press
+            // Window-management chrome — resize edges, title bar and
+            // its close/min/max buttons — responds to the LEFT button
+            // only. Other buttons fall through to focus and are still
+            // forwarded to the client (context menu, middle-click paste).
+            const bool is_left = (msg.value_a_ == 272 /* BTN_LEFT */);
+            // A click on one of the shell's popups goes to the shell,
+            // even over an app window (no window chrome, no raise).
+            const bool on_shell_popup = pointerTarget(mpos) == std::optional<uint32_t>(999u);
+            if (on_shell_popup) focused_surface = 999;
+            // Check for resize zone first (takes priority over drag/focus)
+            auto resize_hit = on_shell_popup ? decltype(window_stack.resizeHitTest(mpos)){}
+                                             : window_stack.resizeHitTest(mpos);
+            if (is_left && resize_hit) {
+                auto [rsid, redges] = *resize_hit;
+                focused_surface = rsid;
+                window_stack.raiseToFocus(rsid);
+                window_stack.startResize(rsid, mpos, redges);
+            } else {
+            auto title_hit = on_shell_popup ? decltype(window_stack.hitTest(mpos)){}
+                                            : window_stack.hitTest(mpos);
+            if (is_left && title_hit) {
+                uint32_t win_id = *title_hit;
+                focused_surface = win_id;
+                window_stack.raiseToFocus(win_id);
+
+                // Identify which zone within the title bar was clicked
+                const auto& wins = window_stack.getWindows();
+                auto wit = std::find_if(wins.begin(), wins.end(),
+                    [win_id](const Window& w){ return w.surface_id_ == win_id; });
+                if (wit != wins.end()) {
+                    float wx = wit->position_.x_;
+                    float wy = wit->position_.y_;
+                    // Accept a click anywhere in the title-bar band
+                    // (not just the 12px dot) so the close/min/max
+                    // buttons are easy to hit with the mouse.
+                    float btn_top = wy - kTitleBarHeight;
+                    float btn_bot = wy;
+
+                    if (cursor_y >= btn_top && cursor_y <= btn_bot) {
+                        // Within the button row — check which button
+                        if (cursor_x >= wx + kCloseX && cursor_x <= wx + kCloseX + kButtonSize) {
+                            // Close button — notify client then remove
+                            if (g_surface_clients.contains(win_id)) {
+                                RenderMessage close_msg{
+                                    .surface_id_ = win_id,
+                                    .status_ = RenderMessageStatus::SurfaceClosed
+                                };
+                                (void)g_surface_clients[win_id]->sendMessage(
+                                    {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+                            }
+                            window_stack.removeWindow(win_id);
+                            focused_surface = 999; // fall back to shell
+                        } else if (cursor_x >= wx + kMinimizeX && cursor_x <= wx + kMinimizeX + kButtonSize) {
+                            window_stack.minimizeWindow(win_id);
+                            focused_surface = 999;
+                        } else if (cursor_x >= wx + kMaximizeX && cursor_x <= wx + kMaximizeX + kButtonSize) {
+                            window_stack.maximizeWindow(win_id);
+                        } else {
+                            window_stack.startDrag(win_id, mpos);
+                        }
+                    } else {
+                        // Click in title bar but outside button row — drag
+                        window_stack.startDrag(win_id, mpos);
+                    }
+                }
+            } else {
+                // Click in window body — focus without drag
+                auto body_hit = on_shell_popup ? std::optional<uint32_t>{}
+                                               : window_stack.bodyHitTest(mpos);
+                if (body_hit) {
+                    focused_surface = *body_hit;
+                    window_stack.raiseToFocus(*body_hit);
+                }
+            }
+            } // end else (not resize_hit)
+        } else if (msg.value_a_ == 272 /* BTN_LEFT */) { // left release
+            // End resize/drag and deliver a drop only on the left
+            // release — the button these interactions start on — so a
+            // stray right/middle click mid-drag doesn't cancel or drop.
+            window_stack.endResize();
+            window_stack.endDrag();
+
+            // ── DnD: deliver drop ──────────────────────────────────────
+            auto& dnd = GetDnDState();
+            if (dnd.active) {
+                if (dnd.current_target != UINT32_MAX &&
+                    g_surface_clients.contains(dnd.current_target)) {
+                    const auto& wins = window_stack.getWindows();
+                    auto wit = std::find_if(wins.begin(), wins.end(),
+                        [&dnd](const Window& w){
+                            return w.surface_id_ == dnd.current_target; });
+                    float rx = cursor_x - (wit != wins.end() ? wit->position_.x_ : 0);
+                    float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
+                    DnDSendToClient(g_surface_clients[dnd.current_target],
+                        shared::DnDOpcode::Drop,
+                        rx, ry, dnd.mime_type, dnd.data);
+                    std::cout << "[DnD] Drop on surface " << dnd.current_target
+                              << " data=" << dnd.data << "\n";
+                }
+                // Notify source that drag has ended
+                DnDSendToClient(dnd.source_client,
+                    shared::DnDOpcode::DragEnd,
+                    0.0f, 0.0f, dnd.mime_type);
+                ClearDnDState();
+            }
+        }
+    }
+
+    // --- TouchDown: focus the surface under the finger (slot 0 only) ---
+    if (msg.type_ == InputEventType::TouchDown && msg.modifiers_ == 0) {
+        fbx::xkit::Offset tpos{
+            static_cast<float>(msg.value_a_),
+            static_cast<float>(msg.value_b_)
+        };
+        auto title_hit = window_stack.hitTest(tpos);
+        if (pointerTarget(tpos) == std::optional<uint32_t>(999u)) {
+            focused_surface = 999;   // a tap on one of the shell's popups
+        } else if (title_hit) {
+            focused_surface = *title_hit;
+            window_stack.raiseToFocus(*title_hit);
+        } else {
+            auto body_hit = window_stack.bodyHitTest(tpos);
+            if (body_hit) {
+                focused_surface = *body_hit;
+                window_stack.raiseToFocus(*body_hit);
+            }
+        }
+    }
+
+    // --- Hardware brightness keys ---
+    if (msg.type_ == InputEventType::BrightnessUp ||
+        msg.type_ == InputEventType::BrightnessDown) {
+        int delta = (msg.type_ == InputEventType::BrightnessUp)
+                    ? msg.value_a_ : -msg.value_a_;
+        BacklightService::step(delta);
+        return;   // next event
+    }
+
+    // --- Audio media keys ---
+    if (msg.type_ == InputEventType::AudioVolumeUp  ||
+        msg.type_ == InputEventType::AudioVolumeDown ||
+        msg.type_ == InputEventType::AudioMute) {
+        auto& audio = AudioService::getInstance();
+        if (msg.type_ == InputEventType::AudioMute)
+            audio.toggleMute();
+        else {
+            int delta = (msg.type_ == InputEventType::AudioVolumeUp)
+                        ? msg.value_a_ : -msg.value_a_;
+            audio.adjustVolume(delta);
+        }
+        return;   // next event
+    }
+
+    // --- Screenshot / screen-recording shortcuts ---
+    if (msg.type_ == InputEventType::ScreenshotCapture ||
+        msg.type_ == InputEventType::ScreenshotCaptureRegion) {
+        auto& ss = ScreenshotService::getInstance();
+        if (msg.type_ == InputEventType::ScreenshotCapture)
+            ss.captureFullScreen(static_cast<uint32_t>(msg.value_a_));
+        else
+            ss.triggerRegionSelector();
+        return;   // next event
+    }
+
+    // --- Workspace switching ---
+    if (msg.type_ == InputEventType::WorkspaceSwitch) {
+        if (msg.value_a_ == -1) {
+            // Super+Left/Right: snap focused window if one is active,
+            // otherwise slide the workspace.
+            if (focused_surface != 999u) {
+                window_stack.snapWindow(focused_surface, msg.value_b_);
+            } else {
+                window_stack.slideWorkspace(msg.value_b_);
+                BroadcastWorkspaceChanged(
+                    static_cast<uint32_t>(window_stack.getActiveWorkspace()));
+            }
+        } else if (msg.value_a_ == -2) {
+            window_stack.cycleLayoutMode();
+        } else if (msg.value_a_ == -3) {
+            // Super+[ / Super+]: shrink/grow the tiling master column.
+            window_stack.adjustMasterRatio(msg.value_b_ > 0 ? 0.05f : -0.05f);
+        } else if (msg.value_a_ == -4) {
+            // Super+Shift+H/J/K/L: move focus to the nearest window
+            // in that direction (no reorder — tiles stay put).
+            using D = fbx::xserver::layout::Dir;
+            D d = msg.value_b_ == 0 ? D::Left : msg.value_b_ == 1 ? D::Right
+                : msg.value_b_ == 2 ? D::Up   : D::Down;
+            uint32_t nf = window_stack.focusDirection(focused_surface, d);
+            if (nf != focused_surface) focused_surface = nf;
+        } else if (msg.value_a_ == -5) {
+            // Super+M: promote the focused window to master.
+            window_stack.swapWithMaster(focused_surface);
+        } else {
+            window_stack.setWorkspace(static_cast<size_t>(msg.value_a_));
+        }
+        if (msg.value_a_ >= 0) {
+            BroadcastWorkspaceChanged(
+                static_cast<uint32_t>(window_stack.getActiveWorkspace()));
+        }
+    }
+
+    // --- Move focused window to adjacent output: Super+Shift+Left/Right ---
+    if (msg.type_ == InputEventType::MoveWindowToOutput
+            && focused_surface != 999u) {
+        const auto& layout = window_stack.outputLayout();
+        uint32_t cur_oi = window_stack.getWindowOutput(focused_surface);
+        uint32_t new_oi = cur_oi;
+        if (msg.value_b_ == -1 && cur_oi > 0)
+            new_oi = cur_oi - 1;
+        else if (msg.value_b_ == 1 && cur_oi + 1 < layout.size())
+            new_oi = cur_oi + 1;
+
+        if (new_oi != cur_oi) {
+            window_stack.moveWindowToOutput(focused_surface, new_oi);
+            // Notify the moved app about its new display environment
+            if (g_surface_clients.contains(focused_surface)) {
+                shared::XBusMessage disp_msg{};
+                std::strncpy(disp_msg.service_name_, "com.freebsdx.Display",
+                             sizeof(disp_msg.service_name_) - 1);
+                disp_msg.opcode_ = static_cast<uint32_t>(
+                    shared::DisplayOpcode::OutputChanged);
+                shared::DisplayWindowInfo wi{};
+                wi.output_idx_    = new_oi;
+                wi.output_width_  = static_cast<uint32_t>(layout[new_oi].width_);
+                wi.output_height_ = static_cast<uint32_t>(layout[new_oi].height_);
+                wi.x_offset_      = layout[new_oi].x_offset_;
+                std::memcpy(disp_msg.payload_, &wi, sizeof(wi));
+                (void)g_surface_clients[focused_surface]->sendMessage(
+                    {reinterpret_cast<const uint8_t*>(&disp_msg),
+                     sizeof(disp_msg)});
+            }
+            std::cout << "[wm] Window " << focused_surface
+                      << " moved to output " << new_oi
+                      << " via Super+Shift+"
+                      << (msg.value_b_ < 0 ? "Left" : "Right") << "\n";
+        }
+    }
+
+    // --- Alt+Tab: cycle window focus ---
+    if (msg.type_ == InputEventType::CycleFocus) {
+        const auto& wins = window_stack.getWindows();
+        std::vector<uint32_t> switchable;
+        for (const auto& w : wins) {
+            if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_)
+                switchable.push_back(w.surface_id_);
+        }
+        if (!switchable.empty()) {
+            int cur = -1;
+            for (int i = 0; i < (int)switchable.size(); ++i)
+                if (switchable[i] == focused_surface) { cur = i; break; }
+            int dir = msg.value_b_;
+            int next = (cur < 0)
+                ? (dir > 0 ? 0 : (int)switchable.size() - 1)
+                : (int)(((cur + dir) % (int)switchable.size()
+                         + (int)switchable.size()) % (int)switchable.size());
+            focused_surface = switchable[next];
+            window_stack.raiseToFocus(focused_surface);
+
+            // Build and broadcast switcher payload
+            shared::SwitcherPayload sp{};
+            sp.focused_id_ = focused_surface;
+            sp.count_ = static_cast<uint32_t>(
+                std::min(switchable.size(), size_t{7}));
+            for (uint32_t i = 0; i < sp.count_; ++i) {
+                sp.entries_[i].surface_id_ = switchable[i];
+                // Find title from window list
+                auto wit = std::find_if(wins.begin(), wins.end(),
+                    [sid = switchable[i]](const Window& w){
+                        return w.surface_id_ == sid; });
+                if (wit != wins.end()) {
+                    std::strncpy(sp.entries_[i].title_,
+                        wit->title_.empty()
+                            ? ("App " + std::to_string(switchable[i])).c_str()
+                            : wit->title_.c_str(),
+                        sizeof(sp.entries_[i].title_) - 1);
+                }
+            }
+            BroadcastSwitcherUpdate(sp);
+        }
+    }
+
+    // --- Alt release: dismiss switcher ---
+    if (msg.type_ == InputEventType::SwitcherDismiss) {
+        BroadcastSwitcherDismiss();
+    }
+
+    // --- Snap: maximize / half / quarter / restore ---
+    if (msg.type_ == InputEventType::SnapWindow && focused_surface != 999u) {
+        switch (msg.value_a_) {
+        case 0: window_stack.maximizeWindow(focused_surface);          break;
+        case 1: window_stack.snapWindow(focused_surface, -1);          break; // left half
+        case 2: window_stack.restoreWindow(focused_surface);           break;
+        case 3: window_stack.snapWindow(focused_surface, +1);          break; // right half
+        case 4: window_stack.snapWindowQuarter(focused_surface,-1,-1); break; // top-left
+        case 5: window_stack.snapWindowQuarter(focused_surface,+1,-1); break; // top-right
+        case 6: window_stack.snapWindowQuarter(focused_surface,-1,+1); break; // bottom-left
+        case 7: window_stack.snapWindowQuarter(focused_surface,+1,+1); break; // bottom-right
+        default: break;
+        }
+    }
+
+    // --- Shell actions: forward to the shell ---
+    // (Clipboard history, colour picker, quick note and shortcut help were
+    // forwarded nowhere — Super+V/P/N/'/' did nothing.)
+    if (msg.type_ == InputEventType::DashboardToggle ||
+        msg.type_ == InputEventType::SearchToggle ||
+        msg.type_ == InputEventType::ClipboardHistoryToggle ||
+        msg.type_ == InputEventType::ColorPickerToggle ||
+        msg.type_ == InputEventType::QuickNoteToggle ||
+        msg.type_ == InputEventType::ShortcutHelpToggle) {
+        if (g_surface_clients.contains(999u)) {
+            (void)g_surface_clients[999u]->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+        }
+    }
+
+    // --- Super+F3: toggle compositor GPU debug overlay ---
+    if (msg.type_ == InputEventType::DebugOverlayToggle) {
+        comp->toggleDebugOverlay();
+        std::cout << "[xserver] Debug overlay: "
+                  << (comp->isDebugOverlayVisible() ? "ON" : "OFF") << "\n";
+        DevOverlayService::notifyChanged();
+    }
+
+    // --- XF86 playback media keys → MediaPlayerService broadcast ---
+    if (msg.type_ == InputEventType::MediaPlay ||
+        msg.type_ == InputEventType::MediaStop ||
+        msg.type_ == InputEventType::MediaNext ||
+        msg.type_ == InputEventType::MediaPrev) {
+        uint32_t key = (msg.type_ == InputEventType::MediaPlay) ? 0u :
+                       (msg.type_ == InputEventType::MediaStop) ? 1u :
+                       (msg.type_ == InputEventType::MediaNext) ? 2u : 3u;
+        MediaPlayerService::broadcastMediaKey(key);
+    }
+
+    // --- Super+Enter: launch terminal ---
+    if (shortcuts::enabled(shortcuts::kTerminal)
+        && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
+        && msg.value_b_ != 0 && msg.value_a_ == 28
+        && access((peer::ownDirectory() + "terminal").c_str(), X_OK) == 0) {
+        // posix_spawn, not fork+setenv: the compositor is
+        // multithreaded, and the child may only run
+        // async-signal-safe code before exec.
+        std::vector<std::string> env;
+        for (char** e = environ; e && *e; ++e) {
+            std::string_view kv(*e);
+            if (kv.starts_with("LD_LIBRARY_PATH=") || kv.starts_with("XBUS_SOCKET=")) continue;
+            env.emplace_back(kv);
+        }
+        env.push_back(std::string("XBUS_SOCKET=") + kSocketPath);
+        std::vector<char*> envp;
+        for (auto& kv : env) envp.push_back(kv.data());
+        envp.push_back(nullptr);
+        char arg0[] = "terminal";
+        char* argv[] = {arg0, nullptr};
+        pid_t pid = -1;
+        const std::string term = peer::ownDirectory() + "terminal";
+        if (posix_spawn(&pid, term.c_str(), nullptr, nullptr, argv, envp.data()) != 0)
+            std::cerr << "[xserver] Super+Enter: can't start the terminal\n";
+    }
+
+    // --- Super+Q: close the focused app window (reliable keyboard
+    // fallback for the small title-bar close button). Never closes
+    // the shell (999). Mirrors the title-bar close path. ---
+    if (shortcuts::enabled(shortcuts::kClose)
+        && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
+        && msg.value_b_ != 0 && msg.value_a_ == 16 /* KEY_Q */) {
+        uint32_t fid = focused_surface;
+        if (fid != 0 && fid != 999 && g_surface_clients.contains(fid)) {
+            RenderMessage close_msg{};
+            close_msg.surface_id_ = fid;
+            close_msg.status_ = RenderMessageStatus::SurfaceClosed;
+            (void)g_surface_clients[fid]->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+            window_stack.removeWindow(fid);
+            focused_surface = 999;
+            RebuildAndBroadcastWindowList(&window_stack);
+            g_scene_dirty = true;
+        }
+    }
+
+    // --- Super+L: lock the screen (spawns the lock screen via
+    // LockService, same path as the Quick Settings Lock button). ---
+    if (shortcuts::enabled(shortcuts::kLock) && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
+        && msg.value_b_ != 0 && msg.value_a_ == 38 /* KEY_L */) {
+        LockService::lock();
+    }
+
+    // --- Forward keyboard, mouse, touch, stylus, and pinch to apps ---
+    // Suppress mouse move/button while a DnD drag is active.
+    const bool dnd_active = GetDnDState().active;
+
+    // Track the implicit pointer grab: a held button keeps motion
+    // on the surface that received the press.
+    if (msg.type_ == InputEventType::MouseButton)
+        g_pointer_button_down = (msg.value_b_ != 0);
+
+    if (!dnd_active && msg.type_ == InputEventType::MouseMove) {
+        // Pointer focus: motion follows the surface under the cursor,
+        // unless a button is held (implicit grab → keep it on the
+        // focused surface). Falls back to the shell (999) over the
+        // desktop. Coordinates are rewritten to surface-local
+        // absolute so any surface can hit-test correctly regardless
+        // of when it started receiving motion.
+        uint32_t target = g_pointer_button_down
+            ? focused_surface
+            : pointerTarget({cursor_x, cursor_y}).value_or(999u);
+        // The bridge has many windows on one connection, so it has to be told
+        // which one the pointer is over. Apps have the one and need no telling.
+        static uint32_t pointer_over = 0;
+        if (target != pointer_over) {
+            auto tell = [](uint32_t client_of, uint32_t surface) {
+                auto it = g_surface_clients.find(client_of);
+                if (it == g_surface_clients.end() || !it->second ||
+                    !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) return;
+                shared::InputMessage over{};
+                over.type_ = InputEventType::PointerSurface;
+                over.value_a_ = static_cast<int32_t>(surface);
+                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&over), sizeof(over)});
+            };
+            tell(pointer_over, 0);
+            tell(target, target);
+            pointer_over = target;
+        }
+        if (g_surface_clients.contains(target)) {
+            shared::InputMessage local = msg;
+            auto o = window_stack.windowOrigin(target);
+            local.value_a_ = static_cast<int32_t>(cursor_x - o.x_);
+            local.value_b_ = static_cast<int32_t>(cursor_y - o.y_);
+            (void)g_surface_clients[target]->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&local), sizeof(local)});
+        }
+    } else if (msg.type_ == InputEventType::MouseWheel) {
+        // Scroll targets the surface under the pointer, not the
+        // keyboard-focused one (scroll never updates focus, so there
+        // is nothing to correct it otherwise).
+        uint32_t target =
+            pointerTarget({cursor_x, cursor_y}).value_or(999u);
+        if (g_surface_clients.contains(target)) {
+            (void)g_surface_clients[target]->sendMessage(
+                {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+        }
+    } else if (msg.type_ == InputEventType::KeyPress          ||
+        msg.type_ == InputEventType::TouchDown         ||
+        msg.type_ == InputEventType::TouchMove         ||
+        msg.type_ == InputEventType::TouchUp           ||
+        msg.type_ == InputEventType::StylusDown        ||
+        msg.type_ == InputEventType::StylusMove        ||
+        msg.type_ == InputEventType::StylusUp          ||
+        msg.type_ == InputEventType::StylusProximity   ||
+        msg.type_ == InputEventType::GesturePinchBegin ||
+        msg.type_ == InputEventType::GesturePinchUpdate||
+        msg.type_ == InputEventType::GesturePinchEnd   ||
+        (!dnd_active && msg.type_ == InputEventType::MouseButton)) {
+        if (g_surface_clients.contains(focused_surface)) {
+            auto& focused_client = g_surface_clients[focused_surface];
+            // IME intercepts KeyPress events — if consumed, do not forward.
+            if (msg.type_ == InputEventType::KeyPress &&
+                ImeService::FilterKeyPress(focused_client, msg)) {
+                // consumed by IME
+            } else {
+                shared::InputMessage out = msg;
+                // Touch/stylus carry screen-absolute coordinates; rewrite
+                // them to surface-local (as MouseMove already is) so the
+                // client hit-tests correctly for off-origin windows.
+                switch (msg.type_) {
+                    case InputEventType::TouchDown:
+                    case InputEventType::TouchMove:
+                    case InputEventType::TouchUp:
+                    case InputEventType::StylusDown:
+                    case InputEventType::StylusMove:
+                    case InputEventType::StylusUp:
+                    case InputEventType::StylusProximity: {
+                        auto o = window_stack.windowOrigin(focused_surface);
+                        out.value_a_ = msg.value_a_ - static_cast<int32_t>(o.x_);
+                        out.value_b_ = msg.value_b_ - static_cast<int32_t>(o.y_);
+                        break;
+                    }
+                    default: break;
+                }
+                (void)focused_client->sendMessage(
+                    {reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+            }
+        }
+    }
+}
+
+}  // namespace fbx::xserver::compositor

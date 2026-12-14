@@ -1,0 +1,397 @@
+// The compositor: the frame loop (compositing and showing frames). Moved out of main() (review #8);
+// compositor_loop.h says how the parts fit together.
+
+#include "xserver/compositor_loop.h"
+#include "xserver/compositor_state.h"
+#include <cstdio>
+#include "xserver/fs_noexcept.h"
+#include "xserver/key_repeat.h"
+#include "xserver/fetch_broker.h"
+#include "xserver/buffer_releases.h"
+#include "xserver/crash_handler.h"
+#include "xserver/drm_device.h"
+#include "xserver/event_loop.h"
+#include "xserver/seat_manager.h"
+#include "xserver/xsessiond_device.h"
+#include "xserver/input_manager.h"
+#include <spawn.h>
+#include "xserver/shortcuts.h"
+#include "xserver/shell_input_region.h"
+#include "xserver/peer_identity.h"
+#include "xserver/spawn_util.h"
+#include "xserver/accessibility_service.h"
+#include "xserver/scrolldir_service.h"
+#include "xserver/touchpad_service.h"
+#include "xserver/pointer_service.h"
+#include "xserver/cursor_size_service.h"
+#include "xserver/display_scale_service.h"
+#include "xserver/refresh_rate_service.h"
+#include "xserver/display_arrange_service.h"
+#include "xserver/color_filter_service.h"
+#include "xserver/nightlight_service.h"
+#include <array>
+#include "xserver/micmute_service.h"
+#include "xserver/wakelock_service.h"
+#include "xserver/gps_service.h"
+#include "xserver/window_stack.h"
+#include "xserver/window_decorator.h"
+#include "xserver/vulkan_compositor.h"
+#include "shared/gpu_order.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/xbus_dispatcher.h"
+#include "xserver/audio_service.h"
+#include "xserver/sleep_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/screenshot_service.h"
+#include "xserver/user_services.h"
+#include "xserver/device_services.h"
+#include "xserver/personal_services.h"
+#include "xserver/desktop_services.h"
+#include "xserver/keyboard_shortcuts_service.h"
+#include "xserver/keymap_service.h"
+#include "xserver/color_profile_service.h"
+#include "xserver/opt_storage_service.h"
+#include "xserver/notif_services.h"
+#include "xserver/lock_service.h"
+#include "xserver/idle_service.h"
+#include "xserver/terminal_service.h"
+#include "xserver/login_service.h"
+#include "xserver/session_service.h"
+#include "xserver/udev_monitor.h"
+#include "xserver/display_service.h"
+#include "xserver/ime_service.h"
+#include "xserver/mime_service.h"
+#include "xserver/app_manager_service.h"
+#include <filesystem>
+#include <libudev.h>
+#include "xserver/config_service.h"
+#include "xserver/motion_engine.h"
+#include "xserver/system_service.h"
+#include "xserver/notification_service.h"
+#include "xserver/power_service.h"
+#include "xserver/backlight_service.h"
+#include "xserver/power_profile_service.h"
+#include "xserver/seat_service.h"
+#include "xserver/camera_service.h"
+#include "xserver/tray_service.h"
+#include "xserver/clipboard_history_service.h"
+#include "xserver/security_events_service.h"
+#include "xserver/app_sandbox_service.h"
+#include "xserver/locale_service.h"
+#include "xserver/contacts_service.h"
+#include "xserver/keychain_service.h"
+#include "xserver/notes_service.h"
+#include "xserver/archive_service.h"
+#include "xserver/media_player_service.h"
+#include "xserver/weather_service.h"
+#include "xserver/disk_service.h"
+#include "xserver/font_manager_service.h"
+#include "xserver/gamepad_manager.h"
+#include "xserver/remote_desktop_service.h"
+#include "xserver/calendar_service.h"
+#include "xserver/virtual_keyboard_service.h"
+#include "xserver/headless_service.h"
+#include "xserver/shm_frame.h"
+#include "shared/protocol.h"
+#include "shared/logger.h"
+#include <iostream>
+#include <stdexcept>
+#include <csignal>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/sysctl.h>
+#include <sys/ucred.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/kbio.h>
+#include <vector>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+#include <cstring>
+#include <drm_fourcc.h>
+#include "xwayland-bridge/wayland_bridge.h"
+
+extern "C" char** environ;  // POSIX doesn't guarantee a header declares it
+namespace shared = fbx::shared; // allows shared::XYZ qualified access
+using namespace fbx::shared;    // allows unqualified Logger, RenderMessage, etc.
+using namespace fbx::xserver;
+using namespace fbx::xwayland;
+using namespace fbx;
+namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xbus_dispatcher.cc
+using namespace fbx::xserver::compositor;
+
+namespace fbx::xserver::compositor {
+
+// Show what the compositor drew, on each output.
+void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
+    [[maybe_unused]] auto& comp = c.comp;
+    [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
+    noteShown();
+    // Export and flip each output to the DRM kernel
+    for (size_t i = 0; i < num_outputs; ++i) {
+        if (drm_ptr && drm_ptr->copyScanout()) {
+            const auto& drawn = comp->drawnRects(i);
+            if (drawn.empty()) { if (i == 0) nothing_new = true; continue; }
+            auto frame = comp->frameData(i);
+            if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
+            auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
+                                            i == 0 ? &g_flip_pending : nullptr, &drawn);
+            if (!r) {
+                g_show_whole = g_scene_dirty = true;
+                LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
+            } else if (i == 0) {
+                g_flip_pending = true;
+                g_flip_issued = std::chrono::steady_clock::now();
+                SystemService::incrementFrameCount();
+            }
+            continue;
+        }
+        // Nothing changed: the frame on the screen is still right.
+        if (comp->drawnRects(i).empty()) { if (i == 0) nothing_new = true; continue; }
+        auto export_res = comp->exportTarget(i);
+        if (!export_res) continue;
+
+        uint32_t fb_id = 0;
+        uint32_t buf_idx = (comp->getCurrentFrame(i) - 1) % 2;
+        uint32_t cache_key = static_cast<uint32_t>(i) * 1000000u + buf_idx;
+
+        if (g_fb_cache.contains(cache_key)) {
+            fb_id = g_fb_cache[cache_key];
+        } else if (drm_ptr && i < drm_ptr->outputs().size()) {
+            const auto& out = drm_ptr->outputs()[i];
+            auto fb_res = drm_ptr->importFdAndAddFb(
+                export_res.value(), out.mode.width_, out.mode.height_,
+                comp->getDrmFormat(i), comp->getStride(i), comp->getModifier(i));
+            if (fb_res) {
+                fb_id = fb_res.value();
+                g_fb_cache[cache_key] = fb_id;
+            } else {
+                LOG_ERROR("Output {}: failed to import compositor buffer: {}", i, fb_res.error().message());
+            }
+        }
+
+        if (fb_id != 0 && drm_ptr) {
+            // Only gate the frame-rate on the primary output's page flip.
+            // Secondary outputs fire-and-forget (nullptr user_data).
+            void* flip_user_data = (i == 0) ? &g_flip_pending : nullptr;
+            auto flip_res = drm_ptr->flipOutput(i, fb_id, flip_user_data);
+            if (flip_res) {
+                if (i == 0) { g_flip_pending = true; g_flip_issued = std::chrono::steady_clock::now(); }
+                if (i == 0) SystemService::incrementFrameCount();
+            } else {
+                LOG_ERROR("Output {}: DRM page flip failed: {}", i, flip_res.error().message());
+            }
+        }
+        close(export_res.value());
+    }
+}
+
+void gpuStopped() {
+    LOG_ERROR("The GPU has stopped: the desktop has to start again, in software");
+    g_exit_code = kSoftwareExitCode;
+    g_loop->stop();
+}
+
+void renderTick(CompositorContext& c) {
+    [[maybe_unused]] auto& comp = c.comp;
+    [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
+    [[maybe_unused]] auto& loop = c.loop;
+    [[maybe_unused]] auto& seat = c.seat;
+    [[maybe_unused]] auto& input = c.input;
+    [[maybe_unused]] const uint32_t screen_w = c.screen_w;
+    [[maybe_unused]] const uint32_t screen_h = c.screen_h;
+    [[maybe_unused]] const bool headless = c.headless;
+    [[maybe_unused]] float& last_cursor_x = c.last_cursor_x;
+    [[maybe_unused]] float& last_cursor_y = c.last_cursor_y;
+    // Screen reader: say which window has focus ("Settings, window") when it
+    // changes — also once its title arrives, since a new window is focused
+    // before its app sets the title.
+    {
+        static uint32_t    spoken_surface = 0;
+        static std::string spoken_title;
+        if (focused_surface != 999u && focused_surface != 998u) {
+            std::string title = window_stack.windowTitle(focused_surface);
+            if (!title.empty() && (focused_surface != spoken_surface || title != spoken_title)) {
+                spoken_surface = focused_surface;
+                spoken_title = title;
+                AccessibilityService::BroadcastAnnounce(focused_surface, title + ", window");
+            }
+        }
+    }
+    if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
+    // A held key's repeat, as if typed (before anything here can wait on a frame).
+    if (auto again = g_key_repeat.due(fbx::xserver::KeyRepeat::Clock::now())) handleInput(c, *again);
+    if (comp->frameBusy()) return;   // the last one's still being drawn
+    if (g_flip_pending) {
+        // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
+        // hasn't in 200ms, its completion event was dropped (a lost flip would
+        // otherwise wedge the display black forever) — force-clear and re-render.
+        auto waited = std::chrono::steady_clock::now() - g_flip_issued;
+        if (waited < std::chrono::milliseconds(200)) return;
+        drainDrmEvents(drm_ptr, 0);       // a busy loop, not a lost event?
+        if (g_flip_pending) {
+            LOG_WARN("[flip] page-flip completion not seen in 200ms — recovering (dropped event?)");
+            g_flip_pending = false;
+        }
+    }
+
+    float dx = 0, dy = 0, dw = 0, dh = 0;
+    if (cursor_x != last_cursor_x || cursor_y != last_cursor_y) {
+        dx = std::min(cursor_x, last_cursor_x) - 10;
+        dy = std::min(cursor_y, last_cursor_y) - 10;
+        dw = std::abs(cursor_x - last_cursor_x) + 40;
+        dh = std::abs(cursor_y - last_cursor_y) + 40;
+        last_cursor_x = cursor_x; last_cursor_y = cursor_y;
+    }
+
+    // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
+    for (const auto& told : window_stack.takeSizesToTell(std::chrono::steady_clock::now())) {
+        const auto client = g_surface_clients.find(told.surface_id);
+        if (client == g_surface_clients.end()) continue;
+        RenderMessage cfg{};
+        cfg.surface_id_ = told.surface_id;
+        cfg.status_ = RenderMessageStatus::ConfigureRequest;
+        cfg.width_ = told.width;
+        cfg.height_ = told.height;
+        (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+    }
+    MotionEngine::step(0.016f, window_stack);
+    for (const auto& w : window_stack.getWindows()) {
+        if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||
+            std::abs(w.position_.y_ - w.target_position_.y_) > 0.1f) {
+            dx = 0; dy = 0; dw = screen_w; dh = screen_h;
+            break;
+        }
+    }
+
+    // Use DRM's authoritative output count when hardware is present;
+    // fall back to compositor's own count in headless/virtual mode.
+    size_t num_outputs = (drm_ptr && !drm_ptr->outputs().empty())
+        ? drm_ptr->outputs().size()
+        : std::max<size_t>(1, comp->outputCount());
+    // Composite + flip only when the scene changed or an animation is in
+    // flight; otherwise hold the last scanned-out frame. Continuously
+    // re-flipping an unchanging scene blinked the whole display on the login
+    // greeter (the composited content is provably identical frame-to-frame).
+    // idle_skip forces a redraw at least every ~0.5s so a missed dirty
+    // signal can never wedge the screen.
+    bool animating = std::abs(window_stack.scene_offset_ -
+                              window_stack.target_scene_offset_) > 0.1f;
+    if (!animating) {
+        for (const auto& w : window_stack.getWindows()) {
+            if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||
+                std::abs(w.position_.y_ - w.target_position_.y_) > 0.1f ||
+                std::abs(w.size_.width_  - w.target_size_.width_)  > 0.1f ||
+                std::abs(w.size_.height_ - w.target_size_.height_) > 0.1f ||
+                std::abs(w.scale_        - w.target_scale_)        > 0.001f ||
+                std::abs(w.opacity_      - w.target_opacity_)      > 0.001f) {
+                animating = true;
+                break;
+            }
+        }
+    }
+    static int idle_skip = 0;
+    // Locked or unlocked since the last frame: drawn now, not at the next safety redraw
+    // (the desktop stayed up for half a second).
+    if (g_redraw_asked.exchange(false)) g_scene_dirty = true;
+    static bool drawn_locked = false;
+    if (LockService::isLocked() != drawn_locked) {
+        drawn_locked = !drawn_locked;
+        g_scene_dirty = true;
+    }
+    // (Dark: drawn once, when it goes dark.)
+    const bool dark = IdleService::phase() == idle::Phase::Off;
+    static bool dark_drawn = false;
+    if (!dark) dark_drawn = false;
+    bool must_render = dark ? !dark_drawn : g_scene_dirty || animating || (++idle_skip >= 30);
+    // Dark, its black frame shown (its flip done: we're past the wait above): the
+    // displays off, once.
+    if (dark && dark_drawn && !must_render && !g_dpms_off && drm_ptr && !HeadlessService::isHeadless()) {
+        g_dpms_off = true;   // (even if a connector refused: not retried every frame)
+        (void)drm_ptr->setDpms(false);
+    }
+    if (must_render && dark) dark_drawn = true;
+    // Wrapped (not early-return) so the input drains further below always run.
+    if (must_render) {
+    idle_skip = 0;
+    g_scene_dirty = false;
+
+    comp->setFocusedSurface(focused_surface);
+    comp->setLocked(LockService::isLocked());
+    g_composing_secure = LockService::isLocked() || dark;
+    // (Not also every few seconds, just in case: a still screen is then never
+    // flipped, and the display can stay in self refresh and deep sleep.)
+    if (g_show_whole) {
+        comp->damageAll();
+        g_show_whole = false;
+    }
+    bool nothing_new = false;   // the first output: nothing changed, so nothing to show
+    for (size_t i = 0; i < num_outputs; ++i) {
+        auto drawn = comp->composite(i, window_stack, cursor_x, cursor_y, dx, dy, dw, dh);
+        if (!drawn && drawn.error() == VulkanError::DeviceLost) {
+            gpuStopped();
+            return;
+        }
+    }
+    if (comp->frameBusy() && !comp->submitFrame()) {
+        gpuStopped();
+        return;
+    }
+    window_stack.clearDamage();
+
+    // In headless mode the frame is already composited into the VkImage;
+    // there is no DRM device to scan out to, so just count the frame.
+    if (HeadlessService::isHeadless()) {
+        HeadlessService::incrementFrameCount();
+        noteShown();
+    } else if (!comp->frameBusy()) {
+        showFrames(c, num_outputs, nothing_new);
+    }
+        // No display, so no page flip to report: this frame is as presented as it
+        // gets. Wayland apps wait for this before they draw again.
+        // (Nor if the frame turned out the same as the last.)
+        if (!drm_ptr || nothing_new) {
+            timespec now{};
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            shared::PresentFeedback fb{};
+            fb.tv_sec_lo_  = static_cast<uint32_t>(now.tv_sec);
+            fb.tv_nsec_    = static_cast<uint32_t>(now.tv_nsec);
+            fb.refresh_ns_ = 16666667u;
+            SendPresentFeedback(fb);
+        }
+    }  // end if (must_render)
+
+    // Drain remotely injected input from VNC clients and forward to focused app
+    {
+        auto injected = RemoteDesktopService::drainInjectedInput();
+        if (!injected.empty()) g_scene_dirty = true;  // remote input moves things
+        // Same handling as hardware input: focus on click, motion/scroll to the
+        // surface under the pointer, shortcuts. (It used to go straight to the
+        // focused surface, so a remote click never reached the window under it.)
+        for (auto imsg : injected) handleInput(c, imsg);
+    }
+
+    // Drain virtual keyboard injected keys → focused surface
+    {
+        auto vk_keys = VirtualKeyboardService::drainInjectedKeys();
+        if (!vk_keys.empty()) g_scene_dirty = true;
+        for (const auto& imsg : vk_keys) {
+            if (LockService::isLocked()) {
+                if (auto ls = LockService::lockscreenClient())
+                    (void)ls->sendMessage({reinterpret_cast<const uint8_t*>(&imsg), sizeof(imsg)});
+            } else if (g_surface_clients.contains(focused_surface)) {
+                (void)g_surface_clients[focused_surface]->sendMessage(
+                    {reinterpret_cast<const uint8_t*>(&imsg), sizeof(imsg)});
+            }
+        }
+    }
+}
+
+}  // namespace fbx::xserver::compositor

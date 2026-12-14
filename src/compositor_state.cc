@@ -1,0 +1,316 @@
+// The compositor's shared state (compositor_state.h). Was file-level statics
+// in main.cc (review #8).
+
+#include "xserver/compositor_state.h"
+#include <cstdio>
+#include "xserver/fs_noexcept.h"
+#include "xserver/key_repeat.h"
+#include "xserver/fetch_broker.h"
+#include "xserver/buffer_releases.h"
+#include "xserver/crash_handler.h"
+#include "xserver/drm_device.h"
+#include "xserver/event_loop.h"
+#include "xserver/seat_manager.h"
+#include "xserver/xsessiond_device.h"
+#include "xserver/input_manager.h"
+#include <spawn.h>
+#include "xserver/shortcuts.h"
+#include "xserver/shell_input_region.h"
+#include "xserver/peer_identity.h"
+#include "xserver/spawn_util.h"
+#include "xserver/accessibility_service.h"
+#include "xserver/scrolldir_service.h"
+#include "xserver/touchpad_service.h"
+#include "xserver/pointer_service.h"
+#include "xserver/cursor_size_service.h"
+#include "xserver/display_scale_service.h"
+#include "xserver/refresh_rate_service.h"
+#include "xserver/display_arrange_service.h"
+#include "xserver/color_filter_service.h"
+#include "xserver/nightlight_service.h"
+#include <array>
+#include "xserver/micmute_service.h"
+#include "xserver/wakelock_service.h"
+#include "xserver/gps_service.h"
+#include "xserver/window_stack.h"
+#include "xserver/window_decorator.h"
+#include "xserver/vulkan_compositor.h"
+#include "shared/gpu_order.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/xbus_dispatcher.h"
+#include "xserver/audio_service.h"
+#include "xserver/sleep_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/screenshot_service.h"
+#include "xserver/user_services.h"
+#include "xserver/device_services.h"
+#include "xserver/personal_services.h"
+#include "xserver/desktop_services.h"
+#include "xserver/keyboard_shortcuts_service.h"
+#include "xserver/keymap_service.h"
+#include "xserver/color_profile_service.h"
+#include "xserver/opt_storage_service.h"
+#include "xserver/notif_services.h"
+#include "xserver/lock_service.h"
+#include "xserver/idle_service.h"
+#include "xserver/terminal_service.h"
+#include "xserver/login_service.h"
+#include "xserver/session_service.h"
+#include "xserver/udev_monitor.h"
+#include "xserver/display_service.h"
+#include "xserver/ime_service.h"
+#include "xserver/mime_service.h"
+#include "xserver/app_manager_service.h"
+#include <filesystem>
+#include <libudev.h>
+#include "xserver/config_service.h"
+#include "xserver/motion_engine.h"
+#include "xserver/system_service.h"
+#include "xserver/notification_service.h"
+#include "xserver/power_service.h"
+#include "xserver/backlight_service.h"
+#include "xserver/power_profile_service.h"
+#include "xserver/seat_service.h"
+#include "xserver/camera_service.h"
+#include "xserver/tray_service.h"
+#include "xserver/clipboard_history_service.h"
+#include "xserver/security_events_service.h"
+#include "xserver/app_sandbox_service.h"
+#include "xserver/locale_service.h"
+#include "xserver/contacts_service.h"
+#include "xserver/keychain_service.h"
+#include "xserver/notes_service.h"
+#include "xserver/archive_service.h"
+#include "xserver/media_player_service.h"
+#include "xserver/weather_service.h"
+#include "xserver/disk_service.h"
+#include "xserver/font_manager_service.h"
+#include "xserver/gamepad_manager.h"
+#include "xserver/remote_desktop_service.h"
+#include "xserver/calendar_service.h"
+#include "xserver/virtual_keyboard_service.h"
+#include "xserver/headless_service.h"
+#include "xserver/shm_frame.h"
+#include "shared/protocol.h"
+#include "shared/logger.h"
+#include <iostream>
+#include <stdexcept>
+#include <csignal>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/sysctl.h>
+#include <sys/ucred.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/kbio.h>
+#include <vector>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+#include <cstring>
+#include <drm_fourcc.h>
+#include "xwayland-bridge/wayland_bridge.h"
+
+extern "C" char** environ;  // POSIX doesn't guarantee a header declares it
+namespace shared = fbx::shared; // allows shared::XYZ qualified access
+using namespace fbx::shared;    // allows unqualified Logger, RenderMessage, etc.
+using namespace fbx::xserver;
+using namespace fbx::xwayland;
+using namespace fbx;
+namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xbus_dispatcher.cc
+
+namespace fbx::xserver::compositor {
+
+WindowStack window_stack;
+std::shared_ptr<IpcSocket> active_client = nullptr;
+std::shared_ptr<EventLoop> g_loop = nullptr;
+std::unordered_map<uint32_t, std::shared_ptr<IpcSocket>> g_surface_clients;
+std::unordered_map<uint32_t, VkImage> g_surface_images;
+// Double-buffered dmabuf imports: one imported VkImage per client render buffer
+// (index 0/1), so the compositor composites the buffer the client just finished
+// while the client draws into the other — no tearing from reading a buffer
+// mid-rewrite. These are the OWNING handles for dmabuf surfaces (released on
+// disconnect/close); g_surface_images stays the owner for solid-color surfaces.
+// `generation`: which pair of the client's they are (a resized window's are new ones).
+std::unordered_map<uint32_t, SurfaceBuffers> g_surface_buffers;
+std::unordered_map<uint32_t, uint32_t> g_fb_cache;
+std::unordered_set<uint32_t> g_subsurface_ids;   // surfaces created via wl_subcompositor
+std::unordered_set<uint32_t> g_layer_surface_ids; // surfaces created via zwlr_layer_shell
+
+// Release every GPU image owned for a surface and drop its bookkeeping. A dmabuf
+// surface owns its images through g_surface_buffers (one per double-buffer index);
+// g_surface_images then holds only a NON-owning alias to the active one, so we
+// release from g_surface_buffers and must not double-free that alias. A
+// solid-color surface instead owns its single image directly in g_surface_images.
+// Buffers the compositor is done with, for clients that wait for them (BufferReleased).
+BufferReleases g_releases;
+void sendReleases() {
+    for (const auto& rel : g_releases.take()) {
+        const auto it = g_surface_clients.find(rel.surface);
+        if (it == g_surface_clients.end() || !it->second) continue;
+        RenderMessage m{};
+        m.surface_id_ = rel.surface;
+        m.status_ = RenderMessageStatus::BufferReleased;
+        m.buffer_index_ = rel.index;
+        (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    }
+}
+
+void releaseSurfaceImages(VulkanCompositor* comp, uint32_t id) {
+    g_releases.drop(id);   // its buffers are gone: nothing to release
+    auto bit = g_surface_buffers.find(id);
+    if (bit != g_surface_buffers.end()) {
+        for (VkImage img : bit->second.images) if (img != VK_NULL_HANDLE) comp->releaseImage(img);
+        g_surface_buffers.erase(bit);
+        g_surface_images.erase(id);   // alias into the buffers just freed — not owned
+        return;
+    }
+    auto iit = g_surface_images.find(id);
+    if (iit != g_surface_images.end()) {
+        comp->releaseImage(iit->second);   // solid-color owner
+        g_surface_images.erase(iit);
+    }
+}
+
+
+// --headless (a test harness: no seat, no spawned shell). --strict-shell-trust
+// keeps the live seat's shell-surface check on in headless (to test it).
+bool g_headless = false;
+bool g_strict_shell_trust = false;
+
+// May this client register a shell surface (the desktop shell, lock screen or
+// greeter)? A shell surface is trusted: it may call the shell-only services,
+// which reach the root broker (firewall, rc services, /etc/hosts…). Before,
+// any client could send ShellSurfaceCreated and be trusted. Now its process
+// must be running one of the shell binaries (kern.proc.pathname of the peer's
+// pid, LOCAL_PEERCRED) — a sandboxed app can't exec one. Headless allows any
+// client: whoever runs a headless compositor can already reach the broker.
+
+bool mayRegisterShellSurface(int fd) {
+    if (g_headless && !g_strict_shell_trust) return true;
+    return peer::isOneOf(fd, {"xshell", "lockscreen", "xlogin"});
+}
+bool g_flip_pending = false; // single-threaded event loop — no race
+// The displays are powered down (DPMS off) for the idle dark phase: set once its black
+// frame has flipped, cleared (powered up) before anything's drawn again.
+bool g_dpms_off = false;
+// Keyboard repeat (a held key types again and again): libinput doesn't make it.
+KeyRepeat g_key_repeat;
+// Frames shown locked or dark (nothing of the desktop in them): SleepService
+// waits for one before it suspends, so waking never shows the desktop.
+bool g_composing_secure = false;            // the frame being composed is
+std::atomic<uint64_t> g_secure_frames{0};
+std::atomic<bool> g_last_shown_secure{false};
+std::atomic<bool> g_redraw_asked{false};    // from another thread
+void noteShown() noexcept {
+    g_last_shown_secure = g_composing_secure;
+    if (g_composing_secure) ++g_secure_frames;
+}
+
+// What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
+int g_exit_code = 0;
+
+
+// When the current page flip was issued. A page-flip completion event clears
+// g_flip_pending; if that event is ever dropped (e.g. a modeset during the
+// greeter→shell handoff), g_flip_pending would otherwise stay true forever and
+// the render timer's `if (g_flip_pending) return;` would wedge the whole display
+// on the last frame (a black screen). The watchdog below force-clears a flip that
+// hasn't completed in well over a frame so one lost event self-heals.
+std::chrono::steady_clock::time_point g_flip_issued{};
+
+// Read any DRM events (page-flip completions) already waiting on the device,
+// without blocking past wait_ms. The flip watchdog calls it before deciding a
+// flip was lost: after the event loop was busy (a slow handler) the completion
+// is usually just sitting unread. Declaring that flip lost and issuing another
+// let the late completion clear g_flip_pending for the NEW flip, so the frame
+// after it was committed too early and failed with -EBUSY.
+void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept {
+    if (!drm) return;
+    struct pollfd pfd{drm->fd(), POLLIN, 0};
+    while (poll(&pfd, 1, wait_ms) > 0 && (pfd.revents & POLLIN)) {
+        drm->handleEvent();
+        wait_ms = 0;
+    }
+}
+// Set whenever something that affects the screen changes (a client frame, input,
+// a window add/remove). The render timer composites+flips only when this is set
+// (or an animation is in flight), so a *static* scene stops page-flipping and
+// holds a steady frame — continuously re-flipping identical buffers made the
+// whole screen blink on the login greeter. A periodic safety redraw bounds the
+// cost of any missed signal so the display can never wedge.
+bool g_scene_dirty = true;
+// Show the next frame whatever it holds (the display may not be showing ours).
+bool g_show_whole = true;
+
+// Seat activation gate. True while this session owns the seat; set false on
+// SeatDisable (VT switched away) and true again on SeatEnable, both from
+// xsessiond. The render timer skips compositing+flipping while inactive, so we
+// never touch the GPU after DRM master has been handed to another VT.
+bool g_seat_active = true;
+
+// Native seat (default; XSESSIOND_NATIVE_VT=0 turns it off). xsessiond owns our VT: it does the
+// switching handshake, takes DRM master away / gives it back, revokes input, and
+// restores the console if we exit or crash. Set when it has taken the VT. Then
+// Ctrl+Alt+Fn goes through it (in K_CODE the kernel won't switch on its own),
+// and we don't grab the console keyboard ourselves (xsessiond already has).
+XsessiondDeviceManager* g_native_vt = nullptr;
+
+// Global socket path for consistent access
+// The XBus socket: $XBUS_SOCKET, or the desktop's usual one. A headless run gets its own
+// (the test harness sets it), so it can run beside the live desktop; main() exports it,
+// and everything started from here (shell, apps, helpers, terminal sessions) inherits it.
+const char* kSocketPath = [] {
+    const char* env = std::getenv("XBUS_SOCKET");
+    return env && *env ? env : "/tmp/freebsdx.sock";
+}();
+
+float cursor_x = 960.0f;
+float cursor_y = 540.0f;
+uint32_t focused_surface = 999;
+
+
+// Last cursor shape pushed to the DRM cursor plane (wp_cursor_shape enum; 1 =
+// default arrow). Tracked so hover feedback only re-rasterizes on an actual
+// change instead of on every pointer-motion event.
+uint32_t g_cursor_shape = 1;
+
+// User cursor-size multiplier (com.freebsdx.CursorSize): 0.75/1.0/1.5 for
+// Small/Medium/Large. Combined with the output (HiDPI) scale when rasterising the
+// DRM cursor glyph, so the effective scale is getOutputScale(0) * this.
+float g_cursor_size_factor = 1.0f;
+float cursorSizeFactor(uint32_t size) noexcept {
+    return size == 0 ? 0.75f : (size == 2 ? 1.5f : 1.0f);
+}
+
+// Whether a mouse button is currently held. While it is, pointer motion stays
+// with the surface that owns the implicit grab (the focused surface) instead of
+// following the surface under the cursor — matching pointer-grab semantics so a
+// drag that strays outside the window keeps delivering to it.
+bool g_pointer_button_down = false;
+
+// The surface the pointer was last over (999 = shell/desktop). When it changes
+// the compositor resets the cursor to the arrow so the newly-entered client
+// re-asserts its own shape — clients only send on change, so without this the
+// previous surface's cursor would linger over the new one.
+uint32_t g_hover_surface = 999;
+
+// The surface pointer input at this point belongs to: the shell where one of
+// its popups is (shellregion), else the app window under it (nullopt over the
+// bare desktop).
+std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
+    if (shellregion::contains(p.x_, p.y_) && g_surface_clients.contains(999u)) return 999u;
+    return window_stack.bodyHitTest(p);
+}
+
+// Modifier bitmask (Shift=1, Ctrl=2, Alt=4, Super=8) from the most recent
+// pointer motion, so the drag-and-drop cursor can pick copy (Ctrl) vs move.
+uint32_t g_pointer_modifiers = 0;
+
+}  // namespace fbx::xserver::compositor

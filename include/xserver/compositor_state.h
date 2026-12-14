@@ -1,0 +1,91 @@
+#pragma once
+
+// The compositor's shared state: what main() and the parts of its event loop
+// (compositor_loop.h) all read and change. It was file-level statics in
+// main.cc; the comments where each is defined (compositor_state.cc) say what
+// it is for. Single-threaded (the event loop) unless an atomic.
+
+#include "xserver/buffer_releases.h"
+#include "xserver/event_loop.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/key_repeat.h"
+#include "xserver/window_stack.h"
+#include "xserver/xsessiond_device.h"
+
+#include <vulkan/vulkan.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace fbx::xserver {
+class DrmDevice;
+class VulkanCompositor;
+}
+
+namespace fbx::xserver::compositor {
+
+// Windows and the surfaces clients registered.
+extern WindowStack window_stack;
+extern std::shared_ptr<IpcSocket> active_client;
+extern std::shared_ptr<EventLoop> g_loop;
+extern std::unordered_map<uint32_t, std::shared_ptr<IpcSocket>> g_surface_clients;
+extern std::unordered_map<uint32_t, VkImage> g_surface_images;
+struct SurfaceBuffers {
+    std::array<VkImage, 2> images{};
+    uint32_t generation = 0;
+    int shown = -1;   // the one composited from now on (-1: neither yet)
+};
+extern std::unordered_map<uint32_t, SurfaceBuffers> g_surface_buffers;
+extern std::unordered_map<uint32_t, uint32_t> g_fb_cache;
+extern std::unordered_set<uint32_t> g_subsurface_ids;
+extern std::unordered_set<uint32_t> g_layer_surface_ids;
+extern BufferReleases g_releases;
+void sendReleases();
+void releaseSurfaceImages(VulkanCompositor* comp, uint32_t id);
+inline constexpr uint32_t kMaxSurfaces = 64; // hard cap — prevents Vulkan descriptor pool exhaustion
+
+// How it runs.
+extern bool g_headless;
+extern bool g_strict_shell_trust;
+bool mayRegisterShellSurface(int fd);
+extern int g_exit_code;
+// What it exits with for a GPU that has stopped: fbx-startx starts the desktop
+// again, rendering in software.
+inline constexpr int kSoftwareExitCode = 76;
+extern const char* kSocketPath;
+
+// Frames and the display.
+extern bool g_flip_pending;
+extern bool g_dpms_off;
+extern bool g_composing_secure;
+extern std::atomic<uint64_t> g_secure_frames;
+extern std::atomic<bool> g_last_shown_secure;
+extern std::atomic<bool> g_redraw_asked;
+void noteShown() noexcept;
+extern std::chrono::steady_clock::time_point g_flip_issued;
+void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept;
+extern bool g_scene_dirty;
+extern bool g_show_whole;
+extern bool g_seat_active;
+extern XsessiondDeviceManager* g_native_vt;
+
+// Input: keyboard repeat, pointer, cursor and focus.
+extern KeyRepeat g_key_repeat;
+extern float cursor_x;
+extern float cursor_y;
+extern uint32_t focused_surface;
+extern uint32_t g_cursor_shape;
+extern float g_cursor_size_factor;
+float cursorSizeFactor(uint32_t size) noexcept;
+extern bool g_pointer_button_down;
+extern uint32_t g_hover_surface;
+std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p);
+extern uint32_t g_pointer_modifiers;
+
+}  // namespace fbx::xserver::compositor

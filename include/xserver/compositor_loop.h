@@ -1,0 +1,51 @@
+#pragma once
+
+// The parts of the compositor's event loop, out of main(): input routing,
+// client connections, and the frame loop. main() sets up the devices, fills a
+// CompositorContext and registers these with the event loop; the shared
+// state they use is compositor_state.h.
+
+#include "shared/protocol.h"
+#include "xserver/compositor_state.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+namespace fbx::xserver {
+class EventLoop;
+class VulkanCompositor;
+class DrmDevice;
+class ISeatManager;
+class InputManager;
+}
+
+namespace fbx::xserver::compositor {
+
+// What main() set up, for the loop's parts. Lives as long as main() (the
+// event loop's callbacks refer to it). Fixed once the loop starts.
+struct CompositorContext {
+    std::shared_ptr<EventLoop> loop;
+    std::shared_ptr<VulkanCompositor> comp;
+    DrmDevice* drm_ptr = nullptr;      // null: headless or no display
+    ISeatManager* seat = nullptr;
+    InputManager* input = nullptr;     // null: no input devices
+    uint32_t screen_w = 0;
+    uint32_t screen_h = 0;
+    bool headless = false;
+    int master_fd = -1;                // the XBus socket clients connect to
+    float last_cursor_x = 0;           // where the frame loop last drew the cursor
+    float last_cursor_y = 0;
+};
+
+// compositor_input.cc
+void handleInput(CompositorContext& c, shared::InputMessage& msg);
+void processPointerMotion(CompositorContext& c) noexcept;
+// compositor_clients.cc: a client connecting on master_fd.
+void acceptClient(CompositorContext& c);
+// compositor_frames.cc
+void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new);
+void gpuStopped();
+void renderTick(CompositorContext& c);
+
+}  // namespace fbx::xserver::compositor
