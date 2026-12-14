@@ -1224,7 +1224,7 @@ int main(int argc, char** argv) {
                 if (input) input->suspend();
                 LOG_INFO("[seat] switched away — GPU quiet, input closed");
             },
-            [&input, drm_ptr, apply_color_pipeline]() {
+            [&input, drm_ptr, apply_color_pipeline, lp = loop.get()]() {
                 g_seat_active = true;
                 g_flip_pending = false;   // a flip in flight when master went never completes
                 // Coming back counts as activity: a dark display wakes (DPMS on)
@@ -1239,6 +1239,11 @@ int main(int argc, char** argv) {
                 // The whole frame, not only what changed: the modeset above
                 // put up our spare buffer, and a still screen (the greeter)
                 // has no damage, so it stayed black until the mouse moved.
+                // Waking from suspend comes this way too (the kernel switches VTs
+                // around it), and the suspend may have lost our timers: the frame
+                // timer among them, so nothing was drawn until input came.
+                if (const int n = lp->rearmTimers(); n > 0)
+                    LOG_INFO("[seat] {} timers started again", n);
                 g_scene_dirty = g_show_whole = true;
                 LOG_INFO("[seat] back on our VT — display set up again, repainting");
             });

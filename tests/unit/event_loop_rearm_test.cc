@@ -1,0 +1,46 @@
+// EventLoop::rearmTimers: on FreeBSD a periodic kqueue timer that comes due while
+// suspend has every process stopped never fires again (resume_all_proc doesn't call
+// kqtimer_proc_continue), and the compositor's frame timer was lost with it: the
+// screen stayed black after waking until the mouse moved. Re-adding each timer
+// starts it again. (The kernel's loss itself needs a real suspend; this checks
+// that re-arming counts every timer and leaves them firing at their intervals.)
+#include "xserver/event_loop.h"
+#include <gtest/gtest.h>
+#include <chrono>
+
+namespace fbx::xserver {
+namespace {
+
+TEST(EventLoopRearm, NothingToRearmWithoutTimers) {
+    auto loop = EventLoop::create();
+    ASSERT_TRUE(loop.has_value());
+    EXPECT_EQ((*loop)->rearmTimers(), 0);
+}
+
+TEST(EventLoopRearm, EveryTimerStartsAgainAndKeepsFiring) {
+    auto created = EventLoop::create();
+    ASSERT_TRUE(created.has_value());
+    EventLoop& loop = **created;
+    int fast = 0, slow = 0;
+    bool rearmed = false;
+    ASSERT_TRUE(loop.addTimer(1, 5, [&] {
+        ++fast;
+        // Halfway, as the VT-return handler does: then ten more ticks.
+        if (fast == 10 && !rearmed) {
+            EXPECT_EQ(loop.rearmTimers(), 2);
+            rearmed = true;
+        }
+        if (fast >= 20) loop.stop();
+    }).has_value());
+    ASSERT_TRUE(loop.addTimer(2, 1000, [&] { ++slow; }).has_value());
+    const auto start = std::chrono::steady_clock::now();
+    loop.run();
+    const auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_TRUE(rearmed);
+    EXPECT_EQ(fast, 20);
+    EXPECT_EQ(slow, 0);   // (still its own interval: 1 s, not the 5 ms one's)
+    EXPECT_LT(took, std::chrono::milliseconds(900));
+}
+
+}  // namespace
+}  // namespace fbx::xserver

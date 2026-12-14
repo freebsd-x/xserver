@@ -55,7 +55,18 @@ std::expected<void, std::error_code> EventLoop::addTimer(int id, int interval_ms
     }
 
     timer_callbacks_[id] = std::move(callback);
+    timer_intervals_[id] = interval_ms;
     return {};
+}
+
+int EventLoop::rearmTimers() noexcept {
+    int n = 0;
+    for (const auto& [id, interval_ms] : timer_intervals_) {
+        struct kevent change;
+        EV_SET(&change, id, EVFILT_TIMER, EV_ADD | EV_ENABLE, 0, interval_ms, nullptr);
+        if (kevent(kq_.get(), &change, 1, nullptr, 0, nullptr) == 0) ++n;
+    }
+    return n;
 }
 
 void EventLoop::run() noexcept {
