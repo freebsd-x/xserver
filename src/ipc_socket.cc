@@ -1,5 +1,6 @@
 #include "xserver/ipc_socket.h"
 #include "shared/protocol.h"
+#include "xserver/peer_identity.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <cstring>
@@ -26,6 +27,11 @@ static_assert(sizeof(shared::RenderMessage) <= sizeof(shared::XBusMessage),
               "RenderMessage must fit the SEQPACKET slot buffer (sizeof XBusMessage)");
 static_assert(sizeof(shared::XBusMessage)   <= 4096,
               "XBusMessage must fit receiveMessage()'s 4 KiB buffer");
+
+bool IpcSocket::isSandboxed() const noexcept {
+    if (!is_sandboxed_ && peer::inCapabilityMode(fd())) is_sandboxed_ = true;
+    return is_sandboxed_;
+}
 
 IpcSocket::IpcSocket(UniqueFd fd) noexcept : fd_(std::move(fd)) {}
 

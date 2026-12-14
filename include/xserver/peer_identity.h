@@ -9,6 +9,7 @@
 #include <sys/types.h>
 #include <sys/ucred.h>
 #include <sys/un.h>
+#include <sys/user.h>
 #include <vector>
 
 // Who is on the other end of a client socket — by the executable it runs, not
@@ -41,6 +42,20 @@ inline std::string executable(int fd) {
     if (::sysctl(mib, 4, path, &plen, nullptr, 0) != 0) return {};
     char real[PATH_MAX];   // e.g. /home → /usr/home on FreeBSD
     return ::realpath(path, real) ? std::string(real) : std::string(path);
+}
+
+// Is the peer in Capsicum capability mode, as the kernel says? Not what the
+// app says about itself (an app that skips cap_enter() could still claim to
+// be sandboxed, and was treated as more trusted for staying out). Capability
+// mode can't be left, so a true answer stays true for the connection.
+inline bool inCapabilityMode(int fd) {
+    const pid_t p = pid(fd);
+    if (p <= 0) return false;
+    struct kinfo_proc kp{};
+    size_t len = sizeof(kp);
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, p};
+    if (::sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len != sizeof(kp)) return false;
+    return (kp.ki_cr_flags & KI_CRF_CAPABILITY_MODE) != 0;
 }
 
 // The directory of this process's own executable (with a trailing '/'), or "".

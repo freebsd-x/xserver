@@ -257,7 +257,10 @@ static Gate gatePermission(const std::shared_ptr<IpcSocket>& client, const share
     if (client->isTrusted()) return Gate::Allow;
     const std::string app = verifiedAppId(client->fd());
     if (app.empty()) {
-        if (!client->isSandboxed()) return Gate::Allow;
+        // Not a recognised app. Only the Wayland bridge, relaying a Wayland
+        // client's screencast, is let through; any other program (sandboxed
+        // or not: being outside the sandbox used to mean "allowed") is refused.
+        if (peer::isOneOf(client->fd(), {"xwayland-bridge"})) return Gate::Allow;
         SecurityEventsService::record("perm-deny", client->appId(), std::string(what) + " (unknown app)", false);
         return Gate::Deny;
     }
@@ -724,13 +727,14 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.VPN") == 0) {
         // Reads are open to all apps; tunnel and config writes denied to sandboxed clients.
-        // These "no writes from sandboxed apps" gates admit the built-in app
+        // These "no writes from apps" gates (every client but the trusted
+        // shell; sandboxed or not) admit the built-in app
         // that owns the setting (by executable, peer_identity.h): every app is
         // sandboxed, so Settings could never change VPN, Bluetooth, brightness,
         // power, display, screen saver, lock or theme settings.
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::VpnOpcode::Connect));
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted VPN write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted VPN write\n";
         } else {
             VpnService::ProcessMessage(client, *msg);
         }
@@ -771,8 +775,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_write =
             msg->opcode_ == static_cast<uint32_t>(shared::LockOpcode::Lock) ||
             msg->opcode_ == static_cast<uint32_t>(shared::LockOpcode::SetTimeout);
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Lock write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Lock write\n";
         } else {
             LockService::ProcessMessage(client, *msg);
         }
@@ -788,8 +792,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // they own. DestroySession is denied to sandboxed clients entirely.
         const bool is_destroy =
             msg->opcode_ == static_cast<uint32_t>(shared::TerminalOpcode::DestroySession);
-        if (client->isSandboxed() && is_destroy && !peer::isOneOf(client->fd(), {"terminal"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Terminal DestroySession\n";
+        if (!client->isTrusted() && is_destroy && !peer::isOneOf(client->fd(), {"terminal"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Terminal DestroySession\n";
         } else {
             TerminalService::ProcessMessage(client, *msg, &fd_opt);
         }
@@ -799,8 +803,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // StartRecording and StopRecording are denied to sandboxed clients.
         const bool is_write = (msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::StartRecording) ||
                                msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::StopRecording));
-        if (client->isSandboxed() && is_write) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Screenshot write\n";
+        if (!client->isTrusted() && is_write) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Screenshot write\n";
         } else {
             ScreenshotService::getInstance().ProcessMessage(client, *msg);
         }
@@ -832,16 +836,16 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Bluetooth") == 0) {
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::BluetoothOpcode::SetEnabled));
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Bluetooth write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Bluetooth write\n";
         } else {
             BluetoothService::ProcessMessage(client, *msg);
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Backlight") == 0) {
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::BacklightOpcode::SetBrightness));
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Backlight write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Backlight write\n";
         } else {
             // backlight(8) runs on every request (~100 ms from the compositor):
             // off the event loop, but in order (see SerialWorker).
@@ -855,8 +859,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // are denied to sandboxed (Capsicum) clients.
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::PowerOpcode::Suspend) &&
                                msg->opcode_ <= static_cast<uint32_t>(shared::PowerOpcode::SetSleepTimeout));
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Power write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Power write\n";
         } else {
             PowerService::ProcessMessage(client, *msg);
         }
@@ -919,8 +923,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_write_op =
             op == static_cast<uint32_t>(shared::DisplayOpcode::SetOutputScale) ||
             op == static_cast<uint32_t>(shared::DisplayOpcode::SetVrrEnabled);
-        if (client->isSandboxed() && is_write_op && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Display write (opcode 0x"
+        if (!client->isTrusted() && is_write_op && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Display write (opcode 0x"
                       << std::hex << op << std::dec << ")\n";
         } else {
             DisplayService::ProcessMessage(client, *msg, stack, drm);
@@ -930,7 +934,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         MimeService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.AppManager") == 0) {
-        const bool is_sandboxed = client->isSandboxed();
         auto respond = [&](const auto& payload) {
             shared::XBusMessage resp = *msg;
             std::memcpy(resp.payload_, &payload, sizeof(payload));
@@ -972,7 +975,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             respond(pg);
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerCatalogOpcode::InstallRemote)) {
-            if (is_sandboxed) { respond_ok(); }
+            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"appmanager"})) { respond_ok(); }
             else {
                 shared::AppManagerRemoteInstallRequest req{};
                 std::memcpy(&req, msg->payload_, sizeof(req));
@@ -991,7 +994,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             msg->opcode_ == static_cast<uint32_t>(shared::PackageSigningOpcode::RemoveKey) ||
             msg->opcode_ == static_cast<uint32_t>(shared::PackageSigningOpcode::SetPolicy);
 
-        if (client->isSandboxed() && is_mutating && !peer::isOneOf(client->fd(), {"appmanager"})) {
+        if (!client->isTrusted() && is_mutating && !peer::isOneOf(client->fd(), {"appmanager"})) {
             std::cerr << "[XBusDispatcher] DENIED: sandboxed app tried to mutate package trust store\n";
             // Send a failure response so the client doesn't hang
             shared::PkgSigningStatusResponse sr{};
@@ -1049,8 +1052,13 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Sandbox") == 0) {
         if (msg->opcode_ == static_cast<uint32_t>(shared::SandboxOpcode::EnterSandbox)) {
-            client->markSandboxed();
-            std::cout << "[Sandbox] Client entered Capsicum capability mode.\n";
+            // What the app says is only checked against the kernel: sandbox state
+            // comes from it (IpcSocket::isSandboxed), never from this message.
+            if (client->isSandboxed())
+                std::cout << "[Sandbox] Client entered Capsicum capability mode.\n";
+            else
+                std::cerr << "[Sandbox] DENIED: " << (client->appId().empty() ? "a client" : client->appId())
+                          << " says it entered the sandbox, but the kernel says it didn't\n";
             // Echo the message back as acknowledgement
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
@@ -1070,8 +1078,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ThemeOpcode::SetTheme)) {
             // System-wide theme changes are denied for sandboxed apps.
-            if (client->isSandboxed() && !peer::isOneOf(client->fd(), {"settings"})) {
-                std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Theme write\n";
+            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"settings"})) {
+                std::cerr << "[XBusDispatcher] DENIED: an app attempted Theme write\n";
             } else {
                 shared::ThemeSetRequest req{};
                 std::memcpy(&req, msg->payload_, sizeof(req));
@@ -1090,8 +1098,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.PowerProfile") == 0) {
         const bool is_write = (msg->opcode_ == static_cast<uint32_t>(shared::PowerProfileOpcode::SetProfile));
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted PowerProfile write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted PowerProfile write\n";
         } else {
             PowerProfileService::ProcessMessage(client, *msg);
         }
@@ -1109,7 +1117,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Camera") == 0) {
-        const bool is_sandboxed = client->isSandboxed();
         auto respond = [&](const auto& payload) {
             shared::XBusMessage resp = *msg;
             std::memcpy(resp.payload_, &payload, sizeof(payload));
@@ -1576,8 +1583,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_destructive =
             msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::Format) ||
             msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::Eject);
-        if (client->isSandboxed() && is_destructive && !peer::isOneOf(client->fd(), {"diskmanager"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted Disk destructive op\n";
+        if (!client->isTrusted() && is_destructive && !peer::isOneOf(client->fd(), {"diskmanager"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted Disk destructive op\n";
         } else {
             DiskService::handleMessage(*msg, client);
         }
@@ -1588,8 +1595,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_write =
             msg->opcode_ == static_cast<uint32_t>(shared::FontManagerOpcode::InstallFont) ||
             msg->opcode_ == static_cast<uint32_t>(shared::FontManagerOpcode::RemoveFont);
-        if (client->isSandboxed() && is_write && !peer::isOneOf(client->fd(), {"fontmanager"})) {
-            std::cerr << "[XBusDispatcher] DENIED: sandboxed app attempted FontManager write\n";
+        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"fontmanager"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted FontManager write\n";
         } else {
             FontManagerService::handleMessage(*msg, client);
         }

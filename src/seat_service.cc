@@ -1,3 +1,4 @@
+#include "xserver/peer_identity.h"
 #include "xserver/seat_service.h"
 #include "xserver/ipc_socket.h"
 #include <cstring>
@@ -175,8 +176,8 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
 
     case SeatOpcode::AssignOutput: {
-        if (client->isSandboxed()) {
-            std::cerr << "[SeatService] DENIED: sandboxed app attempted AssignOutput\n";
+        if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[SeatService] DENIED: an app attempted AssignOutput\n";
             return true;
         }
         SeatAssignRequest req{};

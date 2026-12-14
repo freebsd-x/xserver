@@ -42,8 +42,9 @@ public:
 
     // Set when the client sends SandboxOpcode::EnterSandbox after calling cap_enter().
     // Sandboxed clients may not alter system-wide settings (theme, display, VRR, etc.).
-    void markSandboxed() noexcept { is_sandboxed_ = true; }
-    [[nodiscard]] bool isSandboxed() const noexcept { return is_sandboxed_; }
+    // Is the peer sandboxed (Capsicum capability mode)? Asked of the kernel,
+    // not taken from the app's EnterSandbox message (ipc_socket.cc).
+    [[nodiscard]] bool isSandboxed() const noexcept;
 
     // Security context identity — set when client sends SecurityContextOpcode::SetContext.
     void setAppId(std::string_view app_id) noexcept { app_id_ = std::string(app_id); }
@@ -57,7 +58,7 @@ private:
     UniqueFd fd_;
     std::string socket_path_;
     bool is_trusted_{false};
-    bool is_sandboxed_{false};
+    mutable bool is_sandboxed_{false};   // cached once true (it can't become false)
     std::string app_id_;
     std::string sandbox_engine_;
     std::string instance_id_;
