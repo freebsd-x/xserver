@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/proxy_service.h"
 #include "xserver/net_config.h"
 #include "shared/logger.h"
@@ -29,10 +30,10 @@ shared::ProxyConfig load() {
 // mode sets http(s)_proxy + no_proxy; Off/Auto clear them.
 void applyEnv(const shared::ProxyConfig& p) {
     if (p.mode_ == 2 /*Manual*/ && p.http_host_[0]) {
-        std::string url = "http://" + std::string(p.http_host_) + ":" +
+        std::string url = "http://" + wireString(p.http_host_) + ":" +
                           std::to_string(p.http_port_);
         setenv("http_proxy", url.c_str(), 1);
-        std::string surl = "http://" + std::string(p.http_host_) + ":" +
+        std::string surl = "http://" + wireString(p.http_host_) + ":" +
                            std::to_string(p.https_port_ ? p.https_port_ : p.http_port_);
         setenv("https_proxy", surl.c_str(), 1);
         if (p.no_proxy_[0]) setenv("no_proxy", p.no_proxy_, 1);

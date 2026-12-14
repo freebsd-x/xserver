@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/desktop_services.h"
 #include "xserver/peer_identity.h"
 #include "xserver/desktop_parse.h"
@@ -640,7 +641,7 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
         shared::AppTimeLimitAppRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.app_id_[sizeof(req.app_id_) - 1] = '\0';
-        const std::string id = req.app_id_;
+        const std::string id = wireString(req.app_id_);
         if (static_cast<O>(msg.opcode_) == O::Extend) {
             if (!id.empty() && req.minutes_ >= 1 && req.minutes_ <= 240) {
                 std::lock_guard lk(g_limit_mu);

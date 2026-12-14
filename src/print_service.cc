@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/print_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/shell_util.h"
@@ -441,7 +442,7 @@ void PrintService::handleShowDialog(std::shared_ptr<IpcSocket> client,
     dreq.title_[sizeof(dreq.title_) - 1] = '\0';
 
     // Validate file path
-    std::string file_path(dreq.file_path_);
+    std::string file_path = wireString(dreq.file_path_);
     if (!pathAllowed(file_path)) {
         sendResponse(client, msg, false, 0,
                      "Access denied: file path not under $HOME or /tmp");

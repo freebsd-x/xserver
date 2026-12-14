@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/contacts_service.h"
 #include "shared/logger.h"
 #include <algorithm>
@@ -409,7 +410,7 @@ void ContactsService::handleMessage(const shared::XBusMessage& msg,
         shared::ContactsSearchRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.query_[sizeof(req.query_) - 1] = '\0';
-        std::string query = req.query_;
+        std::string query = wireString(req.query_);
         // Case-insensitive substring search
         auto toLower = [](std::string s) {
             for (auto& c : s) c = static_cast<char>(
@@ -437,7 +438,7 @@ void ContactsService::handleMessage(const shared::XBusMessage& msg,
         shared::ContactsImportRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string path = req.path_;
+        std::string path = wireString(req.path_);
 
         uint32_t added = 0;
         {

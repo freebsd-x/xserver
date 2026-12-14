@@ -5,6 +5,7 @@
 // All font data is cached after the first enumeration; install/remove
 // invalidate the cache and broadcast FontsChanged to all clients.
 
+#include "xserver/wire_string.h"
 #include "xserver/font_manager_service.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/async_shell.h"
@@ -291,7 +292,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         shared::FontInstallRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string path = req.path_;
+        std::string path = xserver::wireString(req.path_);
 
         // Run async so we can ack immediately
         std::thread([path, msg, client]() {
@@ -318,7 +319,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         shared::FontRemoveRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string path = req.path_;
+        std::string path = xserver::wireString(req.path_);
 
         std::thread([path, msg, client]() {
             try {

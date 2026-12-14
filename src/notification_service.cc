@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/notification_service.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/ipc_socket.h"
@@ -21,7 +22,7 @@ uint32_t NotificationService::post(shared::NotificationPayload payload) noexcept
     payload.title_[sizeof(payload.title_) - 1]       = '\0';
     payload.message_[sizeof(payload.message_) - 1]   = '\0';
     payload.app_name_[sizeof(payload.app_name_) - 1] = '\0';
-    const std::string app_name(payload.app_name_);
+    const std::string app_name = wireString(payload.app_name_);
 
     // Drop silently if app is muted
     if (!app_name.empty() && muted_apps_.count(app_name)) {
@@ -52,9 +53,9 @@ void NotificationService::deliver(const shared::NotificationPayload& payload) no
     uint32_t timeout_ms = payload.timeout_ms_ ? payload.timeout_ms_ : 5000u;
     active_notifications_.push_back({
         payload.id_,
-        std::string(payload.title_),
-        std::string(payload.message_),
-        std::string(payload.app_name_),
+        wireString(payload.title_),
+        wireString(payload.message_),
+        wireString(payload.app_name_),
         std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)
     });
     // Push to the shell (and any other registered broadcast client)

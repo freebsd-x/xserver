@@ -1,3 +1,5 @@
+#include "xserver/wire_string.h"
+#include "xserver/fs_noexcept.h"
 #include "xserver/mini_json.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/app_manager_service.h"
@@ -46,7 +48,7 @@ static void loadCatalogFromDisk() noexcept {
     const char* home = std::getenv("HOME");
     if (!home) return;
     fs::path cache = fs::path(home) / ".freebsdx-catalog.json";
-    if (!fs::exists(cache)) return;
+    if (!fsn::exists(cache)) return;
 
     std::ifstream f(cache);
     if (!f) return;
@@ -154,7 +156,7 @@ static shared::AppInfo makeAppInfo(const fs::path& bundle_dir,
     // Resolve icon path: prefer SVG, fall back to manifest value
     fs::path svg = bundle_dir / "Resources/icon.svg";
     fs::path png = bundle_dir / (m.icon.empty() ? "Resources/icon.png" : m.icon);
-    std::string icon_path = fs::exists(svg) ? svg.string() : png.string();
+    std::string icon_path = fsn::exists(svg) ? svg.string() : png.string();
     std::strncpy(info.icon_path_, icon_path.c_str(), sizeof(info.icon_path_) - 1);
     info.installed_ = 1;
     return info;
@@ -274,7 +276,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (src_path.size() > 5 &&
             src_path.substr(src_path.size() - 5) == ".xpkg") {
 
-            if (!fs::exists(src_path)) {
+            if (!fsn::exists(src_path)) {
                 broadcastProgress(identifier, 0, 2,
                     "File not found: " + src_path);
                 break;
@@ -316,7 +318,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             // take the next argument as their value, so not as an option).
             if (spawnArgvRun({"tar", "-xzf", src_path, "-C", tmp_dir}, 300) != 0) {
                 broadcastProgress(identifier, 0, 2, "Extraction failed");
-                fs::remove_all(tmp_dir);
+                fsn::removeAll(tmp_dir);
                 break;
             }
 
@@ -334,7 +336,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (bundle_in_tmp.empty()) {
                 broadcastProgress(identifier, 0, 2,
                     "No .xapp bundle found inside archive");
-                fs::remove_all(tmp_dir);
+                fsn::removeAll(tmp_dir);
                 break;
             }
 
@@ -342,7 +344,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (!meta.valid) {
                 broadcastProgress(identifier, 0, 2,
                     "Invalid or missing manifest.json");
-                fs::remove_all(tmp_dir);
+                fsn::removeAll(tmp_dir);
                 break;
             }
             identifier = meta.identifier;
@@ -360,7 +362,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 fs::remove_all(tmp_dir);
                 break;
             }
-            fs::remove_all(tmp_dir);
+            fsn::removeAll(tmp_dir);
 
             // Register MIME types
             broadcastProgress(identifier, 85, 0, "Registering file associations…");
@@ -370,7 +372,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 meta.name + " installed successfully.");
 
         // ── Case 2: .xapp directory ────────────────────────────────────────
-        } else if (fs::is_directory(src_path) &&
+        } else if (fsn::isDirectory(src_path) &&
                    fs::path(src_path).extension() == ".xapp") {
 
             auto meta = readManifest(src_path);
@@ -496,7 +498,7 @@ shared::AppManagerCatalogState AppManagerService::updateCatalog() noexcept {
     // Through xfetch, capped so a missing repo/DNS never stalls the caller.
     const bool fetched = FetchBroker::fetchToFile(kCatalogUrl, cache.string(), std::chrono::seconds(20));
 
-    if (fetched && fs::exists(cache)) {
+    if (fetched && fsn::exists(cache)) {
         loadCatalogFromDisk();
         st.total_packages_ = static_cast<uint32_t>(g_catalog.size());
         st.last_updated_   = static_cast<uint32_t>(std::time(nullptr));
@@ -517,7 +519,7 @@ shared::AppManagerRemotePage AppManagerService::searchRemote(
         const shared::AppManagerSearchRequest& req) noexcept {
     if (g_catalog.empty()) loadCatalogFromDisk();
 
-    std::string ql = req.query_;
+    std::string ql = wireString(req.query_);
     std::transform(ql.begin(), ql.end(), ql.begin(), ::tolower);
 
     std::vector<CatalogEntry> matches;
@@ -536,8 +538,8 @@ shared::AppManagerRemotePage AppManagerService::searchRemote(
 void AppManagerService::installRemote(
         const shared::AppManagerRemoteInstallRequest& req,
         std::shared_ptr<IpcSocket> requester) noexcept {
-    std::string url  = req.download_url_;
-    std::string id   = req.identifier_;
+    std::string url  = wireString(req.download_url_);
+    std::string id   = wireString(req.identifier_);
 
     // The identifier is interpolated into a filesystem path below — reject
     // anything but a safe app-id charset so it can't traverse the path or

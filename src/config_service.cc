@@ -1,3 +1,4 @@
+#include "xserver/fs_noexcept.h"
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
@@ -27,7 +28,7 @@ void ConfigService::load() noexcept {
     if (loaded_) return;
 
     const auto& path = configPath();
-    if (std::filesystem::exists(path)) {
+    if (fsn::exists(path)) {
         std::ifstream file(path);
         std::string line;
         while (std::getline(file, line)) {
@@ -79,14 +80,17 @@ bool ConfigService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shar
     shared::XBusMessage response = msg;
 
     if (msg.opcode_ == 0x01) { // GetValue
-        const char* key = reinterpret_cast<const char*>(msg.payload_);
-        std::string val = get(key);
+        // Bounded: an app's payload needn't end in a zero (found by fuzzing).
+        const char* p = reinterpret_cast<const char*>(msg.payload_);
+        std::string val = get(std::string(p, ::strnlen(p, sizeof(msg.payload_))));
         std::strncpy(reinterpret_cast<char*>(response.payload_), val.c_str(), sizeof(response.payload_) - 1);
         response.payload_[sizeof(response.payload_) - 1] = '\0';
     } else if (msg.opcode_ == 0x02) { // SetValue
         const auto* kv = reinterpret_cast<const shared::ConfigValue*>(msg.payload_);
-        set(kv->key_, kv->value_);
-        LOG_INFO("Config set: {} = {}", kv->key_, kv->value_);
+        const std::string key(kv->key_, ::strnlen(kv->key_, sizeof(kv->key_)));
+        const std::string value(kv->value_, ::strnlen(kv->value_, sizeof(kv->value_)));
+        set(key, value);
+        LOG_INFO("Config set: {} = {}", key, value);
     } else {
         return false;
     }

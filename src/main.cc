@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
@@ -2630,7 +2631,7 @@ int main(int argc, char** argv) {
     {
         const std::string& own = peer::ownDirectory();
         const std::string sys = own.empty() ? std::string() : own + "../share/freebsdx/apps";
-        if (!sys.empty() && std::filesystem::exists(sys)) {
+        if (!sys.empty() && fsn::exists(sys)) {
             const char* home = std::getenv("HOME");
             const char* data = std::getenv("XDG_DATA_HOME");
             const std::string user = data && *data ? std::string(data) + "/freebsdx/apps"
@@ -2641,7 +2642,7 @@ int main(int argc, char** argv) {
         } else {
             MimeService::loadFromAppsDir("./apps");
             MimeService::loadFromAppsDir("../apps");
-            AppManagerService::setAppsDir(std::filesystem::exists("./apps") ? "./apps" : "../apps");
+            AppManagerService::setAppsDir(fsn::exists("./apps") ? "./apps" : "../apps");
         }
     }
 

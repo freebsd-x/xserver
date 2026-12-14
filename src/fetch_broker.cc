@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "xserver/wire_string.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/desktop_services.h"
 #include "xserver/fetch_policy.h"
@@ -186,7 +187,7 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
     shared::NetConnectRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));
     req.host_[sizeof(req.host_) - 1] = '\0';
-    const std::string host = req.host_;
+    const std::string host = wireString(req.host_);
     const uint16_t port = req.port_;
     const std::string app = verifiedAppId(client->fd());
     if (app.empty() || (!fetch_policy::mayConnect(app, port) && !(app == "com.freebsdx.mail" && testPortAllowed(port)))) {
@@ -474,7 +475,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 return;
             }
         }
-        const std::string url = long_url.empty() ? std::string(req.url_) : long_url;
+        const std::string url = long_url.empty() ? wireString(req.url_) : long_url;
         // Browsing is for our web engine alone, the viewer or the Browser app built on
         // it, known by what they run.
         const std::string app = web && peer::isOneOf(client->fd(), {"xwebview", "browser"}) ? fetch_policy::kWebApp : verifiedAppId(client->fd());

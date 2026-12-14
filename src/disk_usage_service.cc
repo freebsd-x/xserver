@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/disk_usage_service.h"
 
 #include <cstring>
@@ -117,7 +118,7 @@ void DiskUsageService::handleMessage(const shared::XBusMessage& msg,
         shared::DiskUsageScanRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string path = req.path_[0] ? std::string(req.path_) : std::string("/");
+        std::string path = req.path_[0] ? wireString(req.path_) : std::string("/");
         bool expected = false;
         if (g_scanning.compare_exchange_strong(expected, true)) {
             std::thread([path]() { scanNow(path); broadcastComplete(); }).detach();

@@ -1,3 +1,4 @@
+#include "xserver/fs_noexcept.h"
 #include "xserver/camera_service.h"
 #include "xserver/spawn_util.h"
 #include <iostream>
@@ -212,7 +213,7 @@ shared::CameraStillResult CameraService::captureStill(const shared::CameraStillR
     int ret = fbx::xserver::spawnArgvRun(
         {"ffmpeg", "-f", "v4l2", "-video_size", std::format("{}x{}", current_width_, current_height_),
          "-i", dev, "-vframes", "1", "-q:v", "2", out}, 20);
-    if (ret == 0 && std::filesystem::exists(out)) {
+    if (ret == 0 && fsn::exists(out)) {
         res.success_ = 1;
         std::strncpy(res.path_, out.c_str(), sizeof(res.path_) - 1);
     }
@@ -255,7 +256,7 @@ shared::CameraRecordResult CameraService::stopRecording() noexcept {
     }
     recording_ = false;
 
-    if (std::filesystem::exists(record_path_)) {
+    if (fsn::exists(record_path_)) {
         res.success_ = 1;
         std::strncpy(res.path_, record_path_.c_str(), sizeof(res.path_) - 1);
     }

@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/infra_services.h"
 #include "xserver/infra_parse.h"
 #include "xserver/async_shell.h"
@@ -79,7 +80,7 @@ std::string ownedMountpoint(std::string mp) {
 }
 
 uint32_t startMount(const shared::NetworkShareMountRequest& r) {
-    std::string host(r.host_), share(r.share_), user(r.user_);
+    std::string host = wireString(r.host_), share = wireString(r.share_), user = wireString(r.user_);
     if (r.protocol_ == infra::kSmb && !share.empty() && share[0] != '/') share = "/" + share;
     if (!infra::validHost(host) || !infra::validSharePath(share) || !infra::validUser(user) ||
         r.protocol_ > infra::kNfs)

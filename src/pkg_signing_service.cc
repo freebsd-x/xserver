@@ -1,3 +1,4 @@
+#include "xserver/fs_noexcept.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -80,8 +81,8 @@ PkgSigningService::VerifyPackage(const std::string& xpkg_path) noexcept {
     std::string minisig = xpkg_path + ".minisig";
     std::string gpgsig  = xpkg_path + ".sig";
 
-    bool has_minisig = fs::exists(minisig);
-    bool has_gpgsig  = !has_minisig && fs::exists(gpgsig);
+    bool has_minisig = fsn::exists(minisig);
+    bool has_gpgsig  = !has_minisig && fsn::exists(gpgsig);
 
     if (!has_minisig && !has_gpgsig) {
         return {false, "no signature sidecar (.minisig or .sig) found"};
@@ -164,7 +165,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         req.path_[sizeof(req.path_) - 1] = '\0';
         std::string src(req.path_, strnlen(req.path_, sizeof(req.path_)));
 
-        if (src.empty() || !fs::exists(src)) {
+        if (src.empty() || !fsn::exists(src)) {
             send_status(false, "Key file not found: " + src);
             break;
         }

@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/timezone_service.h"
 #include "xserver/config_service.h"
 
@@ -129,7 +130,7 @@ void TimezoneService::handleMessage(const shared::XBusMessage& msg,
         shared::TimezoneSetRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.tz_name_[sizeof(req.tz_name_) - 1] = '\0';
-        std::string zone(req.tz_name_);
+        std::string zone = wireString(req.tz_name_);
         if (zoneExists(zone)) {
             setenv("TZ", zone.c_str(), 1);
             tzset();

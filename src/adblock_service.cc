@@ -1,3 +1,4 @@
+#include "xserver/fs_noexcept.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/adblock_service.h"
 #include "xserver/adblock.h"
@@ -150,8 +151,8 @@ void AdBlockService::handleMessage(const shared::XBusMessage& msg,
         std::memcpy(&req, msg.payload_, sizeof(req));
         const bool on = req.enabled_ != 0;
         // First time on: there's no list yet, so fetch one.
-        if (on && !std::filesystem::exists(listPath())) updateList();
-        if (!on || std::filesystem::exists(listPath())) applyHosts(on);
+        if (on && !fsn::exists(listPath())) updateList();
+        if (!on || fsn::exists(listPath())) applyHosts(on);
         bcast();   // the real state, so the switch reflects what happened
         break;
     }
