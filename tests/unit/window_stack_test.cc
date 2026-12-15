@@ -297,6 +297,59 @@ TEST_F(WindowStackTest, TellsTheAppItsNewSizeOnce) {
     EXPECT_EQ(back[0].height, 300u);
 }
 
+// ── HiDPI: windows whose app draws at the display's scale ───────────────────
+
+TEST_F(WindowStackTest, AFramesScaleGivesItsLogicalSize) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setScales(1);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 1000, 700, 0, 0, 0, 0, 2.0f);   // 500×350 at 2×
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.width_, 500.0f);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.height_, 350.0f);
+    EXPECT_EQ(stack_.getWindows()[0].frame_w_, 1000u);   // (its pixels, as they are)
+
+    // One that resizes when told has drawn at the size it was told: no telling again.
+    stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setResizes(2);
+    stack_.setScales(2);
+    stack_.updateSurface(2, VK_NULL_HANDLE, 600, 450, 0, 0, 0, 0, 1.5f);
+    for (const auto& t : stack_.takeSizesToTell(Clock::now())) EXPECT_NE(t.surface_id, 2u);
+}
+
+TEST_F(WindowStackTest, ANewScaleIsToldToTheWindowsThatDrawAtIt) {
+    OutputInfo oi{};   // 1920×1080
+    stack_.setOutputLayout({oi});
+    stack_.addShellWindow(999, VK_NULL_HANDLE, 1920.0f, 1080.0f);
+    stack_.setScales(999);
+    stack_.addWindow(1, VK_NULL_HANDLE, 1200.0f, 820.0f);
+    stack_.setResizes(1);
+    stack_.setScales(1);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);   // draws at 1× whatever the scale
+
+    stack_.setOutputScale(0, 2.0f);   // 960×540 logical
+    const auto told = stack_.rescaled();
+    ASSERT_EQ(told.size(), 2u);
+    for (const auto& t : told) {
+        if (t.surface_id == 999) {   // the shell covers the screen
+            EXPECT_EQ(t.width, 960u);
+            EXPECT_EQ(t.height, 540u);
+        } else {                     // the window fits on it, below its title bar
+            EXPECT_EQ(t.surface_id, 1u);
+            EXPECT_EQ(t.width, 960u);
+            EXPECT_EQ(t.height, 540u - 28u);
+        }
+    }
+    for (const auto& w : stack_.getWindows()) {
+        if (w.surface_id_ == 999) EXPECT_FLOAT_EQ(w.target_size_.width_, 960.0f);
+        if (w.surface_id_ == 1) {
+            EXPECT_GE(w.target_position_.x_, 0.0f);
+            EXPECT_LE(w.target_position_.x_ + w.target_size_.width_, 960.0f);
+            EXPECT_GE(w.target_position_.y_, 28.0f);
+            EXPECT_LE(w.target_position_.y_ + w.target_size_.height_, 540.0f);
+        }
+    }
+    EXPECT_TRUE(stack_.takeSizesToTell(Clock::now()).empty());   // (told already)
+}
+
 TEST_F(WindowStackTest, TheNextSizeWaitsForAFrame) {
     stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
     stack_.setResizes(1);

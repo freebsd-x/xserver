@@ -4,6 +4,7 @@
 #include "xserver/window_layout.h"
 #include "shared/protocol.h"
 #include <chrono>
+#include <cmath>
 #include <vector>
 #include <optional>
 #include <algorithm>
@@ -96,8 +97,12 @@ struct Window {
     // geometry rect are visible but do not receive SSD chrome.
     int32_t geom_x_{0}, geom_y_{0}, geom_w_{0}, geom_h_{0};
 
-    // The size of the client's last frame.
+    // The size of the client's last frame, in its pixels, and how many of those to a
+    // logical one it was drawn at (HiDPI; protocol.h's kScales).
     uint32_t frame_w_{0}, frame_h_{0};
+    float    frame_scale_{1.0f};
+    // Its client draws at the display's scale when told it (kScales).
+    bool     scales_{false};
     // Its client draws at the size it's told (protocol.h's kResizes): target_size_ is
     // ours to decide, and a frame doesn't change it. What it was last told, and when.
     bool     resizes_{false};
@@ -607,8 +612,10 @@ public:
         updateLayout();
     }
 
+    // width × height: the frame's pixels, `frame_scale` of them to a logical one.
     void updateSurface(uint32_t surface_id, VkImage image, uint32_t width, uint32_t height,
-                       float dx = 0, float dy = 0, float dw = 0, float dh = 0) noexcept {
+                       float dx = 0, float dy = 0, float dw = 0, float dh = 0,
+                       float frame_scale = 1.0f) noexcept {
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
@@ -628,14 +635,68 @@ public:
                     w.surface_image_ = image;
                     w.frame_w_ = width;
                     w.frame_h_ = height;
+                    w.frame_scale_ = frame_scale;
                     // (A frame drawn before the client knew its window's new size put
                     // the old one back.)
-                    if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_) {
-                        w.target_size_ = {(float)width, (float)height};
+                    if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_ && !w.is_shell_) {
+                        w.target_size_ = {(float)width / frame_scale, (float)height / frame_scale};
                     }
                 }
             }
         }
+    }
+
+    struct Told { uint32_t surface_id, width, height; };
+
+    // A frame's length in logical pixels.
+    [[nodiscard]] static uint32_t frameLogical(uint32_t px, float scale) noexcept {
+        return scale > 0.0f ? static_cast<uint32_t>(std::lround(static_cast<double>(px) / scale)) : px;
+    }
+
+    // This window's client draws at the display's scale (protocol.h's kScales).
+    void setScales(uint32_t surface_id) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id && !w.is_subsurface_) w.scales_ = true;
+    }
+    [[nodiscard]] bool scales(uint32_t surface_id) const noexcept {
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id) return w.scales_;
+        return false;
+    }
+
+    // The display's scale changed: each window whose client draws at it, with the
+    // logical size it's to draw at. Shell surfaces cover the screen, whose logical
+    // size changed with the scale: they take it now.
+    [[nodiscard]] std::vector<Told> rescaled() noexcept {
+        std::vector<Told> out;
+        const auto seen = [&](uint32_t id) {
+            return std::any_of(out.begin(), out.end(), [&](const Told& t) { return t.surface_id == id; });
+        };
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (!w.scales_ || w.is_subsurface_ || w.layer_ >= 0) continue;
+                if (w.is_shell_) {
+                    w.size_ = w.target_size_ = {screen_w_, screen_h_};
+                    w.restore_rect_ = {{0, 0}, {screen_w_, screen_h_}};
+                }
+                else if (w.resizes_ && !w.is_minimized_) {
+                    // It keeps its logical size, as far as the screen's new one has room
+                    // for it (below the title bar), and stays on the screen.
+                    constexpr float kTitleBar = 28.0f;   // (the compositor's kTitleBarHeight)
+                    const float room_h = std::max(200.0f, screen_h_ - kTitleBar);
+                    w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, room_h)};
+                    w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
+                                          std::clamp(w.target_position_.y_, kTitleBar, std::max(kTitleBar, screen_h_ - w.target_size_.height_))};
+                }
+                if (seen(w.surface_id_)) continue;
+                const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : w.target_size_.width_);
+                const uint32_t height = toldSize(w.is_shell_ ? screen_h_ : w.target_size_.height_);
+                if (w.resizes_) { w.told_w_ = width; w.told_h_ = height; w.told_at_ = std::chrono::steady_clock::now(); }
+                out.push_back({w.surface_id_, width, height});
+            }
+        return out;
     }
 
     // This window's client draws at the size it's told; its first is the one it has.
@@ -656,7 +717,6 @@ public:
         return false;
     }
 
-    struct Told { uint32_t surface_id, width, height; };
     // The windows whose client is to be told a new size now (and it's taken as told). One
     // at a time each: the next once it has drawn at the last (a drag makes many, and each
     // is new buffers and a layout), or has taken too long to.
@@ -668,7 +728,8 @@ public:
                 if (!w.resizes_) continue;
                 const uint32_t width = toldSize(w.target_size_.width_), height = toldSize(w.target_size_.height_);
                 if (width == w.told_w_ && height == w.told_h_) continue;
-                const bool drawn = w.frame_w_ == w.told_w_ && w.frame_h_ == w.told_h_;
+                const bool drawn = frameLogical(w.frame_w_, w.frame_scale_) == w.told_w_ &&
+                                   frameLogical(w.frame_h_, w.frame_scale_) == w.told_h_;
                 if (!drawn && now - w.told_at_ < kPatience) continue;
                 w.told_w_ = width;
                 w.told_h_ = height;

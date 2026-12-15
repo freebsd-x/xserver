@@ -342,7 +342,9 @@ void acceptClient(CompositorContext& c) {
                         std::cout << "[xserver] Shell Surface CREATED (ID: " << r->surface_id_ << ")\n";
                         c_sock->setTrusted(true);
                         win_w = full_w; win_h = full_h;
-                        window_stack.addShellWindow(r->surface_id_, VK_NULL_HANDLE, screen_w, screen_h);
+                        // (Logical, as every window's size is: the physical one was 2× too big
+                        // at 200%.)
+                        window_stack.addShellWindow(r->surface_id_, VK_NULL_HANDLE, static_cast<float>(full_w), static_cast<float>(full_h));
                     } else {
                         std::cout << "[xserver] App Surface CREATED (ID: " << r->surface_id_ << ")\n";
                         // Apps open as a centered window, not fullscreen, so the
@@ -354,6 +356,8 @@ void acceptClient(CompositorContext& c) {
                                                static_cast<float>(win_w), static_cast<float>(win_h));
                         if (r->stride_ == shared::kResizes) window_stack.setResizes(r->surface_id_);
                     }
+                    const bool scales = static_cast<uint32_t>(r->geom_x_) == shared::kScales;
+                    if (scales) window_stack.setScales(r->surface_id_);
                     g_surface_clients[r->surface_id_] = c_sock;
                     g_releases.forget(r->surface_id_);   // (an id used before)
                     if (r->buffer_index_ == shared::kReleases) g_releases.want(r->surface_id_);
@@ -363,6 +367,7 @@ void acceptClient(CompositorContext& c) {
                     }
                     RenderMessage a{};
                     a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
+                    if (scales) { a.geom_x_ = static_cast<int32_t>(shared::kScales); a.damage_x_ = sc0; }   // "draw at this scale"
                     (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
                     if (r->buffer_index_ == shared::kReleases) {   // "I send releases" (protocol.h)
                         RenderMessage hello{};
@@ -424,7 +429,11 @@ void acceptClient(CompositorContext& c) {
                             }
                             held.shown = static_cast<int>(bi);
                             g_surface_images[r->surface_id_] = bufs[bi]; // active alias (non-owning)
-                            window_stack.updateSurface(r->surface_id_, bufs[bi], r->width_, r->height_, r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_);
+                            // Its pixels to a logical one, if it says (kScales): 1 if not.
+                            const float frame_scale = r->stride_ >= 500 && r->stride_ <= 4000 && window_stack.scales(r->surface_id_)
+                                                          ? static_cast<float>(r->stride_) / 1000.0f : 1.0f;
+                            window_stack.updateSurface(r->surface_id_, bufs[bi], r->width_, r->height_, r->damage_x_, r->damage_y_,
+                                                       r->damage_width_, r->damage_height_, frame_scale);
                         }
                         // Apply committed window geometry (shadows/CSD border offset).
                         if (r->geom_w_ > 0)

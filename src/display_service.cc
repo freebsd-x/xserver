@@ -11,12 +11,18 @@ namespace fbx::xserver {
 
 // Static storage — default single 1920×1080 output.
 std::vector<OutputInfo> DisplayService::g_outputs_ = {{0.0f, 1920.0f, 1080.0f}};
+static std::function<void(size_t, float)> g_on_scale_applied;
 
 void DisplayService::applyOutputScale(WindowStack* stack, size_t idx, float scale) noexcept {
     if (!stack || scale <= 0.0f) return;
     stack->setOutputScale(idx, scale);
     g_outputs_ = stack->outputLayout();   // sync logical dims
     BroadcastOutputChanged();             // notify shell + apps to re-layout
+    if (g_on_scale_applied) g_on_scale_applied(idx, scale);
+}
+
+void DisplayService::setOnScaleApplied(std::function<void(size_t, float)> f) noexcept {
+    g_on_scale_applied = std::move(f);
 }
 
 void DisplayService::setOutputs(const std::vector<OutputInfo>& layout) noexcept {

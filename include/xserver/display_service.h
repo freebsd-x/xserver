@@ -2,6 +2,7 @@
 
 #include "shared/protocol.h"
 #include "xserver/window_stack.h"
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,8 @@ public:
     // and by com.freebsdx.DisplayScale). Recomputes logical dims + broadcasts
     // OutputChanged so apps re-layout. No-op on null stack / non-positive scale.
     static void applyOutputScale(WindowStack* stack, size_t idx, float scale) noexcept;
+    // Called after a scale is applied (main: tells the windows that draw at it).
+    static void setOnScaleApplied(std::function<void(size_t idx, float scale)> f) noexcept;
 
     // Handle a com.freebsdx.Display XBus message from a client.
     // drm may be nullptr (e.g. in headless/test mode); VRR ops will be no-ops.

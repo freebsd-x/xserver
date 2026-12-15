@@ -313,6 +313,7 @@ int main(int argc, char** argv) {
     const char* sg_env = std::getenv("FREEBSDX_SKIP_GREETER");
     bool     skip_greeter = sg_env && std::string_view(sg_env) != "0";
     uint32_t headless_w   = 1920;
+    int      headless_scale_pct = 100;   // --headless-scale
     uint32_t headless_h   = 1080;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg{argv[i]};
@@ -321,6 +322,10 @@ int main(int argc, char** argv) {
         if (arg == "--no-greeter") skip_greeter = true;
         if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); }
         if (arg == "--strict-shell-trust") g_strict_shell_trust = true;
+        if (arg.starts_with("--headless-scale=")) {   // percent, as Settings offers: 100 150 200 300
+            const auto pct = std::atoi(std::string(arg.substr(17)).c_str());
+            if (pct >= 50 && pct <= 400) headless_scale_pct = pct;
+        }
         if (arg.starts_with("--headless-size=")) {
             auto sz = arg.substr(16);
             auto xp = sz.find('x');
@@ -395,6 +400,25 @@ int main(int argc, char** argv) {
             .height_     = static_cast<uint32_t>(size->height_)
         };
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        g_scene_dirty = true;
+    });
+
+    // HiDPI: a new scale goes to every window that draws at it (protocol.h's kScales),
+    // with the logical size it's to draw at (the shell's: the screen's, which changed).
+    DisplayService::setOnScaleApplied([](size_t idx, float scale) {
+        if (idx != 0) return;   // (windows are drawn at output 0's scale)
+        for (const auto& told : window_stack.rescaled()) {
+            const auto client = g_surface_clients.find(told.surface_id);
+            if (client == g_surface_clients.end() || !client->second) continue;
+            RenderMessage cfg{};
+            cfg.surface_id_ = told.surface_id;
+            cfg.status_ = RenderMessageStatus::ConfigureRequest;
+            cfg.width_ = told.width;
+            cfg.height_ = told.height;
+            cfg.geom_x_ = static_cast<int32_t>(shared::kScales);
+            cfg.damage_x_ = scale;
+            (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        }
         g_scene_dirty = true;
     });
 
@@ -905,6 +929,8 @@ int main(int argc, char** argv) {
                                    static_cast<float>(screen_h));
         window_stack.setOutputLayout({oi});
         DisplayService::setOutputs({oi});
+        if (headless_scale_pct != 100)
+            DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(headless_scale_pct) / 100.0f);
 
         HeadlessService::init(comp.get(), screen_w, screen_h);
         // Let the test harness read the live cursor position (GetPointer) and the
