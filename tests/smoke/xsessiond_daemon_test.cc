@@ -151,6 +151,13 @@ int main(int argc, char** argv) {
     { std::ofstream h(helper); h << "#!/bin/sh\necho \"$1 $#\" >> " << dir << "/updates\nsleep 1\n"; }
     ::chmod(helper.c_str(), 0755);
     ::setenv("XSESSIOND_UPDATE_HELPER", helper.c_str(), 1);
+    // Somebody's saved Wi-Fi networks.
+    const std::string wifi = std::string(dir) + "/wpa.conf";
+    { std::ofstream h(wifi); h << "ctrl_interface=/var/run/wpa_supplicant\n"
+                                  "network={\n\tssid=\"Home\"\n\tpsk=\"secret one\"\n}\n"
+                                  "network={\n\tssid=\"Cafe\"\n\tkey_mgmt=NONE\n}\n"; }
+    ::chmod(wifi.c_str(), 0600);
+    ::setenv("XSESSIOND_WIFI_CONF", wifi.c_str(), 1);
     // Native seat in test mode: VT actions are logged, the console untouched.
     g_vtlog = std::string("/tmp/fbxsessiond_vt_") + std::to_string(getpid()) + ".log";
     ::unlink(g_vtlog.c_str());
@@ -234,6 +241,28 @@ int main(int argc, char** argv) {
         std::ifstream f(g_devdir + "/updates");
         std::stringstream got; got << f.rdbuf();
         check("the updater got its one word", got.str() == "check 1\ninstall 1\n");
+    }
+
+    // --- Saved Wi-Fi networks and USB drives -------------------------------------
+    {
+        auto file = [&] { std::ifstream f(wifi); std::stringstream s; s << f.rdbuf(); return s.str(); };
+        check("wifi.autoconnect off", runPrivilegedOp("wifi.autoconnect", "0:486f6d65") == 0);   // Home
+        check("...is in the file, and nothing else changed",
+              file() == "ctrl_interface=/var/run/wpa_supplicant\n"
+                        "network={\n\tssid=\"Home\"\n\tpsk=\"secret one\"\n\tdisabled=1\n}\n"
+                        "network={\n\tssid=\"Cafe\"\n\tkey_mgmt=NONE\n}\n");
+        check("wifi.forget", runPrivilegedOp("wifi.forget", "43616665") == 0);                   // Cafe
+        check("...one network is gone, the other isn't",
+              file() == "ctrl_interface=/var/run/wpa_supplicant\n"
+                        "network={\n\tssid=\"Home\"\n\tpsk=\"secret one\"\n\tdisabled=1\n}\n");
+        struct stat st{};
+        check("the passwords stay root's alone", ::stat(wifi.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+        check("a network that isn't there: -ENOENT", runPrivilegedOp("wifi.forget", "43616665") == -ENOENT);
+        check("a name that isn't hex is refused", runPrivilegedOp("wifi.forget", "Home") == -EINVAL);
+        // (No drive is at this address. The refusals for real ones: usb_eject_test.)
+        check("usb.eject of nothing: -ENODEV", runPrivilegedOp("usb.eject", "250.120") == -ENODEV);
+        check("usb.eject of a disk by name is refused", runPrivilegedOp("usb.eject", "da0") == -EINVAL);
+        check("the daemon goes on serving", roundtrip(Opcode::Hello, Reply::Welcome, 0, nullptr) == want_caps);
     }
 
     // --- Session gating + auth reject -------------------------------------------

@@ -28,11 +28,11 @@ using namespace svc;
 // Why there's no hotspot on this machine (for the log).
 std::string hotspotUnavailableReason() {
     auto wlans = sysadmin::parseWlanIfaces(spawnArgvCapture({"ifconfig", "-l"}));
-    if (wlans.empty()) return "there's no Wi-Fi interface";
+    if (wlans.empty()) return "This computer has no Wi-Fi.";
     for (const auto& w : wlans)
         if (extras::driverSupportsHostap(spawnArgvCapture({"ifconfig", w, "list", "caps"})))
-            return "access-point setup (hostapd on a hostap-mode wlan) isn't implemented yet";
-    return "the Wi-Fi driver doesn't support access-point (HOSTAP) mode";
+            return "The Wi-Fi card could, but FreeBSD-X can't set one up yet.";
+    return "The Wi-Fi card's driver can't share a connection.";
 }
 
 // ── Bluetooth ────────────────────────────────────────────────────────────────
@@ -128,7 +128,11 @@ void HotspotService::handleMessage(const shared::XBusMessage& msg,
     case 0x02: { // SetEnabled (both shapes: enabled_ first)
         uint32_t want = 0;
         std::memcpy(&want, msg.payload_, sizeof(want));
-        if (want) LOG_WARN("Hotspot: can't start a hotspot — {}", hotspotUnavailableReason());
+        if (want) {
+            const std::string why = hotspotUnavailableReason();
+            LOG_WARN("Hotspot: can't start a hotspot — {}", why);
+            tellUser("Wi-Fi", "The hotspot can't be started", why);
+        }
         ack(msg, client, kName);
         // The real state, so the switch snaps back.
         broadcast(kName, static_cast<uint32_t>(shared::HotspotOpcode::StatusChanged), &st);
@@ -136,7 +140,7 @@ void HotspotService::handleMessage(const shared::XBusMessage& msg,
         break;
     }
     case 0x03:   // Configure
-        LOG_INFO("Hotspot: configuration ignored — {}", hotspotUnavailableReason());
+        tellUser("Wi-Fi", "The hotspot's settings weren't used", hotspotUnavailableReason());
         ack(msg, client, kName);
         break;
     default: break;
@@ -168,9 +172,9 @@ void BtAudioService::handleMessage(const shared::XBusMessage& msg,
     }
     case O::Connect:
     case O::Disconnect:
-        LOG_WARN("BtAudio: {}", haveBluetoothController()
-                                    ? "no Bluetooth audio stack (virtual_oss/A2DP) is set up"
-                                    : "there's no Bluetooth controller");
+        tellUser("Bluetooth", "The device wasn't connected",
+                 haveBluetoothController() ? "FreeBSD-X can't play sound over Bluetooth yet."
+                                           : "This computer has no Bluetooth, or it's off.");
         ack(msg, client, kName);
         break;
     default: break;

@@ -9,6 +9,9 @@ namespace fbx::xserver {
 // on a real failure. Callers fall back to a best-effort unprivileged path.
 inline constexpr int kBrokerUnreachable = -1000;
 
+// What to tell the user then.
+inline constexpr const char* kNoRootHelper = "FreeBSD-X's system service (xsessiond) isn't running.";
+
 // Ask the root xsessiond daemon to perform an allowlisted privileged op (see
 // priv_ops.h). verb/arg must pass privops::validateOp — the daemon re-validates
 // and refuses anything else. Returns 0 on success, a negative errno on a real

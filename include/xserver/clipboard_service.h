@@ -17,6 +17,9 @@ public:
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, bool has_focus,
                                UniqueFd* fd = nullptr) noexcept;
 
+    // Puts `text` on the clipboard (an entry picked from the history).
+    static void set(std::string text) noexcept { clipboard_data_ = std::move(text); }
+
 private:
     static std::string clipboard_data_;
 };

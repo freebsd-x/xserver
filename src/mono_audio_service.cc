@@ -1,8 +1,10 @@
 #include "xserver/mono_audio_service.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/config_service.h"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <string>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 
@@ -10,6 +12,14 @@ namespace fbx::xserver {
 
 std::atomic<uint32_t> MonoAudioService::enabled_ {0};
 std::atomic<uint32_t> MonoAudioService::balance_ {50};  // 50 = centered
+
+void MonoAudioService::init() noexcept {
+    auto get = [](const char* k, uint32_t d) {
+        try { return static_cast<uint32_t>(std::stoul(ConfigService::get(k, std::to_string(d)))); } catch (...) { return d; }
+    };
+    enabled_ = get("monoaudio.enabled", 0) ? 1u : 0u;
+    balance_ = std::min(get("monoaudio.balance", 50), 100u);
+}
 
 void MonoAudioService::broadcastState() noexcept {
     shared::XBusMessage bcast{};
@@ -49,6 +59,8 @@ bool MonoAudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         enabled_.store(req.enabled_ ? 1u : 0u);
         balance_.store(std::min(req.balance_, 100u));
+        ConfigService::set("monoaudio.enabled", std::to_string(enabled_.load()));
+        ConfigService::set("monoaudio.balance", std::to_string(balance_.load()));
         std::cout << "[MonoAudio] State: enabled=" << enabled_.load()
                   << " balance=" << balance_.load() << "\n";
         (void)client->sendMessage(

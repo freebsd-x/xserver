@@ -91,16 +91,6 @@ void ThermalService::handleMessage(const shared::XBusMessage& msg,
         }
         break;
     }
-    case O::SetFanMode:
-        // Fan control needs hardware/root the compositor lacks — accept as a no-op.
-        if (client) {
-            shared::XBusMessage m{};
-            m.transaction_id_ = msg.transaction_id_;
-            std::strncpy(m.service_name_, "com.freebsdx.Thermal", sizeof(m.service_name_) - 1);
-            m.opcode_ = static_cast<uint32_t>(O::SetFanMode);
-            client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
-        }
-        break;
     default:
         break;
     }

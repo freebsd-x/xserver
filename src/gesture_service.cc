@@ -1,5 +1,6 @@
 #include "xserver/gesture_service.h"
 #include "xserver/config_service.h"
+#include <atomic>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -24,6 +25,14 @@ shared::GestureConfig build() {
     c.edge_scroll_        = cfg("gesture.edge_scroll", 0) ? 1u : 0u;
     return c;
 }
+// Read for every movement on the touchpad, so not from the settings each time.
+std::atomic<float> g_swipe{-1.0f}, g_pinch{-1.0f};   // -1: not read yet
+void tune(const shared::GestureConfig& c) {
+    // 50 is as made; 0 still moves a little, 100 twice as far.
+    auto scale = [&](uint32_t s) { return c.enabled_ ? std::max(static_cast<float>(s) / 50.0f, 0.1f) : 0.0f; };
+    g_swipe = scale(c.swipe3_sensitivity_);
+    g_pinch = scale(c.pinch_sensitivity_);
+}
 void send(std::shared_ptr<IpcSocket>& cl, uint32_t tid, uint32_t op, const shared::GestureConfig& c) {
     if (!cl) return;
     shared::XBusMessage m{}; m.transaction_id_ = tid;
@@ -38,6 +47,8 @@ void bcast(const shared::GestureConfig& c) {
     std::memcpy(b.payload_, &c, sizeof(c)); BroadcastXBusMessage(b);
 }
 }  // namespace
+float GestureService::swipeScale() noexcept { if (g_swipe < 0.0f) tune(build()); return g_swipe; }
+float GestureService::pinchScale() noexcept { if (g_pinch < 0.0f) tune(build()); return g_pinch; }
 void GestureService::handleMessage(const shared::XBusMessage& msg,
                                    std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::GestureOpcode;
@@ -55,7 +66,7 @@ void GestureService::handleMessage(const shared::XBusMessage& msg,
         ConfigService::set("gesture.natural_scroll",    std::to_string(c.natural_scroll_ ? 1u : 0u));
         ConfigService::set("gesture.two_finger_scroll", std::to_string(c.two_finger_scroll_ ? 1u : 0u));
         ConfigService::set("gesture.edge_scroll",       std::to_string(c.edge_scroll_ ? 1u : 0u));
-        auto nc = build(); bcast(nc);
+        auto nc = build(); tune(nc); bcast(nc);
         send(client, msg.transaction_id_, static_cast<uint32_t>(O::SetConfig), nc);
         break;
     }

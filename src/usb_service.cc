@@ -2,16 +2,22 @@
 #include "xserver/usb_list.h"
 #include "xserver/async_shell.h"
 #include "xserver/geom_parse.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
 #include "shared/logger.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <sys/sysctl.h>
 
 namespace fbx::xserver {
+
+void BroadcastXBusMessage(const shared::XBusMessage&);
 
 namespace {
 
@@ -72,6 +78,35 @@ void reply(std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& req,
     client->sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
 }
 
+// Eject: the root daemon unmounts the drive and switches it off (usb_eject.h). On a
+// thread of its own: writing what is left to the drive can take a while.
+void eject(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, const char* service, uint32_t id) {
+    std::thread([msg, client, service, id]() mutable {
+        const std::string arg = std::to_string(id >> 8) + "." + std::to_string(id & 0xff);
+        const int rc = runPrivilegedOp(privops::kUsbEject, arg);
+        const char* why = "";
+        switch (rc) {
+        case 0: break;
+        case -EBUSY:  why = "Something on the drive is still in use. Close it and try again."; break;
+        case -EPERM:  why = "This drive is part of the system, so it can't be ejected."; break;
+        case -ENODEV: why = "There is no drive to eject there any more."; break;
+        case -EINVAL: why = "Restart the computer first, to finish the last update."; break;   // an older xsessiond
+        case kBrokerUnreachable: why = "The system service (xsessiond) isn't running."; break;
+        default: why = "The drive couldn't be ejected. Don't pull it out yet."; break;
+        }
+        LOG_INFO("UsbService: eject {}: {}", arg, rc);
+        shared::UsbEjectResult res{};
+        res.ok_ = rc == 0 ? 1u : 0u;
+        std::strncpy(res.message_, why, sizeof(res.message_) - 1);
+        reply(client, msg, service, msg.opcode_, &res, sizeof(res));
+        if (rc != 0) return;
+        shared::XBusMessage b{};
+        std::strncpy(b.service_name_, "com.freebsdx.UsbDevice", sizeof(b.service_name_) - 1);
+        b.opcode_ = static_cast<uint32_t>(shared::UsbDeviceOpcode::DeviceChanged);
+        BroadcastXBusMessage(b);
+    }).detach();
+}
+
 }  // namespace
 
 // ─── com.freebsdx.Usb (one device/page) ─────────────────────────────────────────
@@ -98,9 +133,12 @@ void UsbService::handleMessage(const shared::XBusMessage& msg,
         reply(client, msg, "com.freebsdx.Usb", static_cast<uint32_t>(O::ListDevices), &pg, sizeof(pg));
         break;
     }
-    case O::Eject:
-        LOG_INFO("UsbService: Eject requested (needs root/umount — not performed)");
+    case O::Eject: {
+        shared::UsbEjectRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        eject(msg, client, "com.freebsdx.Usb", req.addr_);
         break;
+    }
     default: break;
     }
 }
@@ -167,9 +205,12 @@ void UsbDeviceService::handleMessage(const shared::XBusMessage& msg,
         reply(client, msg, "com.freebsdx.UsbDevice", static_cast<uint32_t>(O::ListDevices), &pg, sizeof(pg));
         break;
     }
-    case O::Eject:
-        LOG_INFO("UsbDeviceService: Eject requested (needs root/umount — not performed)");
+    case O::Eject: {
+        shared::UsbDeviceRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        eject(msg, client, "com.freebsdx.UsbDevice", req.device_id_);
         break;
+    }
     default: break;
     }
 }

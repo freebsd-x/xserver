@@ -4,6 +4,7 @@
 #include "xserver/ipc_socket.h"
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -60,6 +61,16 @@ Page makePage(uint32_t page, const std::vector<Item>& items, Fill fill) {
     pg.count_    = n;
     pg.has_more_ = (start + n < items.size()) ? 1u : 0u;
     return pg;
+}
+
+// Puts up a notice: for something asked for that couldn't be done.
+inline void tellUser(const char* app, const char* title, const std::string& why) {
+    shared::NotificationPayload n{};
+    n.timeout_ms_ = 6000;
+    std::strncpy(n.app_name_, app, sizeof(n.app_name_) - 1);
+    std::strncpy(n.title_, title, sizeof(n.title_) - 1);
+    std::strncpy(n.message_, why.c_str(), sizeof(n.message_) - 1);
+    broadcast("com.freebsdx.Notification", static_cast<uint32_t>(shared::NotificationOpcode::Post), &n);
 }
 
 inline uint32_t readPage(const shared::XBusMessage& msg) {

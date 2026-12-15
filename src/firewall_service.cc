@@ -4,6 +4,7 @@
 #include "xserver/async_shell.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -71,7 +72,11 @@ void FirewallService::handleMessage(const shared::XBusMessage& msg,
             if (r != kBrokerUnreachable)
                 LOG_WARN("FirewallService: broker refused pf enable/disable ({})", r);
             int rc = spawnArgvRun({"pfctl", req.enabled_ ? "-e" : "-d"});
-            if (rc != 0) LOG_INFO("FirewallService: pfctl needs root (not applied)");
+            if (rc != 0) {
+                LOG_INFO("FirewallService: pfctl needs root (not applied)");
+                svc::tellUser("Firewall", "The firewall wasn't changed",
+                              r == kBrokerUnreachable ? kNoRootHelper : "FreeBSD refused. Is there an /etc/pf.conf?");
+            }
         }
         sendStatus(client, msg, static_cast<uint32_t>(O::SetEnabled));   // ack = fresh status
         broadcastStatus();
@@ -87,6 +92,8 @@ void FirewallService::handleMessage(const shared::XBusMessage& msg,
         } else {
             LOG_WARN("FirewallService: can't block inbound ({})",
                      r == kBrokerUnreachable ? "broker unavailable — needs root" : "broker refused");
+            svc::tellUser("Firewall", "Connections weren't blocked",
+                          r == kBrokerUnreachable ? kNoRootHelper : "FreeBSD refused to load the rules.");
         }
         sendStatus(client, msg, static_cast<uint32_t>(O::BlockAllInbound));
         broadcastStatus();

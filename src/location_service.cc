@@ -12,8 +12,9 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 
 namespace {
 bool cfgEnabled() {
-    try { return std::stoul(ConfigService::get("location.enabled", "0")) != 0; }
-    catch (...) { return false; }
+    // On unless switched off, which is how it has always behaved.
+    try { return std::stoul(ConfigService::get("location.enabled", "1")) != 0; }
+    catch (...) { return true; }
 }
 
 shared::LocationState buildState() {
@@ -44,6 +45,8 @@ void broadcast(const char* service, uint32_t op, const void* payload, size_t len
     BroadcastXBusMessage(b);
 }
 }  // namespace
+
+bool LocationService::isEnabled() noexcept { return cfgEnabled(); }
 
 void LocationService::handleMessage(const shared::XBusMessage& msg,
                                     std::shared_ptr<IpcSocket> client) noexcept {

@@ -11,6 +11,7 @@ class IpcSocket;
 // mixer routing consults; shell drives it via the Mono Audio quick setting.
 class MonoAudioService {
 public:
+    static void init() noexcept;   // as it was set last time
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
 

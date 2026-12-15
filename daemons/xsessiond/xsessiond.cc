@@ -27,11 +27,14 @@
 #include "xserver/priv_ops.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
+#include "xserver/usb_eject.h"
+#include "xserver/wifi_saved.h"
 
 #include <security/pam_appl.h>
 #include <sys/consio.h>
 #include <sys/ioccom.h>
 #include <sys/kbio.h>
+#include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <dev/evdev/input.h>
@@ -52,10 +55,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #include <map>
 #include <poll.h>
 #include <pwd.h>
 #include <optional>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <unordered_map>
@@ -283,6 +288,164 @@ int32_t startUpdate(const char* what) {
     return 0;
 }
 
+void send_reply(int fd, uint32_t serial, Reply reply, int32_t result) {
+    ReplyHeader h{};
+    h.magic  = kMagic;
+    h.version = kVersion;
+    h.reply  = static_cast<uint16_t>(reply);
+    h.serial = serial;
+    h.result = result;
+    // MSG_EOR delimits the SEQPACKET record; without it FreeBSD coalesces
+    // back-to-back replies into one recvmsg (see IpcSocket::sendMessage).
+    (void)::send(fd, &h, sizeof(h), MSG_NOSIGNAL | MSG_EOR);
+}
+
+// What a FIXED command prints (no shell), at most 256 KB; its errors go nowhere.
+std::string captureFixed(const char* path, std::vector<const char*> argv) {
+    argv.push_back(nullptr);
+    int p[2] = {-1, -1};
+    if (::pipe2(p, O_CLOEXEC) != 0) return {};
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, p[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    pid_t pid = 0;
+    const int rc = ::posix_spawn(&pid, path, &fa, nullptr, const_cast<char* const*>(argv.data()), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    ::close(p[1]);
+    std::string out;
+    if (rc == 0) {
+        char buf[4096];
+        for (;;) {
+            const ssize_t n = ::read(p[0], buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0 || out.size() > (256u << 10)) break;
+            out.append(buf, static_cast<size_t>(n));
+        }
+    }
+    ::close(p[0]);
+    if (rc == 0) { int status = 0; while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {} }
+    return out;
+}
+
+// usb.eject: unmount what is on one USB drive and switch the drive off, so it can
+// be pulled out. The rules are in usb_eject.h. Runs in a process of its own
+// (runBeside): writing what is left to a slow drive can take a while.
+int32_t ejectUsb(const std::string& arg, uid_t caller_uid) {
+    using namespace fbx::xserver;
+    uint32_t bus = 0, addr = 0;
+    if (!usbeject::parseAddress(arg, bus, addr)) return -EINVAL;
+
+    std::vector<std::string> disks;
+    const std::string devlist = captureFixed("/sbin/camcontrol", {"camcontrol", "devlist", "-v"});
+    for (uint32_t unit = 0; unit < 64; ++unit) {
+        char location[512] = {};
+        size_t len = sizeof(location) - 1;
+        if (::sysctlbyname(("dev.umass." + std::to_string(unit) + ".%location").c_str(), location, &len, nullptr, 0) != 0)
+            continue;
+        if (!usbeject::locationIs(location, bus, addr)) continue;
+        for (auto& d : usbeject::disksOn(devlist, unit)) disks.push_back(std::move(d));
+    }
+    if (disks.empty()) return -ENODEV;   // not a USB drive
+
+    // Everything on those disks a filesystem could be mounted from.
+    size_t len = 0;
+    std::string conf;
+    if (::sysctlbyname("kern.geom.conftxt", nullptr, &len, nullptr, 0) == 0) {
+        conf.resize(len + 4096);
+        len = conf.size();
+        if (::sysctlbyname("kern.geom.conftxt", conf.data(), &len, nullptr, 0) != 0) return -errno;
+        conf.resize(len);
+    }
+    std::set<std::string> from;
+    for (const auto& d : disks)
+        for (const auto& p : usbeject::providersOf(conf, d)) from.insert("/dev/" + p);
+
+    int n = ::getfsstat(nullptr, 0, MNT_WAIT);
+    if (n < 0) return -errno;
+    std::vector<struct statfs> mounts(static_cast<size_t>(n) + 16);
+    n = ::getfsstat(mounts.data(), static_cast<long>(mounts.size() * sizeof(struct statfs)), MNT_WAIT);
+    if (n < 0) return -errno;
+    mounts.resize(static_cast<size_t>(n));
+    std::erase_if(mounts, [&](const struct statfs& m) { return from.count(m.f_mntfromname) == 0; });
+    // All of them or none: nothing is unmounted if one may not be.
+    for (const auto& m : mounts)
+        if (!usbeject::mayUnmount(m.f_mntonname, m.f_owner, caller_uid)) return -EPERM;
+    for (auto m = mounts.rbegin(); m != mounts.rend(); ++m)   // the last mounted first
+        if (::unmount(m->f_mntonname, 0) != 0) return -errno;
+
+    for (const auto& d : disks) {
+        if (d.compare(0, 2, "cd") == 0) continue;   // (geom has it open only while mounted)
+        if (!usbeject::idleMode(captureFixed("/sbin/geom", {"geom", "disk", "list", d.c_str()}))) return -EBUSY;
+    }
+    for (const auto& d : disks)   // parks it; a stick that doesn't know how says no, and that's fine
+        (void)captureFixed("/sbin/camcontrol", {"camcontrol", d.compare(0, 2, "cd") == 0 ? "eject" : "stop", d.c_str()});
+    const std::string ugen = "ugen" + std::to_string(bus) + "." + std::to_string(addr);
+    return runFixed("/usr/sbin/usbconfig", {"usbconfig", "-d", ugen.c_str(), "power_off"}) == 0 ? 0 : -EIO;
+}
+
+// Answers `serial` on `fd` from a process of its own, for a request that may take
+// long: the daemon goes on serving the seat (a console switch can't wait for a USB
+// drive). One at a time.
+pid_t g_beside_pid = -1;
+
+void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
+    int status = 0;
+    if (g_beside_pid > 0 && ::waitpid(g_beside_pid, &status, WNOHANG) != 0) g_beside_pid = -1;
+    if (g_beside_pid > 0) {
+        send_reply(fd, serial, Reply::PrivilegedResult, -EBUSY);
+        return;
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        send_reply(fd, serial, Reply::PrivilegedResult, -errno);
+        return;
+    }
+    if (pid > 0) { g_beside_pid = pid; return; }
+    // Only this client's socket is kept: the seat's devices and the other clients
+    // are the daemon's. Signals as in any program.
+    for (int s : {SIGUSR1, SIGUSR2, SIGIO, SIGTERM, SIGINT, SIGHUP}) ::signal(s, SIG_DFL);
+    if (fd != 3) ::dup2(fd, 3);
+    ::closefrom(4);
+    send_reply(3, serial, Reply::PrivilegedResult, work());
+    ::_exit(0);
+}
+
+// wifi.forget / wifi.autoconnect: one network's entry in the system's own list.
+std::string g_wifi_conf = "/etc/wpa_supplicant.conf";
+
+int32_t editSavedWifi(const std::string& ssid, fbx::xserver::wifi::SavedEdit edit) {
+    const int fd = ::open(g_wifi_conf.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st{};
+    std::string text;
+    int32_t err = 0;
+    if (::fstat(fd, &st) != 0) err = -errno;
+    else if (!S_ISREG(st.st_mode) || st.st_size > (1 << 20)) err = -EINVAL;
+    else {
+        text.resize(static_cast<size_t>(st.st_size));
+        if (::pread(fd, text.data(), text.size(), 0) != static_cast<ssize_t>(text.size())) err = -EIO;
+    }
+    ::close(fd);
+    if (err) return err;
+    bool found = false;
+    const std::string now = fbx::xserver::wifi::editSaved(text, ssid, edit, found);
+    if (!found) return -ENOENT;
+    if (now == text) return 0;
+    // Beside it and then in its place: never a half-written list. It holds the
+    // networks' passwords, so it's root's alone from the start, then as it was.
+    const std::string tmp = g_wifi_conf + ".freebsdx";
+    ::unlink(tmp.c_str());
+    const int out = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (out < 0) return -errno;
+    if (::write(out, now.data(), now.size()) != static_cast<ssize_t>(now.size())) err = -EIO;
+    else if (::fchown(out, st.st_uid, st.st_gid) != 0 || ::fchmod(out, st.st_mode & 07777) != 0 || ::fsync(out) != 0) err = -errno;
+    ::close(out);
+    if (!err && ::rename(tmp.c_str(), g_wifi_conf.c_str()) != 0) err = -errno;
+    if (err) ::unlink(tmp.c_str());
+    return err;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
     if (verb == kAdBlockApply) {
@@ -344,6 +507,12 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         return runFixed("/sbin/ifconfig", {"ifconfig", ifname.c_str(), arg.back() == '1' ? "up" : "down"}) == 0
                ? 0 : -EIO;
     }
+    if (verb == kWifiForget)
+        return editSavedWifi(fbx::xserver::wifi::fromHex(arg), fbx::xserver::wifi::SavedEdit::Forget);
+    if (verb == kWifiAuto)
+        return editSavedWifi(fbx::xserver::wifi::fromHex(std::string_view(arg).substr(2)),
+                             arg[0] == '1' ? fbx::xserver::wifi::SavedEdit::AutoOn
+                                           : fbx::xserver::wifi::SavedEdit::AutoOff);
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
     if (verb == kPowerSuspend) {
@@ -400,18 +569,6 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -EIO;
     }
     return -EINVAL;
-}
-
-void send_reply(int fd, uint32_t serial, Reply reply, int32_t result) {
-    ReplyHeader h{};
-    h.magic  = kMagic;
-    h.version = kVersion;
-    h.reply  = static_cast<uint16_t>(reply);
-    h.serial = serial;
-    h.result = result;
-    // MSG_EOR delimits the SEQPACKET record; without it FreeBSD coalesces
-    // back-to-back replies into one recvmsg (see IpcSocket::sendMessage).
-    (void)::send(fd, &h, sizeof(h), MSG_NOSIGNAL | MSG_EOR);
 }
 
 // Send a Device reply carrying an open fd in the ancillary SCM_RIGHTS buffer.
@@ -976,6 +1133,10 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         uid_t peer_uid = static_cast<uid_t>(-1);
         gid_t peer_gid = 0;
         if (::getpeereid(fd, &peer_uid, &peer_gid) != 0) peer_uid = static_cast<uid_t>(-1);
+        if (verb == fbx::xserver::privops::kUsbEject) {
+            runBeside(fd, hdr.serial, [&] { return ejectUsb(arg, peer_uid); });
+            break;
+        }
         send_reply(fd, hdr.serial, Reply::PrivilegedResult, perform_privileged(verb, arg, peer_uid));
         break;
     }
@@ -1021,6 +1182,7 @@ int main() {
         g_update_helper = p;
         g_update_helper_strict = false;
     }
+    if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
     load_allowed_compositors();
     scrub_environment();
 

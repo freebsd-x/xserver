@@ -6,6 +6,11 @@
 #include <cstring>
 #include <string>
 
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/backlight.h>
+#include <unistd.h>
+
 namespace fbx::xserver {
 
 void BroadcastXBusMessage(const shared::XBusMessage&);
@@ -18,15 +23,48 @@ uint32_t cfgUint(const char* key, uint32_t dflt) {
     catch (...) { return dflt; }
 }
 
+// The keyboard's light: a backlight(9) device that says it's one (acpi_asus_wmi(4)
+// and others; group video, like the screen's). "" if this computer has none, or its
+// driver isn't loaded.
+bool g_silent = false;
+std::string device() {
+    if (g_silent) return {};
+    for (int i = 0; i < 8; ++i) {
+        const std::string path = "/dev/backlight/backlight" + std::to_string(i);
+        const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+        backlight_info info{};
+        const bool keys = ::ioctl(fd, BACKLIGHTGETINFO, &info) == 0 && info.type == BACKLIGHT_TYPE_KEYBOARD;
+        ::close(fd);
+        if (keys) return path;
+    }
+    return {};
+}
+
+void apply(uint32_t pct) {
+    const std::string path = device();
+    if (path.empty()) return;
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) return;
+    backlight_props p{};
+    if (::ioctl(fd, BACKLIGHTGETSTATUS, &p) == 0) {
+        p.brightness = pct;
+        if (::ioctl(fd, BACKLIGHTUPDATESTATUS, &p) != 0) LOG_WARN("KbdBacklightService: {} refused {}%", path, pct);
+    }
+    ::close(fd);
+}
+
 shared::KeyboardBacklightState build() {
     shared::KeyboardBacklightState st{};
     st.enabled_    = cfgUint("kbdbl.enabled", 0) ? 1u : 0u;
     st.brightness_ = std::min(cfgUint("kbdbl.brightness", 50), 100u);
+    st.available_  = device().empty() ? 0u : 1u;
     return st;
 }
 
 void ackAndBroadcast(std::shared_ptr<IpcSocket>& c, const shared::XBusMessage& req, uint32_t op) {
     auto st = build();
+    apply(st.enabled_ ? st.brightness_ : 0u);
     if (c) {
         shared::XBusMessage r{};
         r.transaction_id_ = req.transaction_id_;
@@ -42,6 +80,15 @@ void ackAndBroadcast(std::shared_ptr<IpcSocket>& c, const shared::XBusMessage& r
     BroadcastXBusMessage(b);
 }
 }  // namespace
+
+void KbdBacklightService::setSilent() noexcept { g_silent = true; }
+
+void KbdBacklightService::init() noexcept {
+    // As it was left; untouched if it was never set here.
+    if (ConfigService::get("kbdbl.enabled", "").empty()) return;
+    const auto st = build();
+    apply(st.enabled_ ? st.brightness_ : 0u);
+}
 
 void KbdBacklightService::handleMessage(const shared::XBusMessage& msg,
                                         std::shared_ptr<IpcSocket> client) noexcept {

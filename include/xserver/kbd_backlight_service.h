@@ -6,13 +6,14 @@
 
 namespace fbx::xserver {
 
-// com.freebsdx.KeyboardBacklight — enabled + brightness (0–100), config-backed.
-// GetState/SetEnabled/SetBrightness ack with the state and broadcast
-// StateChanged. No keyboard-backlight control is exposed on this hardware
-// (no /dev/led, no acpi_asus), so the hardware effect is a follow-up — the
-// selection persists + confirms.
+// com.freebsdx.KeyboardBacklight — the light under the keys, through its
+// backlight(9) device. Computers without one (or without its driver) say so in
+// available_, and the shell doesn't offer it. GetState/SetEnabled/SetBrightness ack
+// with the state and broadcast StateChanged; the choice is kept.
 class KbdBacklightService {
 public:
+    static void init() noexcept;   // as it was left last time
+    static void setSilent() noexcept;   // no keyboard light (headless runs, tests)
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

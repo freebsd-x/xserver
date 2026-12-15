@@ -1,4 +1,5 @@
 #include "xserver/input_manager.h"
+#include "xserver/gesture_service.h"
 #include "xserver/shortcuts.h"
 #include <iostream>
 #include <algorithm>
@@ -495,6 +496,10 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
                 .char_value_ = 0,
             });
 
+        // ── Gestures, switched off in the settings ────────────────────────────
+        } else if (type >= LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN && type <= LIBINPUT_EVENT_GESTURE_PINCH_END &&
+                   GestureService::swipeScale() == 0.0f) {
+
         // ── Gesture: swipe ────────────────────────────────────────────────────
         } else if (type == LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN) {
             messages.push_back({ .type_ = shared::InputEventType::GestureSwipeBegin });
@@ -502,8 +507,8 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             auto* swipe = libinput_event_get_gesture_event(event);
             messages.push_back({
                 .type_ = shared::InputEventType::GestureSwipeUpdate,
-                .value_a_ = static_cast<int32_t>(libinput_event_gesture_get_dx(swipe)),
-                .value_b_ = static_cast<int32_t>(libinput_event_gesture_get_dy(swipe))
+                .value_a_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dx(swipe) * GestureService::swipeScale())),
+                .value_b_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dy(swipe) * GestureService::swipeScale()))
             });
         } else if (type == LIBINPUT_EVENT_GESTURE_SWIPE_END) {
             messages.push_back({ .type_ = shared::InputEventType::GestureSwipeEnd });
@@ -519,7 +524,9 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             });
         } else if (type == LIBINPUT_EVENT_GESTURE_PINCH_UPDATE) {
             auto* g = libinput_event_get_gesture_event(event);
-            float scale = static_cast<float>(libinput_event_gesture_get_scale(g));
+            // (More or less of a change, around 1 = none.)
+            float scale = std::max(0.05f, 1.0f + (static_cast<float>(libinput_event_gesture_get_scale(g)) - 1.0f) *
+                                                  GestureService::pinchScale());
             messages.push_back({
                 .type_      = shared::InputEventType::GesturePinchUpdate,
                 .value_a_   = static_cast<int32_t>(libinput_event_gesture_get_dx(g) * 100.0),

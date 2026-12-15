@@ -30,6 +30,9 @@
 #include <array>
 #include "xserver/micmute_service.h"
 #include "xserver/wakelock_service.h"
+#include "xserver/gamemode_service.h"
+#include "xserver/kbd_backlight_service.h"
+#include "xserver/mono_audio_service.h"
 #include "xserver/gps_service.h"
 #include "xserver/window_stack.h"
 #include "xserver/window_decorator.h"
@@ -606,7 +609,10 @@ int main(int argc, char** argv) {
         AudioService::getInstance().setSilent();
         NotifSoundService::setPlayer(nullptr);
         BacklightService::setSilent();
+        KbdBacklightService::setSilent();
     }
+    KbdBacklightService::init();
+    MonoAudioService::init();
     // Sleep (power menu): lock, a locked frame shown, then xsessiond suspends
     // as root. A headless run only says it would: the machine isn't its own.
     SleepService::init({
@@ -629,7 +635,7 @@ int main(int argc, char** argv) {
     if (input && !g_headless) input->setOnLid([](bool closed) { IdleService::setLid(closed); });
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); });
-    NotifScheduleService::setExtraHold([] { return PresentationService::isActive(); });
+    NotifScheduleService::setExtraHold([] { return PresentationService::isActive() || GameModeService::isOn(); });
     // Logout: tear down the desktop process group (xshell + its apps) but keep
     // the compositor + seat alive, end the login session, and return to the
     // greeter. Reuses the same pgroup-signal teardown as shutdown (fire-and-
@@ -798,7 +804,7 @@ int main(int argc, char** argv) {
             dark = p == idle::Phase::Off;
             g_scene_dirty = g_show_whole = true;
         },
-        .held = [] { return WakeLockService::isActive() || PresentationService::isActive(); },
+        .held = [] { return WakeLockService::isActive() || PresentationService::isActive() || GameModeService::isOn(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)

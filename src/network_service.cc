@@ -2,6 +2,7 @@
 #include "xserver/wpa_ctrl.h"
 #include "xserver/network_service.h"
 #include "xserver/wifi_signal.h"
+#include "xserver/wifi_saved.h"
 #include "xserver/config_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -223,6 +224,11 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     // shell, no secret on a command line. ADD_NETWORK creates the network and
     // returns its id; joinCommands sets the SSID (hex) and the PSK derived from
     // the passphrase, then enables and selects it.
+    // Selecting one network switches every other one off until the next start.
+    // Those that were to be joined on their own are put back afterwards.
+    std::vector<std::string> others;
+    for (const auto& k : wifi::parseListNetworks(wpa::request(wlan, "LIST_NETWORKS")))
+        if (!k.disabled) others.push_back(k.id);
     std::string id = wpa::request(wlan, "ADD_NETWORK");
     while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
     if (!wifi::validNetworkId(id)) {
@@ -246,6 +252,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     // Give wpa_supplicant a moment then acquire IP
     ::sleep(3);
     (void)spawnArgvRun({"dhclient", wlan}, 30);
+    for (const auto& o : others) (void)wpa::request(wlan, "SET_NETWORK " + o + " disabled 0");
 
     ConfigService::set("net.last_ssid", ssid);
 

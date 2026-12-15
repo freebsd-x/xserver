@@ -1,4 +1,5 @@
 #include "xserver/clipboard_history_service.h"
+#include "xserver/clipboard_service.h"
 #include "shared/logger.h"
 #include <algorithm>
 #include <cstdlib>
@@ -246,6 +247,17 @@ void ClipboardHistoryService::handleMessage(const shared::XBusMessage& msg,
             std::lock_guard<std::mutex> lk(mutex_);
             sendStatus(client.get(), msg.transaction_id_, found, static_cast<uint32_t>(items_.size()));
         }
+        break;
+    }
+
+    case O::Copy: {
+        // Here rather than in the shell, which only has the first 191 characters.
+        shared::ClipHistoryIdRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        std::lock_guard<std::mutex> lk(mutex_);
+        const auto it = std::find_if(items_.begin(), items_.end(), [&](const Entry& e) { return e.id == req.id_; });
+        if (it != items_.end()) ClipboardService::set(it->text);
+        sendStatus(client.get(), msg.transaction_id_, it != items_.end(), static_cast<uint32_t>(items_.size()));
         break;
     }
 

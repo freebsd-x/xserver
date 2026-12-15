@@ -5,6 +5,7 @@
 #include "xserver/async_shell.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -110,7 +111,11 @@ void DnsConfigService::handleMessage(const shared::XBusMessage& msg,
                     LOG_WARN("DnsConfigService: broker refused resolv.conf write ({})", r);
                 std::ofstream f("/etc/resolv.conf");   // fallback (works only as root)
                 if (f) f << body;
-                else LOG_INFO("DnsConfigService: resolv.conf not writable (persisted only)");
+                else {
+                    LOG_INFO("DnsConfigService: resolv.conf not writable (persisted only)");
+                    svc::tellUser("Network", "The name servers weren't changed",
+                                  r == kBrokerUnreachable ? kNoRootHelper : "One of them isn't a valid address.");
+                }
             }
         }
         ack(client, msg, static_cast<uint32_t>(O::SetConfig));

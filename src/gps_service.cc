@@ -1,5 +1,6 @@
 #include "xserver/gps_service.h"
 #include "xserver/config_service.h"
+#include "xserver/location_service.h"
 #include "xserver/nmea_parse.h"
 
 #include <cstring>
@@ -47,7 +48,9 @@ GpsService::Fix manualFix() {
 }
 
 // Best fix: a live hardware fix wins; otherwise the manual config location.
+// None at all while the Location switch is off.
 GpsService::Fix bestFix() {
+    if (!LocationService::isEnabled()) return {};
     {
         std::lock_guard<std::mutex> lk(g_mutex);
         if (g_nmea_fix.valid) return g_nmea_fix;
@@ -113,7 +116,7 @@ void readerLoop(std::string dev) {
                         std::lock_guard<std::mutex> lk(g_mutex);
                         g_nmea_fix = {true, pf.lat, pf.lon, pf.accuracy_m, GpsService::Nmea};
                     }
-                    broadcastLocation(pf.lat, pf.lon);
+                    if (LocationService::isEnabled()) broadcastLocation(pf.lat, pf.lon);
                 }
             }
             if (acc.size() > 8192) acc.clear();   // bound the buffer on a garbage feed

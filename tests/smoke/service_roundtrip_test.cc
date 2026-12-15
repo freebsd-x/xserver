@@ -67,6 +67,9 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/micmute_service.h"
 #include "xserver/gps_service.h"
+#include "xserver/clipboard_service.h"
+#include "xserver/clipboard_history_service.h"
+#include "xserver/gamemode_service.h"
 #include "xserver/timezone_service.h"
 #include "xserver/disk_usage_service.h"
 #include "xserver/thermal_service.h"
@@ -612,6 +615,7 @@ TEST_F(ServiceRoundtrip, AudioOutputSetActiveSinkAcks) {
 // ── KeyboardBacklight: enabled + brightness toggle, clamps 0–100 ──────────────
 
 TEST_F(ServiceRoundtrip, KbdBacklightEnableAndBrightnessClamp) {
+    KbdBacklightService::setSilent();   // not this computer's own keyboard
     auto p = makePipe();
     KeyboardBacklightEnableRequest on{}; on.enabled_ = 1;
     XBusMessage se = makeReq("com.freebsdx.KeyboardBacklight",
@@ -644,6 +648,7 @@ TEST_F(ServiceRoundtrip, KbdBacklightEnableAndBrightnessClamp) {
     std::memcpy(&st, gr.payload_, sizeof(st));
     EXPECT_EQ(st.enabled_, 1u);
     EXPECT_EQ(st.brightness_, 100u);
+    EXPECT_EQ(st.available_, 0u) << "no light: the shell doesn't offer it";
 }
 
 // ── Location: master toggle (LocationServices) + per-app list (Location) ──────
@@ -1465,6 +1470,29 @@ TEST_F(ServiceRoundtrip, GpsManualLocationReported) {
     EXPECT_NEAR(r.lon_, 11.5167, 1e-4);
 }
 
+TEST_F(ServiceRoundtrip, LocationOffMeansNoAppIsTold) {
+    ConfigService::set("gps.lat", "48.1173");
+    ConfigService::set("gps.lon", "11.5167");
+    for (bool on : {false, true}) {
+        auto p = makePipe();
+        LocationEnableRequest sw{}; sw.enabled_ = on;
+        XBusMessage set = makeReq("com.freebsdx.LocationServices",
+                                  static_cast<uint32_t>(LocationOpcode::SetEnabled), 0xABCD0011, &sw, sizeof(sw));
+        LocationService::handleMessage(set, p.svc);
+        (void)recvReply(p.peer, "com.freebsdx.LocationServices",
+                        static_cast<uint32_t>(LocationOpcode::SetEnabled), 0xABCD0011);
+        for (auto op : {GpsService::GetLocation, GpsService::RequestLocation}) {
+            XBusMessage req = makeReq("com.freebsdx.GPS", op, 0xABCD0012);
+            GpsService::handleMessage(req, p.svc);
+            XBusMessage rep = recvReply(p.peer, "com.freebsdx.GPS", op, 0xABCD0012);
+            GpsFixReply r{};
+            std::memcpy(&r, rep.payload_, sizeof(r));
+            EXPECT_EQ(r.has_fix_, on ? 1 : 0);
+            if (!on) EXPECT_EQ(r.lat_, 0.0);
+        }
+    }
+}
+
 TEST_F(ServiceRoundtrip, GpsRejectsOutOfRangeManual) {
     ConfigService::set("gps.lat", "999");   // impossible latitude
     ConfigService::set("gps.lon", "11.5");
@@ -1584,18 +1612,6 @@ TEST_F(ServiceRoundtrip, ThermalGetZonesFraming) {
     } else {
         EXPECT_EQ(pg.valid_, 0u) << "no sensors on this host — framed but empty";
     }
-}
-
-TEST_F(ServiceRoundtrip, ThermalSetFanModeAcks) {
-    ThermalFanRequest req{}; req.zone_id_ = 0; req.fan_mode_ = 1; req.fan_pct_ = 50;
-    auto p = makePipe();
-    XBusMessage m = makeReq("com.freebsdx.Thermal",
-                            static_cast<uint32_t>(ThermalOpcode::SetFanMode), 0x74000002,
-                            &req, sizeof(req));
-    ThermalService::handleMessage(m, p.svc);
-    // Just needs to reply (framed) so the caller isn't left hanging.
-    (void)recvReply(p.peer, "com.freebsdx.Thermal",
-                    static_cast<uint32_t>(ThermalOpcode::SetFanMode), 0x74000002);
 }
 
 // ── MemPressure: live vm-sysctl memory state ──────────────────────────────────
@@ -2217,6 +2233,83 @@ TEST_F(ServiceRoundtrip, DockSetThenGetValidates) {
     EXPECT_EQ(got.position_, 1u);
     EXPECT_EQ(got.autohide_, 1u);
     EXPECT_EQ(got.icon_size_, 48u) << "invalid icon size falls back to 48";
+}
+
+// The clipboard history's panel used numbers of its own: Paste was Clear here.
+TEST_F(ServiceRoundtrip, ClipboardHistoryCopyPutsTheWholeTextBack) {
+    const std::string lng(1000, 'x');
+    ClipboardHistoryService::record(lng);
+    ClipboardHistoryService::record("later");
+    auto p = makePipe();
+    ClipHistoryPageRequest pr{}; pr.page_ = 1;
+    XBusMessage get = makeReq("com.freebsdx.ClipboardHistory",
+                              static_cast<uint32_t>(ClipboardHistoryOpcode::GetPage), 0x43000001, &pr, sizeof(pr));
+    ClipboardHistoryService::handleMessage(get, p.svc);
+    XBusMessage rep{};
+    ASSERT_GT(::recv(p.peer.fd(), &rep, sizeof(rep), 0), 0);
+    ClipHistoryPage pg{}; std::memcpy(&pg, rep.payload_, sizeof(pg));
+    ASSERT_EQ(pg.valid_, 1u);
+    EXPECT_EQ(pg.total_, 2u);
+    EXPECT_EQ(pg.entry_.text_len_, 1000u);
+
+    auto copy = [&](uint32_t id) {
+        ClipHistoryIdRequest r{}; r.id_ = id;
+        XBusMessage m = makeReq("com.freebsdx.ClipboardHistory",
+                                static_cast<uint32_t>(ClipboardHistoryOpcode::Copy), 0x43000002, &r, sizeof(r));
+        ClipboardHistoryService::handleMessage(m, p.svc);
+        XBusMessage a{};
+        EXPECT_GT(::recv(p.peer.fd(), &a, sizeof(a), 0), 0);
+        ClipHistoryStatusResponse s{}; std::memcpy(&s, a.payload_, sizeof(s));
+        EXPECT_EQ(s.count_, 2u) << "nothing is cleared";
+        return s.success_ != 0;
+    };
+    EXPECT_TRUE(copy(pg.entry_.id_));
+    EXPECT_FALSE(copy(999999));
+    XBusMessage cg = makeReq("com.freebsdx.Clipboard", 0x02, 0x43000003);
+    ClipboardService::ProcessMessage(p.svc, cg, true);
+    XBusMessage cr{};
+    ASSERT_GT(::recv(p.peer.fd(), &cr, sizeof(cr), 0), 0);
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(cr.payload_), 255), std::string(255, 'x'));
+}
+
+TEST_F(ServiceRoundtrip, EjectSaysWhyNot) {
+    auto p = makePipe();
+    UsbEjectRequest req{}; req.addr_ = (0u << 8) | 4u;
+    XBusMessage m = makeReq("com.freebsdx.Usb", static_cast<uint32_t>(UsbOpcode::Eject), 0x5b000009, &req, sizeof(req));
+    UsbService::handleMessage(m, p.svc);   // (no root daemon in this test)
+    XBusMessage rep = recvReply(p.peer, "com.freebsdx.Usb", static_cast<uint32_t>(UsbOpcode::Eject), 0x5b000009);
+    UsbEjectResult r{}; std::memcpy(&r, rep.payload_, sizeof(r));
+    EXPECT_EQ(r.ok_, 0u);
+    EXPECT_STRNE(r.message_, "");
+}
+
+TEST_F(ServiceRoundtrip, GameModeSaysWhenItsOn) {
+    auto p = makePipe();
+    for (bool on : {true, false}) {
+        GameModeEnableRequest req{}; req.enabled_ = on;
+        XBusMessage m = makeReq("com.freebsdx.GameMode", static_cast<uint32_t>(GameModeOpcode::SetEnabled), 1, &req, sizeof(req));
+        GameModeService::handleMessage(m, p.svc);
+        EXPECT_EQ(GameModeService::isOn(), on);
+    }
+}
+
+TEST_F(ServiceRoundtrip, GestureSettingsReachTheInput) {
+    auto p = makePipe();
+    auto set = [&](uint32_t on, uint32_t swipe, uint32_t pinch) {
+        GestureConfig c{}; c.enabled_ = on; c.swipe3_sensitivity_ = swipe; c.pinch_sensitivity_ = pinch;
+        XBusMessage m = makeReq("com.freebsdx.Gesture", static_cast<uint32_t>(GestureOpcode::SetConfig), 0x47000201, &c, sizeof(c));
+        GestureService::handleMessage(m, p.svc);
+        (void)recvReply(p.peer, "com.freebsdx.Gesture", static_cast<uint32_t>(GestureOpcode::SetConfig), 0x47000201);
+    };
+    set(1, 50, 50);
+    EXPECT_FLOAT_EQ(GestureService::swipeScale(), 1.0f) << "the middle is as made";
+    EXPECT_FLOAT_EQ(GestureService::pinchScale(), 1.0f);
+    set(1, 100, 0);
+    EXPECT_FLOAT_EQ(GestureService::swipeScale(), 2.0f);
+    EXPECT_GT(GestureService::pinchScale(), 0.0f) << "least isn't off";
+    set(0, 100, 100);
+    EXPECT_FLOAT_EQ(GestureService::swipeScale(), 0.0f);
+    EXPECT_FLOAT_EQ(GestureService::pinchScale(), 0.0f);
 }
 
 TEST_F(ServiceRoundtrip, GestureSetConfigThenGet) {

@@ -1338,7 +1338,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Usb") == 0) {
-        UsbService::handleMessage(*msg, client);
+        onWorker(&UsbService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.UsbDevices") == 0) {
@@ -1585,7 +1585,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SavedWifi") == 0) {
-        SavedWifiService::handleMessage(*msg, client);
+        onWorker(&SavedWifiService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.WakeOnLan") == 0) {

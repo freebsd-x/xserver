@@ -220,6 +220,25 @@ TEST(PrivOps, UpdatesTakeNothingFromTheCaller) {
     }
 }
 
+TEST(PrivOps, UsbEjectTakesOnlyAnAddress) {
+    EXPECT_TRUE(knownVerb(kUsbEject));
+    EXPECT_TRUE(validateOp(kUsbEject, "0.4"));
+    EXPECT_TRUE(validateOp(kUsbEject, "1.127"));
+    for (const char* bad : {"", "0.1", "0.0", "0.128", "256.2", "0", "0.", ".4", "0.4 ", "00.4", "0.04", "da0",
+                            "ugen0.4", "-1.4", "0.4;x", "0.4.5", "0.1234"})
+        EXPECT_FALSE(validateOp(kUsbEject, bad)) << bad;
+}
+
+TEST(PrivOps, WifiNamesTravelAsHex) {
+    EXPECT_TRUE(validateOp(kWifiForget, "486f6d65"));
+    EXPECT_TRUE(validateOp(kWifiForget, std::string(64, 'a')));
+    EXPECT_FALSE(validateOp(kWifiForget, std::string(66, 'a')));
+    for (const char* bad : {"", "4", "486", "Home", "48 6f", "486F", "0:486f"}) EXPECT_FALSE(validateOp(kWifiForget, bad)) << bad;
+    EXPECT_TRUE(validateOp(kWifiAuto, "0:486f6d65"));
+    EXPECT_TRUE(validateOp(kWifiAuto, "1:486f6d65"));
+    for (const char* bad : {"", "1", "1:", "2:486f", "1486f", "486f6d65", "1:48g0"}) EXPECT_FALSE(validateOp(kWifiAuto, bad)) << bad;
+}
+
 TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {
     const char* verbs[] = {kAudioDefaultUnit, kFirewallEnable, kKmodUnload, kServiceStart, kServiceStop,
                            kZfsScrub, kBeActivate, kBeDestroy, kJailRemove, kFirewallBlockIn,

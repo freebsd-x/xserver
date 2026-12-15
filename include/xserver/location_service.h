@@ -14,6 +14,9 @@ namespace fbx::xserver {
 // list is empty until apps register (honest — no fabricated requesters).
 class LocationService {
 public:
+    // The Location switch. Off: no app is told where this computer is (gps_service).
+    [[nodiscard]] static bool isEnabled() noexcept;
+
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

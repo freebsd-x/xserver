@@ -3,6 +3,7 @@
 #include "xserver/async_shell.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -69,8 +70,10 @@ void AudioOutputService::handleMessage(const shared::XBusMessage& msg,
                 if (r != kBrokerUnreachable)
                     LOG_WARN("AudioOutputService: broker refused default-sink set ({})", r);
                 int rc = spawnArgvRun({"sysctl", "hw.snd.default_unit=" + std::to_string(unit)});
-                if (rc != 0)
+                if (rc != 0) {
                     LOG_INFO("AudioOutputService: could not set default sink to {} (needs root)", req.id_);
+                    svc::tellUser("Sound", "The sound output wasn't changed", kNoRootHelper);
+                }
             }
         }
         // Ack on the request's transaction, then broadcast the refreshed list.

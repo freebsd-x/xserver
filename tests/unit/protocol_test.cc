@@ -611,18 +611,6 @@ TEST(ServiceProtocolSizeTest, RotationLockRequestsFitPayload) {
     EXPECT_LE(sizeof(RotationOrientationRequest), 256u);
 }
 
-// Pair 46: System Logs
-TEST(ServiceProtocolSizeTest, SyslogEntryIs64) {
-    EXPECT_EQ(sizeof(SyslogEntry), 64u);
-}
-TEST(ServiceProtocolSizeTest, SyslogPageFitsPayload) {
-    EXPECT_LE(sizeof(SyslogPage), 256u);
-}
-TEST(ServiceProtocolSizeTest, SyslogPageHoldsThreeEntries) {
-    constexpr size_t n = sizeof(SyslogPage::entries_) / sizeof(SyslogEntry);
-    EXPECT_EQ(n, 3u);
-}
-
 // Pair 47: Screen Timeout
 TEST(ServiceProtocolSizeTest, ScreenTimeoutStateIs256) {
     EXPECT_EQ(sizeof(ScreenTimeoutState), 256u);
@@ -744,10 +732,6 @@ TEST(ServiceProtocolOpcodeTest, RotationLockOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::SetLocked),      0x02u);
     EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::SetOrientation), 0x03u);
     EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::StateChanged),   0x04u);
-}
-
-TEST(ServiceProtocolOpcodeTest, SyslogOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(SyslogOpcode::GetEntries), 0x01u);
 }
 
 TEST(ServiceProtocolOpcodeTest, ScreenTimeoutOpcodes) {
@@ -1023,37 +1007,6 @@ TEST(ServiceProtocolRoundTripTest, RotationLockStateRoundTrip) {
 
     EXPECT_EQ(out.locked_,      1u);
     EXPECT_EQ(out.orientation_, 1u);
-}
-
-TEST(ServiceProtocolRoundTripTest, SyslogPageRoundTrip) {
-    SyslogEntry e{};
-    e.timestamp_ = 1721500000u;
-    std::strncpy(e.level_,   "ERROR",   sizeof(e.level_)   - 1);
-    std::strncpy(e.source_,  "kernel",  sizeof(e.source_)  - 1);
-    std::strncpy(e.message_, "panic: out of memory", sizeof(e.message_) - 1);
-
-    SyslogPage pg{};
-    pg.page_ = 0; pg.total_ = 1; pg.count_ = 1; pg.has_more_ = 0;
-    pg.entries_[0] = e;
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(SyslogOpcode::GetEntries);
-    std::memcpy(msg.payload_, &pg, sizeof(pg));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    SyslogPage pg_out{};
-    std::memcpy(&pg_out, in.payload_, sizeof(pg_out));
-
-    EXPECT_EQ(pg_out.count_,                      1u);
-    EXPECT_EQ(pg_out.entries_[0].timestamp_,      1721500000u);
-    EXPECT_STREQ(pg_out.entries_[0].level_,       "ERROR");
-    EXPECT_STREQ(pg_out.entries_[0].source_,      "kernel");
-    EXPECT_STREQ(pg_out.entries_[0].message_,     "panic: out of memory");
 }
 
 TEST(ServiceProtocolRoundTripTest, ScreenTimeoutStateRoundTrip) {

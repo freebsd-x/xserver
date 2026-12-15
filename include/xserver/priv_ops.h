@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xserver/dns_resolver.h"
+#include "xserver/usb_eject.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -28,6 +29,9 @@ inline constexpr const char* kAdBlockApply     = "adblock.apply";      // arg = 
 inline constexpr const char* kPowerSuspend     = "power.suspend";      // arg = "3": sleep (S3)
 inline constexpr const char* kUpdateCheck      = "update.check";       // arg = "1": look for a new FreeBSD-X
 inline constexpr const char* kUpdateInstall    = "update.install";     // arg = "1": install it
+inline constexpr const char* kUsbEject         = "usb.eject";          // arg = "bus.address" of a USB drive
+inline constexpr const char* kWifiForget       = "wifi.forget";        // arg = the network's name in hex
+inline constexpr const char* kWifiAuto         = "wifi.autoconnect";   // arg = "0:" / "1:" + the name in hex
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
@@ -36,7 +40,8 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
            v == kAdBlockApply    || v == kPowerSuspend ||
-           v == kUpdateCheck     || v == kUpdateInstall;
+           v == kUpdateCheck     || v == kUpdateInstall ||
+           v == kUsbEject        || v == kWifiForget || v == kWifiAuto;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -51,6 +56,15 @@ inline bool safeName(std::string_view arg, size_t max, std::string_view extra) n
     for (char c : arg)
         if (!alnum(c) && c != '_' && c != '-' && extra.find(c) == std::string_view::npos)
             return false;
+    return true;
+}
+
+// A Wi-Fi network's name in hex: 1-32 bytes, so it can hold anything a name can
+// (spaces, quotes, line ends) without being read as anything else.
+inline bool ssidHexArg(std::string_view h) noexcept {
+    if (h.empty() || h.size() > 64 || h.size() % 2) return false;
+    for (char c : h)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     return true;
 }
 
@@ -177,6 +191,15 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         // (freebsdx-update, and the FreeBSD-X repository's key).
         return arg == "1";
     }
+    if (verb == kUsbEject) {
+        // Numbers only. Which disks that is, and whether they may go, is found out
+        // by the daemon itself (usb_eject.h).
+        uint32_t bus = 0, addr = 0;
+        return usbeject::parseAddress(arg, bus, addr);
+    }
+    if (verb == kWifiForget) return ssidHexArg(arg);
+    if (verb == kWifiAuto)
+        return arg.size() > 2 && (arg[0] == '0' || arg[0] == '1') && arg[1] == ':' && ssidHexArg(arg.substr(2));
     return false;   // unknown verb
 }
 

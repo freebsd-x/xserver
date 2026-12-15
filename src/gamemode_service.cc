@@ -18,6 +18,8 @@ shared::GameModeState load() {
 }
 }  // namespace
 
+bool GameModeService::isOn() noexcept { return load().enabled_ != 0; }
+
 void GameModeService::handleMessage(const shared::XBusMessage& msg,
                                     std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::GameModeOpcode;

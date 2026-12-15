@@ -1,4 +1,6 @@
 #include "xserver/audio_service.h"
+#include "xserver/mono_audio_service.h"
+#include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
 #include <iostream>
 #include <climits>
@@ -297,6 +299,7 @@ void AudioService::audioThreadLoop() noexcept {
         for (auto& [path, o] : outputs) {
             if (!o.used) continue;
             o.equalizer.process(o.mix.data(), mix_frames);
+            if (MonoAudioService::isEnabled()) monoMix(o.mix.data(), mix_frames, MonoAudioService::balance());
             for (size_t i = 0; i < mix_frames * 2; ++i)
                 out_buffer[i] = static_cast<int16_t>(std::clamp(o.mix[i], -32768, 32767));
             auto written = ::write(o.fd, out_buffer.data(), mix_bytes);
