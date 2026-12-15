@@ -22,6 +22,13 @@ public:
     // Broadcasts ScreenshotTaken when done.
     void captureFullScreen(uint32_t output_idx = 0) noexcept;
 
+    // Capture output_idx to `path` (a PNG) and nothing else: no ScreenshotTaken
+    // broadcast (fbx-screenshot's, see dev_capture.h). The path saved is put in
+    // path_out.
+    bool captureTo(uint32_t output_idx, const char* path, char* path_out, size_t path_out_sz) noexcept {
+        return doCapture(output_idx, 0, 0, 0, 0, path, path_out, path_out_sz);
+    }
+
     // Broadcast the region-selector trigger (Shift+Print).
     // The shell handles the overlay; when the user finishes selecting, it calls
     // ProcessMessage(CaptureRegion) with the region coordinates.

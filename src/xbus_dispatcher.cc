@@ -17,6 +17,7 @@
 #include "xserver/network_service.h"
 #include "xserver/vpn_service.h"
 #include "xserver/screenshot_service.h"
+#include "xserver/dev_capture.h"
 #include "xserver/headless_service.h"
 #include "xserver/login_service.h"
 #include "xserver/lock_service.h"
@@ -662,6 +663,41 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
          msg->opcode_ == static_cast<uint32_t>(shared::AccessibilityOpcode::QueryTree))) {
         std::cerr << "[XBusDispatcher] DENIED: com.freebsdx.Accessibility op " << msg->opcode_
                   << " (subscribe/query) from an app\n";
+        return {true, std::nullopt};
+    }
+    // fbx-screenshot, the developer's capture command (dev_capture.h): Screenshot is
+    // the shell's, but this one capture is the command's when the user turned it on.
+    if (!trusted && std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0 &&
+        msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::Capture) &&
+        peer::isOneOf(client->fd(), {"fbx-screenshot"})) {
+        const auto answer = devcapture::decide(ConfigService::get(devcapture::kConfigKey, "0") == "1",
+                                               peer::inCapabilityMode(client->fd()),
+                                               LockService::isLocked() || LoginService::isGreeterActive());
+        shared::ScreenshotRequest req{};
+        std::memcpy(&req, msg->payload_, sizeof(req));
+        req.save_path_[sizeof(req.save_path_) - 1] = '\0';
+        shared::ScreenshotResponse resp{};
+        if (answer == devcapture::Answer::Capture && req.save_path_[0] == '/') {
+            char path[252]{};
+            resp.success_ = ScreenshotService::getInstance().captureTo(req.output_idx_, req.save_path_, path, sizeof(path)) ? 1u : 0u;
+            std::strncpy(resp.path_, resp.success_ ? path : "the capture failed", sizeof(resp.path_) - 1);
+            if (resp.success_) {   // never silently
+                shared::NotificationPayload n{};
+                n.timeout_ms_ = 3000;
+                std::strncpy(n.title_, "Screen captured", sizeof(n.title_) - 1);
+                std::strncpy(n.message_, "By fbx-screenshot (Settings > Developer access)", sizeof(n.message_) - 1);
+                std::strncpy(n.app_name_, "fbx-screenshot", sizeof(n.app_name_) - 1);
+                NotificationService::post(n);
+            }
+        } else {
+            const auto why = answer == devcapture::Answer::Capture ? std::string_view("the path isn't absolute")
+                                                                    : devcapture::why(answer);
+            std::strncpy(resp.path_, std::string(why).c_str(), sizeof(resp.path_) - 1);
+        }
+        std::cerr << "[XBusDispatcher] fbx-screenshot: " << (resp.success_ ? "captured " : "refused: ") << resp.path_ << "\n";
+        shared::XBusMessage reply = *msg;
+        std::memcpy(reply.payload_, &resp, sizeof(resp));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return {true, std::nullopt};
     }
     if (!trusted && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
