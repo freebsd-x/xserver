@@ -30,6 +30,7 @@
 #include "xserver/notif_services.h"
 #include "xserver/desktop_services.h"
 #include "xserver/extras_services.h"
+#include "shared/ime_text.h"
 #include "xserver/ime_service.h"
 #include "xserver/login_items_service.h"
 #include "xserver/shortcuts.h"
@@ -118,6 +119,12 @@
 #include <tuple>
 #include <utility>
 #include <array>
+
+namespace fbx::xserver {
+// What the shell alone is told (the input method's list of choices).
+std::vector<shared::XBusMessage> g_to_shell;
+bool SendToShell(const shared::XBusMessage& m) { g_to_shell.push_back(m); return true; }
+}  // namespace fbx::xserver
 
 // Counts LockService::lock() calls (lock_service_stub.cc).
 namespace fbx::xserver { extern std::atomic<int> g_stub_lock_calls; }
@@ -3280,6 +3287,90 @@ TEST_F(ServiceRoundtrip, KoreanImeComposesAndCommits) {
     auto other = makePipe();
     EXPECT_FALSE(ImeService::FilterKeyPress(other.svc, key(30, 'x')));
     EXPECT_EQ(drainCommits(p.peer), "아");
+}
+
+TEST_F(ServiceRoundtrip, HanjaReplacesTheWordBeforeTheCaret) {
+    const std::string path = ::testing::TempDir() + "fbx-hanja-" + std::to_string(::getpid());
+    { std::ofstream f(path); f << "# header\n\n국:國:나라 국\n국:菊:국화 국\n한국:韓國:대한민국\n"; }
+    ImeService::setDictionary(path);
+    fbx::xserver::g_to_shell.clear();
+    auto p = makePipe();
+    activate(p.svc, 3);
+    // The field's end: what it was asked, and everything it was told.
+    struct Heard { uint32_t query = 0; std::string committed; std::size_t replaced = 0; };
+    const auto hear = [&] {
+        Heard h;
+        fbx::shared::ImeText in;
+        for (;;) {
+            pollfd pfd{p.peer.fd(), POLLIN, 0};
+            if (::poll(&pfd, 1, 50) <= 0) return h;
+            auto r = p.peer.receiveMessage();
+            if (!r || r->first.size() < sizeof(InputMessage)) return h;
+            InputMessage m{};
+            std::memcpy(&m, r->first.data(), sizeof(m));
+            if (m.type_ == InputEventType::ImeQuery) h.query = static_cast<uint32_t>(m.value_a_);
+            if (m.type_ == InputEventType::ImeCommit) {
+                if (h.committed.empty()) h.replaced = static_cast<std::size_t>(m.char_value_);
+                if (in.take(m)) h.committed += in.text();
+            }
+        }
+    };
+    const auto answer = [&](uint32_t query, const std::string& text, bool selected = false) {
+        IMEContext c{};
+        c.query_ = query; c.selected_ = selected; c.bytes_ = static_cast<uint32_t>(text.size());
+        std::memcpy(c.text_, text.data(), text.size());
+        ImeService::ProcessMessage(p.svc, makeReq("com.freebsdx.IME", static_cast<uint32_t>(IMEOpcode::Context), 0, &c, sizeof(c)));
+    };
+    const auto press = [&](uint32_t code, char ch = 0) { return ImeService::FilterKeyPress(p.svc, key(code, ch)); };
+
+    // 한 is in the field, 국 is being composed: the word is both.
+    for (char c : std::string("rnr")) EXPECT_TRUE(press(30, c));
+    EXPECT_TRUE(press(123));
+    auto h = hear();
+    ASSERT_NE(h.query, 0u);
+    answer(h.query, "나는 한");
+    // The shell is told each row, then to show them: 韓國, 國, 菊.
+    ASSERT_EQ(fbx::xserver::g_to_shell.size(), 4u);
+    ImChoiceRow row{};
+    std::memcpy(&row, fbx::xserver::g_to_shell[0].payload_, sizeof(row));
+    EXPECT_STREQ(row.text_, "韓國"); EXPECT_STREQ(row.note_, "대한민국");
+    ImChoices shown{};
+    std::memcpy(&shown, fbx::xserver::g_to_shell[3].payload_, sizeof(shown));
+    EXPECT_EQ(shown.rows_, 3u); EXPECT_EQ(shown.selected_, 0u); EXPECT_EQ(shown.pages_, 1u);
+    EXPECT_TRUE(press(2));                                     // the first: 韓國
+    std::memcpy(&shown, fbx::xserver::g_to_shell.back().payload_, sizeof(shown));
+    EXPECT_EQ(shown.rows_, 0u);                                // and to put them away
+    h = hear();
+    EXPECT_EQ(h.committed, "韓國"); EXPECT_EQ(h.replaced, 3u);  // 한 only: 국 was never there
+    EXPECT_FALSE(press(2, '1'));                               // put away: 1 is a 1 again
+
+    // Already typed: the second choice for the last syllable (韓國, 國, 菊).
+    EXPECT_TRUE(press(67)); h = hear(); answer(h.query, "한국");
+    EXPECT_TRUE(press(4));
+    h = hear();
+    EXPECT_EQ(h.committed, "菊"); EXPECT_EQ(h.replaced, 3u);
+
+    // Selected text is replaced by being typed over, and only as a whole.
+    EXPECT_TRUE(press(123)); h = hear(); answer(h.query, "한국", true);
+    EXPECT_TRUE(press(28));
+    h = hear();
+    EXPECT_EQ(h.committed, "韓國"); EXPECT_EQ(h.replaced, 0u);
+
+    // An answer that comes after more typing, or to another question, opens nothing.
+    EXPECT_TRUE(press(123)); h = hear();
+    EXPECT_FALSE(press(30, ' '));
+    answer(h.query, "한국");
+    EXPECT_FALSE(press(2, '1'));
+    EXPECT_TRUE(press(123)); h = hear(); answer(h.query + 1, "한국");
+    EXPECT_FALSE(press(2, '1'));
+    // Esc puts it away and nothing changes; a key it can't use does its usual job.
+    EXPECT_TRUE(press(123)); h = hear(); answer(h.query, "한국");
+    EXPECT_TRUE(press(1));
+    EXPECT_TRUE(press(123)); h = hear(); answer(h.query, "한국");
+    EXPECT_FALSE(press(14));                                   // Backspace
+    EXPECT_EQ(hear().committed, "");
+    ImeService::ProcessMessage(p.svc, makeReq("com.freebsdx.IME", static_cast<uint32_t>(IMEOpcode::Deactivate), 0, nullptr, 0));
+    std::remove(path.c_str());
 }
 
 TEST_F(ServiceRoundtrip, InputMethodDefaultAppliesToPlainFields) {

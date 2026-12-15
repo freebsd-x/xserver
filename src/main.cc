@@ -1198,6 +1198,26 @@ int main(int argc, char** argv) {
         });
     }
 
+    // Hanja: the dictionary, installed or in the source tree; and where a field's
+    // window is, to put the list of choices beside its caret.
+    {
+        const std::string installed = peer::ownDirectory() + "../share/freebsdx/hanja.txt";
+        ImeService::setDictionary(fsn::exists(installed) ? installed
+                                  : fsn::exists("core/xserver/data/hanja.txt") ? "core/xserver/data/hanja.txt" : "../core/xserver/data/hanja.txt");
+        static uint32_t typed_into = 0;   // the window the list was opened for
+        ImeService::setRefocus([] {
+            if (focused_surface == 999u && g_surface_clients.contains(typed_into)) focused_surface = typed_into;
+        });
+        ImeService::setOrigin([](const IpcSocket* c) {
+            uint32_t id = focused_surface;
+            if (auto f = g_surface_clients.find(id); f == g_surface_clients.end() || f->second.get() != c)
+                for (const auto& [sid, client] : g_surface_clients) if (client.get() == c) id = sid;
+            typed_into = id;
+            const auto o = window_stack.windowOrigin(id);
+            return std::pair{o.x_, o.y_};
+        });
+    }
+
     // App bundles. Installed: the system's in <prefix>/share/freebsdx/apps
     // (root-owned, read-only) and the user's own, which AppManager installs
     // into, in ~/.local/share/freebsdx/apps. From a build folder: the source

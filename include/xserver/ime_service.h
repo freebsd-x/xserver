@@ -2,8 +2,11 @@
 
 #include "shared/protocol.h"
 #include "xserver/hangul.h"
+#include "xserver/hanja.h"
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace fbx::xserver {
 
@@ -29,6 +32,9 @@ class IpcSocket;
 // method (com.freebsdx.InputMethod, ConfigService "ime.default"). The 한/영 key
 // or Shift+Space toggles the focused field between Latin and that method.
 //
+// The 한자 key (F9 while typing Korean) turns the word before the caret into Hanja:
+// the field is asked what's there (ImeQuery), and the shell shows the choices.
+//
 class ImeService {
 public:
     // Called from main.cc immediately before routing a KeyPress to the focused client.
@@ -47,16 +53,28 @@ public:
     // What the focused field is using (the default when no field is focused).
     [[nodiscard]] static uint32_t currentLocale() noexcept;
 
-private:
-    // Build an InputMessage carrying up to 8 bytes of UTF-8 text.
-    static shared::InputMessage makeTextMsg(shared::InputEventType type,
-                                            const std::string& utf8) noexcept;
+    // The Hanja dictionary (data/hanja.txt), read when first needed.
+    static void setDictionary(std::string path) noexcept;
+    // Where a client's focused window is on the screen.
+    static void setOrigin(std::function<std::pair<float, float>(const IpcSocket*)> origin) noexcept;
+    // Gives that window the keyboard back: a click on the list took it to the shell.
+    static void setRefocus(std::function<void()> refocus) noexcept;
+    // A row of the list was clicked in the shell.
+    static void choose(uint32_t row) noexcept;
 
+private:
     // Send ImePreedit (empty string → clear the preedit display).
     static void sendPreedit(const std::string& preedit) noexcept;
 
     // Send ImeCommit with the given UTF-8 string.
-    static void sendCommit(const std::string& utf8) noexcept;
+    // `replace`: bytes before the caret that it stands for.
+    static void sendCommit(const std::string& utf8, std::size_t replace = 0) noexcept;
+
+    static void askContext() noexcept;
+    static void takeContext(const shared::IMEContext& c) noexcept;
+    static void showChoices() noexcept;
+    static void closeChoices() noexcept;
+    static void commitChoice() noexcept;
 
     // Clear composition without sending any event.
     static void clearComposition() noexcept;
@@ -74,6 +92,11 @@ private:
     static uint32_t                   locale_;       // 0=off, 1=ja, 3=ko
     static std::string                composition_;  // accumulated ASCII romaji
     static hangul::Composer           hangul_;
+    static hanja::List                list_;
+    static uint32_t                   query_;        // the open question to the field, 0 = none
+    static uint32_t                   queries_;
+    static bool                       selected_;     // converting what's selected
+    static float                      caret_x_, caret_y_, caret_h_;
 };
 
 // com.freebsdx.InputMethod — the input methods above as a list; SetActive

@@ -1,4 +1,5 @@
 #include "xserver/ime_service.h"
+#include "shared/ime_text.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/config_service.h"
 #include "xserver/xbus_reply.h"
@@ -7,9 +8,15 @@
 #include <cstring>
 #include <iostream>
 #include <span>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 namespace fbx::xserver {
+
+bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
 
 // ─── Static state ─────────────────────────────────────────────────────────────
 
@@ -17,10 +24,14 @@ std::shared_ptr<IpcSocket> ImeService::active_client_;
 uint32_t                   ImeService::locale_      = 0;
 std::string                ImeService::composition_;
 hangul::Composer           ImeService::hangul_;
+hanja::List                ImeService::list_;
+uint32_t                   ImeService::query_ = 0, ImeService::queries_ = 0;
+bool                       ImeService::selected_ = false;
+float                      ImeService::caret_x_ = 0, ImeService::caret_y_ = 0, ImeService::caret_h_ = 0;
 
 namespace {
 constexpr uint32_t kLocaleJa = 1, kLocaleKo = 3;
-constexpr uint32_t kKeySpace = 57, kKeyHangul = 122;   // evdev KEY_SPACE, KEY_HANGEUL
+constexpr uint32_t kKeySpace = 57, kKeyHangul = 122, kKeyHanja = 123, kKeyF9 = 67;   // evdev
 bool supportedLocale(uint32_t l) { return l == 0 || l == kLocaleJa || l == kLocaleKo; }
 }  // namespace
 
@@ -190,29 +201,17 @@ static void ensureTable() noexcept {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-shared::InputMessage ImeService::makeTextMsg(shared::InputEventType type,
-                                             const std::string& utf8) noexcept {
-    shared::InputMessage msg{};
-    msg.type_ = type;
-    uint32_t len = static_cast<uint32_t>(std::min(utf8.size(), size_t{8}));
-    msg.modifiers_ = len;
-    if (len > 0)
-        std::memcpy(&msg.value_a_, utf8.data(), std::min(len, 4u));
-    if (len > 4)
-        std::memcpy(&msg.value_b_, utf8.data() + 4, len - 4u);
-    return msg;
+static void sendText(IpcSocket& to, shared::InputEventType type, const std::string& utf8, std::size_t replace = 0) noexcept {
+    for (const auto& m : shared::imeMessages(type, utf8, static_cast<uint32_t>(replace)))
+        (void)to.sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
 void ImeService::sendPreedit(const std::string& preedit) noexcept {
-    if (!active_client_) return;
-    auto m = makeTextMsg(shared::InputEventType::ImePreedit, preedit);
-    (void)active_client_->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    if (active_client_) sendText(*active_client_, shared::InputEventType::ImePreedit, preedit);
 }
 
-void ImeService::sendCommit(const std::string& utf8) noexcept {
-    if (!active_client_ || utf8.empty()) return;
-    auto m = makeTextMsg(shared::InputEventType::ImeCommit, utf8);
-    (void)active_client_->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+void ImeService::sendCommit(const std::string& utf8, std::size_t replace) noexcept {
+    if (active_client_ && !utf8.empty()) sendText(*active_client_, shared::InputEventType::ImeCommit, utf8, replace);
 }
 
 void ImeService::clearComposition() noexcept {
@@ -326,6 +325,7 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
                                 const shared::InputMessage& msg) noexcept {
     // If the focused client changed, deactivate IME (finishing what was typed)
     if (active_client_ != focused_client) {
+        closeChoices();
         commitPending();
         hangul_.flush();
         composition_.clear();
@@ -338,9 +338,28 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     if (msg.value_b_ == 0) return false; // key release
 
     // Never intercept modified keys (Ctrl, Alt, Super)
-    if (msg.modifiers_ & 0xEu) return false; // bits 1(Ctrl) 2(Alt) 3(Super)
+    query_ = 0;   // (typing on before the field answered: the caret has moved)
+    if (msg.modifiers_ & 0xEu) { closeChoices(); return false; } // bits 1(Ctrl) 2(Alt) 3(Super)
 
     uint32_t key = static_cast<uint32_t>(msg.value_a_);
+
+    // The list of choices has the keyboard while it's open; a key it has no use for
+    // puts it away and does what it always does.
+    const bool hanja_key = key == kKeyHanja || (key == kKeyF9 && locale_ == kLocaleKo);
+    if (list_.isOpen()) {
+        if (hanja_key) { closeChoices(); return true; }
+        switch (list_.key(key)) {
+        case hanja::List::Key::Chosen: commitChoice(); return true;
+        case hanja::List::Key::Moved:  showChoices();  return true;
+        case hanja::List::Key::Closed: closeChoices(); return true;
+        case hanja::List::Key::Ignored:
+            if (key == 42 || key == 54) return false;   // Shift alone
+            closeChoices();
+        }
+    } else if (hanja_key && active_client_) {
+        askContext();
+        return true;
+    }
 
     // 한/영 or Shift+Space: toggle this field between Latin and the default
     // method (Korean when the default is Latin).
@@ -378,16 +397,7 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     // ── Enter: commit raw romaji as ASCII, then pass Enter through ────────────
     if (key == 28) {
         if (!composition_.empty()) {
-            // Commit each ASCII character individually as a regular KeyPress
-            for (char c : composition_) {
-                shared::InputMessage ascii_msg{};
-                ascii_msg.type_       = shared::InputEventType::ImeCommit;
-                ascii_msg.char_value_ = static_cast<int32_t>(c);
-                ascii_msg.modifiers_  = 1;
-                std::memcpy(&ascii_msg.value_a_, &c, 1);
-                (void)active_client_->sendMessage(
-                    {reinterpret_cast<const uint8_t*>(&ascii_msg), sizeof(ascii_msg)});
-            }
+            sendCommit(composition_);
             clearComposition();
         }
         return false; // let Enter through for newline / form submission
@@ -448,6 +458,8 @@ void ImeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     if (op == shared::IMEOpcode::Activate) {
         const auto* req = reinterpret_cast<const shared::IMEActivateRequest*>(msg.payload_);
         // Finish what was being typed into the previous field
+        closeChoices();
+        query_ = 0;
         if (active_client_ && active_client_ != client) commitPending();
         hangul_.flush();
         active_client_ = client;
@@ -458,12 +470,131 @@ void ImeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
     else if (op == shared::IMEOpcode::Deactivate) {
         if (active_client_ == client) {
+            closeChoices();
+            query_ = 0;
             commitPending();
             active_client_ = nullptr;
             locale_        = 0;
             std::cout << "[ime] Deactivated\n";
         }
     }
+    else if (op == shared::IMEOpcode::Context) {
+        shared::IMEContext c{};
+        std::memcpy(&c, msg.payload_, sizeof(c));
+        if (client == active_client_ && query_ != 0 && c.query_ == query_) takeContext(c);
+    }
+}
+
+// ─── Hanja ────────────────────────────────────────────────────────────────────
+
+namespace {
+std::string g_dictionary_path;
+std::function<std::pair<float, float>(const IpcSocket*)> g_origin;
+std::function<void()> g_refocus;
+
+// Mapped, not read: only the pages a search touches come into memory.
+std::string_view dictionary() noexcept {
+    static const std::string_view d = []() -> std::string_view {
+        const int fd = ::open(g_dictionary_path.c_str(), O_RDONLY | O_CLOEXEC);
+        struct stat st{};
+        void* p = fd >= 0 && ::fstat(fd, &st) == 0 && st.st_size > 0
+                      ? ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+        if (fd >= 0) ::close(fd);
+        if (p == MAP_FAILED) {
+            std::cerr << "[ime] No Hanja dictionary at '" << g_dictionary_path << "'\n";
+            return {};
+        }
+        return {static_cast<const char*>(p), static_cast<size_t>(st.st_size)};
+    }();
+    return d;
+}
+
+void toShell(shared::ImOpcode op, const void* payload, size_t n) noexcept {
+    shared::XBusMessage m{};
+    m.magic_ = shared::XBUS_MAGIC;
+    std::strncpy(m.service_name_, "com.freebsdx.InputMethod", sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(op);
+    std::memcpy(m.payload_, payload, n);
+    (void)SendToShell(m);
+}
+// Cut at a whole character.
+template <size_t N>
+void copyText(char (&to)[N], std::string_view s) noexcept {
+    size_t n = std::min(s.size(), N - 1);
+    while (n > 0 && n < s.size() && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    std::memcpy(to, s.data(), n);
+}
+}  // namespace
+
+void ImeService::setDictionary(std::string path) noexcept { g_dictionary_path = std::move(path); }
+void ImeService::setOrigin(std::function<std::pair<float, float>(const IpcSocket*)> origin) noexcept { g_origin = std::move(origin); }
+void ImeService::setRefocus(std::function<void()> refocus) noexcept { g_refocus = std::move(refocus); }
+
+void ImeService::askContext() noexcept {
+    if (++queries_ == 0) ++queries_;
+    query_ = queries_;
+    shared::InputMessage m{};
+    m.type_ = shared::InputEventType::ImeQuery;
+    m.value_a_ = static_cast<int32_t>(query_);
+    (void)active_client_->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
+
+void ImeService::takeContext(const shared::IMEContext& c) noexcept {
+    query_ = 0;
+    std::string text(c.text_, std::min<size_t>(c.bytes_, sizeof(c.text_)));
+    const std::string composing = locale_ == kLocaleKo ? hangul_.preedit() : std::string{};
+    selected_ = c.selected_ != 0 && composing.empty();
+    if (c.selected_ && !selected_) text.clear();   // what's typed is about to replace it
+    text += composing;
+    auto found = selected_ ? hanja::lookup(dictionary(), text) : hanja::choices(dictionary(), text);
+    if (found.empty()) return;
+    const auto [ox, oy] = g_origin ? g_origin(active_client_.get()) : std::pair{0.0f, 0.0f};
+    caret_x_ = ox + c.x_;
+    caret_y_ = oy + c.y_;
+    caret_h_ = c.height_;
+    list_.open(std::move(found));
+    showChoices();
+}
+
+void ImeService::showChoices() noexcept {
+    for (size_t i = 0; i < list_.pageSize(); ++i) {
+        const auto& c = list_.items()[list_.pageStart() + i];
+        shared::ImChoiceRow r{};
+        r.row_ = static_cast<uint32_t>(i);
+        copyText(r.text_, c.text);
+        copyText(r.note_, c.note);
+        toShell(shared::ImOpcode::ChoiceRow, &r, sizeof(r));
+    }
+    shared::ImChoices l{};
+    l.rows_ = static_cast<uint32_t>(list_.pageSize());
+    l.selected_ = static_cast<uint32_t>(list_.selected() - list_.pageStart());
+    l.page_ = static_cast<uint32_t>(list_.pageStart() / hanja::List::kPage);
+    l.pages_ = static_cast<uint32_t>((list_.items().size() + hanja::List::kPage - 1) / hanja::List::kPage);
+    l.x_ = caret_x_; l.y_ = caret_y_; l.height_ = caret_h_;
+    toShell(shared::ImOpcode::Choices, &l, sizeof(l));
+}
+
+void ImeService::closeChoices() noexcept {
+    if (!list_.isOpen()) return;
+    list_.close();
+    const shared::ImChoices none{};
+    toShell(shared::ImOpcode::Choices, &none, sizeof(none));
+}
+
+void ImeService::commitChoice() noexcept {
+    const hanja::Choice c = list_.items()[list_.selected()];
+    closeChoices();
+    // The syllable being composed is the end of what's converted, and isn't in the
+    // field yet: only what comes before it is replaced there.
+    const size_t composing = locale_ == kLocaleKo ? hangul_.flush().size() : 0;
+    sendPreedit("");
+    sendCommit(c.text, selected_ || c.replaces <= composing ? 0 : c.replaces - composing);
+}
+
+void ImeService::choose(uint32_t row) noexcept {
+    if (!list_.select(row)) return;
+    commitChoice();
+    if (g_refocus) g_refocus();
 }
 
 // ─── InputMethodService ───────────────────────────────────────────────────────
@@ -504,6 +635,12 @@ void InputMethodService::handleMessage(const shared::XBusMessage& msg,
         if (!ok) std::cerr << "[ime] Unknown input method '" << req.name_ << "'\n";
         svc::ack(msg, client, kName);
         if (ok) svc::broadcast<char>(kName, static_cast<uint32_t>(O::MethodChanged), nullptr);
+        break;
+    }
+    case O::Choose: {   // (the service is the shell's alone)
+        uint32_t row = 0;
+        std::memcpy(&row, msg.payload_, sizeof(row));
+        ImeService::choose(row);
         break;
     }
     default: break;
