@@ -13,6 +13,10 @@ public:
     // arg is scale percent) and push the persisted value immediately. nullptr detaches.
     static void init(std::function<void(uint32_t)> apply) noexcept;
 
+    // A scale the user chose, in percent: saved, applied and told to everyone.
+    // False, and nothing done, if it isn't one of those offered.
+    static bool set(uint32_t pct) noexcept;
+
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

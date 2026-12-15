@@ -949,6 +949,9 @@ int main(int argc, char** argv) {
                                    static_cast<float>(screen_h));
         window_stack.setOutputLayout({oi});
         DisplayService::setOutputs({oi});
+        DisplayScaleService::init([](uint32_t pct) {   // the saved one, as on a real screen
+            DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(pct) / 100.0f);
+        });
         if (headless_scale_pct != 100)
             DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(headless_scale_pct) / 100.0f);
 

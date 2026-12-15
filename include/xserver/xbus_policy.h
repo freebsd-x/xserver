@@ -25,7 +25,7 @@ inline constexpr std::string_view kPrefix = "com.freebsdx.";
 // Services only the shell may call: they change the system or reach the root
 // broker.
 inline constexpr std::string_view kShellOnly[] = {
-        "A11ySettings", "A11yPanel", "AirplaneMode", "AppSandbox", "AudioOutput", "AutoBrightness", "BatteryDrain",
+        "AirplaneMode", "AppSandbox", "AudioOutput", "AutoBrightness", "BatteryDrain",
         "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter", "CursorSize",
         "DNS", "DataSaver", "DiskUsage", "DisplayArrange", "DisplayScale", "DnsConfig",
         "DoNotDisturb", "Dock", "Energy", "Firewall", "FocusMode", "FramePerf",
@@ -47,7 +47,7 @@ inline constexpr std::string_view kShellOnly[] = {
 // default was open: KernelModules, which unloads kernel modules through the
 // root broker, was callable by every app because nobody had listed it.)
 inline constexpr std::string_view kAppServices[] = {
-        "Accessibility", "AppManager", "Archive", "Audio", "Automation", "Backlight", "Bluetooth",
+        "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "Archive", "Audio", "Automation", "Backlight", "Bluetooth",
         "Calendar", "Camera", "Clipboard", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
         "FileChooser", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "Locale",
         "Lock", "MIME", "MediaPlayer", "Network", "Notes", "Notification", "PackageSigning", "Ping",

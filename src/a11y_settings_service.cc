@@ -144,13 +144,14 @@ void A11ySettingsService::handlePanelMessage(const shared::XBusMessage& msg,
         if (!f.large_text_ && preset >= 2) ConfigService::set("a11y.font_preset", "1");
         ConfigService::set("a11y.magnifier", b(f.magnifier_));
         ConfigService::set("a11y.magnifier_scale", std::to_string(std::clamp(f.magnifier_scale_, 100u, 500u)));
-        ReduceMotionService::setEnabled(f.reduce_motion_ != 0);
         ConfigService::set("a11y.sticky_keys", b(f.sticky_keys_));
         ConfigService::set("a11y.slow_keys", b(f.slow_keys_));
         ConfigService::set("a11y.slow_keys_delay_ms", std::to_string(std::min(f.slow_keys_delay_ms_, 2000u)));
         ConfigService::set("a11y.bounce_keys", b(f.bounce_keys_));
         ConfigService::set("a11y.cursor_size", std::to_string(std::clamp(f.cursor_size_, 1u, 4u)));
         setReader(f.screen_reader_ != 0);
+        // Last: it tells everyone by itself, and what it tells must be all saved.
+        ReduceMotionService::setEnabled(f.reduce_motion_ != 0);
         bcast(build());
         break;
     }

@@ -1,4 +1,5 @@
 #include "xserver/display_service.h"
+#include "xserver/display_scale_service.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/drm_device.h"
@@ -102,7 +103,10 @@ void DisplayService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         DisplayScaleRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         if (stack && req.scale_ > 0.0f) {
-            applyOutputScale(stack, req.output_idx_, req.scale_);
+            // The primary output's is a setting: saved, so it's there at the next start.
+            const auto pct = static_cast<uint32_t>(std::clamp(req.scale_, 0.1f, 10.0f) * 100.0f + 0.5f);
+            if (req.output_idx_ != 0 || !DisplayScaleService::set(pct))
+                applyOutputScale(stack, req.output_idx_, req.scale_);
             std::cout << "[DisplayService] SetOutputScale: output=" << req.output_idx_
                       << " scale=" << req.scale_ << "\n";
         }

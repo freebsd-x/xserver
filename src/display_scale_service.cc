@@ -10,9 +10,8 @@ namespace {
 constexpr const char* kService = "com.freebsdx.DisplayScale";
 constexpr const char* kKey     = "display.scale_pct";
 std::function<void(uint32_t)> g_apply;   // set via init()
-uint32_t validate(uint32_t p) {
-    return (p == 100 || p == 150 || p == 200 || p == 300) ? p : 100u;
-}
+bool offered(uint32_t p) { return p == 100 || p == 150 || p == 200 || p == 300; }
+uint32_t validate(uint32_t p) { return offered(p) ? p : 100u; }
 uint32_t current() {
     std::string v = ConfigService::get(kKey, "100");
     try { return validate(static_cast<uint32_t>(std::stoul(v))); } catch (...) { return 100u; }
@@ -37,6 +36,13 @@ void DisplayScaleService::init(std::function<void(uint32_t)> apply) noexcept {
     g_apply = std::move(apply);
     if (g_apply) g_apply(current());   // push persisted scale at startup
 }
+bool DisplayScaleService::set(uint32_t pct) noexcept {
+    if (!offered(pct)) return false;
+    ConfigService::set(kKey, std::to_string(pct));
+    if (g_apply) g_apply(pct);   // live, on the output
+    bcast(pct);
+    return true;
+}
 void DisplayScaleService::handleMessage(const shared::XBusMessage& msg,
                                         std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::DisplayScaleOpcode;
@@ -46,10 +52,7 @@ void DisplayScaleService::handleMessage(const shared::XBusMessage& msg,
         break;
     case O::SetScale: {
         shared::DisplayScalePctRequest req{}; std::memcpy(&req, msg.payload_, sizeof(req));
-        uint32_t pct = validate(req.scale_pct_);
-        ConfigService::set(kKey, std::to_string(pct));
-        if (g_apply) g_apply(pct);   // apply live to the output
-        bcast(pct);
+        (void)set(validate(req.scale_pct_));
         break;
     }
     default: break;

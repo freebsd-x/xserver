@@ -197,6 +197,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return from({"settings"});
     if (svc == "com.freebsdx.ScreenTimeout")
         return from({"settings"});
+    if (svc == "com.freebsdx.A11yPanel" || svc == "com.freebsdx.A11ySettings")
+        return from({"settings"});             // (apps read theirs from Accessibility's Preferences)
     if (svc == "com.freebsdx.Lock")
         return !is(LockOpcode::SetTimeout) || from({"settings"});
     if (svc == "com.freebsdx.Power")

@@ -1,6 +1,7 @@
 #include "xserver/wifi_commands.h"
 #include "xserver/wpa_ctrl.h"
 #include "xserver/network_service.h"
+#include "xserver/wifi_signal.h"
 #include "xserver/config_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -93,12 +94,8 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
             if (line.rfind("wpa_state=COMPLETED", 0) == 0)
                 status.is_connected_ = 1;
         }
-        // Signal strength via ifconfig
-        std::string if_out = runCmd({"ifconfig", wlan});
-        std::smatch m;
-        std::regex rssi_re(R"((-\d+)dBm)");
-        if (std::regex_search(if_out, m, rssi_re))
-            status.signal_strength_ = std::stoi(m[1].str());
+        if (status.is_connected_)
+            status.signal_strength_ = wifi::signalDbm(runCmd({"ifconfig", wlan, "list", "sta"}));
     }
 
     // IP address from ioctl
