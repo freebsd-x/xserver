@@ -1,0 +1,110 @@
+#!/bin/sh
+# fbx-hwreport: what FreeBSD-X needs to know about this machine, in one text file
+# to send back after trying the desktop on it. No root needed.
+#
+#   fbx-hwreport [-o FILE]     (default: ~/fbx-hwreport-YYYYmmdd-HHMM.txt)
+#
+# It holds no serial numbers, MAC or IP addresses, or the host name. It does
+# hold the machine's maker and model, its devices, and the warnings and errors
+# from the last desktop session's log: look it over before sending it.
+
+OUT="$HOME/fbx-hwreport-$(date +%Y%m%d-%H%M).txt"
+while getopts o: opt; do
+    case $opt in
+        o) OUT=$OPTARG ;;
+        *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    esac
+done
+
+LOG="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx/freebsdx.log"
+have() { command -v "$1" >/dev/null 2>&1; }
+section() { printf '\n== %s ==\n' "$1"; }
+
+# Which graphics path a display controller's PCI vendor means for FreeBSD-X.
+gpu_path() {
+    case $1 in
+        0x8086) echo "Intel: xdrm_intel (FreeBSD-X's own driver) or i915kms (drm-kmod). Tested." ;;
+        0x1002) echo "AMD: amdgpu or radeonkms (drm-kmod). Not yet tested with FreeBSD-X." ;;
+        0x10de) echo "NVIDIA: nvidia-drm. Not tested; the desktop needs KMS and dma-buf from it." ;;
+        0x1af4|0x1234|0x15ad) echo "Virtual GPU: xdrm_fb (the firmware framebuffer) only." ;;
+        *) echo "Unknown vendor $1: untested." ;;
+    esac
+}
+
+{
+echo "FreeBSD-X hardware report, $(date '+%Y-%m-%d %H:%M %Z')"
+
+section "System"
+echo "FreeBSD $(freebsd-version -k 2>/dev/null) (kernel), $(freebsd-version -u 2>/dev/null) (userland), $(uname -m)"
+echo "Machine: $(kenv -q smbios.system.maker 2>/dev/null) $(kenv -q smbios.system.product 2>/dev/null)"
+echo "CPU: $(sysctl -n hw.model) ($(sysctl -n hw.ncpu) threads)"
+echo "Memory: $(( $(sysctl -n hw.physmem) / 1048576 )) MB"
+echo "Firmware: $(sysctl -n machdep.bootmethod 2>/dev/null)"
+
+section "Graphics"
+# Each display controller: its vendor/device ids and names, and what it means here.
+pciconf -lv 2>/dev/null | awk '
+    /^[a-z]/ { disp = ($0 ~ /class=0x03/) }
+    disp && (/^[a-z]/ || /^ *(vendor|device) *=/) { print }
+' | while IFS= read -r line; do
+    echo "$line"
+    case $line in
+        *class=0x03*) v=$(echo "$line" | sed -n 's/.*[[:space:]]vendor=\(0x[0-9a-f]\{4\}\).*/\1/p')
+                      [ -n "$v" ] && echo "  -> $(gpu_path "$v")" ;;
+    esac
+done
+echo "Graphics modules loaded:"
+kldstat | awk 'NR > 1 { print $5 }' | grep -E 'drm|i915|amdgpu|radeon|nvidia|xdrm|dmabuf|linuxkpi' | sed 's/^/  /'
+echo "/dev/dri:"
+ls -l /dev/dri/ 2>/dev/null | awk 'NR > 1 { print "  " $1, $3, $4, $NF }'
+if have vulkaninfo; then
+    echo "Vulkan:"
+    vulkaninfo --summary 2>/dev/null | grep -E 'apiVersion|deviceName|deviceType|driverName|driverInfo' | sed 's/^ */  /'
+else
+    echo "Vulkan: vulkaninfo not installed (pkg install vulkan-tools for this part)"
+fi
+
+section "Displays (from the last desktop session)"
+if [ -r "$LOG" ]; then
+    grep -aE 'Hardware Probed|Output [0-9]+:|output\(s\) enabled|drawn straight into|copied to the screen|hot-plug' "$LOG" |
+        sed 's/\x1b\[[0-9;]*m//g' | sort -u
+else
+    echo "no log at $LOG (start the desktop once with fbx-startx)"
+fi
+
+section "Input"
+ls /dev/input/ 2>/dev/null | tr '\n' ' '; echo
+sysctl -n kern.evdev.rcpt_mask >/dev/null 2>&1 && echo "evdev: kern.evdev.rcpt_mask=$(sysctl -n kern.evdev.rcpt_mask)"
+for d in $(sysctl -N dev.atkbdc dev.psm dev.hms dev.hkbd dev.iichid dev.ietp dev.wmt 2>/dev/null | sed -n 's/^\(dev\.[a-z]*\.[0-9]*\)\.%desc$/\1/p'); do
+    echo "  $d: $(sysctl -n "$d.%desc")"
+done
+
+section "Sound"
+cat /dev/sndstat 2>/dev/null | grep -E '^pcm|^Installed' || echo "no sound devices"
+
+section "Network and Bluetooth"
+echo "Interfaces: $(ifconfig -l)"
+w=$(sysctl -n net.wlan.devices 2>/dev/null); echo "Wireless hardware: ${w:-none}"
+sysctl -N dev 2>/dev/null | sed -n 's/^\(dev\.\(iwmbt\|ubt\|ng_ubt\|rtlbt\)\.[0-9]*\)\.%desc$/\1/p' |
+    while read -r d; do echo "Bluetooth: $d: $(sysctl -n "$d.%desc")"; done
+usbconfig 2>/dev/null | grep -iE 'bluetooth|wireless' | sed 's/^ugen[0-9.]*: //; s/^/Bluetooth (USB): /'
+
+section "Power"
+echo "Sleep states: $(sysctl -n hw.acpi.supported_sleep_state 2>/dev/null)"
+echo "Lid/suspend: lid_switch_state=$(sysctl -n hw.acpi.lid_switch_state 2>/dev/null) suspend_state=$(sysctl -n hw.acpi.suspend_state 2>/dev/null) vt.suspendswitch=$(sysctl -n kern.vt.suspendswitch 2>/dev/null)"
+b=$(ls /dev/backlight/ 2>/dev/null | tr '\n' ' '); echo "Backlight: ${b:-none}"
+sysctl -n hw.acpi.battery.life >/dev/null 2>&1 && echo "Battery: $(sysctl -n hw.acpi.battery.life)%"
+
+section "FreeBSD-X"
+if have pkg; then
+    pkg query '%n %v' freebsd-x freebsd-x-kmod 2>/dev/null || echo "freebsd-x package not installed"
+fi
+echo "xsessiond_enable=$(sysrc -n xsessiond_enable 2>/dev/null) xsessiond_compositor=$(sysrc -n xsessiond_compositor 2>/dev/null)"
+if [ -r "$LOG" ]; then
+    echo "Warnings and errors from the last session ($LOG):"
+    grep -aiE 'error|fail|warn|denied|crash|abort' "$LOG" | sed 's/\x1b\[[0-9;]*m//g' |
+        sed 's/[0-9a-f]\{2\}\(:[0-9a-f]\{2\}\)\{5\}/<mac>/g' | sort | uniq -c | sort -rn | head -40
+fi
+} > "$OUT" 2>&1
+
+echo "Wrote $OUT. Look it over, then send it back."
