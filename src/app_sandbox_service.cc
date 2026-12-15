@@ -1,4 +1,5 @@
 #include "xserver/app_sandbox_service.h"
+#include "xserver/config_service.h"
 #include "xserver/consent_broker.h"
 #include "shared/logger.h"
 
@@ -20,6 +21,15 @@ void AppSandboxService::init() noexcept {
 
 bool AppSandboxService::decided(const std::string& app, PermissionStore::Capability cap) noexcept {
     return store().decided(app, cap);
+}
+
+static std::string hostsKey(const std::string& app) { return "network.hosts." + app; }
+
+// (A setting's value is one line, so spaces part them there.)
+std::string AppSandboxService::allowedHosts(const std::string& app) noexcept {
+    std::string v = ConfigService::get(hostsKey(app), "");
+    for (char& c : v) if (c == ' ') c = '\n';
+    return v;
 }
 
 bool AppSandboxService::isAllowed(const std::string& app,
@@ -82,6 +92,12 @@ void AppSandboxService::handleMessage(const shared::XBusMessage& msg,
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.identifier_[sizeof(req.identifier_) - 1] = '\0';
         if (req.permission_ < PermissionStore::kNumCaps) {
+            // Agreed to what the card showed, not to what the manifest says by now.
+            if (std::string hosts = consent::asked(req.identifier_, req.permission_);
+                req.permission_ == PermissionStore::Net && req.allowed_ != 0 && !hosts.empty()) {
+                for (char& c : hosts) if (c == '\n') c = ' ';
+                ConfigService::set(hostsKey(req.identifier_), hosts);
+            }
             setPermission(req.identifier_, static_cast<PermissionStore::Capability>(req.permission_),
                           req.allowed_ != 0);
             // The answer to a first-use prompt (or a change in Settings):

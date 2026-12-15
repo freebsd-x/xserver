@@ -1,3 +1,5 @@
+#include "xserver/fetch_policy.h"
+#include "xserver/mini_json.h"
 #include "xserver/wire_string.h"
 #include "xserver/desktop_services.h"
 #include "xserver/peer_identity.h"
@@ -133,7 +135,8 @@ std::vector<InstalledApp> installedApps() noexcept {
             if (de.path().extension() != ".xapp") continue;
             auto json = readFile((de.path() / "manifest.json").string());
             if (!json) continue;
-            InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}, system};
+            InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}, system, {}};
+            if (!system) a.hosts = fetch_policy::appHosts(mini_json::array(*json, "network"));
             std::string exe = desktop::jsonString(*json, "executable");
             if (!exe.empty()) a.exec = std::filesystem::absolute(de.path() / exe, ec).string();
             a.base = exe.empty() ? de.path().stem().string() : std::filesystem::path(exe).filename().string();

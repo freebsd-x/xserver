@@ -19,6 +19,7 @@ struct InstalledApp {
     std::string exec;   // bundle dir + manifest "executable"
     std::string base;   // binary name the build produces (out/<base>[_app]), lowercased
     bool system = false;   // from the system's folder (root's to change), not the user's
+    std::string hosts;     // not the system's: those its manifest asks to fetch from (fetch_policy::appHosts)
 };
 // Sorted by name. A user's bundle can't take an identifier a system one has,
 // nor one under kReservedIdPrefix: those are the system's apps'.

@@ -25,7 +25,10 @@ void setReplay(Replay replay) noexcept;
 // is asked once per (app, cap) while a question is open; at most 16 requests
 // are kept per question (more are dropped — the app is re-asking anyway).
 void hold(const std::string& app, const std::string& display_name, uint32_t cap,
-          std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept;
+          std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, const std::string& detail = {}) noexcept;
+
+// What the open question about (app, cap) showed (hold's `detail`): the answer is to that.
+[[nodiscard]] std::string asked(const std::string& app, uint32_t cap) noexcept;
 
 // The user decided `cap` for `app`: replay its held requests (in order).
 void resolve(const std::string& app, uint32_t cap) noexcept;

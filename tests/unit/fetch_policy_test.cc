@@ -178,3 +178,38 @@ TEST(WebPolicy, SitesAreOurEnginesSites) {
     EXPECT_EQ(registrableDomain("localhost"), "localhost");
     EXPECT_EQ(registrableDomain(".a.b"), "a.b");
 }
+
+// ── Apps from outside: the hosts a manifest names ─────────────────────────────
+TEST(FetchPolicyAppHosts, OnlyFullPublicNames) {
+    for (const char* ok : {"api.example.com", "example.org", "a-b.example.co.kr", "xn--3e0b707e.example"}) EXPECT_TRUE(fp::hostNameAllowed(ok)) << ok;
+    for (const char* no : {"", "localhost", "printer", "nas.local", "router.lan", "db.internal", "127.0.0.1", "10.0.0.1", "1.1", "*.example.com",
+                           "Example.com", "a..b.com", ".example.com", "example.com.", "-a.com", "a-.com", "a.com/x", "a.com:80", "u@a.com", "a b.com", "a.com\n"})
+        EXPECT_FALSE(fp::hostNameAllowed(no)) << no;
+}
+
+TEST(FetchPolicyAppHosts, TheWholeListOrNone) {
+    EXPECT_EQ(fp::appHosts({"a.example.com", "b.example.com"}), "a.example.com\nb.example.com");
+    EXPECT_EQ(fp::appHosts({}), "");
+    EXPECT_EQ(fp::appHosts({"a.example.com", "localhost"}), "");
+    EXPECT_EQ(fp::appHosts({"a.com", "b.com", "c.com", "d.com", "e.com"}), "");          // more than the card has rows for
+    const std::string big = std::string(55, 'a') + ".com";
+    EXPECT_EQ(fp::appHosts({big, big, big}), "");                                        // longer than it can carry
+}
+
+TEST(FetchPolicyAppHosts, ExactHostsOverHttps) {
+    const std::string hosts = "api.example.com\nimg.example.com";
+    EXPECT_TRUE(fp::namedHost(hosts, "https://api.example.com/v1?q=1"));
+    EXPECT_TRUE(fp::namedHost(hosts, "https://IMG.example.com/"));
+    for (const char* no : {"http://api.example.com/", "https://example.com/", "https://x.api.example.com/", "https://api.example.com.evil.com/",
+                           "https://api.example.com@evil.com/", "https://api.example.com:8443/", "file:///etc/passwd"})
+        EXPECT_FALSE(fp::namedHost(hosts, no)) << no;
+    EXPECT_FALSE(fp::namedHost("", "https://api.example.com/"));
+}
+
+TEST(FetchPolicyAppHosts, ANewHostIsntCovered) {
+    EXPECT_TRUE(fp::hasHosts("a.com\nb.com", "b.com"));
+    EXPECT_TRUE(fp::hasHosts("a.com", ""));
+    EXPECT_FALSE(fp::hasHosts("a.com", "a.com\nc.com"));
+    EXPECT_FALSE(fp::hasHosts("", "a.com"));
+    EXPECT_FALSE(fp::hasHosts("aa.com", "a.com"));
+}

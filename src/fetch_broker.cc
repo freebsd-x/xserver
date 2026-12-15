@@ -7,6 +7,8 @@
 #include "xserver/wire_string.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/desktop_services.h"
+#include "xserver/app_sandbox_service.h"
+#include "xserver/consent_broker.h"
 #include "xserver/fetch_policy.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/peer_identity.h"
@@ -409,6 +411,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
         const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
         if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
+        req.flags_ &= ~shared::kFetchAppHost;   // (ours to say)
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {
             // "<page url>\nR" or "<page url>\nW<cookie>": the page's address checked like
@@ -479,8 +482,23 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Browsing is for our web engine alone, the viewer or the Browser app built on
         // it, known by what they run.
         const std::string app = web && peer::isOneOf(client->fd(), {"xwebview", "browser"}) ? fetch_policy::kWebApp : verifiedAppId(client->fd());
-        const bool permitted = web ? app == fetch_policy::kWebApp && fetch_policy::webUrlAllowed(url)
-                                   : fetch_policy::allowed(app, req.url_);
+        bool permitted = web ? app == fetch_policy::kWebApp && fetch_policy::webUrlAllowed(url)
+                             : fetch_policy::allowed(app, req.url_);
+        if (!web && !permitted && !app.empty()) {
+            // An app from outside: a host its bundle names, once the user agrees.
+            for (const auto& a : installedApps()) {
+                if (a.id != app || a.system || !fetch_policy::namedHost(a.hosts, req.url_)) continue;
+                const bool decided = AppSandboxService::decided(app, PermissionStore::Net);
+                if (decided && !AppSandboxService::isAllowed(app, PermissionStore::Net)) break;
+                if (!decided || !fetch_policy::hasHosts(AppSandboxService::allowedHosts(app), a.hosts)) {
+                    consent::hold(app, a.name, PermissionStore::Net, client, msg, a.hosts);   // asked; the answer replays it
+                    return;
+                }
+                permitted = true;
+                req.flags_ |= shared::kFetchAppHost;
+                break;
+            }
+        }
         // The compositor's identity can't be claimed by an app's manifest.
         if (app == fetch_policy::kCompositor || !permitted) {
             std::cerr << "[Fetch] DENIED: " << (app.empty() ? "unknown app" : app) << " → " << url.substr(0, 200) << "\n";

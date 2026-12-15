@@ -23,6 +23,8 @@ public:
     static bool isAllowed(const std::string& app,
                           PermissionStore::Capability cap) noexcept;
     static bool decided(const std::string& app, PermissionStore::Capability cap) noexcept;
+    // The hosts the user agreed `app` may fetch from, one a line (kept in the settings).
+    static std::string allowedHosts(const std::string& app) noexcept;
 
     // Record a grant/revoke, persist it and broadcast PermsChanged (also used
     // by com.freebsdx.AppPerms).

@@ -78,6 +78,7 @@ struct Job {
     // and the page asking would read what it answered.
     std::string cookie_site;
     int hops = 0;
+    bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
 };
 const bool g_trace = std::getenv("FBX_FETCH_TRACE") != nullptr;   // per-request timing to the log
@@ -591,6 +592,8 @@ void networkLoop() {
             if (job.web) {
                 limit = xserver::fetch_policy::kWebMaxBytes;   // the compositor checked who's asking
             }
+            xserver::fetch_policy::Url app_url;
+            if (job.app_host) limit = xserver::fetch_policy::kAppMaxBytes;
             if (job.doc_cookie) {
                 // Here, on the thread whose transfers share the jar.
                 if (!g_cookie_jar) {
@@ -602,7 +605,8 @@ void networkLoop() {
                     r.http_status_ = 200;
                 }
                 finish(job, r, body, now);
-            } else if (!job.web && !xserver::fetch_policy::knownHost(job.url, &cacheable, &limit)) {
+            } else if (job.app_host ? !(xserver::fetch_policy::parse(job.url, app_url) && app_url.https)
+                                    : !job.web && !xserver::fetch_policy::knownHost(job.url, &cacheable, &limit)) {
                 r.status_ = static_cast<int32_t>(shared::FetchStatus::Denied);
                 finish(job, r, body, now);
             } else if (cacheable && readCache(job.url, body)) {
@@ -614,6 +618,7 @@ void networkLoop() {
                 auto* t = new Transfer{std::move(job), {{}, limit}, cacheable, now};
                 setOptions(c, t->job.url, &t->body);
                 if (t->job.web) setWebOptions(c);
+                if (t->job.app_host) curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
                 if (!t->job.cookie_site.empty()) curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
                 if (t->job.web && t->job.cookies && g_cookies) {
                     curl_easy_setopt(c, CURLOPT_SHARE, g_cookies);
@@ -777,6 +782,7 @@ int main() {
         std::string url(req.url_);
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
+        job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);
         if ((req.flags_ & shared::kFetchDocCookie) && job.cookies) {
             // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie>".
             struct stat st{};

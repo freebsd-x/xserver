@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Which hosts each app may fetch through com.freebsdx.Fetch. The compositor
 // checks a request against the calling app's (verified) identity; xfetch
@@ -279,6 +280,74 @@ inline bool knownHost(std::string_view url, bool* cacheable = nullptr, size_t* m
     if (cacheable) *cacheable = cache;
     if (max_bytes) *max_bytes = limit;
     return found;
+}
+
+// ── Apps from outside ─────────────────────────────────────────────────────────
+// An app that isn't the system's names its hosts in its manifest ("network"), and the
+// user is asked the first time it fetches, and again if the list gains one. The card
+// shows them all, so a list that wouldn't fit it isn't taken.
+inline constexpr size_t kMaxAppHosts = 4;
+inline constexpr size_t kMaxAppHostsText = 139;   // joined (AppSandboxConsentRequest::detail_)
+inline constexpr size_t kAppMaxBytes = 8 * kMiB;
+
+// A full host name ("api.example.com"), lower case: not an address, not a local name.
+inline bool hostNameAllowed(std::string_view h) {
+    if (h.empty() || h.size() > 63 || h.find('.') == std::string_view::npos) return false;
+    size_t label = 0;
+    for (size_t i = 0; i <= h.size(); ++i) {
+        if (i == h.size() || h[i] == '.') {
+            if (label == 0 || h[i - 1] == '-') return false;
+            label = 0;
+            continue;
+        }
+        const char c = h[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && label > 0))) return false;
+        ++label;
+    }
+    const std::string_view last = h.substr(h.rfind('.') + 1);
+    if (last[0] >= '0' && last[0] <= '9') return false;   // an address
+    for (std::string_view no : {"local", "localhost", "internal", "lan", "home", "arpa"})
+        if (last == no) return false;
+    return true;
+}
+
+// The manifest's list as the user is shown it, one host a line; empty if any of it
+// isn't a host name or it's too long.
+inline std::string appHosts(const std::vector<std::string>& named) {
+    if (named.size() > kMaxAppHosts) return {};
+    std::string out;
+    for (const auto& h : named) {
+        if (!hostNameAllowed(h)) return {};
+        if (!out.empty()) out += '\n';
+        out += h;
+    }
+    return out.size() <= kMaxAppHostsText ? out : std::string{};
+}
+
+// Is `host` a line of `hosts`? And every line of `some` one of `all`?
+inline bool hasHost(std::string_view hosts, std::string_view host) {
+    while (!hosts.empty()) {
+        const size_t eol = hosts.find('\n');
+        if (hosts.substr(0, eol) == host) return true;
+        if (eol == std::string_view::npos) break;
+        hosts.remove_prefix(eol + 1);
+    }
+    return false;
+}
+inline bool hasHosts(std::string_view all, std::string_view some) {
+    while (!some.empty()) {
+        const size_t eol = some.find('\n');
+        if (!hasHost(all, some.substr(0, eol))) return false;
+        if (eol == std::string_view::npos) break;
+        some.remove_prefix(eol + 1);
+    }
+    return true;
+}
+
+// May an app whose manifest names `hosts` ask for `url` at all?
+inline bool namedHost(std::string_view hosts, std::string_view url) {
+    Url u;
+    return parse(url, u) && u.https && hasHost(hosts, u.host);
 }
 
 }  // namespace fbx::xserver::fetch_policy
