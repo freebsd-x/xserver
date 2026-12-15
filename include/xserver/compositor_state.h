@@ -1,4 +1,5 @@
 #pragma once
+#include "xserver/key_filters.h"
 
 // The compositor's shared state: what main() and the parts of its event loop
 // (compositor_loop.h) all read and change. It was file-level statics in
@@ -84,6 +85,11 @@ extern float cursor_y;
 extern uint32_t focused_surface;
 extern uint32_t g_cursor_shape;
 extern float g_cursor_size_factor;
+// Reduce motion (an accessibility setting): windows open, close, move and
+// switch without animating.
+extern bool g_reduce_motion;
+// Sticky, slow and bounce keys (accessibility settings), for the input manager.
+extern KeyFilters::Config g_key_filters;
 float cursorSizeFactor(uint32_t size) noexcept;
 extern bool g_pointer_button_down;
 extern uint32_t g_hover_surface;

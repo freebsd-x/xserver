@@ -228,6 +228,11 @@ void renderTick(CompositorContext& c) {
     if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
     // A held key's repeat, as if typed (before anything here can wait on a frame).
     if (auto again = g_key_repeat.due(fbx::xserver::KeyRepeat::Clock::now())) handleInput(c, *again);
+    // Accessibility key filters: as set now; slow keys held long enough, typed.
+    if (input) {
+        input->setKeyFilters(g_key_filters);
+        for (auto& m : input->dueKeys()) handleInput(c, m);
+    }
     if (comp->frameBusy()) return;   // the last one's still being drawn
     if (g_flip_pending) {
         // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
@@ -249,6 +254,7 @@ void renderTick(CompositorContext& c) {
         dw = std::abs(cursor_x - last_cursor_x) + 40;
         dh = std::abs(cursor_y - last_cursor_y) + 40;
         last_cursor_x = cursor_x; last_cursor_y = cursor_y;
+        if (comp->magnifying()) g_scene_dirty = true;   // the magnified view follows the pointer
     }
 
     // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
@@ -262,7 +268,7 @@ void renderTick(CompositorContext& c) {
         cfg.height_ = told.height;
         (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     }
-    MotionEngine::step(0.016f, window_stack);
+    MotionEngine::step(0.016f, window_stack, g_reduce_motion);
     for (const auto& w : window_stack.getWindows()) {
         if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||
             std::abs(w.position_.y_ - w.target_position_.y_) > 0.1f) {

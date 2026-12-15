@@ -4,7 +4,7 @@
 
 namespace fbx::xserver {
 
-void MotionEngine::step(float dt, WindowStack& window_stack) noexcept {
+void MotionEngine::step(float dt, WindowStack& window_stack, bool reduce_motion) noexcept {
     // Premium Spring Constants (iOS-like damping)
     const float stiffness = 210.0f;
     const float damping = 28.0f;
@@ -20,17 +20,24 @@ void MotionEngine::step(float dt, WindowStack& window_stack) noexcept {
         }
     };
 
+    // Reduce motion (accessibility): things are where they're going at once.
+    // Fades stay: they don't move anything, and a closing window ends with one.
+    auto move = [&](float& current, float target, float& velocity) {
+        if (reduce_motion) { current = target; velocity = 0.0f; }
+        else step_spring(current, target, velocity);
+    };
+
     // Animate Global Scene Offset (Workspaces)
-    step_spring(window_stack.scene_offset_, window_stack.target_scene_offset_, window_stack.scene_velocity_);
+    move(window_stack.scene_offset_, window_stack.target_scene_offset_, window_stack.scene_velocity_);
 
     for (auto& w : window_stack.getWindowsMutable()) {
-        step_spring(w.position_.x_, w.target_position_.x_, w.velocity_.x_);
-        step_spring(w.position_.y_, w.target_position_.y_, w.velocity_.y_);
-        
-        step_spring(w.size_.width_, w.target_size_.width_, w.size_velocity_.width_);
-        step_spring(w.size_.height_, w.target_size_.height_, w.size_velocity_.height_);
-        
-        step_spring(w.scale_, w.target_scale_, w.scale_velocity_);
+        move(w.position_.x_, w.target_position_.x_, w.velocity_.x_);
+        move(w.position_.y_, w.target_position_.y_, w.velocity_.y_);
+
+        move(w.size_.width_, w.target_size_.width_, w.size_velocity_.width_);
+        move(w.size_.height_, w.target_size_.height_, w.size_velocity_.height_);
+
+        move(w.scale_, w.target_scale_, w.scale_velocity_);
         step_spring(w.opacity_, w.target_opacity_, w.opacity_velocity_);
     }
 }

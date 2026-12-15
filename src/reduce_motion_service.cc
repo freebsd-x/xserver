@@ -1,5 +1,6 @@
 #include "xserver/reduce_motion_service.h"
 #include "xserver/toggle_store.h"
+#include "xserver/a11y_settings_service.h"
 #include <cstring>
 
 namespace fbx::xserver {
@@ -24,6 +25,16 @@ void broadcast(uint32_t enabled) {
 }
 }  // namespace
 
+bool ReduceMotionService::enabled() noexcept { return loadEnabled() != 0; }
+
+void ReduceMotionService::setEnabled(bool on) noexcept {
+    uint32_t en = on ? 1u : 0u;
+    if (en == loadEnabled()) return;
+    toggle::saveInts("reducemotion", &en, 1);
+    broadcast(en);
+    A11ySettingsService::changed();   // the accessibility panel shows it too
+}
+
 void ReduceMotionService::handleMessage(const shared::XBusMessage& msg,
                                         std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::ReduceMotionOpcode;
@@ -34,9 +45,7 @@ void ReduceMotionService::handleMessage(const shared::XBusMessage& msg,
     case O::SetEnabled: {
         shared::ReduceMotionRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        uint32_t en = req.enabled_ ? 1u : 0u;
-        toggle::saveInts("reducemotion", &en, 1);
-        broadcast(en);   // no ack (protocol: request → broadcast)
+        setEnabled(req.enabled_ != 0);   // no ack (protocol: request → broadcast)
         break;
     }
     default: break;

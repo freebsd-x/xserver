@@ -286,6 +286,8 @@ uint32_t g_cursor_shape = 1;
 // Small/Medium/Large. Combined with the output (HiDPI) scale when rasterising the
 // DRM cursor glyph, so the effective scale is getOutputScale(0) * this.
 float g_cursor_size_factor = 1.0f;
+bool g_reduce_motion = false;
+KeyFilters::Config g_key_filters;
 float cursorSizeFactor(uint32_t size) noexcept {
     return size == 0 ? 0.75f : (size == 2 ? 1.5f : 1.0f);
 }

@@ -35,6 +35,25 @@ TEST_F(MotionEngineTest, WindowConvergesToTargetPosition) {
     EXPECT_NEAR(wins[0].position_.y_, 100.0f, 0.5f);
 }
 
+TEST_F(MotionEngineTest, ReducedMotionJumpsButStillFades) {
+    ws_.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    auto& wins = ws_.getWindowsMutable();
+    wins[0].position_        = {0.0f, 0.0f};
+    wins[0].target_position_ = {200.0f, 100.0f};
+    wins[0].scale_ = 0.8f;  wins[0].target_scale_ = 1.0f;
+    wins[0].opacity_ = 0.0f; wins[0].target_opacity_ = 1.0f;
+    ws_.target_scene_offset_ = -1920.0f;
+
+    MotionEngine::step(1.0f / 60.0f, ws_, /*reduce_motion=*/true);
+
+    EXPECT_FLOAT_EQ(wins[0].position_.x_, 200.0f);   // there in one frame
+    EXPECT_FLOAT_EQ(wins[0].position_.y_, 100.0f);
+    EXPECT_FLOAT_EQ(wins[0].scale_, 1.0f);
+    EXPECT_FLOAT_EQ(ws_.scene_offset_, -1920.0f);
+    EXPECT_GT(wins[0].opacity_, 0.0f);                 // the fade has begun…
+    EXPECT_LT(wins[0].opacity_, 1.0f);                 // …and isn't over
+}
+
 TEST_F(MotionEngineTest, WindowAlreadyAtTargetRemainsStable) {
     ws_.addWindow(1, VK_NULL_HANDLE, 800, 600);
     auto& wins = ws_.getWindowsMutable();

@@ -1,5 +1,6 @@
 #include "xserver/accessibility_service.h"
 #include "xserver/speech.h"
+#include "xserver/a11y_settings_service.h"
 #include "xserver/ipc_socket.h"
 #include <algorithm>
 #include <cstring>
@@ -138,6 +139,17 @@ void AccessibilityService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 if (sub) sendStoredTree(sub, page.surface_id_);
             }
         }
+        return;
+    }
+
+    case shared::AccessibilityOpcode::Preferences: {   // any app: the user's text size, reduce motion
+        const auto prefs = A11ySettingsService::preferences();
+        shared::XBusMessage reply{};
+        reply.transaction_id_ = msg.transaction_id_;
+        std::strncpy(reply.service_name_, "com.freebsdx.Accessibility", sizeof(reply.service_name_) - 1);
+        reply.opcode_ = msg.opcode_;
+        std::memcpy(reply.payload_, &prefs, sizeof(prefs));
+        if (client) (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return;
     }
 

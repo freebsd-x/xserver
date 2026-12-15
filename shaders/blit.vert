@@ -7,10 +7,12 @@ layout(push_constant) uniform WindowData {
     float scale;
     float opacity;
     float scene_offset;
+    float effects;   // 1: high contrast (blit.frag)
 } pc;
 
 layout(location = 0) out vec2 outTexCoord;
 layout(location = 1) out float outOpacity;
+layout(location = 2) flat out float outEffects;
 
 void main() {
     vec2 base_pos[4] = vec2[](
@@ -23,6 +25,7 @@ void main() {
     vec2 uv = base_pos[gl_VertexIndex];
     outTexCoord = uv;
     outOpacity = pc.opacity;
+    outEffects = pc.effects;
     
     vec2 pixel_pos = pc.pos + (uv * pc.size);
     pixel_pos.x += pc.scene_offset;

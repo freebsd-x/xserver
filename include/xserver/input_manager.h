@@ -1,4 +1,5 @@
 #pragma once
+#include "xserver/key_filters.h"
 
 #include "xserver/input_devices.h"
 #include "xserver/seat_manager.h"
@@ -43,6 +44,12 @@ public:
     void suspend() noexcept;
     void resume() noexcept;
     [[nodiscard]] std::expected<std::vector<shared::InputMessage>, std::error_code> dispatch() noexcept;
+
+    // The accessibility key filters (sticky, slow, bounce keys): applied to
+    // every key from here on.
+    void setKeyFilters(const KeyFilters::Config& c) noexcept { key_filters_.configure(c); }
+    // Slow keys held long enough by now: their KeyPress messages.
+    [[nodiscard]] std::vector<shared::InputMessage> dueKeys() noexcept;
 
     // Must be called once after the DRM output resolution is known so that
     // touch/stylus absolute coordinates can be scaled to screen pixels.
@@ -113,6 +120,8 @@ private:
     UniqueUdev udev_{nullptr};
 
     uint32_t modifiers_{0};
+    KeyFilters key_filters_;
+    void handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept;
 
     // XKB keymap + state for character translation (null → US table).
     std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> xkb_ctx_{nullptr, &xkb_context_unref};

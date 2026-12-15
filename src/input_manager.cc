@@ -325,357 +325,14 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             });
         } else if (type == LIBINPUT_EVENT_KEYBOARD_KEY) {
             auto* key_event = libinput_event_get_keyboard_event(event);
-            uint32_t key = libinput_event_keyboard_get_key(key_event);
-            auto state = libinput_event_keyboard_get_key_state(key_event);
-
-            // Update global modifier state
-            // Keycodes: Shift(42,54), Ctrl(29,97), Alt(56,100), Super(125,126)
-            bool pressed = (state == LIBINPUT_KEY_STATE_PRESSED);
-            if (key == 42 || key == 54) { if (pressed) modifiers_ |= 1; else modifiers_ &= ~1; }
-            else if (key == 29 || key == 97) { if (pressed) modifiers_ |= 2; else modifiers_ &= ~2; }
-            else if (key == 56 || key == 100) { if (pressed) modifiers_ |= 4; else modifiers_ &= ~4; }
-            else if (key == 125 || key == 126) { if (pressed) modifiers_ |= 8; else modifiers_ &= ~8; }
-
-            // XKB: look the character up before feeding the key to the state
-            // (xkbcommon's order), and feed every key — including ones a
-            // shortcut consumes below — so Shift/AltGr/Caps stay right.
-            // evdev keycode + 8 = XKB keycode.
-            uint32_t xkb_cp = 0;
-            if (xkb_state_) {
-                if (pressed) xkb_cp = xkb_state_key_get_utf32(xkb_state_.get(), key + 8);
-                xkb_state_update_key(xkb_state_.get(), key + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
-            }
-
-            // EMERGENCY EXIT: Ctrl+Alt+Esc
-            if (key == 1 && state == LIBINPUT_KEY_STATE_PRESSED
-                && (modifiers_ & 2) && (modifiers_ & 4)) {
-                std::cout << "[input_manager] Emergency shutdown (Ctrl+Alt+Esc). Sending SIGTERM...\n";
-                kill(getpid(), SIGTERM);
-            }
-
-            // DASHBOARD TOGGLE: Super + C (Keycode 46)
-            if (shortcuts::enabled(shortcuts::kDashboard) && key == 46 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] DASHBOARD TOGGLE REQUESTED (Super+C).\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::DashboardToggle,
-                    .value_a_ = 0,
-                    .value_b_ = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // COLOR PICKER TOGGLE: Super + P (Keycode 25)
-            if (shortcuts::enabled(shortcuts::kColorPicker) && key == 25 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] COLOR PICKER TOGGLE (Super+P).\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::ColorPickerToggle,
-                    .value_a_ = 0, .value_b_ = 0, .modifiers_ = modifiers_
-                });
-            }
-
-            // CLIPBOARD HISTORY TOGGLE: Super + V (Keycode 47)
-            if (shortcuts::enabled(shortcuts::kClipboard) && key == 47 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] CLIPBOARD HISTORY TOGGLE (Super+V).\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::ClipboardHistoryToggle,
-                    .value_a_ = 0,
-                    .value_b_ = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SEARCH TOGGLE: Super + Space (Keycode 57)
-            if (shortcuts::enabled(shortcuts::kSearch) && key == 57 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] SEARCH TOGGLE REQUESTED (Super+Space).\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::SearchToggle,
-                    .value_a_ = 0,
-                    .value_b_ = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // WORKSPACE SWITCH: Super + 1..9 (Keycodes 2..10)
-            if (shortcuts::enabled(shortcuts::kWorkspaces) && key >= 2 && key <= 10 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                int ws_index = key - 2;
-                std::cout << "[input_manager] WORKSPACE SWITCH: " << (ws_index + 1) << "\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_ = ws_index,
-                    .value_b_ = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // ALT+TAB / ALT+SHIFT+TAB: cycle window focus (Tab keycode = 15)
-            if (shortcuts::enabled(shortcuts::kSwitchWindows) && key == 15 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 4)) {
-                int direction = (modifiers_ & 1) ? -1 : 1; // Shift = backward
-                messages.push_back({
-                    .type_      = shared::InputEventType::CycleFocus,
-                    .value_a_   = 0,
-                    .value_b_   = direction,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // ALT RELEASE: dismiss the switcher overlay (detect before modifier is cleared)
-            if ((key == 56 || key == 100) && state == LIBINPUT_KEY_STATE_RELEASED) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::SwitcherDismiss,
-                    .value_a_   = 0,
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // MOVE WINDOW TO ADJACENT OUTPUT: Super + Shift + Left/Right (Keycodes 105, 106)
-            if (shortcuts::enabled(shortcuts::kSnap) && (key == 105 || key == 106) && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && (modifiers_ & 1)) {
-                int direction = (key == 105) ? -1 : 1;
-                std::cout << "[input_manager] MOVE WINDOW TO OUTPUT (Super+Shift+"
-                          << (direction < 0 ? "Left" : "Right") << ")\n";
-                messages.push_back({
-                    .type_      = shared::InputEventType::MoveWindowToOutput,
-                    .value_a_   = 0,
-                    .value_b_   = direction,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // WORKSPACE SLIDE: Super + Left/Right (no Shift) (Keycodes 105, 106)
-            if (shortcuts::enabled(shortcuts::kWorkspaces) && (key == 105 || key == 106) && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && !(modifiers_ & 1)) {
-                int direction = (key == 105) ? -1 : 1;
-                messages.push_back({
-                    .type_      = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_   = -1, // -1 means relative slide
-                    .value_b_   = direction,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SNAP MAXIMIZE: Super + Up (Keycode 103, no Shift)
-            if (shortcuts::enabled(shortcuts::kSnap) && key == 103 && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && !(modifiers_ & 1)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::SnapWindow,
-                    .value_a_   = 0, // maximize
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SNAP RESTORE: Super + Down (Keycode 108, no Shift)
-            if (shortcuts::enabled(shortcuts::kSnap) && key == 108 && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && !(modifiers_ & 1)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::SnapWindow,
-                    .value_a_   = 2, // restore
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SNAP LEFT: Super + Left (Keycode 105)
-            if (shortcuts::enabled(shortcuts::kSnap) && key == 105 && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && !(modifiers_ & 1)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::SnapWindow,
-                    .value_a_   = 1, // snap left
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SNAP RIGHT: Super + Right (Keycode 106)
-            if (shortcuts::enabled(shortcuts::kSnap) && key == 106 && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && !(modifiers_ & 1)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::SnapWindow,
-                    .value_a_   = 3, // snap right
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // QUARTER-SNAP: Super + Shift + arrow  (value_a_: 4=TL 5=TR 6=BL 7=BR)
-            if (shortcuts::enabled(shortcuts::kSnap) && state == LIBINPUT_KEY_STATE_PRESSED
-                    && (modifiers_ & 8) && (modifiers_ & 1)) {  // Super + Shift
-                int qa = -1;
-                if      (key == 105) qa = 4; // Left  → top-left
-                else if (key == 106) qa = 5; // Right → top-right
-                else if (key == 108) qa = 6; // Down  → bottom-left
-                else if (key == 103) qa = 7; // Up    → bottom-right
-                // Cycle: if already in that corner, advance clockwise TL→TR→BR→BL→TL
-                if (qa >= 0) {
-                    messages.push_back({
-                        .type_      = shared::InputEventType::SnapWindow,
-                        .value_a_   = qa,
-                        .value_b_   = 0,
-                        .modifiers_ = modifiers_
-                    });
-                }
-            }
-
-            // LAYOUT CYCLE: Super + A (Keycode 30)
-            if (shortcuts::enabled(shortcuts::kTiling) && key == 30 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] LAYOUT CYCLE REQUESTED (Super+A).\n";
-                messages.push_back({
-                    .type_ = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_ = -2, // -2 means cycle layout
-                    .value_b_ = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // MASTER RATIO: Super+[ narrower (26), Super+] wider (27) — tiling mode.
-            // (Super+L is Lock Screen; it used to also grow the master column.
-            // Super+Shift+H/J/K/L is directional focus below.)
-            if (shortcuts::enabled(shortcuts::kTiling) && (key == 26 || key == 27) && state == LIBINPUT_KEY_STATE_PRESSED &&
-                (modifiers_ & 8) && !(modifiers_ & 1)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_   = -3,               // -3 = adjust master ratio
-                    .value_b_   = (key == 27) ? 1 : -1, // +1 grow, -1 shrink
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // DIRECTIONAL FOCUS: Super+Shift+H/J/K/L (vim: 35/36/37/38 = L/D/U/R).
-            if (shortcuts::enabled(shortcuts::kTiling) && (modifiers_ & 8) && (modifiers_ & 1) &&
-                state == LIBINPUT_KEY_STATE_PRESSED &&
-                (key == 35 || key == 36 || key == 37 || key == 38)) {
-                int dir = key == 35 ? 0 : key == 36 ? 3 : key == 37 ? 2 : 1; // L/D/U/R
-                messages.push_back({
-                    .type_      = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_   = -4,               // -4 = directional focus
-                    .value_b_   = dir,              // 0=Left,1=Right,2=Up,3=Down
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SWAP WITH MASTER: Super+M (keycode 50) — tiling "zoom".
-            if (shortcuts::enabled(shortcuts::kTiling) && key == 50 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                messages.push_back({
-                    .type_      = shared::InputEventType::WorkspaceSwitch,
-                    .value_a_   = -5,               // -5 = swap focused with master
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // DEBUG OVERLAY TOGGLE: Super + F3 (Keycode 61)
-            if (shortcuts::enabled(shortcuts::kDebugOverlay) && key == 61 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] DEBUG OVERLAY TOGGLE (Super+F3).\n";
-                messages.push_back({
-                    .type_      = shared::InputEventType::DebugOverlayToggle,
-                    .value_a_   = 0,
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // SHORTCUT HELP TOGGLE: Super + / (Keycode 53)
-            if (shortcuts::enabled(shortcuts::kHelp) && key == 53 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] SHORTCUT HELP TOGGLE (Super+/).\n";
-                messages.push_back({
-                    .type_      = shared::InputEventType::ShortcutHelpToggle,
-                    .value_a_   = 0,
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // QUICK NOTE TOGGLE: Super + N (Keycode 49)
-            if (shortcuts::enabled(shortcuts::kQuickNote) && key == 49 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
-                std::cout << "[input_manager] QUICK NOTE TOGGLE (Super+N).\n";
-                messages.push_back({
-                    .type_      = shared::InputEventType::QuickNoteToggle,
-                    .value_a_   = 0,
-                    .value_b_   = 0,
-                    .modifiers_ = modifiers_
-                });
-            }
-
-            // KEY_BRIGHTNESSDOWN (224) / KEY_BRIGHTNESSUP (225) — hardware
-            // brightness keys: emit BrightnessDown/Up and skip generic KeyPress.
-            if ((key == 224 || key == 225) && state == LIBINPUT_KEY_STATE_PRESSED) {
-                messages.push_back({
-                    .type_      = (key == 225) ? shared::InputEventType::BrightnessUp
-                                               : shared::InputEventType::BrightnessDown,
-                    .value_a_   = 10, // default step: 10 %
-                    .value_b_   = 0,
-                    .modifiers_ = 0
-                });
-                libinput_event_destroy(event);
-                continue;
-            }
-
-            // KEY_SYSRQ (99) = Print Screen — screenshot shortcuts.
-            // Plain Print = full-screen capture; Shift+Print = region selector.
-            if (shortcuts::enabled(shortcuts::kScreenshot) && key == 99 && state == LIBINPUT_KEY_STATE_PRESSED) {
-                bool shifted = (modifiers_ & 1) != 0;
-                messages.push_back({
-                    .type_      = shifted
-                                  ? shared::InputEventType::ScreenshotCaptureRegion
-                                  : shared::InputEventType::ScreenshotCapture,
-                    .value_a_   = 0, // output_idx = primary
-                    .value_b_   = 0,
-                    .modifiers_ = 0
-                });
-                libinput_event_destroy(event);
-                continue;
-            }
-
-            // XF86AudioPlay(164) / AudioStop(166) / AudioNext(163) / AudioPrev(165)
-            // playback media keys: emit MediaPlay/Stop/Next/Prev and skip generic KeyPress.
-            if ((key == 164 || key == 166 || key == 163 || key == 165) &&
-                state == LIBINPUT_KEY_STATE_PRESSED) {
-                shared::InputEventType t =
-                    (key == 164) ? shared::InputEventType::MediaPlay :
-                    (key == 166) ? shared::InputEventType::MediaStop :
-                    (key == 163) ? shared::InputEventType::MediaNext
-                                 : shared::InputEventType::MediaPrev;
-                messages.push_back({
-                    .type_      = t,
-                    .value_a_   = 0,
-                    .value_b_   = 0,
-                    .modifiers_ = 0
-                });
-                libinput_event_destroy(event);
-                continue;
-            }
-
-            // KEY_MUTE (113) / KEY_VOLUMEDOWN (114) / KEY_VOLUMEUP (115) — audio
-            // media keys: emit AudioMute/VolumeDown/VolumeUp and skip generic KeyPress.
-            if ((key == 113 || key == 114 || key == 115) && state == LIBINPUT_KEY_STATE_PRESSED) {
-                shared::InputEventType t =
-                    (key == 113) ? shared::InputEventType::AudioMute :
-                    (key == 115) ? shared::InputEventType::AudioVolumeUp
-                                 : shared::InputEventType::AudioVolumeDown;
-                messages.push_back({
-                    .type_      = t,
-                    .value_a_   = 10, // default step: 10 %
-                    .value_b_   = 0,
-                    .modifiers_ = 0
-                });
-                libinput_event_destroy(event);
-                continue;
-            }
-
-            {
-                bool shifted = (modifiers_ & 1) != 0;
-                int32_t ch = (state == LIBINPUT_KEY_STATE_PRESSED) ? translateKey(key, shifted) : 0;
-                // The layout's character, except control codes: Enter/Tab/
-                // Backspace/Esc keep the values apps already expect.
-                if (xkb_cp >= 0x20 && xkb_cp != 0x7F) ch = static_cast<int32_t>(xkb_cp);
-                messages.push_back({
-                    .type_ = shared::InputEventType::KeyPress,
-                    .value_a_ = static_cast<int32_t>(key),
-                    .value_b_ = static_cast<int32_t>(state),
-                    .modifiers_ = modifiers_,
-                    .char_value_ = ch
-                });
+            const uint32_t key = libinput_event_keyboard_get_key(key_event);
+            const bool pressed = libinput_event_keyboard_get_key_state(key_event) == LIBINPUT_KEY_STATE_PRESSED;
+            // Through the accessibility key filters (sticky, slow, bounce keys).
+            if (key_filters_.active()) {
+                for (const auto& k : key_filters_.feed({key, pressed}, KeyFilters::Clock::now()))
+                    handleKey(k.code, k.pressed, messages);
+            } else {
+                handleKey(key, pressed, messages);
             }
         } else if (type == LIBINPUT_EVENT_POINTER_AXIS) {
             auto* ptr = libinput_event_get_pointer_event(event);
@@ -883,6 +540,364 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
         libinput_event_destroy(event);
     }
 
+    return messages;
+}
+
+// One key, down or up, as the keyboard (after the key filters) gives it: the
+// modifiers and layout state, the compositor's own shortcuts, then a KeyPress.
+void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept {
+    const auto state = pressed ? LIBINPUT_KEY_STATE_PRESSED : LIBINPUT_KEY_STATE_RELEASED;
+
+    // Update global modifier state
+    // Keycodes: Shift(42,54), Ctrl(29,97), Alt(56,100), Super(125,126)
+    // (pressed: the parameter)
+    if (key == 42 || key == 54) { if (pressed) modifiers_ |= 1; else modifiers_ &= ~1; }
+    else if (key == 29 || key == 97) { if (pressed) modifiers_ |= 2; else modifiers_ &= ~2; }
+    else if (key == 56 || key == 100) { if (pressed) modifiers_ |= 4; else modifiers_ &= ~4; }
+    else if (key == 125 || key == 126) { if (pressed) modifiers_ |= 8; else modifiers_ &= ~8; }
+
+    // XKB: look the character up before feeding the key to the state
+    // (xkbcommon's order), and feed every key — including ones a
+    // shortcut consumes below — so Shift/AltGr/Caps stay right.
+    // evdev keycode + 8 = XKB keycode.
+    uint32_t xkb_cp = 0;
+    if (xkb_state_) {
+        if (pressed) xkb_cp = xkb_state_key_get_utf32(xkb_state_.get(), key + 8);
+        xkb_state_update_key(xkb_state_.get(), key + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+    }
+
+    // EMERGENCY EXIT: Ctrl+Alt+Esc
+    if (key == 1 && state == LIBINPUT_KEY_STATE_PRESSED
+        && (modifiers_ & 2) && (modifiers_ & 4)) {
+        std::cout << "[input_manager] Emergency shutdown (Ctrl+Alt+Esc). Sending SIGTERM...\n";
+        kill(getpid(), SIGTERM);
+    }
+
+    // DASHBOARD TOGGLE: Super + C (Keycode 46)
+    if (shortcuts::enabled(shortcuts::kDashboard) && key == 46 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] DASHBOARD TOGGLE REQUESTED (Super+C).\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::DashboardToggle,
+            .value_a_ = 0,
+            .value_b_ = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // COLOR PICKER TOGGLE: Super + P (Keycode 25)
+    if (shortcuts::enabled(shortcuts::kColorPicker) && key == 25 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] COLOR PICKER TOGGLE (Super+P).\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::ColorPickerToggle,
+            .value_a_ = 0, .value_b_ = 0, .modifiers_ = modifiers_
+        });
+    }
+
+    // CLIPBOARD HISTORY TOGGLE: Super + V (Keycode 47)
+    if (shortcuts::enabled(shortcuts::kClipboard) && key == 47 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] CLIPBOARD HISTORY TOGGLE (Super+V).\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::ClipboardHistoryToggle,
+            .value_a_ = 0,
+            .value_b_ = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SEARCH TOGGLE: Super + Space (Keycode 57)
+    if (shortcuts::enabled(shortcuts::kSearch) && key == 57 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] SEARCH TOGGLE REQUESTED (Super+Space).\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::SearchToggle,
+            .value_a_ = 0,
+            .value_b_ = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // WORKSPACE SWITCH: Super + 1..9 (Keycodes 2..10)
+    if (shortcuts::enabled(shortcuts::kWorkspaces) && key >= 2 && key <= 10 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        int ws_index = key - 2;
+        std::cout << "[input_manager] WORKSPACE SWITCH: " << (ws_index + 1) << "\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::WorkspaceSwitch,
+            .value_a_ = ws_index,
+            .value_b_ = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // ALT+TAB / ALT+SHIFT+TAB: cycle window focus (Tab keycode = 15)
+    if (shortcuts::enabled(shortcuts::kSwitchWindows) && key == 15 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 4)) {
+        int direction = (modifiers_ & 1) ? -1 : 1; // Shift = backward
+        messages.push_back({
+            .type_      = shared::InputEventType::CycleFocus,
+            .value_a_   = 0,
+            .value_b_   = direction,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // ALT RELEASE: dismiss the switcher overlay (detect before modifier is cleared)
+    if ((key == 56 || key == 100) && state == LIBINPUT_KEY_STATE_RELEASED) {
+        messages.push_back({
+            .type_      = shared::InputEventType::SwitcherDismiss,
+            .value_a_   = 0,
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // MOVE WINDOW TO ADJACENT OUTPUT: Super + Shift + Left/Right (Keycodes 105, 106)
+    if (shortcuts::enabled(shortcuts::kSnap) && (key == 105 || key == 106) && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && (modifiers_ & 1)) {
+        int direction = (key == 105) ? -1 : 1;
+        std::cout << "[input_manager] MOVE WINDOW TO OUTPUT (Super+Shift+"
+                  << (direction < 0 ? "Left" : "Right") << ")\n";
+        messages.push_back({
+            .type_      = shared::InputEventType::MoveWindowToOutput,
+            .value_a_   = 0,
+            .value_b_   = direction,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // WORKSPACE SLIDE: Super + Left/Right (no Shift) (Keycodes 105, 106)
+    if (shortcuts::enabled(shortcuts::kWorkspaces) && (key == 105 || key == 106) && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && !(modifiers_ & 1)) {
+        int direction = (key == 105) ? -1 : 1;
+        messages.push_back({
+            .type_      = shared::InputEventType::WorkspaceSwitch,
+            .value_a_   = -1, // -1 means relative slide
+            .value_b_   = direction,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SNAP MAXIMIZE: Super + Up (Keycode 103, no Shift)
+    if (shortcuts::enabled(shortcuts::kSnap) && key == 103 && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && !(modifiers_ & 1)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::SnapWindow,
+            .value_a_   = 0, // maximize
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SNAP RESTORE: Super + Down (Keycode 108, no Shift)
+    if (shortcuts::enabled(shortcuts::kSnap) && key == 108 && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && !(modifiers_ & 1)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::SnapWindow,
+            .value_a_   = 2, // restore
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SNAP LEFT: Super + Left (Keycode 105)
+    if (shortcuts::enabled(shortcuts::kSnap) && key == 105 && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && !(modifiers_ & 1)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::SnapWindow,
+            .value_a_   = 1, // snap left
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SNAP RIGHT: Super + Right (Keycode 106)
+    if (shortcuts::enabled(shortcuts::kSnap) && key == 106 && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && !(modifiers_ & 1)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::SnapWindow,
+            .value_a_   = 3, // snap right
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // QUARTER-SNAP: Super + Shift + arrow  (value_a_: 4=TL 5=TR 6=BL 7=BR)
+    if (shortcuts::enabled(shortcuts::kSnap) && state == LIBINPUT_KEY_STATE_PRESSED
+            && (modifiers_ & 8) && (modifiers_ & 1)) {  // Super + Shift
+        int qa = -1;
+        if      (key == 105) qa = 4; // Left  → top-left
+        else if (key == 106) qa = 5; // Right → top-right
+        else if (key == 108) qa = 6; // Down  → bottom-left
+        else if (key == 103) qa = 7; // Up    → bottom-right
+        // Cycle: if already in that corner, advance clockwise TL→TR→BR→BL→TL
+        if (qa >= 0) {
+            messages.push_back({
+                .type_      = shared::InputEventType::SnapWindow,
+                .value_a_   = qa,
+                .value_b_   = 0,
+                .modifiers_ = modifiers_
+            });
+        }
+    }
+
+    // LAYOUT CYCLE: Super + A (Keycode 30)
+    if (shortcuts::enabled(shortcuts::kTiling) && key == 30 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] LAYOUT CYCLE REQUESTED (Super+A).\n";
+        messages.push_back({
+            .type_ = shared::InputEventType::WorkspaceSwitch,
+            .value_a_ = -2, // -2 means cycle layout
+            .value_b_ = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // MASTER RATIO: Super+[ narrower (26), Super+] wider (27) — tiling mode.
+    // (Super+L is Lock Screen; it used to also grow the master column.
+    // Super+Shift+H/J/K/L is directional focus below.)
+    if (shortcuts::enabled(shortcuts::kTiling) && (key == 26 || key == 27) && state == LIBINPUT_KEY_STATE_PRESSED &&
+        (modifiers_ & 8) && !(modifiers_ & 1)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::WorkspaceSwitch,
+            .value_a_   = -3,               // -3 = adjust master ratio
+            .value_b_   = (key == 27) ? 1 : -1, // +1 grow, -1 shrink
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // DIRECTIONAL FOCUS: Super+Shift+H/J/K/L (vim: 35/36/37/38 = L/D/U/R).
+    if (shortcuts::enabled(shortcuts::kTiling) && (modifiers_ & 8) && (modifiers_ & 1) &&
+        state == LIBINPUT_KEY_STATE_PRESSED &&
+        (key == 35 || key == 36 || key == 37 || key == 38)) {
+        int dir = key == 35 ? 0 : key == 36 ? 3 : key == 37 ? 2 : 1; // L/D/U/R
+        messages.push_back({
+            .type_      = shared::InputEventType::WorkspaceSwitch,
+            .value_a_   = -4,               // -4 = directional focus
+            .value_b_   = dir,              // 0=Left,1=Right,2=Up,3=Down
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SWAP WITH MASTER: Super+M (keycode 50) — tiling "zoom".
+    if (shortcuts::enabled(shortcuts::kTiling) && key == 50 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        messages.push_back({
+            .type_      = shared::InputEventType::WorkspaceSwitch,
+            .value_a_   = -5,               // -5 = swap focused with master
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // DEBUG OVERLAY TOGGLE: Super + F3 (Keycode 61)
+    if (shortcuts::enabled(shortcuts::kDebugOverlay) && key == 61 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] DEBUG OVERLAY TOGGLE (Super+F3).\n";
+        messages.push_back({
+            .type_      = shared::InputEventType::DebugOverlayToggle,
+            .value_a_   = 0,
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // SHORTCUT HELP TOGGLE: Super + / (Keycode 53)
+    if (shortcuts::enabled(shortcuts::kHelp) && key == 53 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] SHORTCUT HELP TOGGLE (Super+/).\n";
+        messages.push_back({
+            .type_      = shared::InputEventType::ShortcutHelpToggle,
+            .value_a_   = 0,
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // QUICK NOTE TOGGLE: Super + N (Keycode 49)
+    if (shortcuts::enabled(shortcuts::kQuickNote) && key == 49 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
+        std::cout << "[input_manager] QUICK NOTE TOGGLE (Super+N).\n";
+        messages.push_back({
+            .type_      = shared::InputEventType::QuickNoteToggle,
+            .value_a_   = 0,
+            .value_b_   = 0,
+            .modifiers_ = modifiers_
+        });
+    }
+
+    // KEY_BRIGHTNESSDOWN (224) / KEY_BRIGHTNESSUP (225) — hardware
+    // brightness keys: emit BrightnessDown/Up and skip generic KeyPress.
+    if ((key == 224 || key == 225) && state == LIBINPUT_KEY_STATE_PRESSED) {
+        messages.push_back({
+            .type_      = (key == 225) ? shared::InputEventType::BrightnessUp
+                                       : shared::InputEventType::BrightnessDown,
+            .value_a_   = 10, // default step: 10 %
+            .value_b_   = 0,
+            .modifiers_ = 0
+        });
+        return;
+    }
+
+    // KEY_SYSRQ (99) = Print Screen — screenshot shortcuts.
+    // Plain Print = full-screen capture; Shift+Print = region selector.
+    if (shortcuts::enabled(shortcuts::kScreenshot) && key == 99 && state == LIBINPUT_KEY_STATE_PRESSED) {
+        bool shifted = (modifiers_ & 1) != 0;
+        messages.push_back({
+            .type_      = shifted
+                          ? shared::InputEventType::ScreenshotCaptureRegion
+                          : shared::InputEventType::ScreenshotCapture,
+            .value_a_   = 0, // output_idx = primary
+            .value_b_   = 0,
+            .modifiers_ = 0
+        });
+        return;
+    }
+
+    // XF86AudioPlay(164) / AudioStop(166) / AudioNext(163) / AudioPrev(165)
+    // playback media keys: emit MediaPlay/Stop/Next/Prev and skip generic KeyPress.
+    if ((key == 164 || key == 166 || key == 163 || key == 165) &&
+        state == LIBINPUT_KEY_STATE_PRESSED) {
+        shared::InputEventType t =
+            (key == 164) ? shared::InputEventType::MediaPlay :
+            (key == 166) ? shared::InputEventType::MediaStop :
+            (key == 163) ? shared::InputEventType::MediaNext
+                         : shared::InputEventType::MediaPrev;
+        messages.push_back({
+            .type_      = t,
+            .value_a_   = 0,
+            .value_b_   = 0,
+            .modifiers_ = 0
+        });
+        return;
+    }
+
+    // KEY_MUTE (113) / KEY_VOLUMEDOWN (114) / KEY_VOLUMEUP (115) — audio
+    // media keys: emit AudioMute/VolumeDown/VolumeUp and skip generic KeyPress.
+    if ((key == 113 || key == 114 || key == 115) && state == LIBINPUT_KEY_STATE_PRESSED) {
+        shared::InputEventType t =
+            (key == 113) ? shared::InputEventType::AudioMute :
+            (key == 115) ? shared::InputEventType::AudioVolumeUp
+                         : shared::InputEventType::AudioVolumeDown;
+        messages.push_back({
+            .type_      = t,
+            .value_a_   = 10, // default step: 10 %
+            .value_b_   = 0,
+            .modifiers_ = 0
+        });
+        return;
+    }
+
+    {
+        bool shifted = (modifiers_ & 1) != 0;
+        int32_t ch = (state == LIBINPUT_KEY_STATE_PRESSED) ? translateKey(key, shifted) : 0;
+        // The layout's character, except control codes: Enter/Tab/
+        // Backspace/Esc keep the values apps already expect.
+        if (xkb_cp >= 0x20 && xkb_cp != 0x7F) ch = static_cast<int32_t>(xkb_cp);
+        messages.push_back({
+            .type_ = shared::InputEventType::KeyPress,
+            .value_a_ = static_cast<int32_t>(key),
+            .value_b_ = static_cast<int32_t>(state),
+            .modifiers_ = modifiers_,
+            .char_value_ = ch
+        });
+    }
+}
+
+std::vector<shared::InputMessage> InputManager::dueKeys() noexcept {
+    std::vector<shared::InputMessage> messages;
+    for (const auto& k : key_filters_.due(KeyFilters::Clock::now())) handleKey(k.code, k.pressed, messages);
     return messages;
 }
 

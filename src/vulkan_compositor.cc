@@ -218,6 +218,12 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
         break;
     }
     if (software_) std::cout << "[VulkanCompositor] No GPU: rendering in software\n";
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physical_device_, &props);
+        max_viewport_ = static_cast<float>(std::min(props.limits.maxViewportDimensions[0],
+                                                    props.limits.maxViewportDimensions[1]));
+    }
 
     uint32_t qfc = 0; vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &qfc, nullptr);
     std::vector<VkQueueFamilyProperties> qf(qfc); vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &qfc, qf.data());
@@ -1006,7 +1012,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     // (In whole 8-bit steps, 10/26/46: cleared whole or in parts it then comes out the same.)
     cv.color.float32[0] = 10.0f / 255; cv.color.float32[1] = 26.0f / 255; cv.color.float32[2] = 46.0f / 255;
     cv.color.float32[3] = 1.0f;
-    if (locked_ || blank_) cv.color.float32[0] = cv.color.float32[1] = cv.color.float32[2] = 0.0f;
+    if (locked_ || blank_ || high_contrast_) cv.color.float32[0] = cv.color.float32[1] = cv.color.float32[2] = 0.0f;
     VkRenderPassBeginInfo rpb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,0,render_pass_,ot.target_framebuffer[buf_idx],{{0,0},{ot.width,ot.height}},1,&cv};
     if (partial) {   // over the last frame
         rpb.renderPass = render_pass_load_;
@@ -1017,6 +1023,15 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport vp{0, 0, (float)ot.width, (float)ot.height, 0, 1};
+    if (output_idx == 0 && magnify_ > 1.0f) {
+        // Drawn `zoom` times larger with the point under the pointer fixed:
+        // screen = (p - cursor) * zoom + cursor. What the pointer is over is
+        // then what it's over in the scene, so clicks land where they look.
+        const float zoom = std::min(magnify_, max_viewport_ / static_cast<float>(std::max(ot.width, ot.height)));
+        const float px = std::clamp(cx, 0.0f, static_cast<float>(ot.width));
+        const float py = std::clamp(cy, 0.0f, static_cast<float>(ot.height));
+        vp = {px * (1.0f - zoom), py * (1.0f - zoom), ot.width * zoom, ot.height * zoom, 0, 1};
+    }
     vkCmdSetViewport(cmd, 0, 1, &vp);
 
     // HiDPI: window positions are in logical pixels; convert to physical via scale.
@@ -1073,7 +1088,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     pipeline_layout_, 0, 1, &wit->second.set_, 0, 0);
             float wpc[10] = { off_x, off_y, draw_w, draw_h, logical_w, logical_h,
-                              1.0f, 1.0f, 0.0f, 0.0f };
+                              1.0f, 1.0f, 0.0f, high_contrast_ ? 1.0f : 0.0f };
             vkCmdPushConstants(cmd, pipeline_layout_,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, 40, wpc);
@@ -1097,7 +1112,8 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
             float render_y = w.position_.y_ - (has_geom ? static_cast<float>(w.geom_y_) : 0.0f);
             float pc[10] = { render_x, render_y, w.size_.width_, w.size_.height_,
                              logical_w, logical_h,
-                             w.scale_, w.opacity_, (w.is_shell_?0:ws.scene_offset_), 0 };
+                             w.scale_, w.opacity_, (w.is_shell_?0:ws.scene_offset_),
+                             high_contrast_ ? 1.0f : 0.0f };   // blit.frag's effects
             vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
             vkCmdDraw(cmd, 4, 1, 0, 0);
             if (!w.is_shell_ && decorator_) {
@@ -1258,9 +1274,13 @@ void VulkanCompositor::settleFrame() noexcept {
 
 void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
                                   float scale, float scene_offset) noexcept {
-    const PerOutputTarget::Backdrop backdrop{wallpaper_image_, wallpaper_fit_, locked_, blank_, scale};
+    const float magnify = output_idx == 0 ? magnify_ : 1.0f;
+    const PerOutputTarget::Backdrop backdrop{wallpaper_image_, wallpaper_fit_, locked_, blank_, scale,
+                                             high_contrast_, magnify};
     static const bool always = std::getenv("FBX_FULL_REDRAW") != nullptr;
-    if (always || backdrop != ot.backdrop || gpu_cursor_enabled_ || (debug_overlay_visible_ && output_idx == 0) || ot.overlay_shown)
+    // (Magnified, the whole view moves with the pointer: all of it, each frame.)
+    if (always || backdrop != ot.backdrop || gpu_cursor_enabled_ || (debug_overlay_visible_ && output_idx == 0) || ot.overlay_shown ||
+        magnify > 1.0f)
         ot.scene.reset();
     ot.backdrop = backdrop;
     ot.overlay_shown = gpu_cursor_enabled_ || (debug_overlay_visible_ && output_idx == 0);

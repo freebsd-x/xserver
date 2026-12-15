@@ -2,6 +2,7 @@
 
 layout(location = 0) in vec2 inTexCoord;
 layout(location = 1) in float inOpacity;
+layout(location = 2) flat in float inEffects;
 
 layout(location = 0) out vec4 outColor;
 
@@ -17,5 +18,14 @@ void main() {
     // desktop area is cleared to alpha 0 to let app windows below it show
     // through) blends correctly. Opaque apps have texColor.a == 1, so this is
     // unchanged for them.
-    outColor = vec4(texColor.rgb, texColor.a * inOpacity);
+    vec3 rgb = texColor.rgb;
+    if (inEffects > 0.5) {
+        // High contrast (an accessibility setting): brightness pushed apart so
+        // dark backgrounds go black and light text white, hue kept. Dim text
+        // on a dark panel (0.5 on 0.12) becomes near-white on black.
+        float l = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+        float t = clamp((l - 0.12) * 2.2, 0.0, 1.0);
+        rgb = l > 0.001 ? clamp(rgb * (t / l), 0.0, 1.0) : vec3(0.0);
+    }
+    outColor = vec4(rgb, texColor.a * inOpacity);
 }

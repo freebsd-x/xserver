@@ -21,6 +21,7 @@
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/cursor_size_service.h"
+#include "xserver/a11y_settings_service.h"
 #include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
 #include "xserver/display_arrange_service.h"
@@ -716,10 +717,29 @@ int main(int argc, char** argv) {
     });
     // Apply persisted cursor size to the DRM cursor glyph (re-rasterise at the new
     // effective scale = output scale × user factor), live on change.
-    CursorSizeService::init([drm_ptr](uint32_t size) {
-        g_cursor_size_factor = cursorSizeFactor(size);
+    // (Times the accessibility cursor size, below.)
+    static uint32_t cursor_size = 1;
+    static float cursor_a11y = 1.0f;
+    auto apply_cursor = [drm_ptr] {
+        g_cursor_size_factor = cursorSizeFactor(cursor_size) * cursor_a11y;
         if (drm_ptr) drm_ptr->setCursorShape(g_cursor_shape,
                                              window_stack.getOutputScale(0) * g_cursor_size_factor);
+    };
+    CursorSizeService::init([apply_cursor](uint32_t size) {
+        cursor_size = size;
+        apply_cursor();
+    });
+    // The accessibility settings, applied: high contrast and the magnifier in the
+    // renderer, the cursor size, the key filters, reduce motion; now and on change.
+    A11ySettingsService::init([comp, apply_cursor](const shared::AccessibilitySettings& s) {
+        comp->setHighContrast(s.high_contrast_ != 0);
+        comp->setMagnifier(s.magnifier_ ? static_cast<float>(s.magnifier_scale_) / 100.0f : 1.0f);
+        const float a11y = A11ySettingsService::cursorFactor(s.cursor_size_);
+        if (a11y != cursor_a11y) { cursor_a11y = a11y; apply_cursor(); }
+        g_reduce_motion = s.reduce_motion_ != 0;
+        g_key_filters = {.sticky = s.sticky_keys_ != 0, .slow = s.slow_keys_ != 0, .bounce = s.bounce_keys_ != 0,
+                         .delay = std::chrono::milliseconds(std::clamp(s.slow_keys_delay_ms_, 50u, 2000u))};
+        g_scene_dirty = true;
     });
     // Refresh rate: advertise the primary output's real supported modes and apply
     // a requested rate via a DRM modeset.

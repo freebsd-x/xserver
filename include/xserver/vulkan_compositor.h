@@ -94,6 +94,8 @@ struct PerOutputTarget {
         uint32_t fit{0};
         bool locked{false}, blank{false};
         float scale{0};
+        bool high_contrast{false};
+        float magnify{1.0f};
         bool operator==(const Backdrop&) const = default;
     } backdrop;
     bool overlay_shown{false};
@@ -126,6 +128,13 @@ public:
     void setWallpaper(const std::string& path, uint32_t fit_mode = 0) noexcept;
     // Locked: nothing but the lock screen is drawn (nothing at all while it isn't there).
     void setLocked(bool locked) noexcept { locked_ = locked; }
+    // Accessibility. High contrast: every window and the wallpaper drawn with
+    // dark pushed to black and light to white (blit.frag). Magnifier: the first
+    // output drawn `zoom` times larger around the pointer, which stays over the
+    // same thing (so input needs no change); 1 is off.
+    void setHighContrast(bool on) noexcept { high_contrast_ = on; }
+    void setMagnifier(float zoom) noexcept { magnify_ = zoom < 1.0f ? 1.0f : zoom; }
+    [[nodiscard]] bool magnifying() const noexcept { return magnify_ > 1.0f; }
     // Dark: nothing is drawn.
     void setBlank(bool blank) noexcept { blank_ = blank; }
 
@@ -325,6 +334,9 @@ private:
     VkCommandPool command_pool_{VK_NULL_HANDLE};
 
     bool locked_ = false, blank_ = false;
+    bool high_contrast_ = false;
+    float magnify_ = 1.0f;
+    float max_viewport_ = 4096.0f;   // the device's largest viewport: how far it can magnify
     // Desktop wallpaper background texture (drawn below all windows).
     VkImage       wallpaper_image_{VK_NULL_HANDLE};
     std::string   wallpaper_path_;   // currently-loaded path (dedup live reloads)

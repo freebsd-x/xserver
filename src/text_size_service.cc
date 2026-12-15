@@ -1,9 +1,11 @@
 #include "xserver/text_size_service.h"
 #include "xserver/config_service.h"
+#include "xserver/a11y_settings_service.h"
 
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <algorithm>
 
 namespace fbx::xserver {
 
@@ -11,14 +13,9 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 
 namespace {
 constexpr const char* kService = "com.freebsdx.TextSize";
-constexpr const char* kKey     = "text.size";
 
-uint32_t currentSize() {
-    std::string v = ConfigService::get(kKey, "1");   // default Normal
-    uint32_t n = 1;
-    try { n = static_cast<uint32_t>(std::stoul(v)); } catch (...) { n = 1; }
-    return n > 2 ? 1u : n;
-}
+// The accessibility text size (0–3), which this is too; its 3 (Larger) is Large here.
+uint32_t currentSize() { return std::min(A11ySettingsService::textSize(), 2u); }
 
 void sendState(std::shared_ptr<IpcSocket>& client, uint32_t tid, uint32_t opcode, uint32_t size) {
     if (!client) return;
@@ -52,7 +49,7 @@ void TextSizeService::handleMessage(const shared::XBusMessage& msg,
         shared::TextSizeRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         uint32_t size = req.size_ > 2 ? 1u : req.size_;
-        ConfigService::set(kKey, std::to_string(size));
+        A11ySettingsService::setTextSize(size);   // applied to every app
         broadcastState(size);
         break;
     }
