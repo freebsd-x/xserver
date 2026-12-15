@@ -174,6 +174,7 @@ void acceptClient(CompositorContext& c) {
                     window_stack.removeWindow(id);
                     releaseSurfaceImages(comp.get(), id);
                     g_releases.forget(id);
+                    g_close_requests.forget(id);
                     g_surface_clients.erase(id);
                     g_subsurface_ids.erase(id);
                     g_layer_surface_ids.erase(id);
@@ -360,6 +361,9 @@ void acceptClient(CompositorContext& c) {
                     if (scales) window_stack.setScales(r->surface_id_);
                     g_surface_clients[r->surface_id_] = c_sock;
                     g_releases.forget(r->surface_id_);   // (an id used before)
+                    g_close_requests.forget(r->surface_id_);
+                    if (!is_s && static_cast<uint32_t>(r->geom_y_) == shared::kAsksToClose)
+                        g_close_requests.asks(r->surface_id_);
                     if (r->buffer_index_ == shared::kReleases) g_releases.want(r->surface_id_);
                     if (!is_s) {
                         focused_surface = r->surface_id_;
@@ -479,8 +483,11 @@ void acceptClient(CompositorContext& c) {
                             r->damage_width_, r->damage_height_);
                     }
                     g_scene_dirty = true;  // solid-color surface updated
+                } else if (r->status_ == RenderMessageStatus::CloseRequested) {
+                    g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
                 } else if (r->status_ == RenderMessageStatus::SurfaceClosed) {
                     g_scene_dirty = true;  // a window went away
+                    g_close_requests.forget(r->surface_id_);
                     // Keys that were going to a menu go back to its window.
                     uint32_t parent = 0;
                     for (const auto& w : window_stack.getWindows())

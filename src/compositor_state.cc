@@ -150,6 +150,7 @@ std::unordered_set<uint32_t> g_layer_surface_ids; // surfaces created via zwlr_l
 // solid-color surface instead owns its single image directly in g_surface_images.
 // Buffers the compositor is done with, for clients that wait for them (BufferReleased).
 BufferReleases g_releases;
+CloseRequests g_close_requests;
 void sendReleases() {
     for (const auto& rel : g_releases.take()) {
         const auto it = g_surface_clients.find(rel.surface);

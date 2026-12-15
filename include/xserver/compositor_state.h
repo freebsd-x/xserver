@@ -6,6 +6,7 @@
 // it is for. Single-threaded (the event loop) unless an atomic.
 
 #include "xserver/buffer_releases.h"
+#include "xserver/close_requests.h"
 #include "xserver/event_loop.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/key_repeat.h"
@@ -46,6 +47,7 @@ extern std::unordered_map<uint32_t, uint32_t> g_fb_cache;
 extern std::unordered_set<uint32_t> g_subsurface_ids;
 extern std::unordered_set<uint32_t> g_layer_surface_ids;
 extern BufferReleases g_releases;
+extern CloseRequests g_close_requests;
 void sendReleases();
 void releaseSurfaceImages(VulkanCompositor* comp, uint32_t id);
 inline constexpr uint32_t kMaxSurfaces = 64; // hard cap — prevents Vulkan descriptor pool exhaustion

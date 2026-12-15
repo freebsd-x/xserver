@@ -236,6 +236,20 @@ void processPointerMotion(CompositorContext& c) noexcept {
     }
 }
 
+// The user closes window id. An app that asks to be asked (kAsksToClose) is sent
+// CloseRequested and closes it itself when it's ready: true, and the caller leaves
+// the window be. (One that hangs is closed after all: CloseRequests.)
+static bool askedToClose(uint32_t id) {
+    if (!g_surface_clients.contains(id) ||
+        g_close_requests.onClose(id, CloseRequests::Clock::now()) != CloseRequests::Do::Ask)
+        return false;
+    RenderMessage ask{};
+    ask.surface_id_ = id;
+    ask.status_ = RenderMessageStatus::CloseRequested;
+    (void)g_surface_clients[id]->sendMessage({reinterpret_cast<const uint8_t*>(&ask), sizeof(ask)});
+    return true;
+}
+
 // One input event from libinput or injected (VNC, the headless harness):
 // shortcuts, focus, pointer routing, delivery to the right surface.
 void handleInput(CompositorContext& c, shared::InputMessage& msg) {
@@ -385,17 +399,19 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     if (cursor_y >= btn_top && cursor_y <= btn_bot) {
                         // Within the button row — check which button
                         if (cursor_x >= wx + kCloseX && cursor_x <= wx + kCloseX + kButtonSize) {
-                            // Close button — notify client then remove
-                            if (g_surface_clients.contains(win_id)) {
-                                RenderMessage close_msg{
-                                    .surface_id_ = win_id,
-                                    .status_ = RenderMessageStatus::SurfaceClosed
-                                };
-                                (void)g_surface_clients[win_id]->sendMessage(
-                                    {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+                            // Close button — notify client then remove (or ask it to close)
+                            if (!askedToClose(win_id)) {   // (asked: its app closes it)
+                                if (g_surface_clients.contains(win_id)) {
+                                    RenderMessage close_msg{
+                                        .surface_id_ = win_id,
+                                        .status_ = RenderMessageStatus::SurfaceClosed
+                                    };
+                                    (void)g_surface_clients[win_id]->sendMessage(
+                                        {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+                                }
+                                window_stack.removeWindow(win_id);
+                                focused_surface = 999; // fall back to shell
                             }
-                            window_stack.removeWindow(win_id);
-                            focused_surface = 999; // fall back to shell
                         } else if (cursor_x >= wx + kMinimizeX && cursor_x <= wx + kMinimizeX + kButtonSize) {
                             window_stack.minimizeWindow(win_id);
                             focused_surface = 999;
@@ -712,6 +728,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
         && msg.value_b_ != 0 && msg.value_a_ == 16 /* KEY_Q */) {
         uint32_t fid = focused_surface;
+        if (fid != 0 && fid != 999 && g_surface_clients.contains(fid) && askedToClose(fid))
+            return;   // its app closes it when it's ready; the key isn't typed into it
         if (fid != 0 && fid != 999 && g_surface_clients.contains(fid)) {
             RenderMessage close_msg{};
             close_msg.surface_id_ = fid;
