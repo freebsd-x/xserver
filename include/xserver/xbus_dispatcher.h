@@ -67,13 +67,11 @@ class WindowStack;
 
 class XBusDispatcher {
 public:
-    using ShutdownCallback      = std::function<void()>;
     using CursorLockCallback    = std::function<void(bool locked)>;
     using CursorShapeCallback   = std::function<void(uint32_t shape)>;
     using RaiseCallback         = std::function<void(uint32_t surface_id)>;
     using RedrawCallback        = std::function<void()>;
 
-    static void OnShutdown(ShutdownCallback cb)        { shutdown_cb_      = std::move(cb); }
     using SessionEndCallback    = std::function<void(bool restart)>;
     static void OnSessionEnd(SessionEndCallback cb)    { session_end_cb_   = std::move(cb); }
     static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
@@ -86,7 +84,6 @@ public:
     [[nodiscard]] static XBusResult ProcessMessage(std::shared_ptr<IpcSocket> client, const std::span<const uint8_t>& data, UniqueFd& fd_opt, VulkanCompositor* comp = nullptr, WindowStack* stack = nullptr, bool has_focus = false, DrmDevice* drm = nullptr) noexcept;
 
 private:
-    static ShutdownCallback    shutdown_cb_;
     static SessionEndCallback  session_end_cb_;
     static CursorLockCallback  cursor_lock_cb_;
     static CursorShapeCallback cursor_shape_cb_;

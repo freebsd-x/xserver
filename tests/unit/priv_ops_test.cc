@@ -239,6 +239,24 @@ TEST(PrivOps, WifiNamesTravelAsHex) {
     for (const char* bad : {"", "1", "1:", "2:486f", "1486f", "486f6d65", "1:48g0"}) EXPECT_FALSE(validateOp(kWifiAuto, bad)) << bad;
 }
 
+TEST(PrivOps, ASavedNetworkIsHexOnly) {
+    const std::string key(64, 'a');
+    EXPECT_TRUE(validateOp(kWifiSave, "486f6d65:" + key));
+    EXPECT_TRUE(validateOp(kWifiSave, "486f6d65:"));                  // open
+    for (const std::string& bad : {std::string(), std::string(":"), ":" + key, std::string("486f6d65"),
+                                   "486f6d65:" + key + "aa", "486f6d65:" + key.substr(2), "Home:" + key,
+                                   "486f6d65:" + key.substr(1) + "\n", "486f6d65:" + key + ":", "486f6d65:" + key.substr(1) + "}",
+                                   std::string(66, 'a') + ":" + key})
+        EXPECT_FALSE(validateOp(kWifiSave, bad)) << bad;
+}
+
+TEST(PrivOps, PowerOffAndRestartTakeNothing) {
+    for (const char* verb : {kPowerOff, kPowerRestart}) {
+        EXPECT_TRUE(validateOp(verb, "1"));
+        for (const char* bad : {"", "0", "11", "now", "-r", "1 "}) EXPECT_FALSE(validateOp(verb, bad)) << verb << bad;
+    }
+}
+
 TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {
     const char* verbs[] = {kAudioDefaultUnit, kFirewallEnable, kKmodUnload, kServiceStart, kServiceStop,
                            kZfsScrub, kBeActivate, kBeDestroy, kJailRemove, kFirewallBlockIn,

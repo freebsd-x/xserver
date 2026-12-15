@@ -33,6 +33,10 @@ inline constexpr const char* kUsbEject         = "usb.eject";          // arg = 
 inline constexpr const char* kWifiForget       = "wifi.forget";        // arg = the network's name in hex
 inline constexpr const char* kWifiAuto         = "wifi.autoconnect";   // arg = "0:" / "1:" + the name in hex
 
+inline constexpr const char* kPowerOff         = "power.off";          // arg = "1": power this computer off
+inline constexpr const char* kPowerRestart     = "power.restart";      // arg = "1": restart this computer
+inline constexpr const char* kWifiSave         = "wifi.save";          // arg = the name in hex + ":" + its key (64 hex digits; none: open)
+
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
            v == kFirewallEnable  || v == kKmodUnload ||
@@ -41,7 +45,8 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
            v == kAdBlockApply    || v == kPowerSuspend ||
            v == kUpdateCheck     || v == kUpdateInstall ||
-           v == kUsbEject        || v == kWifiForget || v == kWifiAuto;
+           v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
+           v == kPowerOff        || v == kPowerRestart;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -200,6 +205,15 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kWifiForget) return ssidHexArg(arg);
     if (verb == kWifiAuto)
         return arg.size() > 2 && (arg[0] == '0' || arg[0] == '1') && arg[1] == ':' && ssidHexArg(arg.substr(2));
+    if (verb == kWifiSave) {
+        // The key is the one derived from the password, so a network's entry is made of
+        // hex digits only: nothing in it can be read as another setting.
+        const size_t colon = arg.find(':');
+        if (colon == std::string_view::npos || !ssidHexArg(arg.substr(0, colon))) return false;
+        const std::string_view key = arg.substr(colon + 1);
+        return key.empty() || (key.size() == 64 && ssidHexArg(key));
+    }
+    if (verb == kPowerOff || verb == kPowerRestart) return arg == "1";   // triggers
     return false;   // unknown verb
 }
 

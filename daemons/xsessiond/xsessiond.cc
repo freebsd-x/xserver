@@ -414,7 +414,8 @@ void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
 // wifi.forget / wifi.autoconnect: one network's entry in the system's own list.
 std::string g_wifi_conf = "/etc/wpa_supplicant.conf";
 
-int32_t editSavedWifi(const std::string& ssid, fbx::xserver::wifi::SavedEdit edit) {
+// `edit` turns the file's text into what it should be, or says why not.
+int32_t rewriteWifiConf(const std::function<int32_t(const std::string& text, std::string& now)>& edit) {
     const int fd = ::open(g_wifi_conf.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -errno;
     struct stat st{};
@@ -428,9 +429,8 @@ int32_t editSavedWifi(const std::string& ssid, fbx::xserver::wifi::SavedEdit edi
     }
     ::close(fd);
     if (err) return err;
-    bool found = false;
-    const std::string now = fbx::xserver::wifi::editSaved(text, ssid, edit, found);
-    if (!found) return -ENOENT;
+    std::string now;
+    if ((err = edit(text, now)) != 0) return err;
     if (now == text) return 0;
     // Beside it and then in its place: never a half-written list. It holds the
     // networks' passwords, so it's root's alone from the start, then as it was.
@@ -444,6 +444,34 @@ int32_t editSavedWifi(const std::string& ssid, fbx::xserver::wifi::SavedEdit edi
     if (!err && ::rename(tmp.c_str(), g_wifi_conf.c_str()) != 0) err = -errno;
     if (err) ::unlink(tmp.c_str());
     return err;
+}
+
+int32_t editSavedWifi(const std::string& ssid, fbx::xserver::wifi::SavedEdit edit) {
+    return rewriteWifiConf([&](const std::string& text, std::string& now) {
+        bool found = false;
+        now = fbx::xserver::wifi::editSaved(text, ssid, edit, found);
+        return found ? 0 : -ENOENT;
+    });
+}
+
+// wifi.save: "<name in hex>:<key>", so it's joined again after a restart.
+int32_t saveWifi(std::string_view arg) {
+    return rewriteWifiConf([&](const std::string& text, std::string& now) {
+        using fbx::xserver::wifi::Saved;
+        const size_t colon = arg.find(':');
+        Saved result{};
+        now = fbx::xserver::wifi::saveNetwork(text, arg.substr(0, colon), arg.substr(colon + 1), result);
+        return result == Saved::Ok ? 0 : result == Saved::Protected ? -EEXIST : -EFTYPE;
+    });
+}
+
+// power.off / power.restart: the system's own orderly way down (services stopped,
+// programs asked to end, disks written), which shutdown starts and then returns.
+std::string g_shutdown = "/sbin/shutdown";
+
+int32_t shutDown(const char* how) {
+    if (updateRunning()) return -EBUSY;   // never halfway through replacing the system's files
+    return runFixed(g_shutdown.c_str(), {"shutdown", how, "now"}) == 0 ? 0 : -EIO;
 }
 
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
@@ -513,6 +541,9 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         return editSavedWifi(fbx::xserver::wifi::fromHex(std::string_view(arg).substr(2)),
                              arg[0] == '1' ? fbx::xserver::wifi::SavedEdit::AutoOn
                                            : fbx::xserver::wifi::SavedEdit::AutoOff);
+    if (verb == kWifiSave)     return saveWifi(arg);
+    if (verb == kPowerOff)     return shutDown("-p");
+    if (verb == kPowerRestart) return shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
     if (verb == kPowerSuspend) {
@@ -1138,6 +1169,9 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             break;
         }
         send_reply(fd, hdr.serial, Reply::PrivilegedResult, perform_privileged(verb, arg, peer_uid));
+        if (verb == fbx::xserver::privops::kWifiSave) {   // a network's key
+            ::explicit_bzero(arg.data(), arg.size());
+        }
         break;
     }
 
@@ -1183,6 +1217,7 @@ int main() {
         g_update_helper_strict = false;
     }
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
+    if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;   // (tests: never the real one)
     load_allowed_compositors();
     scrub_environment();
 
@@ -1332,6 +1367,7 @@ int main() {
                 !dispatch_datagram(cfd, it->second, buf, static_cast<size_t>(n))) {
                 drop(cfd);                          // EOF / error / bad framing
             }
+            ::explicit_bzero(buf, sizeof(buf));         // a password, or a network's key
         }
     }
 }

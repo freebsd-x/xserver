@@ -3,6 +3,10 @@
 #include "xserver/network_service.h"
 #include "xserver/wifi_signal.h"
 #include "xserver/wifi_saved.h"
+#include "xserver/headless_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/config_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -226,25 +230,32 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     // the passphrase, then enables and selects it.
     // Selecting one network switches every other one off until the next start.
     // Those that were to be joined on their own are put back afterwards.
-    std::vector<std::string> others;
-    for (const auto& k : wifi::parseListNetworks(wpa::request(wlan, "LIST_NETWORKS")))
+    std::vector<std::string> others, same;
+    bool known = false, by_hand = false;   // joined with what is saved; only when asked to
+    std::string id;
+    for (const auto& k : wifi::parseListNetworks(wpa::request(wlan, "LIST_NETWORKS"))) {
+        if (k.ssid == ssid) { same.push_back(k.id); by_hand = by_hand || k.disabled; }
+        if (k.ssid == ssid && pass.empty() && !known) { known = true; id = k.id; if (k.disabled) continue; }
         if (!k.disabled) others.push_back(k.id);
-    std::string id = wpa::request(wlan, "ADD_NETWORK");
+    }
+    if (!known) id = wpa::request(wlan, "ADD_NETWORK");
     while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
     if (!wifi::validNetworkId(id)) {
         std::cerr << "[NetworkService] wpa_supplicant didn't add a network (" << id << ")\n";
         return;
     }
-    const auto cmds = wifi::joinCommands(id, ssid, pass);
+    auto cmds = wifi::joinCommands(id, ssid, pass);
+    if (known) cmds.assign(1, "SELECT_NETWORK " + id);
     if (cmds.empty()) {
         std::cerr << "[NetworkService] Not a valid WPA passphrase (8-63 printable characters)\n";
         (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
+        svc::tellUser("Wi-Fi", "That password can't be right", "A Wi-Fi password has 8 to 63 characters.");
         return;
     }
     for (const auto& c : cmds) {
         if (wpa::request(wlan, c).rfind("OK", 0) != 0) {
             std::cerr << "[NetworkService] wpa_supplicant refused " << c.substr(0, c.find(' ', 12)) << "\n";
-            (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
+            if (!known) (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
             return;
         }
     }
@@ -253,6 +264,33 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     ::sleep(3);
     (void)spawnArgvRun({"dhclient", wlan}, 30);
     for (const auto& o : others) (void)wpa::request(wlan, "SET_NETWORK " + o + " disabled 0");
+
+
+    if (by_hand) (void)wpa::request(wlan, "SET_NETWORK " + id + " disabled 1");   // (it stays connected)
+
+    // Joined: kept in the system's own list, so it's joined again after a restart.
+    // Not before, or a mistyped password would be kept too.
+    if (!wifi::joined(wpa::request(wlan, "STATUS"), id)) {
+        svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(),
+                      pass.empty() ? "It may be out of reach, or need a password." : "Check the password, or move closer.");
+    } else if (!known && !HeadlessService::isHeadless()) {
+        const int rc = runPrivilegedOp(privops::kWifiSave,
+                                       wifi::ssidHex(ssid) + ":" + (pass.empty() ? std::string() : wifi::pskHex(pass, ssid)));
+        if (rc == 0) {
+            for (const auto& o : same) (void)wpa::request(wlan, "REMOVE_NETWORK " + o);   // what it was before
+        } else {
+            svc::tellUser("Wi-Fi", (ssid + " wasn't saved").c_str(),
+                          rc == -EEXIST ? "One with this name is saved already, with another kind of login."
+                          : rc == -EINVAL ? "Restart the computer first, to finish the last update."
+                          : rc == kBrokerUnreachable ? kNoRootHelper
+                          : "It's connected, but will have to be joined again after a restart.");
+        }
+        shared::XBusMessage saved{};   // the list of saved networks is another one now
+        saved.magic_ = shared::XBUS_MAGIC;
+        std::strncpy(saved.service_name_, "com.freebsdx.SavedWifi", sizeof(saved.service_name_) - 1);
+        saved.opcode_ = static_cast<uint32_t>(shared::SavedWifiOpcode::SavedListChanged);
+        BroadcastXBusMessage(saved);
+    }
 
     ConfigService::set("net.last_ssid", ssid);
 

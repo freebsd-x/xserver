@@ -158,6 +158,11 @@ int main(int argc, char** argv) {
                                   "network={\n\tssid=\"Cafe\"\n\tkey_mgmt=NONE\n}\n"; }
     ::chmod(wifi.c_str(), 0600);
     ::setenv("XSESSIOND_WIFI_CONF", wifi.c_str(), 1);
+    // Stands in for /sbin/shutdown, and only writes down how it was called.
+    const std::string down = g_devdir + "shutdown.sh";
+    { std::ofstream f(down); f << "#!/bin/sh\necho \"$@\" >> " << g_devdir << "down\n"; }
+    ::chmod(down.c_str(), 0700);
+    ::setenv("XSESSIOND_SHUTDOWN", down.c_str(), 1);
     // Native seat in test mode: VT actions are logged, the console untouched.
     g_vtlog = std::string("/tmp/fbxsessiond_vt_") + std::to_string(getpid()) + ".log";
     ::unlink(g_vtlog.c_str());
@@ -237,10 +242,23 @@ int main(int argc, char** argv) {
         check("update.install with a package name refused", runPrivilegedOp("update.install", "bash") == -EINVAL);
         struct timespec ts{1, 500 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
         check("and then it can", runPrivilegedOp("update.install", "1") == 0);
+        check("no restart while it installs (-EBUSY)", runPrivilegedOp("power.restart", "1") == -EBUSY);
+        check("...nor power off", runPrivilegedOp("power.off", "1") == -EBUSY);
         ts = {0, 300 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
         std::ifstream f(g_devdir + "/updates");
         std::stringstream got; got << f.rdbuf();
         check("the updater got its one word", got.str() == "check 1\ninstall 1\n");
+    }
+
+    // --- Power off and restart ----------------------------------------------------
+    {
+        struct timespec ts{1, 500 * 1000 * 1000}; ::nanosleep(&ts, nullptr);   // (the updater ends)
+        check("power.restart", runPrivilegedOp("power.restart", "1") == 0);
+        check("power.off", runPrivilegedOp("power.off", "1") == 0);
+        check("power.off with anything else refused", runPrivilegedOp("power.off", "now") == -EINVAL);
+        std::ifstream f(g_devdir + "down");
+        std::stringstream got; got << f.rdbuf();
+        check("each asked for what it says", got.str() == "-r now\n-p now\n");
     }
 
     // --- Saved Wi-Fi networks and USB drives -------------------------------------
@@ -252,6 +270,12 @@ int main(int argc, char** argv) {
                         "network={\n\tssid=\"Home\"\n\tpsk=\"secret one\"\n\tdisabled=1\n}\n"
                         "network={\n\tssid=\"Cafe\"\n\tkey_mgmt=NONE\n}\n");
         check("wifi.forget", runPrivilegedOp("wifi.forget", "43616665") == 0);                   // Cafe
+        const std::string key(64, 'b');
+        check("wifi.save", runPrivilegedOp("wifi.save", "4e6577:" + key) == 0);                  // New
+        check("...is in the file", file().ends_with("network={\n\tssid=4e6577\n\tpsk=" + key + "\n}\n"));
+        check("...not an open one in place of one with a password", runPrivilegedOp("wifi.save", "4e6577:") == -EEXIST);
+        check("...nor a key that isn't one", runPrivilegedOp("wifi.save", "4e6577:secret") == -EINVAL);
+        check("...and forgotten again", runPrivilegedOp("wifi.forget", "4e6577") == 0);
         check("...one network is gone, the other isn't",
               file() == "ctrl_interface=/var/run/wpa_supplicant\n"
                         "network={\n\tssid=\"Home\"\n\tpsk=\"secret one\"\n\tdisabled=1\n}\n");

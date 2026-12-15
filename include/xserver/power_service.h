@@ -18,6 +18,9 @@ public:
     // transitions and broadcast PowerChanged to all connected clients.
     static void pollAndBroadcast() noexcept;
 
+    // Powers this computer off, or restarts it. Only for the shell and Settings.
+    static void leave(bool restart) noexcept;
+
     static shared::PowerState getPowerState() noexcept;
     static shared::PowerLidAction getLidPolicy() noexcept;
     static uint32_t getSleepTimeoutSeconds() noexcept;

@@ -216,4 +216,83 @@ inline std::string editSaved(std::string_view text, std::string_view ssid, Saved
     return out;
 }
 
+// `text` with the network `ssid_hex` in it, joined with `key` (64 hex digits) or open
+// (""). One that is there already gets the new key and keeps its other settings,
+// so one the user doesn't want joined on its own stays that way. Refused, and
+// `text` left as it is:
+//  - Protected: it's there with a login of another kind (WPA3, a company's), or
+//    with a password while this one is open: anyone can set up an open network
+//    with a known name, and the computer would go on joining it.
+//  - Unreadable: the file ends inside a network.
+enum class Saved { Ok, Protected, Unreadable };
+inline std::string saveNetwork(std::string_view text, std::string_view ssid_hex, std::string_view key, Saved& result) {
+    const std::string ssid = fromHex(ssid_hex);
+    const std::string secret = key.empty() ? "\tkey_mgmt=NONE\n" : "\tpsk=" + std::string(key) + "\n";
+    result = Saved::Unreadable;
+    if (ssid.empty()) return std::string(text);
+    std::string out;
+    std::vector<std::string_view> block;
+    bool in_block = false, match = false, there = false;
+    auto starts = [](std::string_view line, std::string_view k) { return line.substr(0, k.size()) == k; };
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t nl = text.find('\n', pos);
+        const size_t end = nl == std::string_view::npos ? text.size() : nl + 1;
+        const std::string_view raw = text.substr(pos, end - pos);
+        const std::string_view line = detail::trimmed(text.substr(pos, (nl == std::string_view::npos ? end : nl) - pos));
+        pos = end;
+        if (!in_block) {
+            if (line != "network={") { out += raw; continue; }
+            in_block = true;
+            match = false;
+            block.assign(1, raw);
+            continue;
+        }
+        block.push_back(raw);
+        if (starts(line, "ssid=") && ssidValue(line.substr(5)) == ssid) match = true;
+        if (line != "}") continue;
+        in_block = false;
+        if (!match) { for (auto l : block) out += l; continue; }
+        there = true;
+        bool open = false, other = false;
+        for (auto l : block) {
+            const std::string_view s = detail::trimmed(l.substr(0, l.find('\n')));
+            if (starts(s, "key_mgmt=")) {
+                open  = s.find("NONE") != std::string_view::npos;
+                other = other || s.find("EAP") != std::string_view::npos || s.find("SAE") != std::string_view::npos ||
+                        s.find("8021X") != std::string_view::npos;
+            }
+            other = other || starts(s, "eap=") || starts(s, "sae_password=") || starts(s, "wep_key");
+        }
+        if (other || (key.empty() && !open)) { result = Saved::Protected; return std::string(text); }
+        for (size_t i = 0; i + 1 < block.size(); ++i) {
+            const std::string_view s = detail::trimmed(block[i]);
+            if (!starts(s, "psk=") && !starts(s, "key_mgmt=")) out += block[i];
+        }
+        out += secret;
+        out += block.back();
+    }
+    if (in_block) return std::string(text);
+    if (!there) {
+        if (!out.empty() && out.back() != '\n') out += '\n';
+        out += "network={\n\tssid=" + std::string(ssid_hex) + "\n" + secret + "}\n";
+    }
+    result = Saved::Ok;
+    return out;
+}
+
+// STATUS: is it connected, with network `id`?
+inline bool joined(std::string_view status, std::string_view id) {
+    bool completed = false, same = false;
+    while (!status.empty()) {
+        const size_t nl = status.find('\n');
+        const std::string_view line = detail::trimmed(status.substr(0, nl));
+        if (line == "wpa_state=COMPLETED") completed = true;
+        if (line.substr(0, 3) == "id=") same = line.substr(3) == id;
+        if (nl == std::string_view::npos) break;
+        status.remove_prefix(nl + 1);
+    }
+    return completed && same;
+}
+
 }  // namespace fbx::xserver::wifi

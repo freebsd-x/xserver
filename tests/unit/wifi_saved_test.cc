@@ -70,6 +70,41 @@ TEST(WifiSaved, AFileThatMakesNoSenseIsLeftAlone) {
     EXPECT_EQ(edit("Home", SavedEdit::AutoOff, true, no_end), "network={\n\tssid=\"Home\"\n\tdisabled=1\n}");
 }
 
+TEST(WifiSaved, SavingANetwork) {
+    const std::string k1(64, '1'), k2(64, '2');
+    auto save = [](const std::string& text, const char* hex, const std::string& key, Saved want) {
+        Saved got{};
+        std::string out = saveNetwork(text, hex, key, got);
+        EXPECT_EQ(got, want) << hex;
+        if (want != Saved::Ok) EXPECT_EQ(out, text);
+        return out;
+    };
+    // A new one goes at the end, and everything else stays.
+    const std::string office = save(kConf, "4f6666696365", k1, Saved::Ok);
+    EXPECT_EQ(office, kConf + "network={\n\tssid=4f6666696365\n\tpsk=" + k1 + "\n}\n");
+    EXPECT_EQ(save("# no line end", "4f70656e", "", Saved::Ok), "# no line end\nnetwork={\n\tssid=4f70656e\n\tkey_mgmt=NONE\n}\n");
+    const auto nets = parseWpaSupplicant(office);
+    EXPECT_EQ(nets.back().security, 1u);
+    // Again, with another password: in its place, not twice.
+    EXPECT_EQ(save(office, "4f6666696365", k2, Saved::Ok), kConf + "network={\n\tssid=4f6666696365\n\tpsk=" + k2 + "\n}\n");
+    // "Don't join on its own" stays.
+    EXPECT_NE(save(kConf, "eca791", k1, Saved::Ok).find("network={\n\tdisabled=1\n\tssid=eca791\n\tpsk=" + k1 + "\n}\n"), std::string::npos);
+    // An open network with the name of one that has a password doesn't replace it.
+    save(kConf, "486f6d65", "", Saved::Protected);
+    // Neither is a company's login, or WPA3, replaced by a password.
+    save("network={\n\tssid=\"W\"\n\tkey_mgmt=WPA-EAP\n\tidentity=\"me\"\n}\n", "57", k1, Saved::Protected);
+    save("network={\n\tssid=\"W\"\n\tkey_mgmt=SAE\n\tsae_password=\"x\"\n}\n", "57", k1, Saved::Protected);
+    save("network={\n\tssid=\"Home\"\n", "57", k1, Saved::Unreadable);
+}
+
+TEST(WifiSaved, JoinedMeansThisNetwork) {
+    const char* st = "bssid=00:11:22:33:44:55\nfreq=5180\nssid=Home\nid=12\nwpa_state=COMPLETED\nip_address=192.168.0.3\n";
+    EXPECT_TRUE(joined(st, "12"));
+    EXPECT_FALSE(joined(st, "1"));
+    EXPECT_FALSE(joined("id=12\nwpa_state=4WAY_HANDSHAKE\n", "12"));
+    EXPECT_FALSE(joined("", "0"));
+}
+
 TEST(WifiSaved, TheSupplicantsList) {
     auto n = parseListNetworks("network id / ssid / bssid / flags\n"
                                "0\tHome\tany\t[CURRENT]\n"

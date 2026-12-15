@@ -1,5 +1,9 @@
 #include "xserver/power_service.h"
 #include "xserver/sleep_service.h"
+#include "xserver/headless_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/async_shell.h"
 #include "xserver/lock_service.h"
 #include "xserver/power_profile_service.h"
@@ -9,6 +13,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 
 // Forward-declared in main.cc — broadcasts a message to every connected client.
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -95,6 +100,29 @@ void PowerService::pollAndBroadcast() noexcept {
     BroadcastXBusMessage(msg);
 }
 
+// ── Power off and restart ─────────────────────────────────────────────────────
+
+void PowerService::leave(bool restart) noexcept {
+    // A headless desktop is a test or a remote one beside the real desktop: the
+    // computer isn't its to switch off.
+    if (HeadlessService::isHeadless()) {
+        std::cout << "[PowerService] headless: not " << (restart ? "restarting" : "powering off") << "\n" << std::flush;
+        return;
+    }
+    // The system then ends this desktop too, as it does every program.
+    std::thread([restart]() {
+        try {
+            const int rc = runPrivilegedOp(restart ? privops::kPowerRestart : privops::kPowerOff, "1");
+            if (rc == 0) return;
+            const char* why = rc == -EBUSY ? "An update is being installed. Try again when it has finished."
+                            : rc == -EINVAL ? "The system service is an older version. This time, run sudo shutdown -r now in the Terminal."
+                            : rc == kBrokerUnreachable ? kNoRootHelper
+                            : "The system refused.";
+            svc::tellUser("Power", restart ? "The computer wasn't restarted" : "The computer wasn't shut down", why);
+        } catch (...) {}
+    }).detach();
+}
+
 // ── ProcessMessage ────────────────────────────────────────────────────────────
 
 void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
@@ -129,7 +157,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::Reboot:
         std::cout << "[PowerService] Reboot requested\n";
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        (void)fbx::xserver::spawnArgvRun({"shutdown", "-r", "now"});
+        leave(true);
         break;
 
     case PowerOpcode::SetLidPolicy: {

@@ -418,7 +418,6 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
 
 // ─── Dispatcher statics ───────────────────────────────────────────────────────
 
-XBusDispatcher::ShutdownCallback    XBusDispatcher::shutdown_cb_     = nullptr;
 XBusDispatcher::SessionEndCallback  XBusDispatcher::session_end_cb_  = nullptr;
 XBusDispatcher::CursorLockCallback  XBusDispatcher::cursor_lock_cb_  = nullptr;
 XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
@@ -763,8 +762,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {
         if (msg->opcode_ == 0x02) {
-            // Shutdown is shell-only
-            if (trusted) { if (shutdown_cb_) shutdown_cb_(); }
+            // Powers the computer off: for the shell, and Settings (which ask first)
+            if (trusted || peer::isOneOf(client->fd(), {"settings"})) PowerService::leave(false);
             else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted System/Shutdown\n";
         } else {
             SystemService::ProcessMessage(client, *msg);

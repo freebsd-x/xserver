@@ -365,10 +365,6 @@ int main(int argc, char** argv) {
     std::shared_ptr<EventLoop> loop = std::move(loop_res.value());
     g_loop = loop;
 
-    XBusDispatcher::OnShutdown([&loop]() {
-        LOG_INFO("Shutdown requested via XBus.");
-        loop->stop();
-    });
     // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
