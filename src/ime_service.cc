@@ -21,6 +21,7 @@ bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
 // ─── Static state ─────────────────────────────────────────────────────────────
 
 std::shared_ptr<IpcSocket> ImeService::active_client_;
+std::map<std::weak_ptr<IpcSocket>, ImeService::Field, std::owner_less<std::weak_ptr<IpcSocket>>> ImeService::fields_;
 uint32_t                   ImeService::locale_      = 0;
 std::string                ImeService::composition_;
 hangul::Composer           ImeService::hangul_;
@@ -241,6 +242,7 @@ uint32_t ImeService::defaultLocale() noexcept {
 void ImeService::setDefaultLocale(uint32_t locale) noexcept {
     if (!supportedLocale(locale)) return;
     ConfigService::set("ime.default", std::to_string(locale));
+    for (auto& [client, field] : fields_) field.locale = locale;
     if (active_client_ && locale_ != locale) {
         commitPending();
         locale_ = locale;
@@ -323,15 +325,18 @@ bool ImeService::tryCommitRomaji() noexcept {
 
 bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client,
                                 const shared::InputMessage& msg) noexcept {
-    // If the focused client changed, deactivate IME (finishing what was typed)
+    // If the focused client changed, finish what was typed, and go on with its field
     if (active_client_ != focused_client) {
         closeChoices();
         commitPending();
         hangul_.flush();
         composition_.clear();
-        locale_ = 0;
-        active_client_ = nullptr;
-        return false;
+        query_ = 0;
+        const auto f = fields_.find(focused_client);
+        const bool on = focused_client && f != fields_.end() && f->second.on;
+        active_client_ = on ? focused_client : nullptr;
+        locale_ = on ? f->second.locale : 0;
+        if (!on) return false;
     }
 
     // Only handle key-down events
@@ -367,6 +372,7 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
         commitPending();
         uint32_t target = defaultLocale() ? defaultLocale() : kLocaleKo;
         locale_ = locale_ ? 0 : target;
+        fields_[active_client_].locale = locale_;
         std::cout << "[ime] Toggled, locale=" << locale_ << "\n";
         broadcastMethodChanged();
         return true;
@@ -463,12 +469,18 @@ void ImeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (active_client_ && active_client_ != client) commitPending();
         hangul_.flush();
         active_client_ = client;
-        // A field with no preference gets the system default method.
-        locale_        = req->locale_ ? req->locale_ : defaultLocale();
+        // A field with no preference gets what the app's last one had, at first the
+        // system default method.
+        std::erase_if(fields_, [](const auto& f) { return f.first.expired(); });
+        const auto [f, first] = fields_.try_emplace(client, Field{defaultLocale(), true});
+        if (req->locale_) f->second.locale = req->locale_;
+        f->second.on = true;
+        locale_ = f->second.locale;
         composition_.clear();
         std::cout << "[ime] Activated for client, locale=" << locale_ << "\n";
     }
     else if (op == shared::IMEOpcode::Deactivate) {
+        if (const auto f = fields_.find(client); f != fields_.end()) f->second.on = false;
         if (active_client_ == client) {
             closeChoices();
             query_ = 0;

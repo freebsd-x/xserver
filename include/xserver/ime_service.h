@@ -4,6 +4,7 @@
 #include "xserver/hangul.h"
 #include "xserver/hanja.h"
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -88,6 +89,11 @@ private:
     static bool tryCommitRomaji() noexcept;
 
     // ── State ─────────────────────────────────────────────────────────────────
+    // What each app's field was left with: coming back to its window (Alt+Tab), or
+    // clicking in its text again, goes on in the language it was in.
+    struct Field { uint32_t locale; bool on; };   // on: a field there takes text
+    static std::map<std::weak_ptr<IpcSocket>, Field, std::owner_less<std::weak_ptr<IpcSocket>>> fields_;
+
     static std::shared_ptr<IpcSocket> active_client_;
     static uint32_t                   locale_;       // 0=off, 1=ja, 3=ko
     static std::string                composition_;  // accumulated ASCII romaji

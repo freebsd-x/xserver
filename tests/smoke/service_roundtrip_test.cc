@@ -3382,6 +3382,27 @@ TEST_F(ServiceRoundtrip, KoreanImeComposesAndCommits) {
     EXPECT_EQ(drainCommits(p.peer), "아");
 }
 
+TEST_F(ServiceRoundtrip, AnAppsFieldKeepsItsLanguage) {
+    auto a = makePipe(), b = makePipe();
+    activate(a.svc, 0);
+    EXPECT_FALSE(ImeService::FilterKeyPress(a.svc, key(30, 'r')));
+    EXPECT_TRUE(ImeService::FilterKeyPress(a.svc, key(122, 0)));      // to Korean
+    // Off to another window and back, with no click in the text.
+    activate(b.svc, 0);
+    EXPECT_FALSE(ImeService::FilterKeyPress(b.svc, key(30, 'r')));    // its own: Latin
+    EXPECT_TRUE(ImeService::FilterKeyPress(a.svc, key(30, 'r')));     // Korean still
+    EXPECT_FALSE(ImeService::FilterKeyPress(b.svc, key(30, 'r')));
+    EXPECT_EQ(drainCommits(a.peer), "ㄱ");
+    activate(a.svc, 0);                                               // a click in it
+    EXPECT_TRUE(ImeService::FilterKeyPress(a.svc, key(30, 's')));
+    // A password field, or none: nothing is composed, also after coming back.
+    ImeService::ProcessMessage(a.svc, makeReq("com.freebsdx.IME", static_cast<uint32_t>(IMEOpcode::Deactivate), 0, nullptr, 0));
+    EXPECT_FALSE(ImeService::FilterKeyPress(a.svc, key(30, 'r')));
+    EXPECT_FALSE(ImeService::FilterKeyPress(b.svc, key(30, 'r')));
+    EXPECT_FALSE(ImeService::FilterKeyPress(a.svc, key(30, 'r')));
+    EXPECT_FALSE(ImeService::FilterKeyPress(a.svc, key(122, 0)));
+}
+
 TEST_F(ServiceRoundtrip, HanjaReplacesTheWordBeforeTheCaret) {
     const std::string path = ::testing::TempDir() + "fbx-hanja-" + std::to_string(::getpid());
     { std::ofstream f(path); f << "# header\n\n국:國:나라 국\n국:菊:국화 국\n한국:韓國:대한민국\n"; }

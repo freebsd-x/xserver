@@ -579,7 +579,16 @@ void BroadcastXBusMessage(const shared::XBusMessage& msg) {
 // A file being opened is the user's business: the shell acts on it, and only the
 // app it's for may hear (a running window can load it). Which app is checked by
 // its executable; sending it to everyone told every app what was being opened.
-static void sendLaunchWithFile(const shared::XBusMessage& msg) {
+// A message passed on, or sent unasked, is nobody's answer. The number an app gave its
+// own request could be one the receiver is waiting for, which then took the message
+// for that answer (the Browser's "Open in Chromium" did nothing).
+static shared::XBusMessage unasked(shared::XBusMessage msg) {
+    msg.transaction_id_ = 0;
+    return msg;
+}
+
+static void sendLaunchWithFile(const shared::XBusMessage& from_app) {
+    const shared::XBusMessage msg = unasked(from_app);
     shared::ShellLaunchRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));
     req.app_id_[sizeof(req.app_id_) - 1] = '\0';
@@ -591,7 +600,8 @@ static void sendLaunchWithFile(const shared::XBusMessage& msg) {
     }
 }
 
-bool SendToShell(const shared::XBusMessage& msg) {
+bool SendToShell(const shared::XBusMessage& to_shell) {
+    const shared::XBusMessage msg = unasked(to_shell);
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     bool sent = false;
     for (const auto& weak : g_active_clients) {
