@@ -11,18 +11,24 @@
 
 namespace fbx::xserver {
 
-// An installed .xapp bundle (from the apps dir AppPermsService::init sets).
+// An installed .xapp bundle: the system's (AppPermsService::setSystemAppsDir)
+// and the user's own (the apps dir AppPermsService::init sets).
 struct InstalledApp {
     std::string id;     // manifest identifier
     std::string name;
     std::string exec;   // bundle dir + manifest "executable"
     std::string base;   // binary name the build produces (out/<base>[_app]), lowercased
+    bool system = false;   // from the system's folder (root's to change), not the user's
 };
-[[nodiscard]] std::vector<InstalledApp> installedApps() noexcept;   // sorted by name
+// Sorted by name. A user's bundle can't take an identifier a system one has,
+// nor one under kReservedIdPrefix: those are the system's apps'.
+[[nodiscard]] std::vector<InstalledApp> installedApps() noexcept;
+inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
 
-// The installed app whose binary the peer on `fd` is running (built out/<name>
-// or the bundle's own), by executable — never by the client's self-declared
-// XAPP_ID. "" if it isn't one of the installed apps.
+// The installed app whose binary the peer on `fd` is running, by executable —
+// never by the client's self-declared XAPP_ID: a system app's binary as built
+// (out/<base>[_app]) or installed, or any bundle's own. "" if it isn't one of
+// the installed apps.
 [[nodiscard]] std::string verifiedAppId(int fd) noexcept;
 
 // com.freebsdx.AppPerms — camera / microphone / location per installed app
@@ -34,6 +40,9 @@ class AppPermsService {
 public:
     // Where the bundles live (AppManagerService::appsDir() in main).
     static void init(std::function<std::string()> apps_dir) noexcept;
+    // The system's apps folder (<prefix>/share/freebsdx/apps; a build's apps/).
+    // Unset, the apps dir from init() counts as the system's.
+    static void setSystemAppsDir(std::string dir) noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

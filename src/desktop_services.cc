@@ -36,6 +36,7 @@ using userfiles::readFile;
 // ── AppPerms ─────────────────────────────────────────────────────────────────
 
 std::function<std::string()> g_apps_dir;
+std::string g_system_apps_dir;
 
 bool locationAllowed(const std::string& id) {
     return std::strtoul(ConfigService::get("location.app." + id, "0").c_str(), nullptr, 10) > 0;
@@ -124,18 +125,29 @@ eq::Gains gainsOf(const shared::AudioEqConfig& c) {
 
 std::vector<InstalledApp> installedApps() noexcept {
     std::vector<InstalledApp> out;
+    const std::string user = g_apps_dir ? g_apps_dir() : "./apps";
+    const std::string sys = g_system_apps_dir.empty() ? user : g_system_apps_dir;
+    auto scan = [&](const std::string& dir, bool system) {
+        std::error_code ec;
+        for (const auto& de : std::filesystem::directory_iterator(dir, ec)) {
+            if (de.path().extension() != ".xapp") continue;
+            auto json = readFile((de.path() / "manifest.json").string());
+            if (!json) continue;
+            InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}, system};
+            std::string exe = desktop::jsonString(*json, "executable");
+            if (!exe.empty()) a.exec = std::filesystem::absolute(de.path() / exe, ec).string();
+            a.base = exe.empty() ? de.path().stem().string() : std::filesystem::path(exe).filename().string();
+            for (char& c : a.base) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (a.id.empty() || a.id.size() >= 32 || a.name.empty()) continue;
+            if (!system && (a.id.rfind(kReservedIdPrefix, 0) == 0 ||
+                            std::any_of(out.begin(), out.end(), [&](const InstalledApp& o) { return o.id == a.id; })))
+                continue;   // the system's identifier: not the user's bundle's to claim
+            out.push_back(std::move(a));
+        }
+    };
+    scan(sys, true);
     std::error_code ec;
-    for (const auto& de : std::filesystem::directory_iterator(g_apps_dir ? g_apps_dir() : "./apps", ec)) {
-        if (de.path().extension() != ".xapp") continue;
-        auto json = readFile((de.path() / "manifest.json").string());
-        if (!json) continue;
-        InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}};
-        std::string exe = desktop::jsonString(*json, "executable");
-        if (!exe.empty()) a.exec = std::filesystem::absolute(de.path() / exe, ec).string();
-        a.base = exe.empty() ? de.path().stem().string() : std::filesystem::path(exe).filename().string();
-        for (char& c : a.base) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (!a.id.empty() && a.id.size() < 32 && !a.name.empty()) out.push_back(std::move(a));
-    }
+    if (user != sys && !std::filesystem::equivalent(user, sys, ec)) scan(user, false);
     std::sort(out.begin(), out.end(), [](const InstalledApp& a, const InstalledApp& b) { return a.name < b.name; });
     return out;
 }
@@ -144,7 +156,7 @@ std::string verifiedAppId(int fd) noexcept {
     const std::string exe = peer::executable(fd);
     if (exe.empty()) return {};
     for (const auto& a : installedApps()) {
-        if (peer::isBuiltin(exe, a.base)) return a.id;            // out/<base>[_app], installed
+        if (a.system && peer::isBuiltin(exe, a.base)) return a.id;   // out/<base>[_app], installed
         char real[PATH_MAX];
         if (!a.exec.empty() && ::realpath(a.exec.c_str(), real) && exe == real) return a.id;   // the bundle's binary
     }
@@ -155,6 +167,10 @@ std::string verifiedAppId(int fd) noexcept {
 
 void AppPermsService::init(std::function<std::string()> apps_dir) noexcept {
     g_apps_dir = std::move(apps_dir);
+}
+
+void AppPermsService::setSystemAppsDir(std::string dir) noexcept {
+    g_system_apps_dir = std::move(dir);
 }
 
 void AppPermsService::handleMessage(const shared::XBusMessage& msg,

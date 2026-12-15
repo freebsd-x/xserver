@@ -1191,6 +1191,7 @@ int main(int argc, char** argv) {
             MimeService::loadFromAppsDir(sys);
             MimeService::loadFromAppsDir(user);
             AppManagerService::setAppsDir(user);
+            AppPermsService::setSystemAppsDir(sys);
         } else {
             MimeService::loadFromAppsDir("./apps");
             MimeService::loadFromAppsDir("../apps");
