@@ -9,6 +9,7 @@
 #include "xserver/xblued_protocol.h"
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -278,8 +279,16 @@ int main(int argc, char** argv) {
     g_ctrl = sp[0];
     pid = start_daemon(daemon, "/usr/bin/true", sp[1]);
     ::close(sp[1]);
-    CHECK(Client::connect(g_sock) == nullptr);
-    {
+    // xblued always lets root in, so as root (a CI VM) the refused client is
+    // a child that first becomes nobody; its failures come back as its exit
+    // status.
+    const bool as_root = ::geteuid() == 0;
+    if (as_root) ::chmod(g_dir.c_str(), 0711);           // nobody may reach the socket
+    const pid_t refused = as_root ? ::fork() : 0;
+    if (refused < 0) { std::perror("fork"); return 2; }
+    if (refused == 0) {
+        if (as_root && (::setgid(65534) != 0 || ::setuid(65534) != 0)) _exit(2);
+        CHECK(Client::connect(g_sock) == nullptr);
         // By hand: Hello says caps 0, anything else is refused.
         const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
         sockaddr_un addr{};
@@ -293,6 +302,10 @@ int main(int argc, char** argv) {
         CHECK(::poll(&p, 1, 2000) == 1 && ::recv(fd, &r, sizeof(r), 0) == static_cast<ssize_t>(sizeof(r)));
         CHECK(r.kind == static_cast<uint16_t>(Reply::Error) && r.result == -EPERM && r.serial == 7);
         ::close(fd);
+        if (as_root) _exit(g_failures ? 1 : 0);
+    } else {
+        int status = 0;
+        CHECK(::waitpid(refused, &status, 0) == refused && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     // ...and the refused client never reached the controller.
     uint16_t opc;
