@@ -8,7 +8,8 @@ namespace fbx::xserver {
 
 // com.freebsdx.PkgUpdates — the Settings "Software Updates" view of available
 // package upgrades (ListUpdates → paged PkgUpdatePage) from `pkg upgrade -n`.
-// Install*/CheckNow need root/network → logged for now.
+// Looking for and installing a new FreeBSD-X: the root daemon (xsessiond) does it,
+// in freebsdx-update; this starts it and reports on it.
 class PkgUpdatesService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,

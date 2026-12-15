@@ -15,6 +15,7 @@
 #include <sys/sysctl.h>
 #include <climits>
 #include "xserver/auth_helper.h"
+#include "xserver/priv_broker.h"
 #include "xserver/xsessiond_device.h"
 #include "xserver/xsessiond_session.h"
 #include "xserver/xsessiond_protocol.h"
@@ -145,6 +146,11 @@ int main(int argc, char** argv) {
         if (::sysctl(mib, 4, self, &len, nullptr, 0) == 0) ::setenv("XSESSIOND_COMPOSITOR", self, 1);
     }
     ::setenv("XSESSIOND_DEV_PREFIX", dir, 1);
+    // An updater that says what it was asked and takes its time.
+    const std::string helper = std::string(dir) + "/updater";
+    { std::ofstream h(helper); h << "#!/bin/sh\necho \"$1 $#\" >> " << dir << "/updates\nsleep 1\n"; }
+    ::chmod(helper.c_str(), 0755);
+    ::setenv("XSESSIOND_UPDATE_HELPER", helper.c_str(), 1);
     // Native seat in test mode: VT actions are logged, the console untouched.
     g_vtlog = std::string("/tmp/fbxsessiond_vt_") + std::to_string(getpid()) + ".log";
     ::unlink(g_vtlog.c_str());
@@ -213,6 +219,21 @@ int main(int argc, char** argv) {
         int32_t res = roundtrip(Opcode::RunPrivilegedOp, Reply::PrivilegedResult,
                                 static_cast<uint32_t>(std::strlen(verb)), verb);
         check("RunPrivilegedOp(unknown verb) refused (-EINVAL)", res == -EINVAL);
+    }
+
+    // --- Updates: started beside the daemon, one at a time, nothing passed on ----
+    {
+        const int64_t t0 = mono_ms();
+        check("update.check starts", runPrivilegedOp("update.check", "1") == 0);
+        check("a second one waits its turn (-EBUSY)", runPrivilegedOp("update.install", "1") == -EBUSY);
+        check("the daemon doesn't wait for it", mono_ms() - t0 < 700);
+        check("update.install with a package name refused", runPrivilegedOp("update.install", "bash") == -EINVAL);
+        struct timespec ts{1, 500 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
+        check("and then it can", runPrivilegedOp("update.install", "1") == 0);
+        ts = {0, 300 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
+        std::ifstream f(g_devdir + "/updates");
+        std::stringstream got; got << f.rdbuf();
+        check("the updater got its one word", got.str() == "check 1\ninstall 1\n");
     }
 
     // --- Session gating + auth reject -------------------------------------------

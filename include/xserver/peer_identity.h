@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <map>
+#include <mutex>
 #include <string>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
@@ -29,6 +31,32 @@ inline pid_t pid(int fd) {
     return xu.cr_pid;
 }
 
+// The executables of the processes asked about, by pid and start time. The kernel only
+// knows a program's path while its file is there: an update replaces the files of a
+// running desktop, and without this nobody in it was recognised any more (the seat
+// daemon refused the compositor, so the lock screen took no password).
+class Seen {
+public:
+    // `path`: what the kernel says now, "" if it can't. The path to go by.
+    std::string remember(pid_t pid, const timeval& started, const std::string& path) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = known_.find(pid);
+        const bool same = it != known_.end() && it->second.started.tv_sec == started.tv_sec &&
+                          it->second.started.tv_usec == started.tv_usec;
+        if (path.empty()) return same ? it->second.path : std::string();
+        if (same) it->second.path = path;   // (it may have become another program)
+        else {
+            if (known_.size() >= 1024) known_.clear();
+            known_[pid] = {started, path};
+        }
+        return path;
+    }
+private:
+    struct Known { timeval started; std::string path; };
+    std::mutex mutex_;
+    std::map<pid_t, Known> known_;
+};
+
 // The real path of the peer's executable, or "" if unknown.
 inline std::string executable(int fd) {
     struct xucred xu{};
@@ -39,9 +67,15 @@ inline std::string executable(int fd) {
     char path[PATH_MAX] = {};
     size_t plen = sizeof(path) - 1;
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, xu.cr_pid};
-    if (::sysctl(mib, 4, path, &plen, nullptr, 0) != 0) return {};
+    if (::sysctl(mib, 4, path, &plen, nullptr, 0) != 0) path[0] = '\0';
     char real[PATH_MAX];   // e.g. /home → /usr/home on FreeBSD
-    return ::realpath(path, real) ? std::string(real) : std::string(path);
+    const std::string found = path[0] && ::realpath(path, real) ? std::string(real) : std::string(path);
+    struct kinfo_proc kp{};
+    size_t len2 = sizeof(kp);
+    int who[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, xu.cr_pid};
+    if (::sysctl(who, 4, &kp, &len2, nullptr, 0) != 0 || len2 != sizeof(kp)) return found;
+    static Seen seen;
+    return seen.remember(xu.cr_pid, kp.ki_start, found);
 }
 
 // Is the peer in Capsicum capability mode, as the kernel says? Not what the

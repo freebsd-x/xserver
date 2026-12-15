@@ -212,6 +212,14 @@ TEST(PrivOps, ServiceStopRefusesSecurityServices) {
 // path, or carry a shell metacharacter or control character — for every verb,
 // over many random arguments. (resolv.conf's body is the one multi-line arg;
 // its lines are checked as nameserver lines instead.)
+TEST(PrivOps, UpdatesTakeNothingFromTheCaller) {
+    for (const char* verb : {kUpdateCheck, kUpdateInstall}) {
+        EXPECT_TRUE(knownVerb(verb));
+        EXPECT_TRUE(validateOp(verb, "1"));
+        for (const char* arg : {"", "0", "11", "freebsd-x", "-r", "/tmp/x.pkg"}) EXPECT_FALSE(validateOp(verb, arg)) << arg;
+    }
+}
+
 TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {
     const char* verbs[] = {kAudioDefaultUnit, kFirewallEnable, kKmodUnload, kServiceStart, kServiceStop,
                            kZfsScrub, kBeActivate, kBeDestroy, kJailRemove, kFirewallBlockIn,

@@ -81,18 +81,6 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         break;
     }
 
-    case Op::ApplyUpdate: {
-        std::cout << "[UpdateService] Applying update via ZFS Boot Environment...\n";
-        std::cout << "   bectl create freebsdx-update && pkg -r /mnt/be upgrade -y\n";
-        std::cout << "   bectl activate freebsdx-update  (reboot required)\n";
-        uint32_t success = 1;
-        std::memset(response.payload_, 0, sizeof(response.payload_));
-        std::memcpy(response.payload_, &success, sizeof(success));
-        (void)client->sendMessage(
-            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        break;
-    }
-
     default:
         std::cerr << "[UpdateService] Unknown opcode " << msg.opcode_ << "\n";
         (void)client->sendMessage(

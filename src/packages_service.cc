@@ -55,12 +55,6 @@ void PackagesService::handleMessage(const shared::XBusMessage& msg,
         client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         break;
     }
-    case O::UpdateAll:
-        LOG_INFO("PackagesService: UpdateAll requested (needs root/network)");
-        break;
-    case O::HoldPackage:
-        LOG_INFO("PackagesService: HoldPackage requested (not yet persisted)");
-        break;
     default: break;
     }
 }

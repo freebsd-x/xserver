@@ -236,6 +236,53 @@ int runFixed(const char* path, std::vector<const char*> argv, const char* stdin_
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+// update.check / update.install run freebsdx-update beside the daemon, which goes on
+// serving the seat: pkg can take minutes. It leaves what happened in
+// /var/run/freebsdx-update. One at a time.
+std::string g_update_helper = "/usr/local/libexec/freebsdx-update";
+bool        g_update_helper_strict = true;   // root's own file (tests use another)
+pid_t       g_update_pid = -1;
+
+bool updateRunning() {
+    if (g_update_pid <= 0) return false;
+    int status = 0;
+    const pid_t r = ::waitpid(g_update_pid, &status, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR)) return true;
+    g_update_pid = -1;
+    return false;
+}
+
+int32_t startUpdate(const char* what) {
+    if (updateRunning()) return -EBUSY;
+    struct stat st{};
+    if (::lstat(g_update_helper.c_str(), &st) != 0) return -errno;
+    if (!S_ISREG(st.st_mode) || (g_update_helper_strict && (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))))
+        return -EPERM;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+    // A group of its own, with signals as usual: stopping the daemon doesn't stop pkg
+    // halfway through.
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    sigset_t def;
+    sigfillset(&def);
+    posix_spawnattr_setsigdefault(&at, &def);
+    posix_spawnattr_setpgroup(&at, 0);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+    char* const argv[] = {const_cast<char*>(g_update_helper.c_str()), const_cast<char*>(what), nullptr};
+    char* const env[] = {const_cast<char*>("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"),
+                         const_cast<char*>("HOME=/root"), const_cast<char*>("LC_ALL=C"), nullptr};
+    pid_t pid = -1;
+    const int rc = ::posix_spawn(&pid, g_update_helper.c_str(), &fa, &at, argv, env);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    if (rc != 0) return -rc;
+    g_update_pid = pid;
+    return 0;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
     if (verb == kAdBlockApply) {
@@ -297,6 +344,8 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         return runFixed("/sbin/ifconfig", {"ifconfig", ifname.c_str(), arg.back() == '1' ? "up" : "down"}) == 0
                ? 0 : -EIO;
     }
+    if (verb == kUpdateCheck) return startUpdate("check");
+    if (verb == kUpdateInstall) return startUpdate("install");
     if (verb == kPowerSuspend) {
         // Asks ACPI for S3; acpiconf returns at once, devd's rc.suspend acks
         // and the kernel sleeps. At most once per 5 s awake (CLOCK_MONOTONIC
@@ -968,6 +1017,10 @@ int main() {
     }
     // Test mode for the native seat: log VT actions instead of doing them.
     if (const char* p = ::getenv("XSESSIOND_FAKE_VT"); p && p[0] == '/') g_fake_vt_log = p;
+    if (const char* p = ::getenv("XSESSIOND_UPDATE_HELPER"); p && p[0] == '/') {
+        g_update_helper = p;
+        g_update_helper_strict = false;
+    }
     load_allowed_compositors();
     scrub_environment();
 
@@ -1054,6 +1107,8 @@ int main() {
             std::perror("xsessiond: poll");
             continue;
         }
+
+        (void)updateRunning();   // (collects it when it has ended)
 
         // VT switch signals, in the order they came.
         bool stopping = false;

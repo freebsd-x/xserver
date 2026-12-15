@@ -26,6 +26,8 @@ inline constexpr const char* kFirewallBlockIn  = "firewall.blockin";   // arg = 
 inline constexpr const char* kWlanState        = "net.wlan";           // arg = "wlanN:0" (down) / "wlanN:1" (up)
 inline constexpr const char* kAdBlockApply     = "adblock.apply";      // arg = "1" (apply the user's list) / "0" (remove)
 inline constexpr const char* kPowerSuspend     = "power.suspend";      // arg = "3": sleep (S3)
+inline constexpr const char* kUpdateCheck      = "update.check";       // arg = "1": look for a new FreeBSD-X
+inline constexpr const char* kUpdateInstall    = "update.install";     // arg = "1": install it
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
@@ -33,7 +35,8 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kServiceStart    || v == kServiceStop ||
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
-           v == kAdBlockApply    || v == kPowerSuspend;
+           v == kAdBlockApply    || v == kPowerSuspend ||
+           v == kUpdateCheck     || v == kUpdateInstall;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -168,6 +171,11 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kPowerSuspend) {
         // S3 only: the one sleep state FreeBSD resumes from dependably.
         return arg == "3";
+    }
+    if (verb == kUpdateCheck || verb == kUpdateInstall) {
+        // Triggers: what is installed and from where is root's configuration alone
+        // (freebsdx-update, and the FreeBSD-X repository's key).
+        return arg == "1";
     }
     return false;   // unknown verb
 }
