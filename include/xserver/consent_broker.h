@@ -22,7 +22,7 @@ using Replay = std::function<void(std::shared_ptr<IpcSocket>, const shared::XBus
 void setReplay(Replay replay) noexcept;
 
 // Park `msg` from `client` until the user decides `cap` for `app`. The shell
-// is asked once per (app, cap) while a question is open; at most 16 requests
+// is asked once per (app, cap) while a question is open; at most 256 requests
 // are kept per question (more are dropped — the app is re-asking anyway).
 void hold(const std::string& app, const std::string& display_name, uint32_t cap,
           std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, const std::string& detail = {}) noexcept;

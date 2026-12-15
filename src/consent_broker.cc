@@ -23,7 +23,7 @@ std::map<std::pair<std::string, uint32_t>, std::vector<Held>> g_held;
 
 std::map<std::pair<std::string, uint32_t>, std::string>      g_asked;
 
-constexpr size_t kMaxHeld = 16;
+constexpr size_t kMaxHeld = 256;   // as many as may wait for xfetch: a map asks for 24 squares at once
 
 }  // namespace
 
