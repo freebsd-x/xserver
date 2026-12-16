@@ -77,6 +77,7 @@
 #include "xserver/system_service.h"
 #include "xserver/notification_service.h"
 #include "xserver/power_service.h"
+#include "xserver/print_service.h"
 #include "xserver/backlight_service.h"
 #include "xserver/power_profile_service.h"
 #include "xserver/seat_service.h"
@@ -1334,6 +1335,7 @@ int main(int argc, char** argv) {
         tend_shell();
         CalendarService::pollReminders();
         ScreenCaptureService::poll();   // delayed screenshots
+        PrintService::poll();           // how printing went
     });
 
     // Where drawing can be left to the GPU, a frame is shown once it has been drawn, and

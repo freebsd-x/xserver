@@ -252,8 +252,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Wallpaper")       // decodes the file it's given, and changes the desktop
         return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::GetWorkspaceWallpaper) ||
                from({"settings"});
-    if (svc == "com.freebsdx.Print")           // prints a file by name, cancels anyone's job
-        return is(PrintSpoolerOpcode::ListPrinters) || is(PrintSpoolerOpcode::GetJobStatus);
+    if (svc == "com.freebsdx.Print")           // (Answer is the user's, in the shell's print window)
+        return is(PrintSpoolerOpcode::ListPrinters) || is(PrintSpoolerOpcode::Ask) || is(PrintSpoolerOpcode::Submit);
     return true;
 }
 
@@ -908,7 +908,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         PortalService::ProcessMessage(client, *msg); // path validation is inside PortalService
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Print") == 0) {
-        PrintService::ProcessMessage(client, *msg);
+        std::string name;
+        if (msg->opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::Ask)) {
+            const std::string app = verifiedAppId(client->fd());
+            for (const auto& a : installedApps()) if (!app.empty() && a.id == app) name = a.name;
+        }
+        PrintService::ProcessMessage(client, *msg, &fd_opt, has_focus, name);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Hardware") == 0) {
         // Hardware read/write is open to all local apps (backlight, volume).

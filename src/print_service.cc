@@ -1,494 +1,390 @@
-#include "xserver/wire_string.h"
 #include "xserver/print_service.h"
-#include "xserver/ipc_socket.h"
-#include "xserver/shell_util.h"
+#include "shared/logger.h"
 #include "xserver/async_shell.h"
-#include <iostream>
-#include <cstring>
-#include <cstdlib>
-#include <cstdio>
-#include <sstream>
+#include "xserver/config_service.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/notification_service.h"
+#include "xserver/shell_util.h"
+#include "xserver/wire_string.h"
+
 #include <algorithm>
-#include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <cups/cups.h>
+#include <deque>
+#include <mutex>
+#include <sstream>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
 
 namespace fbx::xserver {
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
 
-std::string PrintService::runCmd(std::vector<std::string> args) noexcept {
-    // Async + cached: lpstat/lpc hang when the print system (CUPS/lpd) is
-    // unresponsive, and this runs on the compositor's single event-loop thread —
-    // a hang there freezes the whole desktop. Return cached output, refresh in
-    // the background. Read-only queries only (job status) — anything with a
-    // side effect runs on a worker thread instead (submit, cancel).
-    return g_asyncShell.get(std::move(args));
+namespace {
+
+constexpr const char* kName = "com.freebsdx.Print";
+constexpr const char* kLastKey = "print.last";       // "paper colour sides printer"
+constexpr off_t       kMaxDocument = off_t{256} << 20;
+using Op = shared::PrintSpoolerOpcode;
+
+// Who has asked, in the order they did; the first is the one on the screen. Event loop only.
+struct Asked {
+    uint32_t                 id = 0;
+    std::weak_ptr<IpcSocket> client;
+    uint32_t                 tid = 0;
+    shared::PrintAsk         what{};
+    std::string              app;
+};
+// Answered with Print: one document may come for it.
+struct Granted {
+    std::weak_ptr<IpcSocket> client;
+    shared::PrintAnswer      answer{};
+    std::string              title;
+    bool                     own_pages = false;
+};
+std::deque<Asked>                               g_asked;
+std::vector<std::pair<uint32_t, Granted>>       g_granted;
+uint32_t                                        g_next = 1;
+
+std::mutex                                                g_notices_mu;
+std::vector<std::pair<std::string, std::string>>          g_notices;   // title, message
+
+void notice(std::string title, std::string message) {
+    std::lock_guard lk(g_notices_mu);
+    g_notices.emplace_back(std::move(title), std::move(message));
 }
 
-bool PrintService::pathAllowed(const std::string& path) noexcept {
-    if (path.empty()) return false;
-    // Allow /tmp and anything under it
-    if (path.compare(0, 5, "/tmp/") == 0 || path == "/tmp") return true;
-    // Allow $HOME and all subdirectories
-    const char* home = std::getenv("HOME");
-    if (home) {
-        size_t hlen = std::strlen(home);
-        if (path.size() >= hlen &&
-            path.compare(0, hlen, home) == 0 &&
-            (path.size() == hlen || path[hlen] == '/')) {
-            return true;
-        }
-    }
-    return false;
+// `size` bytes at most, and whole characters.
+std::string cut(std::string s, size_t size) {
+    if (s.size() <= size) return s;
+    while (size > 0 && (s[size] & 0xC0) == 0x80) --size;
+    s.resize(size);
+    return s;
 }
 
-std::string PrintService::defaultPrinter() noexcept {
-    std::string out = runCmd({"lpstat", "-d"});
-    // Expected: "system default destination: <name>"
-    const char* prefix = "system default destination: ";
-    auto pos = out.find(prefix);
-    if (pos == std::string::npos) return {};
-    std::string name = out.substr(pos + std::strlen(prefix));
-    // Strip trailing whitespace / newline
-    while (!name.empty() && (name.back() == '\n' || name.back() == '\r' || name.back() == ' '))
-        name.pop_back();
-    return name;
+template <size_t N>
+void put(char (&field)[N], const std::string& s) {
+    const std::string fits = cut(s, N - 1);
+    std::memcpy(field, fits.data(), fits.size());
+    field[fits.size()] = '\0';
 }
 
-std::vector<PrintService::ParsedPrinter> PrintService::parsePrinters() noexcept {
-    std::vector<ParsedPrinter> printers;
-
-    std::string out = runCmd({"lpstat", "-p", "-l"});
-    if (out.empty()) return printers;
-
-    std::string def = defaultPrinter();
-
-    // Parse line by line
-    ParsedPrinter current;
-    bool in_printer = false;
-
-    std::istringstream ss(out);
-    std::string line;
-    while (std::getline(ss, line)) {
-        // Lines like:
-        //   "printer <name> is idle."
-        //   "printer <name> is now printing <name>-N."
-        //   "printer <name> disabled since ..."
-        if (line.compare(0, 8, "printer ") == 0) {
-            // Commit previous printer
-            if (in_printer) {
-                if (!def.empty() && current.name == def)
-                    current.is_default = true;
-                printers.push_back(current);
-            }
-            current = ParsedPrinter{};
-            in_printer = true;
-
-            // Extract name: token between "printer " and " is"
-            std::string rest = line.substr(8); // after "printer "
-            auto sp = rest.find(' ');
-            if (sp != std::string::npos) {
-                current.name = rest.substr(0, sp);
-                std::string status_part = rest.substr(sp + 1);
-                // Determine state
-                if (status_part.compare(0, 8, "is idle") == 0) {
-                    current.state = 0;
-                } else if (status_part.compare(0, 14, "is now printing") == 0) {
-                    current.state = 1;
-                } else if (status_part.compare(0, 8, "disabled") == 0) {
-                    current.state = 2;
-                } else {
-                    // "is idle" variants or unknown → default idle
-                    current.state = 0;
-                }
-            }
-        } else if (in_printer && line.compare(0, 13, "\tDescription:") == 0) {
-            // "\tDescription: <text>"
-            std::string val = line.substr(13);
-            // Strip leading space
-            auto start = val.find_first_not_of(" \t");
-            if (start != std::string::npos) val = val.substr(start);
-            // Strip trailing newline
-            while (!val.empty() && (val.back() == '\n' || val.back() == '\r'))
-                val.pop_back();
-            current.description = val;
-        } else if (in_printer && line.compare(0, 10, "\tLocation:") == 0) {
-            // "\tLocation: <text>"
-            std::string val = line.substr(10);
-            auto start = val.find_first_not_of(" \t");
-            if (start != std::string::npos) val = val.substr(start);
-            while (!val.empty() && (val.back() == '\n' || val.back() == '\r'))
-                val.pop_back();
-            current.location = val;
-        }
-        // Other indented lines (Connection:, Interface:, etc.) are ignored
-    }
-
-    // Commit last printer
-    if (in_printer) {
-        if (!def.empty() && current.name == def)
-            current.is_default = true;
-        printers.push_back(current);
-    }
-
-    return printers;
+// One line of plain text: titles come from apps.
+std::string oneLine(std::string s) {
+    std::erase_if(s, [](unsigned char c) { return c < 0x20 || c == 0x7F; });
+    return s;
 }
 
-uint32_t PrintService::submitJob(const shared::PrintRequest& req,
-                                 std::string& message) noexcept {
-    // Safely copy strings from fixed-size buffers
-    char printer_buf[65]{}; std::memcpy(printer_buf, req.printer_name_, 64);
-    char file_buf[129]{};   std::memcpy(file_buf,    req.file_path_,    128);
-    char title_buf[49]{};   std::memcpy(title_buf,   req.title_,         48);
+template <typename T>
+void reply(IpcSocket& to, uint32_t tid, Op op, const T& payload) {
+    shared::XBusMessage m{};
+    m.transaction_id_ = tid;
+    std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(op);
+    std::memcpy(m.payload_, &payload, sizeof(payload));
+    (void)to.sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
 
-    std::string printer(printer_buf);
-    std::string file_path(file_buf);
-    std::string title(title_buf);
+void choice(const std::weak_ptr<IpcSocket>& to, uint32_t tid, const shared::PrintChoice& c) {
+    if (auto client = to.lock()) reply(*client, tid, Op::Ask, c);
+}
 
-    // Validate file access
-    if (!pathAllowed(file_path)) {
-        message = "Access denied: file path not under $HOME or /tmp";
-        return 0;
+void refuse(const std::weak_ptr<IpcSocket>& to, uint32_t tid, const std::string& why) {
+    shared::PrintChoice c{};
+    put(c.error_, why);
+    choice(to, tid, c);
+}
+
+// The document, copied to a file only we can name or write: what's checked is what's
+// printed, whatever the app does to its memory meanwhile. Returns the path.
+std::string copyOf(int fd, std::string& error) {
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) { error = "the document didn't arrive"; return {}; }
+    if (st.st_size > kMaxDocument) { error = "the document is too large"; return {}; }
+    char path[] = "/tmp/fbx-print-XXXXXX";
+    UniqueFd to(::mkostemp(path, O_CLOEXEC));
+    if (!to) { error = std::strerror(errno); return {}; }
+    std::vector<char> block(1 << 20);
+    bool good = true;
+    for (off_t at = 0; good && at < st.st_size;) {
+        const ssize_t n = ::pread(fd, block.data(), std::min<size_t>(block.size(), static_cast<size_t>(st.st_size - at)), at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { error = "the document couldn't be read"; good = false; break; }
+        if (at == 0 && (n < 5 || std::memcmp(block.data(), "%PDF-", 5) != 0)) { error = "the document isn't a PDF"; good = false; break; }
+        for (ssize_t done = 0; done < n;) {
+            const ssize_t w = ::write(to.get(), block.data() + done, static_cast<size_t>(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { error = std::strerror(errno); good = false; break; }
+            done += w;
+        }
+        at += n;
     }
+    if (good) return path;
+    ::unlink(path);
+    return {};
+}
 
-    // If no printer specified, use system default
-    if (printer.empty()) {
-        printer = defaultPrinter();
-        if (printer.empty()) {
-            message = "No default printer configured";
-            return 0;
+// A printer can fail long after it took the job: look for ten minutes, and say so.
+void follow(const std::string& printer, uint32_t id, const std::string& title) {
+    for (int i = 0; i < 120; ++i) {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        cups_job_t* jobs = nullptr;
+        const int n = cupsGetJobs2(CUPS_HTTP_DEFAULT, &jobs, printer.c_str(), 0, CUPS_WHICHJOBS_ALL);
+        int state = -1;
+        for (int k = 0; k < n; ++k)
+            if (jobs[k].id == static_cast<int>(id)) state = jobs[k].state;
+        if (jobs) cupsFreeJobs(n, jobs);
+        if (state == IPP_JSTATE_ABORTED) return notice("Printing failed", printer + " gave up on “" + cut(title, 60) + "”");
+        if (state != IPP_JSTATE_PENDING && state != IPP_JSTATE_PROCESSING && state != IPP_JSTATE_STOPPED) return;
+        if (cups_dest_t* dest = cupsGetNamedDest(CUPS_HTTP_DEFAULT, printer.c_str(), nullptr)) {
+            const char* s = cupsGetOption("printer-state", dest->num_options, dest->options);
+            const bool stopped = s && std::string_view(s) == "5";
+            cupsFreeDests(1, dest);
+            if (stopped) return notice("The printer has stopped", "“" + cut(title, 60) + "” waits in the queue of " + printer);
         }
     }
+}
 
-    for (char c : printer) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-            message = "Invalid printer name";
-            return 0;
-        }
-    }
-
-    if (title.empty()) title = "Print Job";
-
-    // lp, as an argv — no shell, so the title and path (both from the client)
-    // are only ever arguments.
-    std::vector<std::string> args = {"lp", "-d", printer,
-                                     "-n", std::to_string(std::max(1u, req.copies_)),
-                                     "-t", title};
-    if (req.duplex_ == 1)      { args.push_back("-o"); args.push_back("sides=two-sided-long-edge"); }
-    else if (req.duplex_ == 2) { args.push_back("-o"); args.push_back("sides=two-sided-short-edge"); }
-    if (req.color_mode_ == 2)  { args.push_back("-o"); args.push_back("ColorModel=Gray"); }
-    args.push_back("-o");
-    switch (req.paper_size_) {
-        case 1: args.push_back("media=A4");     break;
-        case 2: args.push_back("media=Legal");  break;
-        case 3: args.push_back("media=A3");     break;
-        default: args.push_back("media=Letter"); break;
-    }
-    args.push_back("--");   // the path is a file even if it starts with '-'
-    args.push_back(file_path);
-
-    std::cout << "[PrintService] submitJob: lp -d " << printer << " … " << file_path << "\n";
+void print(const std::string& path, Granted job) {
+    auto args = PrintService::lpArguments(job.answer, job.title, job.own_pages);
+    args.push_back(path);
+    const std::string printer = wireString(job.answer.printer_);
     int rc = -1;
-    std::string output = spawnArgvCapture(std::move(args), {.timeout_sec = 30, .exit_code = &rc});
-    if (rc != 0) {
-        message = "lp failed (exit " + std::to_string(rc) + ")";
-        return 0;
+    std::string said = spawnArgvCapture(std::move(args), {.timeout_sec = 60, .exit_code = &rc, .merge_stderr = true});
+    ::unlink(path.c_str());                      // (lp has sent it to cupsd)
+    const uint32_t id = rc == 0 ? PrintService::jobId(said) : 0;
+    shared::PrintResponse r{};
+    r.success_ = id != 0;
+    r.job_id_ = id;
+    if (id != 0) {
+        LOG_INFO("PrintService: job {} sent to {}", id, printer);
+        notice("Printing", "“" + cut(job.title, 60) + "” on " + printer);
+        follow(printer, id, job.title);
+        return;
     }
+    while (!said.empty() && std::isspace(static_cast<unsigned char>(said.back()))) said.pop_back();
+    if (said.starts_with("lp: ")) said.erase(0, 4);
+    LOG_WARN("PrintService: lp failed ({}): {}", rc, said);
+    notice("Couldn't print “" + cut(job.title, 24) + "”", said.empty() ? "The print system didn't answer" : cut(oneLine(said), 140));
+}
 
-    // Parse job id from output like: "request id is HP_LaserJet-42 (1 file(s))"
-    // or: "request id is printer-name-42 (1 file(s))"
-    uint32_t job_id = 0;
-    auto pos = output.find("request id is ");
-    if (pos != std::string::npos) {
-        std::string rest = output.substr(pos + 14); // skip "request id is "
-        // rest looks like: "printer-42 (1 file(s))\n"
-        // Find the last '-' before the job number
-        auto paren = rest.find(' ');
-        std::string id_token = (paren != std::string::npos) ? rest.substr(0, paren) : rest;
-        // Strip trailing whitespace/newline
-        while (!id_token.empty() && (id_token.back() == '\n' || id_token.back() == '\r' || id_token.back() == ' '))
-            id_token.pop_back();
-        // The job id is the numeric suffix after the last '-'
-        auto dash = id_token.rfind('-');
-        if (dash != std::string::npos) {
-            std::string num_str = id_token.substr(dash + 1);
-            try {
-                job_id = static_cast<uint32_t>(std::stoul(num_str));
-            } catch (...) {
-                job_id = 0;
-            }
+}  // namespace
+
+std::vector<PrintService::Printer> PrintService::parsePrinters(const std::string& lpstat, const std::string& standard) {
+    std::string def;
+    if (const size_t at = standard.find(": "); at != std::string::npos) {
+        def = standard.substr(at + 2);
+        def.resize(std::min(def.size(), def.find_first_of(" \r\n")));
+    }
+    std::vector<Printer> out;
+    std::istringstream in(lpstat);
+    for (std::string line; std::getline(in, line);) {
+        if (line.ends_with('\r')) line.pop_back();
+        // "printer NAME is idle.  enabled since …", "printer NAME now printing NAME-3.  …",
+        // "printer NAME disabled since … -"
+        if (line.starts_with("printer ")) {
+            const size_t sp = line.find(' ', 8);
+            Printer p;
+            p.name = line.substr(8, sp == std::string::npos ? sp : sp - 8);
+            const std::string rest = sp == std::string::npos ? "" : line.substr(sp);
+            p.state = rest.starts_with(" disabled") ? 2 : rest.find(" now printing ") != std::string::npos ? 1 : 0;
+            p.is_default = p.name == def;
+            if (isValidPrinterName(p.name)) out.push_back(std::move(p));
+        } else if (!out.empty()) {
+            for (auto [key, field] : {std::pair{"\tDescription: ", &out.back().description}, {"\tLocation: ", &out.back().location}})
+                if (line.starts_with(key)) *field = line.substr(std::strlen(key));
         }
     }
+    return out;
+}
 
-    if (job_id == 0) {
-        // Command ran but we couldn't parse a job id — treat as error
-        if (output.empty()) output = "lp: unknown error";
-        // Strip trailing newline for cleaner message
-        while (!output.empty() && (output.back() == '\n' || output.back() == '\r'))
-            output.pop_back();
-        message = output;
-        return 0;
+std::vector<std::string> PrintService::lpArguments(const shared::PrintAnswer& a, const std::string& title, bool own_pages) {
+    static constexpr const char* kPaper[] = {"Letter", "A4", "Legal", "A3"};
+    std::vector<std::string> args{"lp", "-d", wireString(a.printer_), "-n", std::to_string(std::clamp(a.copies_, 1u, 99u)),
+                                  "-t", title.empty() ? "Document" : title,
+                                  "-o", std::string("media=") + kPaper[a.paper_ <= 3 ? a.paper_ : 1],
+                                  "-o", a.duplex_ == 1 ? "sides=two-sided-long-edge" : a.duplex_ == 2 ? "sides=two-sided-short-edge" : "sides=one-sided",
+                                  "-o", a.color_ == 1 ? "print-color-mode=monochrome" : "print-color-mode=color"};
+    if (own_pages) {     // (an app's own pages were made for the paper, and only those chosen)
+        args.insert(args.end(), {"-o", "print-scaling=fit"});
+        if (a.from_ > 0) args.insert(args.end(), {"-P", std::to_string(a.from_) + "-" + std::to_string(std::max(a.from_, a.to_))});
     }
-
-    message = "Job " + std::to_string(job_id) + " sent to " + printer;
-    return job_id;
+    args.push_back("--");
+    return args;
 }
 
-// ─── Response helpers ─────────────────────────────────────────────────────────
-
-void PrintService::sendResponse(std::shared_ptr<IpcSocket> client,
-                                const shared::XBusMessage& req,
-                                bool success, uint32_t job_id,
-                                const std::string& message) noexcept {
-    shared::XBusMessage response = req;
-    shared::PrintResponse resp{};
-    resp.success_ = success ? 1u : 0u;
-    resp.job_id_  = job_id;
-    std::strncpy(resp.message_, message.c_str(), sizeof(resp.message_) - 1);
-    std::memcpy(response.payload_, &resp, sizeof(resp));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+uint32_t PrintService::jobId(const std::string& lp) noexcept {
+    const size_t at = lp.find("request id is ");
+    if (at == std::string::npos) return 0;
+    const size_t end = std::min(lp.size(), lp.find_first_of(" \r\n", at + 14));
+    const size_t dash = lp.rfind('-', end);
+    if (dash == std::string::npos || dash < at) return 0;
+    uint64_t id = 0;
+    for (size_t i = dash + 1; i < end; ++i) {
+        if (lp[i] < '0' || lp[i] > '9') return 0;
+        if ((id = id * 10 + static_cast<uint64_t>(lp[i] - '0')) > 0x7fffffff) return 0;
+    }
+    return static_cast<uint32_t>(id);
 }
 
-// ─── Opcode handlers ─────────────────────────────────────────────────────────
-
-void PrintService::handleListPrinters(std::shared_ptr<IpcSocket> client,
-                                      const shared::XBusMessage& msg) noexcept {
-    // Payload is a uint32_t page number (0-based)
+// Asked of CUPS each time, on a thread of its own: it can take seconds to say no.
+void PrintService::listPrinters(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept {
     uint32_t page = 0;
-    if (sizeof(uint32_t) <= sizeof(msg.payload_))
-        std::memcpy(&page, msg.payload_, sizeof(uint32_t));
-
-    auto printers = parsePrinters();
-    uint32_t total = static_cast<uint32_t>(printers.size());
-
-    shared::XBusMessage response = msg;
+    std::memcpy(&page, msg.payload_, sizeof(page));
     shared::PrinterListPage pl{};
-    pl.total_ = total;
-    pl.page_  = page;
-
-    if (page < total) {
-        pl.count_ = 1;
-        const auto& p = printers[page];
-        std::strncpy(pl.printer_.name_,        p.name.c_str(),        sizeof(pl.printer_.name_) - 1);
-        std::strncpy(pl.printer_.description_, p.description.c_str(), sizeof(pl.printer_.description_) - 1);
-        std::strncpy(pl.printer_.location_,    p.location.c_str(),    sizeof(pl.printer_.location_) - 1);
-        pl.printer_.is_default_ = p.is_default ? 1u : 0u;
-        pl.printer_.state_      = p.state;
-    } else {
-        pl.count_ = 0; // past end — return empty page so caller knows total
-    }
-
-    std::memcpy(response.payload_, &pl, sizeof(pl));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-
-    std::cout << "[PrintService] ListPrinters page=" << page
-              << " total=" << total << "\n";
-}
-
-void PrintService::handlePrintFile(std::shared_ptr<IpcSocket> client,
-                                   const shared::XBusMessage& msg) noexcept {
-    shared::PrintRequest req{};
-    std::memcpy(&req, msg.payload_, sizeof(req));
-
-    // lp can hang on a stuck print system: submit and answer from a worker
-    // thread, never the compositor's event loop.
-    std::thread([client, msg, req]() {
-        std::string message;
-        uint32_t job_id = submitJob(req, message);
-        sendResponse(client, msg, job_id != 0, job_id, message);
-    }).detach();
-}
-
-void PrintService::handleGetJobStatus(std::shared_ptr<IpcSocket> client,
-                                      const shared::XBusMessage& msg) noexcept {
-    // Payload: uint32_t job_id, then char printer_name[48]
-    uint32_t job_id = 0;
-    char printer_name[49]{};
-    std::memcpy(&job_id, msg.payload_, sizeof(uint32_t));
-    std::memcpy(printer_name, msg.payload_ + sizeof(uint32_t), 48);
-    printer_name[48] = '\0';
-
-    std::string printer(printer_name);
-    std::string job_id_str = std::to_string(job_id);
-
-    // Validate printer name before shell interpolation.
-    if (!printer.empty() && !isValidPrinterName(printer)) {
-        shared::PrintJobStatus bad{};
-        bad.job_id_ = job_id;
-        bad.state_  = 3; // error
-        std::strncpy(bad.message_, "Invalid printer name", sizeof(bad.message_) - 1);
-        shared::XBusMessage response = msg;
-        std::memcpy(response.payload_, &bad, sizeof(bad));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        return;
-    }
-
-    // Build the CUPS job identifier: "printer-jobid"
-    std::string cups_job;
-    if (!printer.empty()) {
-        cups_job = printer + "-" + job_id_str;
-    } else {
-        cups_job = job_id_str;
-    }
-
-    std::string out = runCmd({"lpstat", "-l", cups_job});
-
-    shared::PrintJobStatus status{};
-    status.job_id_ = job_id;
-    std::strncpy(status.printer_name_, printer_name, sizeof(status.printer_name_) - 1);
-
-    if (out.empty()) {
-        // Job not found in queue — assume completed and gone
-        status.state_   = 2; // completed
-        std::strncpy(status.message_, "Job completed or not found", sizeof(status.message_) - 1);
-    } else {
-        // Default to pending
-        status.state_ = 0;
-
-        // Parse status line by line
-        std::istringstream ss(out);
-        std::string line;
-        bool found_completed_at = false;
-        while (std::getline(ss, line)) {
-            // Extract job title from first line: "<cups_job> ... '<title>' ..."
-            // The first non-indented line is the job header; grab it as message
-            if (!line.empty() && line[0] != '\t' && status.message_[0] == '\0') {
-                std::strncpy(status.message_, line.c_str(), sizeof(status.message_) - 1);
-            }
-
-            if (line.find("Status: Processing") != std::string::npos) {
-                status.state_ = 1; // processing
-            } else if (line.find("Status: Completed") != std::string::npos) {
-                status.state_ = 2; // completed
-            } else if (line.find("Status: Cancelled") != std::string::npos ||
-                       line.find("Status: Canceled")  != std::string::npos) {
-                status.state_ = 3; // cancelled
-            } else if (line.find("Status: Aborted") != std::string::npos) {
-                status.state_ = 4; // error
-            } else if (line.find("Completed-at:") != std::string::npos) {
-                found_completed_at = true;
-            }
-
-            // Pages: "Sheet Completed: N"
-            if (line.find("Sheet Completed:") != std::string::npos) {
-                auto p = line.find("Sheet Completed:");
-                std::string num = line.substr(p + 17);
-                while (!num.empty() && num[0] == ' ') num.erase(num.begin());
-                try { status.pages_completed_ = static_cast<uint32_t>(std::stoul(num)); } catch (...) {}
-            }
-            // "job-impressions-completed: N"
-            if (line.find("job-impressions-completed:") != std::string::npos) {
-                auto p = line.find("job-impressions-completed:");
-                std::string num = line.substr(p + 26);
-                while (!num.empty() && num[0] == ' ') num.erase(num.begin());
-                try { status.pages_completed_ = static_cast<uint32_t>(std::stoul(num)); } catch (...) {}
-            }
-        }
-
-        if (found_completed_at && status.state_ < 2)
-            status.state_ = 2;
-    }
-
-    shared::XBusMessage response = msg;
-    std::memcpy(response.payload_, &status, sizeof(status));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-
-    std::cout << "[PrintService] GetJobStatus job=" << job_id
-              << " state=" << status.state_ << "\n";
-}
-
-void PrintService::handleCancelJob(std::shared_ptr<IpcSocket> client,
-                                   const shared::XBusMessage& msg) noexcept {
-    // Payload: uint32_t job_id, then char printer_name[48]
-    uint32_t job_id = 0;
-    char printer_name[49]{};
-    std::memcpy(&job_id, msg.payload_, sizeof(uint32_t));
-    std::memcpy(printer_name, msg.payload_ + sizeof(uint32_t), 48);
-    printer_name[48] = '\0';
-
-    std::string printer(printer_name);
-
-    // Sanitize printer name
-    for (char c : printer) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-            sendResponse(client, msg, false, 0, "Invalid printer name");
-            return;
+    pl.page_ = page;
+    pl.running_ = spawnArgvCapture({"lpstat", "-r"}, {.timeout_sec = 5}).find("is running") != std::string::npos;
+    if (pl.running_) {
+        const auto all = parsePrinters(spawnArgvCapture({"lpstat", "-p", "-l"}, {.timeout_sec = 5}),
+                                       spawnArgvCapture({"lpstat", "-d"}, {.timeout_sec = 5}));
+        pl.total_ = static_cast<uint32_t>(all.size());
+        if (page < all.size()) {
+            const auto& p = all[page];
+            pl.count_ = 1;
+            put(pl.printer_.name_, p.name);
+            put(pl.printer_.description_, p.description);
+            put(pl.printer_.location_, p.location);
+            pl.printer_.is_default_ = p.is_default;
+            pl.printer_.state_ = p.state;
         }
     }
+    reply(*client, msg.transaction_id_, Op::ListPrinters, pl);
+}
 
-    std::string cups_job;
-    if (!printer.empty()) {
-        cups_job = printer + "-" + std::to_string(job_id);
-    } else {
-        cups_job = std::to_string(job_id);
+void PrintService::ask(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, bool has_focus, const std::string& app) {
+    if (!has_focus) return refuse(client, msg.transaction_id_, "its window isn't in front");
+    for (const auto& a : g_asked)
+        if (a.client.lock() == client) return refuse(client, msg.transaction_id_, "another document is waiting");
+    Asked a{g_next++, client, msg.transaction_id_, {}, app};
+    std::memcpy(&a.what, msg.payload_, sizeof(a.what));
+    g_asked.push_back(std::move(a));
+    if (g_asked.size() == 1) showNext();
+}
+
+// The first in the queue whose app is still there goes on the screen.
+void PrintService::showNext() {
+    while (!g_asked.empty()) {
+        const Asked& a = g_asked.front();
+        if (!a.client.expired()) {
+            shared::PrintShow show{};
+            show.id_ = a.id;
+            show.pages_ = a.what.pages_;
+            show.own_pages_ = a.what.own_pages_;
+            put(show.title_, oneLine(wireString(a.what.title_)));
+            put(show.app_, a.app);
+            std::istringstream last(ConfigService::get(kLastKey, "1 0 0 ?"));
+            std::string printer;
+            if (!(last >> show.paper_ >> show.color_ >> show.duplex_) || show.paper_ > 3 || show.color_ > 1 || show.duplex_ > 2)
+                show.paper_ = 1, show.color_ = show.duplex_ = 0;
+            if (last >> printer && (printer == "?" || isValidPrinterName(printer))) put(show.printer_, printer);
+            shared::XBusMessage m{};
+            std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
+            m.opcode_ = static_cast<uint32_t>(Op::Show);
+            std::memcpy(m.payload_, &show, sizeof(show));
+            if (SendToShell(m)) return;
+            refuse(a.client, a.tid, "the desktop can't show its print window");
+        }
+        g_asked.pop_front();
     }
+}
 
-    std::cout << "[PrintService] CancelJob: " << cups_job << "\n";
-    // On a worker thread, judged by the exit status: through the (read-only)
-    // status cache the first cancel came back empty — "success" — unrun.
-    std::thread([client, msg, cups_job, job_id]() {
-        int rc = -1;
-        (void)spawnArgvCapture({"cancel", cups_job}, {.timeout_sec = 15, .exit_code = &rc});
-        const bool ok = rc == 0;
-        sendResponse(client, msg, ok, job_id,
-                     ok ? "Cancelled job " + std::to_string(job_id) : "cancel failed (exit " + std::to_string(rc) + ")");
+void PrintService::answer(const std::shared_ptr<IpcSocket>& shell, const shared::XBusMessage& msg) {
+    shared::PrintAnswer ans{};
+    std::memcpy(&ans, msg.payload_, sizeof(ans));
+    shared::PrintResponse ok{};
+    if (!g_asked.empty() && g_asked.front().id == ans.id_) {
+        const Asked a = std::move(g_asked.front());
+        g_asked.pop_front();
+        const std::string printer = wireString(ans.printer_), title = oneLine(wireString(a.what.title_));
+        shared::PrintChoice c{};
+        if (a.client.expired()) {
+            if (ans.print_) notice("Couldn't print “" + cut(title, 24) + "”", (a.app.empty() ? "The app" : a.app) + " has been closed");
+        } else if (!printer.empty() && !isValidPrinterName(printer)) {
+            refuse(a.client, a.tid, "that printer can't be used");
+        } else {
+            if (ans.print_) {
+                c.print_ = 1;
+                c.save_ = printer.empty();
+                c.paper_ = ans.paper_ <= 3 ? ans.paper_ : 1;
+                c.from_ = ans.from_;
+                c.to_ = ans.to_;
+                if (!c.save_) {
+                    std::erase_if(g_granted, [&](const auto& g) { return g.second.client.expired(); });
+                    g_granted.push_back({a.id, {a.client, ans, title, a.what.own_pages_ != 0}});
+                    c.ticket_ = a.id;
+                }
+                ConfigService::set(kLastKey, std::to_string(c.paper_) + " " + std::to_string(std::min(ans.color_, 1u)) + " " +
+                                             std::to_string(ans.duplex_ <= 2 ? ans.duplex_ : 0) + (printer.empty() ? "" : " " + printer));
+            }
+            choice(a.client, a.tid, c);
+        }
+        ok.success_ = 1;
+        showNext();
+    }
+    reply(*shell, msg.transaction_id_, Op::Answer, ok);
+}
+
+void PrintService::submit(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, UniqueFd fd) {
+    shared::PrintSubmit s{};
+    std::memcpy(&s, msg.payload_, sizeof(s));
+    shared::PrintResponse r{};
+    const auto it = std::find_if(g_granted.begin(), g_granted.end(),
+                                 [&](const auto& g) { return g.first == s.ticket_ && g.second.client.lock() == client; });
+    if (it == g_granted.end()) {
+        LOG_WARN("PrintService: a document nobody asked for, refused");
+        put(r.message_, "Nobody asked for this to be printed");
+        return reply(*client, msg.transaction_id_, Op::Submit, r);
+    }
+    Granted job = std::move(it->second);
+    g_granted.erase(it);
+    r.success_ = 1;                               // (accepted; the rest a notification says)
+    reply(*client, msg.transaction_id_, Op::Submit, r);
+    auto document = std::make_shared<UniqueFd>(std::move(fd));
+    std::thread([document, job = std::move(job)] {
+        std::string error;
+        const std::string path = copyOf(document->get(), error);
+        *document = UniqueFd{};
+        if (path.empty()) notice("Couldn't print “" + cut(job.title, 24) + "”", error);
+        else print(path, job);
     }).detach();
 }
 
-void PrintService::handleShowDialog(std::shared_ptr<IpcSocket> client,
-                                    const shared::XBusMessage& msg) noexcept {
-    shared::PrintDialogRequest dreq{};
-    std::memcpy(&dreq, msg.payload_, sizeof(dreq));
-    dreq.file_path_[sizeof(dreq.file_path_) - 1] = '\0';
-    dreq.title_[sizeof(dreq.title_) - 1] = '\0';
-
-    // Validate file path
-    std::string file_path = wireString(dreq.file_path_);
-    if (!pathAllowed(file_path)) {
-        sendResponse(client, msg, false, 0,
-                     "Access denied: file path not under $HOME or /tmp");
-        return;
+void PrintService::poll() noexcept {
+    std::vector<std::pair<std::string, std::string>> now;
+    {
+        std::lock_guard lk(g_notices_mu);
+        now.swap(g_notices);
     }
-
-    // Get default printer
-    std::string def = defaultPrinter();
-    if (def.empty()) {
-        sendResponse(client, msg, false, 0, "No default printer configured");
-        return;
+    for (const auto& [title, message] : now) {
+        shared::NotificationPayload n{};
+        n.timeout_ms_ = 6000;
+        put(n.title_, title);
+        put(n.message_, message);
+        put(n.app_name_, "Printing");
+        NotificationService::post(n);
     }
-
-    // Build a PrintRequest using defaults
-    shared::PrintRequest req{};
-    std::strncpy(req.printer_name_, def.c_str(),           sizeof(req.printer_name_) - 1);
-    std::strncpy(req.file_path_,    dreq.file_path_,       sizeof(req.file_path_) - 1);
-    std::strncpy(req.title_,        dreq.title_,           sizeof(req.title_) - 1);
-    req.copies_     = 1;
-    req.color_mode_ = 0; // auto
-    req.duplex_     = 0; // one-sided
-    req.paper_size_ = 0; // letter
-
-    std::thread([client, msg, req]() {   // as handlePrintFile
-        std::string message;
-        uint32_t job_id = submitJob(req, message);
-        sendResponse(client, msg, job_id != 0, job_id, message);
-    }).detach();
+    // The app whose window is up may have gone, with others waiting behind it.
+    if (g_asked.size() > 1 && g_asked.front().client.expired()) {
+        g_asked.pop_front();
+        showNext();
+    }
 }
 
-// ─── Entry point ─────────────────────────────────────────────────────────────
-
-void PrintService::ProcessMessage(std::shared_ptr<IpcSocket> client,
-                                  const shared::XBusMessage& msg) noexcept {
-    if (msg.opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::ListPrinters)) {
-        handleListPrinters(client, msg);
-    } else if (msg.opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::PrintFile)) {
-        handlePrintFile(client, msg);
-    } else if (msg.opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::GetJobStatus)) {
-        handleGetJobStatus(client, msg);
-    } else if (msg.opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::CancelJob)) {
-        handleCancelJob(client, msg);
-    } else if (msg.opcode_ == static_cast<uint32_t>(shared::PrintSpoolerOpcode::ShowDialog)) {
-        handleShowDialog(client, msg);
-    } else {
-        std::cerr << "[PrintService] Unknown opcode: 0x" << std::hex << msg.opcode_ << std::dec << "\n";
+void PrintService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, UniqueFd* fd,
+                                  bool has_focus, const std::string& app) noexcept {
+    try {
+        switch (static_cast<Op>(msg.opcode_)) {
+            case Op::ListPrinters: std::thread([client, msg] { listPrinters(client, msg); }).detach(); break;
+            case Op::Ask:    ask(client, msg, has_focus, app); break;
+            case Op::Answer: if (client->isTrusted()) answer(client, msg); break;
+            case Op::Submit: submit(client, msg, fd ? std::move(*fd) : UniqueFd{}); break;
+            default: LOG_WARN("PrintService: unknown request {}", msg.opcode_); break;
+        }
+    } catch (const std::exception& e) {
+        LOG_WARN("PrintService: {}", e.what());
     }
 }
 

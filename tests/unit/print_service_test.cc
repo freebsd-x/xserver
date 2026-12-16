@@ -1,0 +1,296 @@
+// com.freebsdx.Print over a socket, with stand-ins for lp and lpstat: an app can't print
+// unless the window was answered with Print, and then one document.
+#include "xserver/config_service.h"
+#include "xserver/ipc_socket.h"
+#include "xserver/notification_service.h"
+#include "xserver/print_service.h"
+
+#include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <map>
+#include <poll.h>
+#include <sstream>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace fbx;
+using namespace fbx::shared;
+using namespace fbx::xserver;
+namespace fs = std::filesystem;
+
+namespace {
+std::vector<PrintShow>           g_shown;
+bool                             g_no_shell = false;
+std::vector<NotificationPayload> g_notes;
+std::map<std::string, std::string> g_config;
+}  // namespace
+
+namespace fbx::xserver {
+bool SendToShell(const XBusMessage& m) {
+    if (g_no_shell) return false;
+    PrintShow s{};
+    std::memcpy(&s, m.payload_, sizeof(s));
+    g_shown.push_back(s);
+    return true;
+}
+uint32_t NotificationService::post(NotificationPayload n) noexcept { g_notes.push_back(n); return 1; }
+std::string ConfigService::get(const std::string& k, const std::string& d) noexcept { return g_config.contains(k) ? g_config[k] : d; }
+void ConfigService::set(const std::string& k, const std::string& v) noexcept { g_config[k] = v; }
+}  // namespace fbx::xserver
+
+namespace {
+
+using Op = PrintSpoolerOpcode;
+
+struct Client {
+    std::shared_ptr<IpcSocket> server;
+    std::unique_ptr<IpcSocket> app;
+    explicit Client(bool shell = false) {
+        int p[2];
+        EXPECT_EQ(0, ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, p));
+        ::fcntl(p[0], F_SETFL, O_NONBLOCK);
+        server = std::make_shared<IpcSocket>(UniqueFd(p[0]));
+        server->setTrusted(shell);
+        app = std::make_unique<IpcSocket>(UniqueFd(p[1]));
+    }
+    template <typename T>
+    void send(Op op, const T& payload, UniqueFd fd = {}, bool focus = true) {
+        XBusMessage m{};
+        m.transaction_id_ = 7;
+        m.opcode_ = static_cast<uint32_t>(op);
+        std::memcpy(m.payload_, &payload, sizeof(payload));
+        PrintService::ProcessMessage(server, m, &fd, focus, "Notes");
+    }
+    template <typename T>
+    bool read(T& out, int ms = 5000) {
+        pollfd f{app->fd(), POLLIN, 0};
+        if (::poll(&f, 1, ms) <= 0) return false;
+        auto r = app->receiveMessage();
+        if (!r || r->first.size() < sizeof(XBusMessage)) return false;
+        XBusMessage m{};
+        std::memcpy(&m, r->first.data(), sizeof(m));
+        EXPECT_EQ(m.transaction_id_, 7u);
+        std::memcpy(&out, m.payload_, sizeof(out));
+        return true;
+    }
+    void ask(const char* title, bool own_pages = false) {
+        PrintAsk a{};
+        std::strncpy(a.title_, title, sizeof(a.title_) - 1);
+        a.own_pages_ = own_pages;
+        send(Op::Ask, a);
+    }
+};
+
+UniqueFd memory(const std::string& s) {
+    UniqueFd fd(::shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600));
+    (void)!::ftruncate(fd.get(), static_cast<off_t>(s.size()));
+    (void)!::pwrite(fd.get(), s.data(), s.size(), 0);
+    return fd;
+}
+
+struct PrintServiceTest : testing::Test {
+    fs::path dir;
+    Client shell{true};
+
+    void SetUp() override {
+        g_shown.clear(); g_notes.clear(); g_config.clear(); g_no_shell = false;
+        char t[] = "/tmp/print-test-XXXXXX";
+        dir = ::mkdtemp(t);
+        tool("lpstat", "case \"$1\" in -r) echo 'scheduler is running';; -d) echo 'system default destination: Desk';;\n"
+                       "-p) printf 'printer Desk is idle.  enabled since x\\n\\tDescription: The desk one\\n\\tLocation: Room 1\\nprinter Hall disabled since x -\\n';; esac");
+        tool("lp", "for f; do :; done; printf '%s\\n' \"$@\" > " + dir.string() + "/args; cp \"$f\" " + dir.string() + "/doc; echo 'request id is Desk-42 (1 file(s))'");
+        if (!old_path_) old_path_ = ::getenv("PATH");
+        ::setenv("PATH", (dir.string() + ":" + old_path_).c_str(), 1);
+    }
+    void TearDown() override { fs::remove_all(dir); }
+    void tool(const char* name, const std::string& body) {
+        std::ofstream(dir / name) << "#!/bin/sh\n" << body << "\n";
+        fs::permissions(dir / name, fs::perms::owner_all);
+    }
+    PrintAnswer yes(const char* printer) {
+        PrintAnswer a{};
+        a.id_ = g_shown.back().id_;
+        a.print_ = 1;
+        std::strncpy(a.printer_, printer, sizeof(a.printer_) - 1);
+        a.copies_ = 1;
+        a.paper_ = 1;
+        return a;
+    }
+    std::string slurp(const char* name) {
+        std::ifstream f(dir / name);
+        std::stringstream s;
+        s << f.rdbuf();
+        return s.str();
+    }
+    bool noted(const std::string& what, int tries = 100) {
+        for (int i = 0; i < tries; ++i) {
+            PrintService::poll();
+            for (const auto& n : g_notes)
+                if ((std::string(n.title_) + " | " + n.message_).find(what) != std::string::npos) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return false;
+    }
+    static inline char* old_path_ = nullptr;
+};
+
+TEST_F(PrintServiceTest, PrintsWhatWasAnswered) {
+    Client app;
+    app.ask("memo; rm -rf.txt");
+    ASSERT_EQ(g_shown.size(), 1u);
+    EXPECT_STREQ(g_shown[0].app_, "Notes");
+    EXPECT_STREQ(g_shown[0].title_, "memo; rm -rf.txt");
+    EXPECT_EQ(g_shown[0].paper_, 1u);                // A4, the first time
+    EXPECT_STREQ(g_shown[0].printer_, "?");
+    PrintChoice c{};
+    EXPECT_FALSE(app.read(c, 50));                   // no answer before the user's
+    auto a = yes("Desk");
+    a.copies_ = 3; a.from_ = 2; a.to_ = 4; a.paper_ = 3; a.color_ = 1; a.duplex_ = 1;
+    shell.send(Op::Answer, a);
+    ASSERT_TRUE(app.read(c));
+    EXPECT_EQ(c.print_, 1u); EXPECT_EQ(c.save_, 0u); EXPECT_EQ(c.paper_, 3u); EXPECT_EQ(c.from_, 2u); EXPECT_EQ(c.to_, 4u);
+    app.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-1.5 the document"));
+    PrintResponse r{};
+    ASSERT_TRUE(app.read(r));
+    EXPECT_EQ(r.success_, 1u);
+    ASSERT_TRUE(noted("Printing | “memo; rm -rf.txt” on Desk"));
+    EXPECT_EQ(slurp("doc"), "%PDF-1.5 the document");
+    const std::string args = slurp("args");
+    for (const char* want : {"-d\nDesk\n", "-n\n3\n", "-t\nmemo; rm -rf.txt\n", "media=A3\n", "sides=two-sided-long-edge\n", "print-color-mode=monochrome\n"})
+        EXPECT_NE(args.find(want), std::string::npos) << want << args;
+    EXPECT_EQ(args.find("-P"), std::string::npos);   // (the app made just those pages)
+    for (const auto& f : fs::directory_iterator("/tmp")) EXPECT_FALSE(f.path().filename().string().starts_with("fbx-print-")) << f.path();
+    // The same ticket again, and one made up.
+    app.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-again"));
+    ASSERT_TRUE(app.read(r));
+    EXPECT_EQ(r.success_, 0u);
+    // As it was left, the next time.
+    app.ask("x");
+    EXPECT_STREQ(g_shown.back().printer_, "Desk");
+    EXPECT_EQ(g_shown.back().paper_, 3u); EXPECT_EQ(g_shown.back().color_, 1u); EXPECT_EQ(g_shown.back().duplex_, 1u);
+    shell.send(Op::Answer, PrintAnswer{.id_ = g_shown.back().id_});
+    ASSERT_TRUE(app.read(c));
+    EXPECT_EQ(c.print_, 0u);
+    EXPECT_EQ(c.error_[0], '\0');
+}
+
+TEST_F(PrintServiceTest, NobodyPrintsUnasked) {
+    Client app, other;
+    PrintResponse r{};
+    app.send(Op::Submit, PrintSubmit{1}, memory("%PDF-"));
+    ASSERT_TRUE(app.read(r));
+    EXPECT_EQ(r.success_, 0u);
+    app.ask("mine");
+    PrintChoice c{};
+    app.send(Op::Answer, yes("Desk"));               // an app answering itself
+    EXPECT_FALSE(app.read(c, 50));
+    auto wrong = yes("Desk");
+    wrong.id_ += 5;
+    shell.send(Op::Answer, wrong);
+    EXPECT_FALSE(app.read(c, 50));
+    shell.send(Op::Answer, yes("Desk"));
+    ASSERT_TRUE(app.read(c));
+    other.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-"));   // someone else's ticket
+    ASSERT_TRUE(other.read(r));
+    EXPECT_EQ(r.success_, 0u);
+    // Not from behind another window, and one at a time.
+    PrintAsk a{};
+    other.send(Op::Ask, a, {}, false);
+    ASSERT_TRUE(other.read(c));
+    EXPECT_STREQ(c.error_, "its window isn't in front");
+    other.ask("one");
+    other.ask("two");
+    ASSERT_TRUE(other.read(c));
+    EXPECT_STREQ(c.error_, "another document is waiting");
+    shell.send(Op::Answer, yes("Desk\ncheat"));
+    ASSERT_TRUE(other.read(c));
+    EXPECT_STREQ(c.error_, "that printer can't be used");
+    EXPECT_EQ(slurp("args"), "");
+}
+
+TEST_F(PrintServiceTest, OneWindowAfterAnother) {
+    auto gone = std::make_unique<Client>();
+    Client second, third;
+    gone->ask("first"); second.ask("second"); third.ask("third");
+    EXPECT_EQ(g_shown.size(), 1u);
+    gone.reset();
+    PrintService::poll();                            // the first app was closed
+    ASSERT_EQ(g_shown.size(), 2u);
+    EXPECT_STREQ(g_shown[1].title_, "second");
+    shell.send(Op::Answer, yes(""));                 // Save as PDF
+    PrintChoice c{};
+    ASSERT_TRUE(second.read(c));
+    EXPECT_EQ(c.save_, 1u); EXPECT_EQ(c.ticket_, 0u);
+    ASSERT_EQ(g_shown.size(), 3u);
+    shell.send(Op::Answer, PrintAnswer{.id_ = g_shown.back().id_});
+    ASSERT_TRUE(third.read(c));
+    g_no_shell = true;
+    third.ask("nobody there");
+    ASSERT_TRUE(third.read(c));
+    EXPECT_STREQ(c.error_, "the desktop can't show its print window");
+}
+
+TEST_F(PrintServiceTest, SaysWhatWentWrong) {
+    Client app;
+    auto send = [&](const std::string& doc, UniqueFd fd = {}) {
+        app.ask("memo.txt", true);
+        auto a = yes("Desk");
+        a.from_ = 2;
+        shell.send(Op::Answer, a);
+        PrintChoice c{};
+        ASSERT_TRUE(app.read(c));
+        app.send(Op::Submit, PrintSubmit{c.ticket_}, fd ? std::move(fd) : memory(doc));
+        PrintResponse r{};
+        ASSERT_TRUE(app.read(r));
+    };
+    send("not a pdf");
+    EXPECT_TRUE(noted("isn't a PDF"));
+    send("");
+    EXPECT_TRUE(noted("didn't arrive"));
+    int p[2];
+    ASSERT_EQ(0, ::pipe(p));
+    g_notes.clear();
+    send("", UniqueFd(p[0]));                        // (reading it would never end)
+    EXPECT_TRUE(noted("didn't arrive"));
+    ::close(p[1]);
+    EXPECT_EQ(slurp("args"), "");
+    tool("lp", "printf '%s\\n' \"$@\" > " + dir.string() + "/args; echo 'lp: The printer or class does not exist.' >&2; exit 1");
+    send("%PDF-1.5");
+    EXPECT_TRUE(noted("Couldn't print “memo.txt” | The printer or class does not exist."));
+    EXPECT_NE(slurp("args").find("-P\n2-2\n"), std::string::npos) << slurp("args");
+}
+
+TEST_F(PrintServiceTest, Printers) {
+    Client app;
+    PrinterListPage pl{};
+    app.send(Op::ListPrinters, uint32_t{0});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(pl.running_, 1u); EXPECT_EQ(pl.total_, 2u); EXPECT_EQ(pl.count_, 1u);
+    EXPECT_STREQ(pl.printer_.name_, "Desk"); EXPECT_STREQ(pl.printer_.description_, "The desk one"); EXPECT_STREQ(pl.printer_.location_, "Room 1");
+    EXPECT_EQ(pl.printer_.is_default_, 1u);
+    app.send(Op::ListPrinters, uint32_t{1});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_STREQ(pl.printer_.name_, "Hall"); EXPECT_EQ(pl.printer_.state_, 2u); EXPECT_EQ(pl.printer_.is_default_, 0u);
+    app.send(Op::ListPrinters, uint32_t{2});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(pl.count_, 0u); EXPECT_EQ(pl.total_, 2u);
+    tool("lpstat", "echo 'scheduler is not running'");
+    app.send(Op::ListPrinters, uint32_t{0});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(pl.running_, 0u); EXPECT_EQ(pl.total_, 0u);
+}
+
+TEST(PrintServiceText, JobIds) {
+    EXPECT_EQ(PrintService::jobId("request id is HP_Laser-Jet-42 (1 file(s))\n"), 42u);
+    for (const char* s : {"", "request id is ", "request id is HP (1)", "request id is HP-4x (1)", "request id is HP-99999999999 (1)", "lp-3"})
+        EXPECT_EQ(PrintService::jobId(s), 0u) << s;
+}
+
+}  // namespace
