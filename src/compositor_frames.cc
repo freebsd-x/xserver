@@ -30,6 +30,7 @@
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
+#include <set>
 #include "xserver/micmute_service.h"
 #include "xserver/wakelock_service.h"
 #include "xserver/gps_service.h"
@@ -209,6 +210,48 @@ void displayEvent(CompositorContext& c) {
     renderTick(c);
 }
 
+// The full-screen window in use is over the taskbar, until the shell has something to show
+// (a question, the volume, the search) or another window is used; its app is told when
+// it's full screen and when not (Super+Down ends it too); and a pointer left alone over it
+// goes out of the way.
+static void followFullscreen(DrmDevice* drm) {
+    using clock = std::chrono::steady_clock;
+    const bool shell_shows = shellregion::any();
+    if (window_stack.setCover(shell_shows || LockService::isLocked() ? 0u : focused_surface)) g_scene_dirty = true;
+
+    static std::set<uint32_t> told;
+    std::set<uint32_t> now;
+    for (const auto& w : window_stack.getWindows())
+        if (w.is_fullscreen_) now.insert(w.surface_id_);
+    if (now != told) {
+        const auto tell = [](uint32_t id, bool on) {
+            const auto client = g_surface_clients.find(id);
+            if (client == g_surface_clients.end()) return;
+            shared::FullscreenRequest r{id, on ? 1u : 0u};
+            shared::XBusMessage m{};
+            m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::FullscreenChanged);
+            std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
+            std::memcpy(m.payload_, &r, sizeof(r));
+            (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+        };
+        for (const uint32_t id : now) if (!told.contains(id)) tell(id, true);
+        for (const uint32_t id : told) if (!now.contains(id)) tell(id, false);
+        told = std::move(now);
+    }
+
+    static float x = -1, y = -1;
+    static clock::time_point moved{};
+    static bool hidden = false;
+    if (cursor_x != x || cursor_y != y) { x = cursor_x; y = cursor_y; moved = clock::now(); }
+    const bool hide = window_stack.cover() != 0 && clock::now() - moved > std::chrono::seconds(3);
+    if (hide == hidden || !drm) return;
+    hidden = hide;
+    if (hide) drm->hideCursorAll();
+    else if (!LockService::isLocked())
+        for (size_t i = 0; i < window_stack.outputLayout().size(); ++i) drm->showCursor(i);
+}
+
+
 void renderTick(CompositorContext& c) {
     c.tick_waits = false;
     [[maybe_unused]] auto& comp = c.comp;
@@ -271,6 +314,7 @@ void renderTick(CompositorContext& c) {
         if (comp->magnifying()) g_scene_dirty = true;   // the magnified view follows the pointer
     }
 
+    followFullscreen(drm_ptr);
     // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
     for (const auto& told : window_stack.takeSizesToTell(std::chrono::steady_clock::now())) {
         const auto client = g_surface_clients.find(told.surface_id);

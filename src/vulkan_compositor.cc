@@ -954,7 +954,7 @@ static PixelRect windowBounds(const Window& w, float scale, float offset) noexce
     PixelRect r = pixelRect(x - (has_geom ? static_cast<float>(w.geom_x_) : 0.0f),
                             y - (has_geom ? static_cast<float>(w.geom_y_) : 0.0f),
                             w.size_.width_, w.size_.height_, scale);
-    if (w.is_shell_ || w.is_subsurface_ || w.layer_ >= 0) return r;
+    if (w.is_shell_ || w.is_fullscreen_ || w.is_subsurface_ || w.layer_ >= 0) return r;
     // (The frame doesn't move with the scene. A narrow window's title sticks out of it.)
     const float cw = has_geom ? static_cast<float>(w.geom_w_) : w.size_.width_;
     const float ch = has_geom ? static_cast<float>(w.geom_h_) : w.size_.height_;

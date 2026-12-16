@@ -10,6 +10,7 @@
 #include <vector>
 #include <optional>
 #include <algorithm>
+#include <utility>
 #include <unordered_map>
 #include <string>
 #include <vulkan/vulkan.h>
@@ -82,6 +83,12 @@ struct Window {
     // shows as the one in front.
     bool tab_hidden_{false};
     bool is_maximized_{false};
+    // Covers its output, without a frame; what it goes back to.
+    bool is_fullscreen_{false};
+    struct {
+        xkit::Offset position_{0, 0};
+        xkit::Size size_{0, 0};
+    } windowed_;
     uint32_t toplevel_parent_id_{0};     // xdg_toplevel parent surface id (0 = none)
     bool     is_resizing_{false};
     uint32_t resize_edges_{0};           // XDG resize edge bitmask (L=4,R=8,B=2)
@@ -357,8 +364,10 @@ public:
             result.push_back(std::move(adjusted));
         }
         // Sort by z-order: background(0) → bottom(1) → normal(-1) → top(2) → shell → overlay(3)
-        std::stable_sort(result.begin(), result.end(), [](const Window& a, const Window& b) {
-            auto z = [](const Window& w) -> int {
+        const uint32_t cover = cover_;
+        std::stable_sort(result.begin(), result.end(), [cover](const Window& a, const Window& b) {
+            auto z = [cover](const Window& w) -> int {
+                if (w.is_fullscreen_ && w.surface_id_ == cover) return 45;   // over the shell
                 if (w.layer_ == 0) return 0;
                 if (w.layer_ == 1) return 10;
                 if (w.layer_ == 2) return 30;
@@ -400,6 +409,34 @@ public:
         return std::any_of(ws.windows_.begin(), ws.windows_.end(),
                            [](const Window& w) { return w.is_dragging_; });
     }
+
+    // The window covers its output, or goes back to what it was. False if it can't.
+    bool setFullscreen(uint32_t surface_id, bool on) noexcept {
+        for (auto& w : workspaces_[active_workspace_].windows_) {
+            if (w.surface_id_ != surface_id) continue;
+            if (!isAppWindow(w) || !w.resizes_ || w.is_minimized_) return false;
+            if (w.is_fullscreen_ == on) return true;
+            if (!on) { leaveFullscreen(w); return true; }
+            w.windowed_ = {w.target_position_, w.target_size_};
+            w.is_fullscreen_ = true;
+            w.is_dragging_ = w.is_resizing_ = false;
+            cover(w);
+            return true;
+        }
+        return false;
+    }
+    [[nodiscard]] bool isFullscreen(uint32_t surface_id) const noexcept {
+        for (const auto& w : workspaces_[active_workspace_].windows_)
+            if (w.surface_id_ == surface_id) return w.is_fullscreen_;
+        return false;
+    }
+    // Which full-screen window is drawn over the taskbar too (0: none): the one in use,
+    // while the shell has nothing to show. True if that's another than it was.
+    bool setCover(uint32_t surface_id) noexcept {
+        const uint32_t now = isFullscreen(surface_id) ? surface_id : 0;
+        return std::exchange(cover_, now) != now;
+    }
+    [[nodiscard]] uint32_t cover() const noexcept { return cover_; }
 
     void addWindow(uint32_t surface_id, VkImage image, float w, float h) noexcept {
         auto& ws = workspaces_[active_workspace_];
@@ -539,6 +576,7 @@ public:
             bool in_y = (mouse_pos.y_ >= wy - w.barAbove() &&
                          mouse_pos.y_ <= wy + wh + kRH);
             if (!in_x || !in_y) continue;
+            if (w.is_fullscreen_) return std::nullopt;   // (it has no edges)
 
             bool on_left   = (mouse_pos.x_ >= wx - kRH &&
                               mouse_pos.x_ <  wx + kRH * 0.5f);
@@ -796,6 +834,7 @@ public:
                     w.size_ = w.target_size_ = {screen_w_, screen_h_};
                     w.restore_rect_ = {{0, 0}, {screen_w_, screen_h_}};
                 }
+                else if (w.is_fullscreen_) cover(w);
                 else if (w.resizes_ && !w.is_minimized_) {
                     // It keeps its logical size, as far as the screen's new one has room
                     // for it (below the title bar), and stays on the screen.
@@ -808,7 +847,7 @@ public:
                 // An outside program's (the Wayland bridge's) takes the size it draws, so it's
                 // asked for one that fits: of its content, without the shadow it may draw.
                 xkit::Size wanted = w.target_size_;
-                if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {
+                if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {   // (a full-screen one resizes)
                     constexpr float kTitleBar = 28.0f;
                     if (w.geom_w_ > 0) wanted = {static_cast<float>(w.geom_w_), static_cast<float>(w.geom_h_)};
                     wanted = {std::min(wanted.width_, screen_w_), std::min(wanted.height_, std::max(200.0f, screen_h_ - kTitleBar))};
@@ -991,6 +1030,7 @@ public:
             const auto& w = *it;
             if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0) continue;
             if (has_modal && !w.is_modal_) continue;
+            if (w.is_fullscreen_) return std::nullopt;   // (no title bar, and over all below it)
             if (mouse_pos.x_ >= w.position_.x_ &&
                 mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&
                 mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
@@ -1094,6 +1134,7 @@ public:
     void maximizeWindow(uint32_t surface_id) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ == surface_id && !w.is_shell_ && w.layer_ < 0) {
+                if (w.is_fullscreen_) { leaveFullscreen(w); return; }
                 if (w.is_maximized_) {
                     w.target_position_ = w.restore_rect_.position_;
                     w.target_size_     = w.restore_rect_.size_;
@@ -1119,6 +1160,7 @@ public:
     void snapWindow(uint32_t surface_id, int direction) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
+            if (w.is_fullscreen_) { leaveFullscreen(w); return; }
             if (!w.is_maximized_)
                 w.restore_rect_ = {w.position_, w.size_};
             float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
@@ -1140,6 +1182,7 @@ public:
     void snapWindowQuarter(uint32_t surface_id, int col, int row) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
+            if (w.is_fullscreen_) { leaveFullscreen(w); return; }
             if (!w.is_maximized_)
                 w.restore_rect_ = {w.position_, w.size_};
             float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
@@ -1160,6 +1203,7 @@ public:
     void restoreWindow(uint32_t surface_id) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
+            if (w.is_fullscreen_) { leaveFullscreen(w); return; }
             if (w.restore_rect_.size_.width_ > 0.0f) {
                 w.target_position_ = w.restore_rect_.position_;
                 w.target_size_     = w.restore_rect_.size_;
@@ -1175,6 +1219,7 @@ public:
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ == surface_id && !w.is_shell_) {
                 float x_off = outputs_[output_idx].x_offset_;
+                if (w.is_fullscreen_) leaveFullscreen(w);
                 w.output_idx_     = output_idx;
                 w.target_position_ = {x_off + 50.0f, 78.0f};
                 w.is_maximized_   = false;
@@ -1273,6 +1318,22 @@ public:
     float scene_velocity_{0.0f};
 
 private:
+    uint32_t cover_{0};
+    void cover(Window& w) noexcept {
+        float x = 0.0f, width = screen_w_, height = screen_h_;
+        if (w.output_idx_ < outputs_.size()) {
+            x = outputs_[w.output_idx_].x_offset_;
+            width = outputs_[w.output_idx_].width_;
+            height = outputs_[w.output_idx_].height_;
+        }
+        w.target_position_ = {x, 0.0f};
+        w.target_size_ = {width, height};
+    }
+    static void leaveFullscreen(Window& w) noexcept {
+        w.is_fullscreen_ = false;
+        w.target_position_ = w.windowed_.position_;
+        w.target_size_ = w.windowed_.size_;
+    }
     // How tall the frame of a window that fills its output is: down to the shell's dock.
     [[nodiscard]] static float usableHeight(float out_h) noexcept {
         return std::max(120.0f + kTitleBarHeight, out_h - kDockHeight);
@@ -1310,6 +1371,12 @@ private:
     // (Where tiling or the overview put it isn't where the user did.)
     void tellPlace(const Workspace& ws, const Window& w) const noexcept {
         if (!on_place_ || w.app_.empty() || !isAppWindow(w) || ws.layout_mode_ != LayoutMode::Floating) return;
+        if (w.is_fullscreen_ && !w.is_maximized_) {
+            auto p = placeOf(w, w.windowed_.position_, w.windowed_.size_);
+            p.maximized = false;
+            on_place_(w.app_, p);
+            return;
+        }
         on_place_(w.app_, w.is_maximized_ ? placeOf(w, w.restore_rect_.position_, w.restore_rect_.size_)
                                           : placeOf(w, w.target_position_, w.target_size_));
     }

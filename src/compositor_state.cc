@@ -314,9 +314,9 @@ uint32_t g_hover_surface = 999;
 // bare desktop).
 std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     if (shellregion::contains(p.x_, p.y_) && g_surface_clients.contains(999u)) return 999u;
-    // The taskbar is drawn over the windows that reach under it.
+    // The taskbar is over the windows that reach under it, except over a full-screen one in use.
     const auto& outs = window_stack.outputLayout();
-    if (!outs.empty() && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
+    if (!window_stack.cover() && !outs.empty() && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
         g_surface_clients.contains(999u)) return 999u;
     return window_stack.bodyHitTest(p);
 }

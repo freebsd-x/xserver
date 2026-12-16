@@ -1,8 +1,10 @@
 #pragma once
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace fbx::xserver {
@@ -28,6 +30,12 @@ public:
                             const shared::FileChooserRequest& req,
                             std::shared_ptr<IpcSocket> client) noexcept;
 
+    // For the compositor's own use: the user picks a folder. `done`: chosen and its path,
+    // or not, and why if it couldn't be asked ("" when they cancelled). Dropped if
+    // `client`, who it's for, is gone by then.
+    static void askForFolder(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
+                             std::function<void(bool chosen, const std::string& path)> done) noexcept;
+
     // Called by dispatcher for Respond (the shell sends the user's selection;
     // apps are refused before this) — answers the requester.
     static void handleRespond(const shared::FileChooserResponse& resp) noexcept;
@@ -40,6 +48,7 @@ private:
         bool                     save_mode;
         bool                     wants_fd;   // OpenFd / SaveFd: reply with a descriptor
         uint32_t                 tid;        // ...to this Call
+        std::function<void(bool, const std::string&)> done{};   // askForFolder's
     };
 
     static std::mutex                    mutex_;

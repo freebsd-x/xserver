@@ -102,6 +102,32 @@ void FileChooserService::requestOpen(
     LOG_INFO("FileChooserService: request {} queued (save={}, multi={}, fd={})", id, save, multi, wants_fd);
 }
 
+void FileChooserService::askForFolder(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
+                                      std::function<void(bool, const std::string&)> done) noexcept {
+    uint32_t id;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        id = next_id_++;
+        pending_.push_back({id, std::weak_ptr<IpcSocket>(client), false, false, false, 0, done});
+    }
+    shared::FileChooserRequest req{};
+    req.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Show);
+    req.request_id_ = id;
+    std::strncpy(req.title_, title.c_str(), sizeof(req.title_) - 1);
+    std::strncpy(req.filter_mime_, shared::kPickFolder, sizeof(req.filter_mime_) - 1);
+    if (start.size() < sizeof(req.initial_path_)) std::strncpy(req.initial_path_, start.c_str(), sizeof(req.initial_path_) - 1);
+    shared::XBusMessage show{};
+    std::strncpy(show.service_name_, "com.freebsdx.FileChooser", sizeof(show.service_name_) - 1);
+    show.opcode_ = req.opcode_;
+    std::memcpy(show.payload_, &req, sizeof(req));
+    if (SendToShell(show)) return;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        std::erase_if(pending_, [id](const PendingRequest& p) { return p.id == id; });
+    }
+    done(false, "No file picker is available");
+}
+
 void FileChooserService::handleRespond(
         const shared::FileChooserResponse& resp) noexcept
 {
@@ -121,6 +147,10 @@ void FileChooserService::handleRespond(
     out.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Response);
     out.path_[sizeof(out.path_) - 1] = '\0';
 
+    if (req.done) {
+        req.done(!resp.cancelled_, resp.cancelled_ ? "" : out.path_);
+        return;
+    }
     if (resp.cancelled_) {
         LOG_INFO("FileChooserService: request {} cancelled", resp.request_id_);
         sendResponse(*client, req.wants_fd ? req.tid : 0, out);

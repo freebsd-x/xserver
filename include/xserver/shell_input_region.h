@@ -31,6 +31,12 @@ inline void set(const shared::ShellInputRegion& r) {
     g_rects = std::move(rects);
 }
 
+// Has it any popup open?
+inline bool any() {
+    std::lock_guard lk(g_mu);
+    return !g_rects.empty();
+}
+
 inline bool contains(float x, float y) {
     std::lock_guard lk(g_mu);
     return std::any_of(g_rects.begin(), g_rects.end(), [&](const Rect& r) {

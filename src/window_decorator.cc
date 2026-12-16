@@ -82,7 +82,7 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     bool is_focused,
     TitleButton hovered) noexcept {
 
-    if (window.is_shell_ || window.is_minimized_ || window.is_subsurface_ || window.layer_ >= 0)
+    if (window.is_shell_ || window.is_fullscreen_ || window.is_minimized_ || window.is_subsurface_ || window.layer_ >= 0)
         return {};
 
     const float x    = window.position_.x_;

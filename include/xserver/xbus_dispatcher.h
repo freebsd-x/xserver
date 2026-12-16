@@ -24,6 +24,8 @@ namespace fbx::xserver {
     // ShellOpcode::Alive — a trusted client answered (main.cc, which watches the shell: only
     // the shell's answer counts).
     void shellAnswered(const IpcSocket* from, uint32_t serial) noexcept;
+    // ShellOpcode::Fullscreen, from that client (main.cc).
+    void windowFullscreen(const IpcSocket* from, uint32_t surface_id, bool on) noexcept;
 }
 
 namespace fbx::xserver {

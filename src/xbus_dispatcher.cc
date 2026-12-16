@@ -10,6 +10,7 @@
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
+#include "xserver/media_folder_service.h"
 #include "xserver/files_service.h"
 #include "xserver/audio_service.h"
 #include "xserver/storage_service.h"
@@ -231,6 +232,9 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
                from({"appmanager"});
     if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
         return !is(AppSettingsOpcode::ResetAll) || from({"settings"});
+    if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players; whose: Settings
+        return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
+                                                                            : from({"musicplayer", "videoplayer"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
@@ -1122,6 +1126,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&serial, msg->payload_, sizeof(serial));
             shellAnswered(client.get(), serial);
         }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::Fullscreen)) {
+            shared::FullscreenRequest r{};
+            std::memcpy(&r, msg->payload_, sizeof(r));
+            windowFullscreen(client.get(), r.surface_id_, r.on_ != 0);
+        }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&
                  client->isTrusted()) {
@@ -1405,6 +1414,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.AppSettings") == 0) {
         // Each app's own (which one goes by its executable); who may reset all: appMayCall.
         AppSettingsService::handleMessage(*msg, client);
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.MediaFolder") == 0) {
+        MediaFolderService::handleMessage(*msg, client);   // (who may do what: appMayCall)
         return {true, std::nullopt};
     }
     else if (const ShellOnlyService* svc = shellOnlyService(msg->service_name_)) {

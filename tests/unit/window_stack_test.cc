@@ -771,3 +771,64 @@ TEST(WindowStackMinimize, ComesBackWhenRaised) {
     EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_opacity_);
     EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_scale_);
 }
+
+namespace {
+const fbx::xserver::Window& only(const fbx::xserver::WindowStack& ws, uint32_t id) {
+    return *std::find_if(ws.getWindows().begin(), ws.getWindows().end(), [&](const auto& w) { return w.surface_id_ == id; });
+}
+}  // namespace
+
+TEST(WindowStackFullscreen, CoversTheScreenAndGoesBack) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    EXPECT_FALSE(ws.setFullscreen(1, true));                  // it draws at one size only
+    ws.setResizes(1);
+    const auto at = only(ws, 1).target_position_;
+    EXPECT_TRUE(ws.setFullscreen(1, true));
+    EXPECT_FLOAT_EQ(1920, only(ws, 1).target_size_.width_);
+    EXPECT_FLOAT_EQ(1080, only(ws, 1).target_size_.height_);
+    EXPECT_FLOAT_EQ(0, only(ws, 1).target_position_.y_);
+    EXPECT_FALSE(ws.resizeHitTest({2, 500}));
+    EXPECT_TRUE(ws.setFullscreen(1, false));
+    EXPECT_FLOAT_EQ(800, only(ws, 1).target_size_.width_);
+    EXPECT_FLOAT_EQ(at.x_, only(ws, 1).target_position_.x_);
+}
+
+TEST(WindowStackFullscreen, OverTheShellOnlyWhileInUse) {
+    fbx::xserver::WindowStack ws;
+    ws.addShellWindow(999, VK_NULL_HANDLE, 1920, 1080);
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.addShellWindow(998, VK_NULL_HANDLE, 1920, 1080);
+    ws.setResizes(1);
+    EXPECT_FALSE(ws.setCover(1));                             // (it isn't full screen)
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    const auto order = [&] {
+        std::vector<uint32_t> ids;
+        for (const auto& w : ws.getWindowsForOutput(0)) ids.push_back(w.surface_id_);
+        return ids;
+    };
+    EXPECT_EQ((std::vector<uint32_t>{1, 999, 998}), order());
+    EXPECT_TRUE(ws.setCover(1));
+    EXPECT_EQ((std::vector<uint32_t>{999, 1, 998}), order()); // never over the lock screen
+    EXPECT_TRUE(ws.setCover(0));
+    EXPECT_EQ((std::vector<uint32_t>{1, 999, 998}), order());
+}
+
+TEST(WindowStackFullscreen, RestoringOrSnappingEndsItAndItsPlaceIsKept) {
+    fbx::xserver::WindowStack ws;
+    std::optional<fbx::xserver::place::Place> told;
+    ws.setOnPlace([&](const std::string&, const fbx::xserver::place::Place& p) { told = p; });
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    (void)ws.placeWindow(1, "com.a", fbx::xserver::place::Place{200, 150, 700, 500}, true);
+    ws.setResizes(1);
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    ws.restoreWindow(1);
+    EXPECT_FALSE(ws.isFullscreen(1));
+    EXPECT_FLOAT_EQ(700, only(ws, 1).target_size_.width_);
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    ws.snapWindow(1, -1);
+    EXPECT_FALSE(ws.isFullscreen(1));
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    ws.removeWindow(1);                                       // closed so: it opens as it was before
+    EXPECT_EQ((fbx::xserver::place::Place{200, 150, 700, 500}), told);
+}

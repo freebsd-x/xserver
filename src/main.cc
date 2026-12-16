@@ -153,6 +153,15 @@ bool fbx::xserver::clientOwnsSurface(const IpcSocket* client, uint32_t surface_i
     return it != g_surface_clients.end() && it->second.get() == client;
 }
 
+// An app's window is to cover the screen, or not any more: its own, and the one in use
+// (one in the background can't take the screen).
+void fbx::xserver::windowFullscreen(const IpcSocket* from, uint32_t surface_id, bool on) noexcept {
+    if (!clientOwnsSurface(from, surface_id)) return;
+    if (on && focused_surface != surface_id) return;
+    (void)window_stack.setFullscreen(surface_id, on);
+    g_scene_dirty = true;
+}
+
 // Vulkan is to leave the GPU alone, here and in all that's started from here: the loader
 // looks for lavapipe only.
 static constexpr const char* kDriversVar = "VK_LOADER_DRIVERS_SELECT";
