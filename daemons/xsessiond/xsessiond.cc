@@ -536,11 +536,12 @@ int32_t mayUse(const DiskNow& now, const std::string& dev, uid_t caller_uid) {
 }
 
 int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
+    DiskNow now;
+    if (const int32_t r = lookAt(dev, now); r != 0) return r;
+    // Mounted for the person asking, so there has to be one.
     const passwd* pw = caller_uid == 0 || caller_uid == static_cast<uid_t>(-1) ? nullptr : ::getpwuid(caller_uid);
     if (!pw) return -EPERM;
     const gid_t gid = pw->pw_gid;
-    DiskNow now;
-    if (const int32_t r = lookAt(dev, now); r != 0) return r;
     if (const int32_t r = mayUse(now, dev, caller_uid); r != 0) return r;
 
     const std::string node = "/dev/" + dev;
