@@ -1,5 +1,6 @@
 #pragma once
 #include "xserver/key_filters.h"
+#include "xserver/super_tap.h"
 
 #include "xserver/input_devices.h"
 #include "xserver/seat_manager.h"
@@ -121,6 +122,7 @@ private:
 
     uint32_t modifiers_{0};
     KeyFilters key_filters_;
+    SuperTap super_tap_;
     void handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept;
 
     // XKB keymap + state for character translation (null → US table).

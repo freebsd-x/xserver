@@ -301,7 +301,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     [[maybe_unused]] const uint32_t screen_w = c.screen_w;
     [[maybe_unused]] const uint32_t screen_h = c.screen_h;
     // --- Any input: not idle ---
-    if (IdleService::noteInput()) return;   // it woke a dark screen, no more
+    static bool super_woke = false;   // Super did: its release isn't for the launcher
+    const bool woke = IdleService::noteInput();
+    if (msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0) super_woke = woke && SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_));
+    if (woke) return;   // it woke a dark screen, no more
+    if (msg.type_ == InputEventType::LauncherToggle && super_woke) return;
     if (msg.type_ == InputEventType::KeyPress)
         g_key_repeat.note(msg, fbx::xserver::KeyRepeat::Clock::now());
 
@@ -700,6 +704,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // forwarded nowhere — Super+V/P/N/'/' did nothing.)
     if (msg.type_ == InputEventType::DashboardToggle ||
         msg.type_ == InputEventType::SearchToggle ||
+        msg.type_ == InputEventType::LauncherToggle ||
         msg.type_ == InputEventType::ClipboardHistoryToggle ||
         msg.type_ == InputEventType::ColorPickerToggle ||
         msg.type_ == InputEventType::QuickNoteToggle ||

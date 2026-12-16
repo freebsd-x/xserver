@@ -133,10 +133,12 @@ void InputManager::suspend() noexcept {
     // the other VT, where we don't see it: forget them, or every key after
     // coming back would be a Ctrl+Alt shortcut.
     modifiers_ = 0;
+    super_tap_.cancel();
 }
 
 void InputManager::resume() noexcept {
     modifiers_ = 0;
+    super_tap_.cancel();
     if (libinput_ && libinput_resume(libinput_.get()) != 0)
         std::cerr << "[input_manager] libinput_resume failed\n";
 }
@@ -270,6 +272,10 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
 
     while ((event = libinput_get_event(libinput_.get())) != nullptr) {
         auto type = libinput_event_get_type(event);
+
+        // Super with the mouse's buttons or wheel, a touch or a gesture is no tap of Super.
+        if (type > LIBINPUT_EVENT_KEYBOARD_KEY && type != LIBINPUT_EVENT_POINTER_MOTION &&
+            type != LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE) super_tap_.cancel();
 
         if (type == LIBINPUT_EVENT_DEVICE_ADDED) {
             libinput_device* dev = libinput_event_get_device(event);
@@ -572,6 +578,10 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
         if (pressed) xkb_cp = xkb_state_key_get_utf32(xkb_state_.get(), key + 8);
         xkb_state_update_key(xkb_state_.get(), key + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
     }
+
+    // APP LAUNCHER TOGGLE: Super on its own
+    if (super_tap_.key(key, pressed, modifiers_ & ~8u, SuperTap::Clock::now()) && shortcuts::enabled(shortcuts::kLauncher))
+        messages.push_back({ .type_ = shared::InputEventType::LauncherToggle });
 
     // EMERGENCY EXIT: Ctrl+Alt+Esc
     if (key == 1 && state == LIBINPUT_KEY_STATE_PRESSED

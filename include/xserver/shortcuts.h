@@ -14,6 +14,7 @@ namespace fbx::xserver::shortcuts {
 enum Id : uint32_t {
     kSearch, kDashboard, kClipboard, kColorPicker, kQuickNote, kHelp, kScreenshot,
     kLock, kClose, kTerminal, kSwitchWindows, kWorkspaces, kSnap, kTiling, kDebugOverlay,
+    kLauncher,   // (new ones last: which are off is kept as bits)
     kCount
 };
 
@@ -39,6 +40,7 @@ inline constexpr Def kAll[kCount] = {
     {kSnap,          "Snap / maximize / move window",  "Super+Arrows"},
     {kTiling,        "Tiling (layout, resize, focus)", "Super+A/[/]/M"},
     {kDebugOverlay,  "GPU frame-time overlay",         "Super+F3"},
+    {kLauncher,      "App launcher",                   "Super"},
 };
 
 // Bit i set = shortcut i disabled. Written by KeyboardShortcutsService, read
