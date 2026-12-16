@@ -12,6 +12,8 @@ class ProcessService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
+    // What the processor, the disks and the network have done since the start.
+    [[nodiscard]] static shared::SystemLoad load() noexcept;
 };
 
 }  // namespace fbx::xserver

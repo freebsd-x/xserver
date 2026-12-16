@@ -51,6 +51,7 @@ inline std::vector<shared::ProcessEntry> enumerateProcesses() {
         e.rss_kb_    = static_cast<uint32_t>(
             static_cast<uint64_t>(k.ki_rssize) * pagesize / 1024);
         e.state_     = static_cast<uint8_t>(k.ki_stat);
+        e.mine_      = k.ki_uid == ::getuid() ? 1 : 0;
         auto [it, fresh] = users.try_emplace(k.ki_uid);
         if (fresh) {
             const struct passwd* pw = ::getpwuid(k.ki_uid);

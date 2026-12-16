@@ -359,6 +359,24 @@ TEST_F(ServiceRoundtrip, ProcessNamesOwnerAndState) {
     for (const auto& e : all) EXPECT_STRNE(e.name_, "idle");
 }
 
+TEST_F(ServiceRoundtrip, LoadCountsUp) {
+    const auto a = ProcessService::load();
+    volatile uint64_t sum = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    while (std::chrono::steady_clock::now() < until) sum = sum + 1;
+    const auto b = ProcessService::load();
+    EXPECT_GE(b.at_ms_, a.at_ms_ + 140);
+    EXPECT_GT(b.cpu_busy_, a.cpu_busy_);
+    EXPECT_GE(b.cpu_all_ - a.cpu_all_, b.cpu_busy_ - a.cpu_busy_);
+    EXPECT_GT(a.mem_used_, 0u);
+    EXPECT_LT(a.mem_used_, a.mem_all_);
+    EXPECT_GE(b.disk_read_, a.disk_read_);
+    EXPECT_GE(b.net_in_, a.net_in_);
+    const auto all = fbx::xserver::proc::enumerateProcesses();
+    for (const auto& e : all) if (e.pid_ == static_cast<uint32_t>(::getpid())) EXPECT_EQ(e.mine_, 1);
+    for (const auto& e : all) if (e.pid_ == 1 && ::getuid() != 0) EXPECT_EQ(e.mine_, 0);
+}
+
 TEST_F(ServiceRoundtrip, ProcessesAreListedOnceNotPerThread) {
     std::atomic<bool> stop{false};
     std::thread other([&] { while (!stop) ::usleep(1000); });

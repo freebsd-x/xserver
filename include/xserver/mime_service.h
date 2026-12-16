@@ -44,6 +44,8 @@ public:
 
     // Display name of a handler app ("" if unknown).
     [[nodiscard]] static std::string appName(const std::string& app_id) noexcept;
+    // The name of the app whose program is called that ("texteditor"), or "".
+    [[nodiscard]] static std::string nameOfProgram(const std::string& program) noexcept;
 
 private:
     struct AppEntry {
@@ -56,6 +58,7 @@ private:
 
     // app_id → display name (for building response payloads)
     static inline std::unordered_map<std::string, std::string> app_names_;
+    static inline std::unordered_map<std::string, std::string> programs_;   // program → app's name
 };
 
 } // namespace fbx::xserver

@@ -83,6 +83,8 @@ void MimeService::loadFromAppsDir(const std::string& apps_dir) noexcept {
             std::string name = mini_json::value(content, "name");
             auto types       = mini_json::array(content, "mime_types");
 
+            if (const std::string program = std::filesystem::path(mini_json::value(content, "executable")).filename(); !program.empty() && !name.empty())
+                programs_[program] = name;
             if (id.empty() || types.empty()) continue;
 
             app_names_[id] = name;
@@ -267,6 +269,12 @@ bool MimeService::setDefault(const std::string& mime, const std::string& app_id)
 std::string MimeService::appName(const std::string& app_id) noexcept {
     auto it = app_names_.find(app_id);
     return it == app_names_.end() ? std::string{} : it->second;
+}
+
+std::string MimeService::nameOfProgram(const std::string& program) noexcept {
+    auto it = programs_.find(program);
+    if (it == programs_.end() && program.ends_with("_app")) it = programs_.find(program.substr(0, program.size() - 4));
+    return it == programs_.end() ? std::string{} : it->second;
 }
 
 } // namespace fbx::xserver

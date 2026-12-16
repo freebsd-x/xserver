@@ -10,6 +10,7 @@
 #include <ctime>
 #include <cstdio>
 #include "xserver/system_service.h"
+#include "xserver/load_figures.h"
 #include "xserver/ipc_socket.h"
 
 namespace fbx::xserver {
@@ -19,30 +20,26 @@ uint32_t SystemService::frame_count_ = 0;
 shared::SystemInfo SystemService::getSystemStats() noexcept {
     shared::SystemInfo info{};
 
-    // 1. Get CPU Usage (kern.cp_time)
-    long cp_time[CPUSTATES];
-    size_t cp_time_len = sizeof(cp_time);
-    if (sysctlbyname("kern.cp_time", &cp_time, &cp_time_len, NULL, 0) == 0) {
-        long total = 0;
-        for (int i = 0; i < CPUSTATES; i++) total += cp_time[i];
-        if (total > 0) {
-            info.cpu_usage_ = static_cast<uint32_t>(100 * (total - cp_time[CP_IDLE]) / total);
+    // 1. The processor, since it was last asked (at least half a second)
+    {
+        static load::Pair before{};
+        static timespec when{};
+        static uint32_t usage = 0;
+        timespec now{};
+        ::clock_gettime(CLOCK_UPTIME, &now);
+        const int64_t ms = (now.tv_sec - when.tv_sec) * 1000 + (now.tv_nsec - when.tv_nsec) / 1000000;
+        if (const load::Pair p = load::processor(); ms >= 500 && p.b > before.b) {
+            usage = static_cast<uint32_t>(100 * (p.a - before.a) / (p.b - before.b));
+            before = p;
+            when = now;
         }
+        info.cpu_usage_ = usage;
     }
 
-    // 2. Get Memory Info
-    u_int page_count;
-    size_t len = sizeof(page_count);
-    if (sysctlbyname("vm.stats.vm.v_page_count", &page_count, &len, NULL, 0) == 0) {
-        info.mem_total_mb_ = (static_cast<uint64_t>(page_count) * getpagesize()) / (1024 * 1024);
-    }
-    
-    u_int free_count;
-    len = sizeof(free_count);
-    if (sysctlbyname("vm.stats.vm.v_free_count", &free_count, &len, NULL, 0) == 0) {
-        uint32_t free_mb = (static_cast<uint64_t>(free_count) * getpagesize()) / (1024 * 1024);
-        info.mem_used_mb_ = info.mem_total_mb_ - free_mb;
-    }
+    // 2. Memory
+    const load::Pair mem = load::memory();
+    info.mem_used_mb_ = static_cast<uint32_t>(mem.a >> 20);
+    info.mem_total_mb_ = static_cast<uint32_t>(mem.b >> 20);
 
     // 3. Get Battery Info
     int life = 0;
