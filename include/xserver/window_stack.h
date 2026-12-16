@@ -40,6 +40,13 @@ struct OutputInfo {
     uint32_t hdr_max_luminance_{0};     // peak luminance in nits (0 = not configured)
 };
 
+// How tall the title bar we draw above a window's content is.
+constexpr float kTitleBarHeight = 28.0f;
+// How wide the window's buttons are together, at its right end.
+constexpr float kButtonsWidth = 138.0f;
+// How much of an output's bottom the shell's dock covers (it's drawn over windows).
+constexpr float kDockHeight = 72.0f;
+
 struct Window {
     uint32_t surface_id_;
     VkImage surface_image_{VK_NULL_HANDLE};
@@ -108,6 +115,25 @@ struct Window {
     bool     resizes_{false};
     uint32_t told_w_{0}, told_h_{0};
     std::chrono::steady_clock::time_point told_at_{};
+
+    // How tall the title bar is that its client draws itself, at the top of its content.
+    // 0: we draw one, above the content.
+    float    own_bar_{0.0f};
+    struct BarSpan { float from, to; };
+    std::vector<BarSpan> bar_spans_;        // where that bar takes clicks (protocol.h's BarSpans)
+    std::vector<BarSpan> bar_spans_next_;   // a list still coming
+    bool     bar_light_{false};             // it's light: dark signs on the buttons
+
+    // What of its frame is above its content, and how tall its title bar is either way.
+    [[nodiscard]] float barAbove() const noexcept {
+        return is_shell_ || is_subsurface_ || layer_ >= 0 || own_bar_ > 0.0f ? 0.0f : kTitleBarHeight;
+    }
+    [[nodiscard]] float barHeight() const noexcept { return own_bar_ > 0.0f ? own_bar_ : barAbove(); }
+    // Sends it to where its frame, title bar included, is this rectangle.
+    void placeFrame(float x, float y, float width, float height) noexcept {
+        target_position_ = {x, y + barAbove()};
+        target_size_     = {width, std::max(1.0f, height - barAbove())};
+    }
 };
 
 class Workspace {
@@ -127,7 +153,6 @@ public:
             // Master/stack tiling per output: the first window is the master
             // (master_ratio_ of the width), the rest stack in the side column.
             // Geometry is the pure layout::masterStack() helper (unit-tested).
-            constexpr float kTopBar = 28.0f;  // reserve the shell top bar
             for (size_t oi = 0; oi < outputs.size(); ++oi) {
                 const auto& out = outputs[oi];
                 std::vector<Window*> bucket;
@@ -137,11 +162,10 @@ public:
                 }
                 if (bucket.empty()) continue;
                 auto rects = layout::masterStack(
-                    bucket.size(), out.x_offset_, kTopBar,
-                    out.width_, out.height_ - kTopBar, master_ratio_, master_count_);
+                    bucket.size(), out.x_offset_, 0.0f,
+                    out.width_, out.height_, master_ratio_, master_count_);
                 for (size_t i = 0; i < bucket.size(); ++i) {
-                    bucket[i]->target_position_ = {rects[i].x, rects[i].y};
-                    bucket[i]->target_size_     = {rects[i].w, rects[i].h};
+                    bucket[i]->placeFrame(rects[i].x, rects[i].y, rects[i].w, rects[i].h);
                     bucket[i]->target_scale_    = 1.0f;
                 }
             }
@@ -467,7 +491,6 @@ public:
     [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>>
     resizeHitTest(xkit::Offset mouse_pos) const noexcept {
         constexpr float kRH = 6.0f;   // resize handle hit zone (kResizeHandle)
-        constexpr float kTB = 28.0f;  // title bar height (kTitleBarHeight)
         const auto& ws = workspaces_[active_workspace_];
         bool has_modal = std::any_of(ws.windows_.begin(), ws.windows_.end(),
             [](const Window& w) { return w.is_modal_; });
@@ -483,7 +506,7 @@ public:
 
             bool in_x = (mouse_pos.x_ >= wx - kRH &&
                          mouse_pos.x_ <= wx + ww + kRH);
-            bool in_y = (mouse_pos.y_ >= wy - kTB &&
+            bool in_y = (mouse_pos.y_ >= wy - w.barAbove() &&
                          mouse_pos.y_ <= wy + wh + kRH);
             if (!in_x || !in_y) continue;
 
@@ -684,11 +707,11 @@ public:
                 else if (w.resizes_ && !w.is_minimized_) {
                     // It keeps its logical size, as far as the screen's new one has room
                     // for it (below the title bar), and stays on the screen.
-                    constexpr float kTitleBar = 28.0f;   // (the compositor's kTitleBarHeight)
-                    const float room_h = std::max(200.0f, screen_h_ - kTitleBar);
+                    const float bar = w.barAbove();
+                    const float room_h = std::max(200.0f, screen_h_ - bar);
                     w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, room_h)};
                     w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
-                                          std::clamp(w.target_position_.y_, kTitleBar, std::max(kTitleBar, screen_h_ - w.target_size_.height_))};
+                                          std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
                 }
                 if (seen(w.surface_id_)) continue;
                 const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : w.target_size_.width_);
@@ -707,6 +730,38 @@ public:
                 w.resizes_ = true;
                 w.told_w_ = toldSize(w.target_size_.width_);
                 w.told_h_ = toldSize(w.target_size_.height_);
+            }
+    }
+
+    // This window's client draws its own title bar, this tall (protocol.h's kDrawsBar).
+    // It keeps its frame: what was above its content is in it now.
+    void setOwnBar(uint32_t surface_id, float height) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id || w.is_subsurface_ || w.is_shell_ || w.own_bar_ > 0.0f) continue;
+                const float above = w.barAbove();
+                w.own_bar_ = height;
+                w.position_.y_ -= above;
+                w.target_position_.y_ -= above;
+                w.size_.height_ += above;
+                w.target_size_.height_ += above;
+            }
+    }
+
+    // Some of the stretches of its bar that take clicks; with the last, they all count.
+    void addBarSpans(uint32_t surface_id, const std::vector<Window::BarSpan>& spans, bool first, bool last,
+                     bool light, size_t most) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id || w.own_bar_ <= 0.0f) continue;
+                if (first) w.bar_spans_next_.clear();
+                for (const auto& s : spans)
+                    if (std::isfinite(s.from) && std::isfinite(s.to) && s.from < s.to && w.bar_spans_next_.size() < most)
+                        w.bar_spans_next_.push_back(s);
+                if (!last) continue;
+                w.bar_spans_ = std::move(w.bar_spans_next_);
+                w.bar_spans_next_.clear();
+                w.bar_light_ = light;
             }
     }
 
@@ -832,8 +887,13 @@ public:
             if (has_modal && !w.is_modal_) continue;
             if (mouse_pos.x_ >= w.position_.x_ &&
                 mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&
-                mouse_pos.y_ >= w.position_.y_ - 28.0f &&
-                mouse_pos.y_ <= w.position_.y_) {
+                mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
+                mouse_pos.y_ <= w.position_.y_ - w.barAbove() + w.barHeight()) {
+                // (A control of its own in the bar: its content, there.)
+                const float x = mouse_pos.x_ - w.position_.x_;
+                if (x < w.size_.width_ - kButtonsWidth)
+                    for (const auto& s : w.bar_spans_)
+                        if (x >= s.from && x < s.to) return std::nullopt;
                 return w.surface_id_;
             }
         }
@@ -851,7 +911,7 @@ public:
             if (has_modal && !w.is_modal_) continue;
             if (mouse_pos.x_ >= w.position_.x_ &&
                 mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&
-                mouse_pos.y_ >= w.position_.y_ - 28.0f &&
+                mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
                 mouse_pos.y_ <= w.position_.y_ + w.size_.height_) {
                 return w.surface_id_;
             }
@@ -934,8 +994,7 @@ public:
                         out_w = outputs_[w.output_idx_].width_;
                         out_h = outputs_[w.output_idx_].height_;
                     }
-                    w.target_position_ = {x_off, 28.0f};
-                    w.target_size_     = {out_w, usableHeight(out_h)};
+                    w.placeFrame(x_off, 0.0f, out_w, usableHeight(out_h));
                     w.is_maximized_    = true;
                 }
             }
@@ -956,10 +1015,7 @@ public:
                 out_h = outputs_[w.output_idx_].height_;
             }
             float half_w = out_w * 0.5f;
-            w.target_position_ = (direction < 0)
-                ? xkit::Offset{x_off,            28.0f}
-                : xkit::Offset{x_off + half_w,   28.0f};
-            w.target_size_     = {half_w, usableHeight(out_h)};
+            w.placeFrame(direction < 0 ? x_off : x_off + half_w, 0.0f, half_w, usableHeight(out_h));
             w.is_maximized_    = false;
             return;
         }
@@ -980,13 +1036,8 @@ public:
                 out_h = outputs_[w.output_idx_].height_;
             }
             float half_w  = out_w * 0.5f;
-            float usable_h = usableHeight(out_h);
-            float half_h  = usable_h * 0.5f;
-            w.target_position_ = {
-                (col < 0) ? x_off : x_off + half_w,
-                (row < 0) ? 28.0f : 28.0f + half_h
-            };
-            w.target_size_  = {half_w, half_h};
+            float half_h  = std::floor(usableHeight(out_h) * 0.5f);
+            w.placeFrame(col < 0 ? x_off : x_off + half_w, row < 0 ? 0.0f : half_h, half_w, half_h);
             w.is_maximized_ = false;
             return;
         }
@@ -1090,11 +1141,9 @@ public:
     float scene_velocity_{0.0f};
 
 private:
-    // The height a window filling its output has: under its title bar, above the shell's
-    // dock (which is drawn over windows: it hid the bottom of a maximized one).
+    // How tall the frame of a window that fills its output is: down to the shell's dock.
     [[nodiscard]] static float usableHeight(float out_h) noexcept {
-        constexpr float kTitleBar = 28.0f, kDock = 72.0f;
-        return std::max(120.0f, out_h - kTitleBar - kDock);
+        return std::max(120.0f + kTitleBarHeight, out_h - kDockHeight);
     }
 
     // A size as a client's told it: whole pixels, and one a buffer can have.

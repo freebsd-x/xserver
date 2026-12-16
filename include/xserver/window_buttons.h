@@ -13,8 +13,7 @@ namespace fbx::xserver {
 
 enum class TitleButton : uint8_t { None, Minimize, Maximize, Close };
 
-constexpr float kTitleBarHeight = 28.0f;
-constexpr float kButtonWidth    = 46.0f;
+constexpr float kButtonWidth = kButtonsWidth / 3.0f;   // 46
 
 // How wide a window's frame is: its content, without the shadow its client may draw.
 inline float frameWidth(const Window& w) noexcept {
@@ -30,9 +29,9 @@ constexpr float buttonX(TitleButton b, float win_w) noexcept {
     return win_w - from_right * buttonWidth(win_w);
 }
 
-// The button at (x, y), counted from the content's top left corner (the bar is above it).
-constexpr TitleButton buttonAt(float win_w, float x, float y) noexcept {
-    if (y < -kTitleBarHeight || y >= 0.0f || x > win_w) return TitleButton::None;
+// The button at (x, y), counted from the top left corner of a bar this tall.
+constexpr TitleButton buttonAt(float win_w, float bar_h, float x, float y) noexcept {
+    if (y < 0.0f || y >= bar_h || x > win_w) return TitleButton::None;
     for (TitleButton b : {TitleButton::Close, TitleButton::Maximize, TitleButton::Minimize})
         if (x >= buttonX(b, win_w)) return b;
     return TitleButton::None;

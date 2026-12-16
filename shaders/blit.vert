@@ -7,7 +7,7 @@ layout(push_constant) uniform WindowData {
     float scale;
     float opacity;
     float scene_offset;
-    float effects;   // 1: high contrast (blit.frag)
+    float effects;   // 1: high contrast; 2 x a top corner radius (blit.frag)
 } pc;
 
 layout(location = 0) out vec2 outTexCoord;

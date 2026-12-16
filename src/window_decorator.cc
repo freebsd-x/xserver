@@ -45,9 +45,10 @@ void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
     vkCmdDraw(cmd, 4, 1, 0, 0);
 }
 
-void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float w,
-                                  bool maximized, bool is_focused, TitleButton hovered) noexcept {
+void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float w, float bar_h,
+                                  bool maximized, bool is_focused, bool light, TitleButton hovered) noexcept {
     const float bw = buttonWidth(w);
+    const float ink = light ? 0.0f : 1.0f;
     for (TitleButton b : {TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close}) {
         const float bx = x + buttonX(b, w);
         const bool hover = b == hovered;
@@ -55,19 +56,20 @@ void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float 
             // Red, with the window's round corner at its top right.
             const float corner = maximized ? 0.0f : kCornerRadius;
             constexpr float r = 0.769f, g = 0.169f, bl = 0.110f;   // #C42B1C
-            drawRoundedRect(cmd, bx, by, bw, kTitleBarHeight, corner, r, g, bl, 1.0f);
+            drawRoundedRect(cmd, bx, by, bw, bar_h, corner, r, g, bl, 1.0f);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
-            drawRect(cmd, bx, by, bw - corner, kTitleBarHeight, r, g, bl, 1.0f);
-            drawRect(cmd, bx, by + corner, bw, kTitleBarHeight - corner, r, g, bl, 1.0f);
+            drawRect(cmd, bx, by, bw - corner, bar_h, r, g, bl, 1.0f);
+            drawRect(cmd, bx, by + corner, bw, bar_h - corner, r, g, bl, 1.0f);
         } else if (hover) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
-            drawRect(cmd, bx, by, bw, kTitleBarHeight, 1.0f, 1.0f, 1.0f, 0.10f);
+            drawRect(cmd, bx, by, bw, bar_h, ink, ink, ink, 0.10f);
         }
         const float mark = b == TitleButton::Minimize ? 1.0f
                          : b == TitleButton::Close    ? 4.0f
                          : maximized                  ? 3.0f : 2.0f;
-        const float c = hover || is_focused ? 1.0f : 0.50f;
-        drawRoundedRect(cmd, bx, by, bw, kTitleBarHeight, 0.0f, c, c, c, 1.0f, mark);
+        // (White on the red one; grey in a window that isn't the active one.)
+        const float c = hover && b == TitleButton::Close ? 1.0f : hover || is_focused ? ink : 0.50f;
+        drawRoundedRect(cmd, bx, by, bw, bar_h, 0.0f, c, c, c, 1.0f, mark);
     }
 }
 
@@ -87,13 +89,13 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     const float y    = window.position_.y_;
     const float w    = window.size_.width_;
     const float h    = window.size_.height_;  // client-area height (may be 0 initially)
-    const float by   = y - kTitleBarHeight;   // title bar top
+    const float by   = y - window.barAbove();   // title bar top
 
     // ── Drop shadow ───────────────────────────────────────────────────────────
     // Layered translucent rects simulating a soft Gaussian drop shadow.
     // Expanded further downward than sideways (macOS shadow offset ≈ (0, +4)).
     const float shadow_mul = is_focused ? 1.0f : 0.45f;
-    const float win_h = kTitleBarHeight + std::max(h, 0.0f);
+    const float win_h = window.barAbove() + std::max(h, 0.0f);
 
     struct ShadowLayer { float expand; float dy; float alpha; };
     constexpr ShadowLayer kShadows[] = {
@@ -115,6 +117,11 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
         drawRect(cmd, left, by + win_h, outer_w, bottom - (by + win_h), 0.0f, 0.0f, 0.0f, alpha);
         drawRect(cmd, left, by, s.expand, win_h, 0.0f, 0.0f, 0.0f, alpha);
         drawRect(cmd, x + w, by, s.expand, win_h, 0.0f, 0.0f, 0.0f, alpha);
+    }
+
+    if (window.own_bar_ > 0.0f) {   // the rest of the bar is in its content
+        drawButtons(cmd, x, by, w, window.own_bar_, window.is_maximized_, is_focused, window.bar_light_, hovered);
+        return {};
     }
 
     // ── Title bar colour ──────────────────────────────────────────────────────
@@ -139,7 +146,7 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     const float sep_a = is_focused ? 0.45f : 0.22f;
     drawRect(cmd, x, y - 1.0f, w, 1.0f, 0.36f, 0.36f, 0.38f, sep_a);
 
-    drawButtons(cmd, x, by, w, window.is_maximized_, is_focused, hovered);
+    drawButtons(cmd, x, by, w, kTitleBarHeight, window.is_maximized_, is_focused, false, hovered);
 
     // ── Title text ────────────────────────────────────────────────────────────
     drawTitle(cmd, window, is_focused);

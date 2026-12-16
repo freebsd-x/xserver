@@ -139,9 +139,25 @@ static std::pair<uint32_t, TitleButton> titleButtonAt(fbx::xkit::Offset at) noex
     const auto& wins = window_stack.getWindows();
     const auto w = std::find_if(wins.begin(), wins.end(), [&](const Window& o) { return o.surface_id_ == *id; });
     if (w == wins.end() || w->is_subsurface_) return kNone;
-    const TitleButton b = buttonAt(frameWidth(*w), at.x_ - w->position_.x_, at.y_ - w->position_.y_);
+    const TitleButton b = buttonAt(frameWidth(*w), w->barHeight(), at.x_ - w->position_.x_,
+                                   at.y_ - (w->position_.y_ - w->barAbove()));
     if (b == TitleButton::None || (!w->is_maximized_ && window_stack.resizeHitTest(at))) return kNone;
     return {*id, b};
+}
+
+// Whether a press on a window's title bar is the second of two, quickly, in one place.
+static bool isDoubleClick(uint32_t window, fbx::xkit::Offset at) noexcept {
+    using Clock = std::chrono::steady_clock;
+    static uint32_t last = 0;
+    static fbx::xkit::Offset where{0, 0};
+    static Clock::time_point when{};
+    const auto now = Clock::now();
+    const bool twice = window == last && now - when < std::chrono::milliseconds(500) &&
+                       std::abs(at.x_ - where.x_) <= 4.0f && std::abs(at.y_ - where.y_) <= 4.0f;
+    last = twice ? 0 : window;   // (a third starts over)
+    where = at;
+    when = now;
+    return twice;
 }
 
 TitleButton updateHoveredButton(CompositorContext& c, bool resizing) noexcept {
@@ -430,6 +446,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     window_stack.minimizeWindow(win_id);
                     focused_surface = 999;
                 } else if (button == TitleButton::Maximize) {
+                    window_stack.maximizeWindow(win_id);
+                } else if (isDoubleClick(win_id, mpos)) {
                     window_stack.maximizeWindow(win_id);
                 } else {
                     window_stack.startDrag(win_id, mpos);

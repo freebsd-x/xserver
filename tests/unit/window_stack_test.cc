@@ -16,16 +16,16 @@ protected:
 // ── Title bar buttons ─────────────────────────────────────────────────────────
 
 TEST(WindowButtons, AtTheRightCloseOutermost) {
-    EXPECT_EQ(buttonAt(800, 800, -14), TitleButton::Close);      // the very corner too
-    EXPECT_EQ(buttonAt(800, 777, -14), TitleButton::Close);
-    EXPECT_EQ(buttonAt(800, 731, -14), TitleButton::Maximize);
-    EXPECT_EQ(buttonAt(800, 685, -14), TitleButton::Minimize);
-    EXPECT_EQ(buttonAt(800, 661, -14), TitleButton::None);       // the bar itself
-    EXPECT_EQ(buttonAt(800, 16, -14), TitleButton::None);
-    EXPECT_EQ(buttonAt(800, 777, 0), TitleButton::None);         // the content
-    EXPECT_EQ(buttonAt(800, 777, -29), TitleButton::None);
-    EXPECT_EQ(buttonAt(800, 801, -14), TitleButton::None);
-    EXPECT_EQ(buttonAt(100, 10, -14), TitleButton::None);        // a narrow one can still be dragged
+    EXPECT_EQ(buttonAt(800, 28, 800, 14), TitleButton::Close);      // the very corner too
+    EXPECT_EQ(buttonAt(800, 28, 777, 14), TitleButton::Close);
+    EXPECT_EQ(buttonAt(800, 28, 731, 14), TitleButton::Maximize);
+    EXPECT_EQ(buttonAt(800, 28, 685, 14), TitleButton::Minimize);
+    EXPECT_EQ(buttonAt(800, 28, 661, 14), TitleButton::None);       // the bar itself
+    EXPECT_EQ(buttonAt(800, 28, 16, 14), TitleButton::None);
+    EXPECT_EQ(buttonAt(800, 28, 777, 28), TitleButton::None);         // the content
+    EXPECT_EQ(buttonAt(800, 28, 777, -1), TitleButton::None);
+    EXPECT_EQ(buttonAt(800, 28, 801, 14), TitleButton::None);
+    EXPECT_EQ(buttonAt(100, 28, 10, 14), TitleButton::None);        // a narrow one can still be dragged
 }
 
 TEST(WindowButtons, ShadowIsNotPartOfTheFrame) {
@@ -248,6 +248,78 @@ TEST_F(WindowStackTest, WindowGeometryRenderOffsetMath) {
     // Buffer top-left must be to the left/above content top-left
     EXPECT_FLOAT_EQ(render_x, w.position_.x_ - 10.0f);
     EXPECT_FLOAT_EQ(render_y, w.position_.y_ - 8.0f);
+}
+
+// ── Title bars: ours above the content, or the client's own in it ─────────────
+
+// The frame, title bar included, that a window is on its way to.
+static xkit::Offset frameAt(const Window& w) { return {w.target_position_.x_, w.target_position_.y_ - w.barAbove()}; }
+static float frameBottom(const Window& w) { return w.target_position_.y_ + w.target_size_.height_; }
+
+TEST_F(WindowStackTest, OwnBarIsInTheContent) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    auto& w = stack_.getWindowsMutable()[0];
+    w.position_ = {100.0f, 100.0f};
+    EXPECT_FLOAT_EQ(w.barAbove(), 28.0f);
+    EXPECT_EQ(stack_.hitTest({150, 90}), 1u);
+    EXPECT_EQ(stack_.hitTest({150, 120}), std::nullopt);
+    w.own_bar_ = 40.0f;
+    EXPECT_FLOAT_EQ(w.barAbove(), 0.0f);
+    EXPECT_FLOAT_EQ(w.barHeight(), 40.0f);
+    EXPECT_EQ(stack_.hitTest({150, 90}), std::nullopt);       // nothing of it is up there
+    EXPECT_EQ(stack_.bodyHitTest({150, 90}), std::nullopt);
+    EXPECT_EQ(stack_.hitTest({150, 120}), 1u);
+    EXPECT_EQ(stack_.hitTest({150, 141}), std::nullopt);
+    EXPECT_EQ(stack_.bodyHitTest({150, 141}), 1u);
+}
+
+TEST_F(WindowStackTest, OwnBarSpansTakeClicks) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.getWindowsMutable()[0].position_ = {100.0f, 128.0f};
+    stack_.setOwnBar(1, 40.0f);
+    const auto& w = stack_.getWindows()[0];
+    EXPECT_FLOAT_EQ(w.position_.y_, 100.0f);      // the same frame as before
+    EXPECT_FLOAT_EQ(w.size_.height_, 628.0f);
+    stack_.setOwnBar(1, 40.0f);                   // once is enough
+    EXPECT_FLOAT_EQ(w.position_.y_, 100.0f);
+    stack_.addBarSpans(1, {{10, 60}, {100, 5000}}, true, false, true, 64);
+    EXPECT_EQ(stack_.hitTest({130, 110}), 1u);    // not all of the list yet
+    stack_.addBarSpans(1, {{NAN, 80}, {90, 70}}, false, true, true, 64);
+    EXPECT_EQ(w.bar_spans_.size(), 2u);           // (those weren't stretches)
+    EXPECT_TRUE(w.bar_light_);
+    EXPECT_EQ(stack_.hitTest({130, 110}), std::nullopt);
+    EXPECT_EQ(stack_.bodyHitTest({130, 110}), 1u);
+    EXPECT_EQ(stack_.hitTest({180, 110}), 1u);    // between two
+    EXPECT_EQ(stack_.hitTest({880, 110}), 1u);    // the buttons, whatever it says
+    stack_.addBarSpans(1, {}, true, true, false, 64);
+    EXPECT_EQ(stack_.hitTest({130, 110}), 1u);
+}
+
+TEST_F(WindowStackTest, OwnBarFillsTheSameFrame) {
+    for (uint32_t id : {1u, 2u}) stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+    auto& ws = stack_.getWindowsMutable();
+    ws[1].own_bar_ = 40.0f;
+    const auto same = [&](const char* what) {
+        SCOPED_TRACE(what);
+        EXPECT_FLOAT_EQ(frameAt(ws[0]).x_, frameAt(ws[1]).x_);
+        EXPECT_FLOAT_EQ(frameAt(ws[0]).y_, frameAt(ws[1]).y_);
+        EXPECT_FLOAT_EQ(frameBottom(ws[0]), frameBottom(ws[1]));
+    };
+    for (uint32_t id : {1u, 2u}) stack_.maximizeWindow(id);
+    same("maximized");
+    for (uint32_t id : {1u, 2u}) stack_.snapWindow(id, -1);
+    same("half");
+    for (uint32_t id : {1u, 2u}) stack_.snapWindowQuarter(id, 1, 1);
+    same("quarter");
+}
+
+TEST_F(WindowStackTest, QuartersDoNotOverlap) {
+    for (uint32_t id : {1u, 2u}) stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.snapWindowQuarter(1, -1, -1);
+    stack_.snapWindowQuarter(2, -1, 1);
+    const auto& ws = stack_.getWindows();
+    EXPECT_FLOAT_EQ(frameAt(ws[0]).y_, 0.0f);
+    EXPECT_FLOAT_EQ(frameBottom(ws[0]), frameAt(ws[1]).y_);   // its title bar was over the upper one's bottom
 }
 
 // ── Maximize / restore / snap ─────────────────────────────────────────────────

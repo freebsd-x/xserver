@@ -950,9 +950,9 @@ static PixelRect windowBounds(const Window& w, float scale, float offset) noexce
     const float cw = has_geom ? static_cast<float>(w.geom_w_) : w.size_.width_;
     const float ch = has_geom ? static_cast<float>(w.geom_h_) : w.size_.height_;
     const float title = 80.0f + 24.0f * static_cast<float>(w.title_.size());
-    return r.united(pixelRect(w.position_.x_ - kShadowReach, y - kTitleBarHeight - kShadowReach,
+    return r.united(pixelRect(w.position_.x_ - kShadowReach, y - w.barAbove() - kShadowReach,
                               std::max(cw, title) + 2 * kShadowReach,
-                              ch + kTitleBarHeight + 2 * kShadowReach, scale));
+                              ch + w.barAbove() + 2 * kShadowReach, scale));
 }
 
 std::expected<void, VulkanError> VulkanCompositor::composite(
@@ -1116,7 +1116,10 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
             float pc[10] = { render_x, render_y, w.size_.width_, w.size_.height_,
                              logical_w, logical_h,
                              w.scale_, w.opacity_, (w.is_shell_?0:ws.scene_offset_),
-                             high_contrast_ ? 1.0f : 0.0f };   // blit.frag's effects
+                             // blit.frag's effects: high contrast, and round top corners (in
+                             // the screen's pixels) where its content is its title bar too.
+                             (high_contrast_ ? 1.0f : 0.0f) +
+                             (w.own_bar_ > 0.0f && !w.is_maximized_ ? 2.0f * std::round(kCornerRadius * scale) : 0.0f) };
             vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
             vkCmdDraw(cmd, 4, 1, 0, 0);
             if (!w.is_shell_ && decorator_) {
@@ -1303,7 +1306,7 @@ void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const 
         it.opacity = w.opacity_;
         it.focused = !w.is_shell_ && w.surface_id_ == focused_surface_id_;
         it.buttons = (w.surface_id_ == hovered_surface_id_ ? static_cast<uint32_t>(hovered_button_) : 0u) |
-                     (w.is_maximized_ ? 4u : 0u);
+                     (w.is_maximized_ ? 4u : 0u) | (w.bar_light_ ? 8u : 0u);
         it.drawn = w.surface_image_ != VK_NULL_HANDLE;
         it.geometry[0] = static_cast<uint32_t>(w.geom_x_);
         it.geometry[1] = static_cast<uint32_t>(w.geom_y_);

@@ -19,7 +19,8 @@ void main() {
     // through) blends correctly. Opaque apps have texColor.a == 1, so this is
     // unchanged for them.
     vec3 rgb = texColor.rgb;
-    if (inEffects > 0.5) {
+    float radius = floor(inEffects * 0.5);
+    if (inEffects - 2.0 * radius > 0.5) {
         // High contrast (an accessibility setting): brightness pushed apart so
         // dark backgrounds go black and light text white, hue kept. Dim text
         // on a dark panel (0.5 on 0.12) becomes near-white on black.
@@ -27,5 +28,14 @@ void main() {
         float t = clamp((l - 0.12) * 2.2, 0.0, 1.0);
         rgb = l > 0.001 ? clamp(rgb * (t / l), 0.0, 1.0) : vec3(0.0);
     }
-    outColor = vec4(rgb, texColor.a * inOpacity);
+    float shown = 1.0;
+    if (radius > 0.0) {
+        // Its two top corners cut round, in pixels of the screen.
+        vec2 size = 1.0 / max(fwidth(inTexCoord), vec2(1e-6));
+        vec2 p = inTexCoord * size;
+        vec2 in_corner = vec2(radius) - vec2(min(p.x, size.x - p.x), p.y);
+        if (in_corner.x > 0.0 && in_corner.y > 0.0)
+            shown = clamp(radius - length(in_corner) + 0.5, 0.0, 1.0);
+    }
+    outColor = vec4(rgb, texColor.a * inOpacity * shown);
 }

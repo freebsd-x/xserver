@@ -360,6 +360,14 @@ void acceptClient(CompositorContext& c) {
                     }
                     const bool scales = static_cast<uint32_t>(r->geom_x_) == shared::kScales;
                     if (scales) window_stack.setScales(r->surface_id_);
+                    // It draws its own title bar: one window, as tall as both together.
+                    const bool own_bar = !is_s && static_cast<uint32_t>(r->geom_w_) == shared::kDrawsBar &&
+                                         r->stride_ == shared::kResizes;
+                    if (own_bar) {
+                        window_stack.setOwnBar(r->surface_id_, static_cast<float>(std::clamp(r->geom_h_, shared::kBarMin, shared::kBarMax)));
+                        win_h += static_cast<uint32_t>(kTitleBarHeight);
+                        window_stack.setResizes(r->surface_id_);   // (its size changed: told again)
+                    }
                     g_surface_clients[r->surface_id_] = c_sock;
                     g_releases.forget(r->surface_id_);   // (an id used before)
                     g_close_requests.forget(r->surface_id_);
@@ -373,6 +381,7 @@ void acceptClient(CompositorContext& c) {
                     RenderMessage a{};
                     a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
                     if (scales) { a.geom_x_ = static_cast<int32_t>(shared::kScales); a.damage_x_ = sc0; }   // "draw at this scale"
+                    if (own_bar) { a.geom_w_ = static_cast<int32_t>(shared::kDrawsBar); a.geom_h_ = static_cast<int32_t>(kButtonsWidth); }
                     (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
                     if (r->buffer_index_ == shared::kReleases) {   // "I send releases" (protocol.h)
                         RenderMessage hello{};
@@ -484,6 +493,15 @@ void acceptClient(CompositorContext& c) {
                             r->damage_width_, r->damage_height_);
                     }
                     g_scene_dirty = true;  // solid-color surface updated
+                } else if (r->status_ == RenderMessageStatus::BarSpans) {
+                    if (!g_surface_clients.contains(r->surface_id_)) return;
+                    const Window::BarSpan all[4] = {
+                        {r->damage_x_, r->damage_y_}, {r->damage_width_, r->damage_height_},
+                        {static_cast<float>(r->geom_x_), static_cast<float>(r->geom_y_)},
+                        {static_cast<float>(r->geom_w_), static_cast<float>(r->geom_h_)}};
+                    window_stack.addBarSpans(r->surface_id_, {all, all + std::min<uint32_t>(r->width_, 4)},
+                                             r->stride_ == 0, r->buffer_index_ == 1, r->height_ == 1, shared::kMaxBarSpans);
+                    g_scene_dirty = true;   // (its buttons' signs may be another colour)
                 } else if (r->status_ == RenderMessageStatus::CloseRequested) {
                     g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
                 } else if (r->status_ == RenderMessageStatus::SurfaceClosed) {

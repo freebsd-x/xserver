@@ -84,9 +84,10 @@ private:
                          float x, float y, float w, float h, float radius,
                          float r, float g, float b, float a, float mark = 0.0f) noexcept;
 
-    // Draws the title bar's buttons, for a frame whose bar is w wide at (x, by).
-    void drawButtons(VkCommandBuffer cmd, float x, float by, float w,
-                     bool maximized, bool is_focused, TitleButton hovered) noexcept;
+    // Draws the title bar's buttons, for a frame whose bar is w by bar_h at (x, by); on a
+    // light bar their signs are dark.
+    void drawButtons(VkCommandBuffer cmd, float x, float by, float w, float bar_h,
+                     bool maximized, bool is_focused, bool light, TitleButton hovered) noexcept;
 
     // Renders the window title at the left of the title bar; one too long for it ends in "…".
     // is_focused controls text colour (bright vs. dimmed).
