@@ -458,8 +458,9 @@ void acceptClient(CompositorContext& c) {
                             // Its pixels to a logical one, if it says (kScales): 1 if not.
                             const float frame_scale = r->stride_ >= 500 && r->stride_ <= 4000 && window_stack.scales(r->surface_id_)
                                                           ? static_cast<float>(r->stride_) / 1000.0f : 1.0f;
+                            const auto shown = shmframe::shownAt(r->stride_, shared::kSized, r->damage_width_, r->damage_height_);
                             window_stack.updateSurface(r->surface_id_, bufs[bi], r->width_, r->height_, r->damage_x_, r->damage_y_,
-                                                       r->damage_width_, r->damage_height_, frame_scale);
+                                                       r->damage_width_, r->damage_height_, frame_scale, {shown.width, shown.height});
                         }
                         // Apply committed window geometry (shadows/CSD border offset).
                         if (r->geom_w_ > 0)
@@ -481,8 +482,9 @@ void acceptClient(CompositorContext& c) {
                     ::munmap(pixels, bytes);
                     if (i) {
                         g_surface_images[r->surface_id_] = i.value();     // owned, like a solid colour
+                        const auto shown = shmframe::shownAt(r->stride_, shared::kSized, r->damage_width_, r->damage_height_);
                         window_stack.updateSurface(r->surface_id_, i.value(), r->width_, r->height_,
-                            r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_);
+                            r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_, 1.0f, {shown.width, shown.height});
                         if (g_subsurface_ids.contains(r->surface_id_))
                             window_stack.updateSubsurfacePosition(r->surface_id_, r->damage_x_, r->damage_y_);
                         if (r->geom_w_ > 0)

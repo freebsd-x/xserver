@@ -411,6 +411,35 @@ TEST_F(WindowStackTest, AFramesScaleGivesItsLogicalSize) {
     for (const auto& t : stack_.takeSizesToTell(Clock::now())) EXPECT_NE(t.surface_id, 2u);
 }
 
+TEST_F(WindowStackTest, AFrameThatSaysItsSizeIsShownAtIt) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 1001, 701, 0, 0, 0, 0, 1.0f, {667.0f, 467.0f});   // 150%
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.width_, 667.0f);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_size_.height_, 467.0f);
+}
+
+TEST_F(WindowStackTest, AnOutsideProgramsWindowIsAskedToFitAfterANewScale) {
+    OutputInfo oi{};   // 1920×1080
+    stack_.setOutputLayout({oi});
+    stack_.addWindow(1, VK_NULL_HANDLE, 1232.0f, 852.0f);
+    stack_.setScales(1);                              // the bridge's: it doesn't resize when told
+    stack_.setWindowGeometry(1, 16, 16, 1200, 820);   // in a shadow of 16
+    stack_.setOutputScale(0, 2.0f);                   // 960×540 logical
+    const auto told = stack_.rescaled();
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_EQ(told[0].width, 960u);
+    EXPECT_EQ(told[0].height, 512u);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_position_.x_, 0.0f);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].target_position_.y_, 28.0f);
+
+    // One that fits keeps its size, its content's.
+    stack_.setWindowGeometry(1, 16, 16, 500, 300);
+    const auto again = stack_.rescaled();
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_EQ(again[0].width, 500u);
+    EXPECT_EQ(again[0].height, 300u);
+}
+
 TEST_F(WindowStackTest, ANewScaleIsToldToTheWindowsThatDrawAtIt) {
     OutputInfo oi{};   // 1920×1080
     stack_.setOutputLayout({oi});

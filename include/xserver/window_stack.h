@@ -698,10 +698,11 @@ public:
         updateLayout();
     }
 
-    // width × height: the frame's pixels, `frame_scale` of them to a logical one.
+    // width × height: the frame's pixels, `frame_scale` of them to a logical one. Or
+    // `logical`: the size they're shown at (kSized), which may be no whole multiple.
     void updateSurface(uint32_t surface_id, VkImage image, uint32_t width, uint32_t height,
                        float dx = 0, float dy = 0, float dw = 0, float dh = 0,
-                       float frame_scale = 1.0f) noexcept {
+                       float frame_scale = 1.0f, xkit::Size logical = {0, 0}) noexcept {
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
@@ -725,7 +726,8 @@ public:
                     // (A frame drawn before the client knew its window's new size put
                     // the old one back.)
                     if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_ && !w.is_shell_) {
-                        w.target_size_ = {(float)width / frame_scale, (float)height / frame_scale};
+                        w.target_size_ = logical.width_ > 0 ? logical
+                                                            : xkit::Size{(float)width / frame_scale, (float)height / frame_scale};
                     }
                 }
             }
@@ -776,9 +778,19 @@ public:
                     w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
                                           std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
                 }
+                // An outside program's (the Wayland bridge's) takes the size it draws, so it's
+                // asked for one that fits: of its content, without the shadow it may draw.
+                xkit::Size wanted = w.target_size_;
+                if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {
+                    constexpr float kTitleBar = 28.0f;
+                    if (w.geom_w_ > 0) wanted = {static_cast<float>(w.geom_w_), static_cast<float>(w.geom_h_)};
+                    wanted = {std::min(wanted.width_, screen_w_), std::min(wanted.height_, std::max(200.0f, screen_h_ - kTitleBar))};
+                    w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - wanted.width_)),
+                                          std::clamp(w.target_position_.y_, kTitleBar, std::max(kTitleBar, screen_h_ - wanted.height_))};
+                }
                 if (seen(w.surface_id_)) continue;
-                const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : w.target_size_.width_);
-                const uint32_t height = toldSize(w.is_shell_ ? screen_h_ : w.target_size_.height_);
+                const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : wanted.width_);
+                const uint32_t height = toldSize(w.is_shell_ ? screen_h_ : wanted.height_);
                 if (w.resizes_) { w.told_w_ = width; w.told_h_ = height; w.told_at_ = std::chrono::steady_clock::now(); }
                 out.push_back({w.surface_id_, width, height});
             }

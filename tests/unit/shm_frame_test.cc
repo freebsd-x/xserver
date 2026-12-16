@@ -1,5 +1,6 @@
 #include "xserver/shm_frame.h"
 #include <gtest/gtest.h>
+#include <limits>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -22,6 +23,16 @@ TEST(ShmFrame, FrameBytes) {
     EXPECT_EQ(frameBytes(kMaxDimension + 1, 1), 0u);
     EXPECT_EQ(frameBytes(1, kMaxDimension + 1), 0u);
     EXPECT_EQ(frameBytes(kMaxDimension, kMaxDimension), size_t{kMaxDimension} * kMaxDimension * 4);
+}
+
+TEST(ShmFrame, ShownAt) {
+    constexpr uint32_t kMark = 7;
+    EXPECT_FLOAT_EQ(shownAt(kMark, kMark, 667, 467).width, 667.0f);
+    EXPECT_FLOAT_EQ(shownAt(0, kMark, 667, 467).width, 0.0f);       // it doesn't say
+    for (float bad : {0.0f, -5.0f, 1e9f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+        EXPECT_FLOAT_EQ(shownAt(kMark, kMark, bad, 467).height, 0.0f);
+        EXPECT_FLOAT_EQ(shownAt(kMark, kMark, 667, bad).width, 0.0f);
+    }
 }
 
 TEST(ShmFrame, SealedAndLargeEnough) {
