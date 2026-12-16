@@ -360,6 +360,7 @@ void renderTick(CompositorContext& c) {
         noteShown();
     } else if (!comp->frameBusy()) {
         showFrames(c, num_outputs, nothing_new);
+        if (!nothing_new) HeadlessService::incrementFrameCount();
     }
         // No display, so no page flip to report: this frame is as presented as it
         // gets. Wayland apps wait for this before they draw again.

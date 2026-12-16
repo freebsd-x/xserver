@@ -40,6 +40,10 @@ public:
     void setTrusted(bool trusted) noexcept { is_trusted_ = trusted; }
     [[nodiscard]] bool isTrusted() const noexcept { return is_trusted_; }
 
+    // A test runner's, on a desktop started for one (remote_test.h): it showed the secret.
+    void setTester() noexcept { is_tester_ = true; }
+    [[nodiscard]] bool isTester() const noexcept { return is_tester_; }
+
     // Set when the client sends SandboxOpcode::EnterSandbox after calling cap_enter().
     // Sandboxed clients may not alter system-wide settings (theme, display, VRR, etc.).
     // Is the peer sandboxed (Capsicum capability mode)? Asked of the kernel,
@@ -61,6 +65,7 @@ private:
     UniqueFd fd_;
     std::string socket_path_;
     bool is_trusted_{false};
+    bool is_tester_{false};
     mutable bool is_sandboxed_{false};   // cached once true (it can't become false)
     std::string app_id_;
     std::string settings_app_;
