@@ -359,7 +359,7 @@ std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t sin
                                    : d == today ? "Today" : d == today + 1 ? "Tomorrow" : dayText(d);
             char clock[16] = "All day";
             if (!e.all_day) std::snprintf(clock, sizeof(clock), "%02d:%02d", e.start / 60, e.start % 60);
-            out.push_back({when + ": " + e.title, clock + (e.place.empty() ? "" : " · " + e.place)});
+            out.push_back({when + ": " + e.title, clock + (e.place.empty() ? "" : " · " + e.place), e.id, d});
         }
     }
     return out;
@@ -382,7 +382,7 @@ void CalendarService::pollReminders() noexcept {
         put(p.title_, n.title);
         put(p.message_, n.message);
         put(p.app_name_, "Calendar");
-        NotificationService::post(p);
+        NotificationService::post(p, "com.freebsdx.calendar", "event:" + std::to_string(n.event) + "@" + dayText(n.day));
     }
     if (due.empty()) return;
     svc::broadcast<char>("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::EventReminder), nullptr);

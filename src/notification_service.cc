@@ -1,189 +1,213 @@
-#include "xserver/wire_string.h"
 #include "xserver/notification_service.h"
-#include "xserver/xbus_dispatcher.h"
+
+#include "shared/logger.h"
+#include "shared/personal_data.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/notice_book.h"
 #include "xserver/notif_services.h"
+#include "xserver/peer_identity.h"
+#include "xserver/safe_store.h"
+#include "xserver/wire_string.h"
+#include "xserver/xbus_dispatcher.h"
+#include "xserver/xbus_reply.h"
+
 #include <cstring>
-#include <iostream>
-#include <algorithm>
+#include <ctime>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace fbx::xserver {
 
-std::vector<Notification> NotificationService::active_notifications_;
-std::set<std::string>     NotificationService::muted_apps_;
-uint32_t NotificationService::next_id_ = 1;
-std::vector<shared::NotificationPayload> NotificationService::held_;
+bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
+
+using namespace shared;
 
 namespace {
-constexpr size_t kMaxHeld = 50;
-}  // namespace
 
-uint32_t NotificationService::post(shared::NotificationPayload payload) noexcept {
-    payload.title_[sizeof(payload.title_) - 1]       = '\0';
-    payload.message_[sizeof(payload.message_) - 1]   = '\0';
-    payload.app_name_[sizeof(payload.app_name_) - 1] = '\0';
-    const std::string app_name = wireString(payload.app_name_);
+constexpr const char* kName = "com.freebsdx.Notification";
+NoticeBook g_book;
+bool       g_readable = true;       // not: what's on the disk isn't written over
+size_t     g_quietly = 0;           // how many came during this quiet time
 
-    // Drop silently if app is muted
-    if (!app_name.empty() && muted_apps_.count(app_name)) {
-        std::cout << "[NotificationService] Suppressed (muted app=" << app_name << ")\n";
+std::string path() { return safestore::folder() + "/notifications"; }
+
+void tell(NotificationOpcode op, const void* payload = nullptr, size_t size = 0) {
+    XBusMessage m{};
+    std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(op);
+    if (payload) std::memcpy(m.payload_, payload, size);
+    (void)SendToShell(m);
+}
+
+void changed() {
+    if (g_readable) safestore::write(path(), g_book.text(true));
+    tell(NotificationOpcode::Changed);
+}
+
+void show(const Notice& n, uint32_t timeout) {
+    NotificationPayload p{};
+    p.id_ = n.id;
+    personal::put(p.title_, n.title);
+    personal::put(p.message_, n.message);
+    personal::put(p.app_name_, n.app);
+    const bool quiet = NotifScheduleService::holdNow(n.app);
+    p.timeout_ms_ = quiet ? kNotificationNoCard : timeout == kNotificationNoCard ? 0 : timeout;
+    if (quiet) ++g_quietly;
+    // (Not what it says: the log isn't the place for who wrote to the user.)
+    LOG_INFO("Notification {} from {}{}", n.id, n.app.empty() ? "a program" : n.app, quiet ? " (quiet time)" : "");
+    tell(NotificationOpcode::Post, &p, sizeof(p));
+    if (!quiet) NotifSoundService::playFor(n.app);
+}
+
+uint32_t take(const NotificationPayload& p, std::string opens, std::string what) {
+    Notice n;
+    n.title = wireString(p.title_);
+    n.message = wireString(p.message_);
+    n.app = wireString(p.app_name_);
+    n.opens = std::move(opens);
+    n.what = std::move(what);
+    n.when = std::time(nullptr);
+    if (!n.app.empty() && g_book.muted.contains(n.app)) {
+        LOG_INFO("Notification from {}: it's muted", n.app);
         return 0;
     }
-
-    // Assign a server-side ID
-    payload.id_ = next_id_++;
-    NotifSoundService::noteApp(app_name);
-
-    if (NotifScheduleService::holdNow(app_name)) {
-        // Do Not Disturb / quiet hours: keep it for later instead of
-        // dropping it; cleanup() shows it when the quiet time ends.
-        if (held_.size() >= kMaxHeld) held_.erase(held_.begin());
-        held_.push_back(payload);
-        std::cout << "[NotificationService] Held #" << payload.id_ << " (quiet time)\n";
-    } else {
-        std::cout << "[NotificationService] Posted #" << payload.id_
-                  << ": " << payload.title_ << " — " << payload.message_ << "\n";
-        deliver(payload);
-        NotifSoundService::playFor(app_name);
-    }
-    return payload.id_;
+    NotifSoundService::noteApp(n.app);
+    const Notice copy = n;
+    const uint32_t id = g_book.add(std::move(n));
+    changed();
+    Notice now = copy;
+    now.id = id;
+    show(now, p.timeout_ms_);
+    return id;
 }
 
-void NotificationService::deliver(const shared::NotificationPayload& payload) noexcept {
-    uint32_t timeout_ms = payload.timeout_ms_ ? payload.timeout_ms_ : 5000u;
-    active_notifications_.push_back({
-        payload.id_,
-        wireString(payload.title_),
-        wireString(payload.message_),
-        wireString(payload.app_name_),
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)
-    });
-    // Push to the shell (and any other registered broadcast client)
-    BroadcastNotification(payload);
+NotifMutedAppList mutedList() {
+    NotifMutedAppList list{};
+    for (const auto& name : g_book.muted) {
+        if (list.count_ >= std::size(list.names_)) break;
+        personal::put(list.names_[list.count_++], name);
+    }
+    return list;
 }
 
-void NotificationService::broadcastMutedApps() noexcept {
-    shared::XBusMessage bcast{};
-    bcast.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(bcast.service_name_, "com.freebsdx.Notification",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::NotificationOpcode::MutedAppsChanged);
-    shared::NotifMutedAppList list{};
-    list.count_ = 0;
-    for (const auto& name : muted_apps_) {
-        if (list.count_ >= 8) break;
-        std::strncpy(list.names_[list.count_], name.c_str(),
-                     sizeof(list.names_[0]) - 1);
-        ++list.count_;
-    }
-    std::memcpy(bcast.payload_, &list, sizeof(list));
-    BroadcastXBusMessage(bcast);
+// The program that sent it, if it's one the desktop can start again: what clicking opens.
+std::string programOf(const std::shared_ptr<IpcSocket>& client) {
+    const std::string exe = peer::executable(client->fd());
+    const auto slash = exe.rfind('/');
+    if (slash == std::string::npos) return {};
+    return peer::isBuiltin(exe, exe.substr(slash + 1)) || exe.find(".xapp/") != std::string::npos ? exe : std::string();
 }
 
-bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept {
-    if (std::strcmp(msg.service_name_, "com.freebsdx.Notification") != 0) return false;
+}  // namespace
 
-    using Op = shared::NotificationOpcode;
+void NotificationService::init() noexcept try {
+    const auto text = safestore::load(path(), "", {});
+    g_readable = text.has_value();
+    if (text) g_book.read(*text);
+    else LOG_ERROR("Notifications: {} can't be read; it stays as it is", path());
+} catch (...) { g_readable = false; }
 
-    if (msg.opcode_ == static_cast<uint32_t>(Op::Post)) {
-        shared::NotificationPayload payload{};
-        std::memcpy(&payload, msg.payload_, sizeof(payload));
+uint32_t NotificationService::post(NotificationPayload payload, const std::string& opens, const std::string& what) noexcept try {
+    return take(payload, opens, what);
+} catch (...) { return 0; }
 
-        uint32_t id = post(payload);   // 0 = muted app, dropped
-        payload.id_ = id;
+void NotificationService::tick() noexcept try {
+    const auto back = g_book.due(std::time(nullptr));
+    if (!back.empty()) changed();
+    for (const Notice& n : back) show(n, 0);
 
-        // Return the assigned ID so the sender can dismiss later
-        shared::XBusMessage response = msg;
-        std::memcpy(response.payload_, &payload.id_, sizeof(payload.id_));
-        (void)client->sendMessage(
-            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        return true;
+    if (g_quietly && !NotifScheduleService::holdNow("")) {
+        // Not one by one: they're in the list.
+        NotificationPayload p{};
+        personal::put(p.title_, std::to_string(g_quietly) + (g_quietly == 1 ? " notification" : " notifications") + " while it was quiet");
+        personal::put(p.message_, "They're in the list.");
+        g_quietly = 0;
+        tell(NotificationOpcode::Post, &p, sizeof(p));      // (id 0: a card and no more)
+        NotifSoundService::playFor("");
     }
+} catch (...) {}
 
-    if (msg.opcode_ == static_cast<uint32_t>(Op::Dismiss)) {
+bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, const XBusMessage& msg) noexcept try {
+    if (!client || std::strcmp(msg.service_name_, kName) != 0) return false;
+    using Op = NotificationOpcode;
+    const auto op = static_cast<Op>(msg.opcode_);
+    const bool desktop = client->isTrusted();
+    // Its own: sent by this very program.
+    const auto own = [&](uint32_t id) {
+        const Notice* n = g_book.find(id);
+        return n && (desktop || (!n->opens.empty() && n->opens == programOf(client)));
+    };
+    uint32_t done = 0;
+
+    switch (op) {
+    case Op::Post: {
+        NotificationPayload p{};
+        std::memcpy(&p, msg.payload_, sizeof(p));
+        done = take(p, desktop ? std::string() : programOf(client), "");
+        break;                                              // (its id, so that it can be taken back)
+    }
+    case Op::SetOpens: {
+        NotificationOpens o{};
+        std::memcpy(&o, msg.payload_, sizeof(o));
+        if (!own(o.id_)) break;
+        Notice* n = g_book.find(o.id_);
+        if (desktop) n->opens = wireString(o.app_);
+        n->what = wireString(o.what_);
+        changed();
+        done = 1;
+        break;
+    }
+    case Op::Dismiss: {
         uint32_t id = 0;
         std::memcpy(&id, msg.payload_, sizeof(id));
-
-        auto it = std::find_if(active_notifications_.begin(), active_notifications_.end(),
-            [id](const Notification& n) { return n.id == id; });
-        if (it != active_notifications_.end()) {
-            active_notifications_.erase(it);
-            BroadcastNotificationDismiss(id);
-            std::cout << "[NotificationService] Dismissed #" << id << "\n";
-        }
+        if (!own(id) || !g_book.clear(id)) break;
+        changed();
+        tell(Op::Dismiss, &id, sizeof(id));
+        done = 1;
+        break;
+    }
+    case Op::GetMutedApps:
+        svc::sendReply(client, msg, mutedList());
         return true;
-    }
-
-    if (msg.opcode_ == static_cast<uint32_t>(Op::MuteApp)) {
-        shared::NotifAppMuteRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.app_name_[sizeof(req.app_name_) - 1] = '\0';
-        if (req.app_name_[0]) {
-            muted_apps_.insert(std::string(req.app_name_, strnlen(req.app_name_, sizeof(req.app_name_))));
-            std::cout << "[NotificationService] Muted app: " << req.app_name_ << "\n";
-            broadcastMutedApps();
+    case Op::ListAll: case Op::Clear: case Op::Snooze: case Op::Seen: case Op::MuteApp: case Op::UnmuteApp:
+        if (!desktop) { LOG_WARN("Notifications: operation {} is the desktop's alone", msg.opcode_); break; }
+        if (op == Op::ListAll) {
+            const std::string all = g_book.text(false);
+            const UniqueFd fd(::memfd_create("notifications", MFD_CLOEXEC));
+            NotificationCount c{};
+            if (fd.isValid() && ::pwrite(fd.get(), all.data(), all.size(), 0) == static_cast<ssize_t>(all.size())) {
+                c.count_ = static_cast<uint32_t>(std::ranges::count_if(g_book.all(), [](const Notice& n) { return !n.until; }));
+                c.unseen_ = static_cast<uint32_t>(g_book.unseen());
+            }
+            svc::sendReply(client, msg, c, fd.get());
+            return true;
         }
-        (void)client->sendMessage(
-            {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
-        return true;
-    }
-
-    if (msg.opcode_ == static_cast<uint32_t>(Op::UnmuteApp)) {
-        shared::NotifAppMuteRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.app_name_[sizeof(req.app_name_) - 1] = '\0';
-        if (req.app_name_[0]) {
-            muted_apps_.erase(std::string(req.app_name_, strnlen(req.app_name_, sizeof(req.app_name_))));
-            std::cout << "[NotificationService] Unmuted app: " << req.app_name_ << "\n";
-            broadcastMutedApps();
+        if (op == Op::Clear) {
+            NotificationClear c{};
+            std::memcpy(&c, msg.payload_, sizeof(c));
+            done = c.id_ ? g_book.clear(c.id_) : g_book.clearOf(wireString(c.app_));
+        } else if (op == Op::Snooze) {
+            NotificationSnooze s{};
+            std::memcpy(&s, msg.payload_, sizeof(s));
+            done = g_book.snooze(s.id_, std::time(nullptr) + 60 * static_cast<int64_t>(std::clamp(s.minutes_, 1u, 7u * 24 * 60)));
+        } else if (op == Op::Seen) {
+            done = g_book.see();
+        } else {
+            NotifAppMuteRequest r{};
+            std::memcpy(&r, msg.payload_, sizeof(r));
+            const std::string app = personal::cut(wireString(r.app_name_), 43);
+            if (!app.empty()) done = op == Op::MuteApp ? g_book.muted.insert(app).second : g_book.muted.erase(app) > 0;
+            if (done) {
+                const auto list = mutedList();
+                tell(Op::MutedAppsChanged, &list, sizeof(list));
+            }
         }
-        (void)client->sendMessage(
-            {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
-        return true;
+        if (done) changed();
+        break;
+    default: return false;
     }
+    svc::sendReply(client, msg, done);
+    return true;
+} catch (...) { return true; }
 
-    if (msg.opcode_ == static_cast<uint32_t>(Op::GetMutedApps)) {
-        shared::NotifMutedAppList list{};
-        list.count_ = 0;
-        for (const auto& name : muted_apps_) {
-            if (list.count_ >= 8) break;
-            std::strncpy(list.names_[list.count_], name.c_str(),
-                         sizeof(list.names_[0]) - 1);
-            ++list.count_;
-        }
-        shared::XBusMessage response = msg;
-        std::memset(response.payload_, 0, sizeof(response.payload_));
-        std::memcpy(response.payload_, &list, sizeof(list));
-        (void)client->sendMessage(
-            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        return true;
-    }
-
-    return false;
-}
-
-const std::vector<Notification>& NotificationService::getActiveNotifications() noexcept {
-    return active_notifications_;
-}
-
-void NotificationService::cleanup() noexcept {
-    if (!held_.empty() && !NotifScheduleService::holdNow("")) {
-        std::cout << "[NotificationService] Quiet time over — showing " << held_.size() << " held\n";
-        for (const auto& p : held_) deliver(p);
-        NotifSoundService::playFor(held_.back().app_name_);   // one sound, not a burst
-        held_.clear();
-    }
-    auto now = std::chrono::steady_clock::now();
-    for (const auto& n : active_notifications_) {
-        if (now > n.expires) {
-            BroadcastNotificationDismiss(n.id);
-        }
-    }
-    active_notifications_.erase(
-        std::remove_if(active_notifications_.begin(), active_notifications_.end(),
-                       [&now](const Notification& n) { return now > n.expires; }),
-        active_notifications_.end()
-    );
-}
-
-} // namespace fbx::xserver
+}  // namespace fbx::xserver

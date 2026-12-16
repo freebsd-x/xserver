@@ -834,6 +834,7 @@ int main(int argc, char** argv) {
     ContactsService::init();
     CalendarService::init();
     ClockService::init();
+    NotificationService::init();
     KeychainService::init();
     NotesService::init();
     MediaPlayerService::init();
@@ -1315,9 +1316,16 @@ int main(int argc, char** argv) {
     ctx.last_cursor_x = cursor_x;
     ctx.last_cursor_y = cursor_y;
 
-    // Prune expired notifications every 5 seconds (timer id=2)
+    // Notifications put off, and the end of quiet time (timer id=2)
     (void)loop->addTimer(2, 5000, []() {
-        NotificationService::cleanup();
+        NotificationService::tick();
+        for (const std::string& path : DownloadsService::finished()) {
+            shared::NotificationPayload p{};
+            shared::personal::put(p.title_, "Download finished");
+            shared::personal::put(p.message_, path.substr(path.rfind('/') + 1));
+            shared::personal::put(p.app_name_, "Downloads");
+            NotificationService::post(p, "file", path);
+        }
     });
 
     // Poll AC/battery state every 30 seconds (timer id=3) and broadcast

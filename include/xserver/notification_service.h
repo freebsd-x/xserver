@@ -1,44 +1,25 @@
 #pragma once
+// com.freebsdx.Notification — what programs tell the user. Each goes to the desktop alone
+// (who writes to the user is nobody else's business), which shows it for a moment and keeps
+// it in its list until it's cleared; the list is in ~/.freebsdx/notifications.
 
 #include "shared/protocol.h"
-#include <string>
-#include <vector>
-#include <set>
 #include <memory>
-#include <chrono>
+#include <string>
 
 namespace fbx::xserver {
 
 class IpcSocket;
 
-struct Notification {
-    uint32_t id;
-    std::string title;
-    std::string message;
-    std::string app_name;
-    std::chrono::steady_clock::time_point expires;
-};
-
 class NotificationService {
 public:
+    static void init() noexcept;
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept;
-    static const std::vector<Notification>& getActiveNotifications() noexcept;
-    // Post a notification from inside the compositor (same path as a client's
-    // Post: mute, quiet hours, sound). Returns its id, or 0 if muted.
-    static uint32_t post(shared::NotificationPayload payload) noexcept;
-    // Prune expired notifications and broadcast Dismiss for each removed one;
-    // release held notifications once quiet time is over.
-    static void cleanup() noexcept;
-
-private:
-    static std::vector<Notification> active_notifications_;
-    static std::set<std::string>     muted_apps_;
-    static uint32_t next_id_;
-    // Posted during Do Not Disturb / quiet hours; shown when that ends.
-    static std::vector<shared::NotificationPayload> held_;
-    static void deliver(const shared::NotificationPayload& payload) noexcept;
-
-    static void broadcastMutedApps() noexcept;
+    // One from the desktop itself, past mute and quiet hours as a client's. `opens`: the app
+    // clicking it opens ("com.freebsdx.calendar"), and what there. Its id, or 0 if muted.
+    static uint32_t post(shared::NotificationPayload payload, const std::string& opens = {}, const std::string& what = {}) noexcept;
+    // Now and then: those put off whose time has come, and what came during quiet time.
+    static void tick() noexcept;
 };
 
-} // namespace fbx::xserver
+}  // namespace fbx::xserver

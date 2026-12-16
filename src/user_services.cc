@@ -21,6 +21,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -600,6 +601,23 @@ uint32_t speedKbps(const DownloadFile& f) {
 }
 
 }  // namespace
+
+std::vector<std::string> DownloadsService::finished() noexcept try {
+    static std::set<std::string> there, coming;
+    static bool first = true;
+    std::set<std::string> now_there, now_coming;
+    for (const auto& f : downloadFiles()) (f.partial ? now_coming : now_there).insert(f.name);
+    // One that was on its way is gone, and a file that's new here is what it became. (A
+    // file only put in the folder is no download.)
+    size_t ended = static_cast<size_t>(std::ranges::count_if(coming, [&](const std::string& n) { return !now_coming.contains(n); }));
+    std::vector<std::string> out;
+    if (!first)
+        for (const auto& n : now_there) if (ended && !there.contains(n)) { out.push_back(homeDir() + "/Downloads/" + n); --ended; }
+    first = false;
+    there = std::move(now_there);
+    coming = std::move(now_coming);
+    return out;
+} catch (...) { return {}; }
 
 void DownloadsService::handleMessage(const shared::XBusMessage& msg,
                                      std::shared_ptr<IpcSocket> client) noexcept {

@@ -32,7 +32,7 @@ std::vector<NotificationPayload> g_notices;
 
 namespace fbx::xserver {
 void BroadcastXBusMessage(const XBusMessage&) { ++g_changed; }
-uint32_t NotificationService::post(NotificationPayload n) noexcept { g_notices.push_back(n); return 1; }
+uint32_t NotificationService::post(NotificationPayload n, const std::string&, const std::string&) noexcept { g_notices.push_back(n); return 1; }
 }  // namespace fbx::xserver
 
 namespace {

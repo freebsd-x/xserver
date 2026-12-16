@@ -79,6 +79,8 @@ public:
 // is done by the shell (it launches the default app), so it's only logged.
 class DownloadsService {
 public:
+    // Those that finished since it was last asked: their paths.
+    static std::vector<std::string> finished() noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

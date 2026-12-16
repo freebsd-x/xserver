@@ -24,7 +24,7 @@ public:
     // Once a second, on the event loop: a notice for each reminder that has come due.
     static void pollReminders() noexcept;
     // Those of the notices that came due after `since`, until `now`, for events not over yet.
-    struct Notice { std::string title, message; };
+    struct Notice { std::string title, message; uint32_t event = 0; int day = 0; };
     static std::vector<Notice> dueBetween(std::time_t since, std::time_t now) noexcept;
 
     // For com.freebsdx.Reminder: the reminders from a day ago until a week from now,

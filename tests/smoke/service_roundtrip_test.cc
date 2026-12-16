@@ -140,7 +140,7 @@ bool SendToShell(const shared::XBusMessage& m) { g_to_shell.push_back(m); return
 // Counts LockService::lock() calls (lock_service_stub.cc).
 namespace fbx::xserver { extern std::atomic<int> g_stub_lock_calls; }
 // (The real one puts notices on a screen; the calendar posts its reminders with it.)
-uint32_t fbx::xserver::NotificationService::post(fbx::shared::NotificationPayload) noexcept { return 1; }
+uint32_t fbx::xserver::NotificationService::post(fbx::shared::NotificationPayload, const std::string&, const std::string&) noexcept { return 1; }
 
 using namespace fbx::xserver;
 using namespace fbx::shared;

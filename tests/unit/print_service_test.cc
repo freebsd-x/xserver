@@ -40,7 +40,7 @@ bool SendToShell(const XBusMessage& m) {
     g_shown.push_back(s);
     return true;
 }
-uint32_t NotificationService::post(NotificationPayload n) noexcept { g_notes.push_back(n); return 1; }
+uint32_t NotificationService::post(NotificationPayload n, const std::string&, const std::string&) noexcept { g_notes.push_back(n); return 1; }
 std::string ConfigService::get(const std::string& k, const std::string& d) noexcept { return g_config.contains(k) ? g_config[k] : d; }
 void ConfigService::set(const std::string& k, const std::string& v) noexcept { g_config[k] = v; }
 }  // namespace fbx::xserver

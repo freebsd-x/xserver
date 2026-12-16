@@ -86,7 +86,7 @@ void ClockService::tick() noexcept try {
         put(p.title_, h.item.timer ? "A timer ended" : "Missed alarm");
         put(p.message_, called(h.item, h.when));
         put(p.app_name_, "Clock");
-        NotificationService::post(p);
+        NotificationService::post(p, "com.freebsdx.clock", h.item.timer ? "timers" : "alarms");
     }
     if (g_clock.ringing()) {
         (void)IdleService::noteInput();                  // the screen lights up, and stays so

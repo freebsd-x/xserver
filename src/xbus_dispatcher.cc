@@ -1,6 +1,8 @@
 #include "xserver/shell_input_region.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/peer_identity.h"
+#include "xserver/compositor_state.h"
+#include "xserver/wire_string.h"
 #include "xserver/xbus_policy.h"
 #include "xserver/consent_broker.h"
 #include "xserver/desktop_services.h"
@@ -549,26 +551,6 @@ static void broadcastXBusMsg(const shared::XBusMessage& msg) noexcept {
     }
 }
 
-void BroadcastNotification(const shared::NotificationPayload& payload) {
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    shared::XBusMessage msg{};
-    msg.transaction_id_ = 0; // broadcast — no pending request
-    std::strncpy(msg.service_name_, "com.freebsdx.Notification", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::NotificationOpcode::Post);
-    std::memcpy(msg.payload_, &payload, sizeof(payload));
-    broadcastXBusMsg(msg);
-}
-
-void BroadcastNotificationDismiss(uint32_t id) {
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    shared::XBusMessage msg{};
-    msg.transaction_id_ = 0;
-    std::strncpy(msg.service_name_, "com.freebsdx.Notification", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::NotificationOpcode::Dismiss);
-    std::memcpy(msg.payload_, &id, sizeof(id));
-    broadcastXBusMsg(msg);
-}
-
 void BroadcastWorkspaceChanged(uint32_t index) noexcept {
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     shared::XBusMessage msg{};
@@ -671,6 +653,30 @@ void SendPresentFeedback(const shared::PresentFeedback& fb) {
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     if (auto client = g_present_feedback_client.lock())
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&fb), sizeof(fb)});
+}
+
+// The app has a window: to the front with it, and the app is told what to show.
+bool XBusDispatcher::openHere(const shared::OpenHere& o, WindowStack* stack) {
+    const std::string app = wireString(o.app_);
+    constexpr std::string_view kOurs = "com.freebsdx.";
+    std::shared_ptr<IpcSocket> to;
+    uint32_t sid = 0;
+    for (const auto& [id, sock] : compositor::g_surface_clients) {
+        if (id < sid || !sock || sock->isTrusted() || compositor::g_subsurface_ids.contains(id) || compositor::g_layer_surface_ids.contains(id)) continue;
+        const std::string exe = peer::executable(sock->fd());
+        if (exe.empty() || (exe != app && !(app.starts_with(kOurs) && peer::isBuiltin(exe, app.substr(kOurs.size()))))) continue;
+        to = sock;
+        sid = id;
+    }
+    if (!to || !stack) return false;
+    stack->raiseToFocus(sid);
+    if (raise_cb_) raise_cb_(sid);
+    RebuildAndBroadcastWindowList(stack);
+    shared::XBusMessage m{};
+    std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::OpenHere);
+    std::memcpy(m.payload_, &o, sizeof(o));
+    return to->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}).has_value();
 }
 
 XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, const std::span<const uint8_t>& data, UniqueFd& fd_opt, VulkanCompositor* comp, WindowStack* stack, bool has_focus, DrmDevice* drm) noexcept {
@@ -1145,6 +1151,15 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             shared::FullscreenRequest r{};
             std::memcpy(&r, msg->payload_, sizeof(r));
             windowFullscreen(client.get(), r.surface_id_, r.on_ != 0);
+        }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::OpenHere) && client->isTrusted()) {
+            shared::OpenHere o{};
+            std::memcpy(&o, msg->payload_, sizeof(o));
+            const uint32_t there = openHere(o, stack) ? 1 : 0;
+            response = *msg;
+            std::memset(response.payload_, 0, sizeof(response.payload_));
+            std::memcpy(response.payload_, &there, sizeof(there));
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&

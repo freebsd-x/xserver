@@ -63,8 +63,6 @@ void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client);
 // client there's room for now.
 void FlushUnsentToClients() noexcept;
 void InjectInputAction(const shared::InputMessage& input_msg);
-void BroadcastNotification(const shared::NotificationPayload& payload);
-void BroadcastNotificationDismiss(uint32_t id);
 void BroadcastXBusMessage(const shared::XBusMessage& msg);
 void SendPresentFeedback(const shared::PresentFeedback& fb);
 void BroadcastWorkspaceChanged(uint32_t index) noexcept;
@@ -105,6 +103,7 @@ private:
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
     static RedrawCallback      redraw_cb_;
+    static bool openHere(const shared::OpenHere& what, WindowStack* stack);
 };
 
 } // namespace fbx::xserver
