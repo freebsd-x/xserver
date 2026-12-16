@@ -6,6 +6,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 
 namespace fbx::xserver {
@@ -25,11 +26,18 @@ public:
     static void init(VulkanCompositor* comp,
                      uint32_t w, uint32_t h) noexcept;
 
+    // A live desktop started for a test runner (--remote-test, remote_test.h): the
+    // secret its connections have to show, and, once there's a screen, what's on it.
+    static void allowRemoteTest(std::string token) noexcept { token_ = std::move(token); }
+    [[nodiscard]] static bool isRemoteTest() noexcept { return !token_.empty(); }
+    static void initRemoteTest(VulkanCompositor* comp, uint32_t w, uint32_t h) noexcept;
+
     [[nodiscard]] static bool     isHeadless()  noexcept { return headless_; }
     [[nodiscard]] static uint32_t width()        noexcept { return width_;   }
     [[nodiscard]] static uint32_t height()       noexcept { return height_;  }
 
-    // Incremented by the render timer after each composite cycle in headless mode.
+    // Incremented by the render timer after each composite cycle in headless mode, and
+    // for each frame sent to the display in a remote test.
     static void incrementFrameCount() noexcept { ++frame_count_; }
 
     // Dispatch an incoming XBus message.  Returns true if consumed.
@@ -56,6 +64,7 @@ private:
     static uint32_t                height_;
     static std::atomic<uint32_t>   frame_count_;
     static bool                    headless_;
+    static std::string             token_;
     static std::function<std::pair<float, float>()> pointer_query_;
     static std::function<uint32_t()>                 cursor_shape_query_;
 };

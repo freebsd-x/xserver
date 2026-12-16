@@ -1,6 +1,7 @@
 #include "xserver/headless_service.h"
 #include <iostream>
 #include "xserver/remote_desktop_service.h"
+#include "xserver/remote_test.h"
 #include "shared/logger.h"
 #include <cstring>
 #include <unistd.h>
@@ -14,6 +15,7 @@ uint32_t              HeadlessService::width_{1920};
 uint32_t              HeadlessService::height_{1080};
 std::atomic<uint32_t> HeadlessService::frame_count_{0};
 bool                  HeadlessService::headless_{false};
+std::string           HeadlessService::token_{};
 std::function<std::pair<float, float>()> HeadlessService::pointer_query_{};
 std::function<uint32_t()>                 HeadlessService::cursor_shape_query_{};
 
@@ -26,6 +28,13 @@ void HeadlessService::init(VulkanCompositor* comp,
     height_   = h;
     headless_ = true;
     LOG_INFO("HeadlessService: virtual output {}x{}", w, h);
+}
+
+void HeadlessService::initRemoteTest(VulkanCompositor* comp, uint32_t w, uint32_t h) noexcept {
+    comp_   = comp;
+    width_  = w;
+    height_ = h;
+    LOG_WARN("REMOTE TEST: a test runner may drive this desktop and read its screen ({}x{})", w, h);
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────
@@ -52,7 +61,18 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     // frame, read the pointer) — the test harness's tools. On a live seat they
     // would let any app type into other windows or capture the screen, so
     // they exist only on a --headless compositor.
-    if (!headless_) {
+    // A desktop started for a test runner opens them to its connections alone.
+    if (op == shared::HeadlessOpcode::Unlock) {
+        const bool ok = !token_.empty() && !client->isSandboxed() &&
+            remote_test::matches(token_, {reinterpret_cast<const uint8_t*>(msg.payload_), sizeof(msg.payload_)});
+        if (ok) client->setTester();
+        else std::cerr << "[Headless] DENIED: Unlock\n";
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));   // (not the secret back)
+        resp.payload_[0] = ok ? 1 : 0;
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        return true;
+    }
+    if (!headless_ && !client->isTester()) {
         std::cerr << "[Headless] DENIED: opcode " << msg.opcode_ << " on a live seat\n";
         return true;
     }

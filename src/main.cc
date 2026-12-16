@@ -87,6 +87,7 @@
 #include "xserver/font_manager_service.h"
 #include "xserver/gamepad_manager.h"
 #include "xserver/remote_desktop_service.h"
+#include "xserver/remote_test.h"
 #include "xserver/calendar_service.h"
 #include "xserver/virtual_keyboard_service.h"
 #include "xserver/headless_service.h"
@@ -322,6 +323,14 @@ int main(int argc, char** argv) {
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
         if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); }
+        if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
+            auto token = remote_test::takeToken(std::string(arg.substr(14)));
+            if (token.empty()) {
+                std::cerr << "freebsdx: --remote-test: not a secret file of ours alone\n";
+                return 1;
+            }
+            HeadlessService::allowRemoteTest(std::move(token));
+        }
         if (arg == "--strict-shell-trust") g_strict_shell_trust = true;
         if (arg.starts_with("--headless-scale=")) {   // percent, as Settings offers: 100 150 200 300
             const auto pct = std::atoi(std::string(arg.substr(17)).c_str());
@@ -504,8 +513,10 @@ int main(int argc, char** argv) {
                     screen_h = drm->outputs()[0].mode.height_;
                 }
             }
-            auto input_res = InputManager::create(seat.get());
-            if (input_res) {
+            // A remote test's desktop is open, with nobody at it: the machine's own
+            // keyboard and mouse do nothing (and can't disturb the test).
+            if (HeadlessService::isRemoteTest()) LOG_INFO("[input] remote test: the machine's own input is ignored");
+            else if (auto input_res = InputManager::create(seat.get()); input_res) {
                 input = std::move(input_res.value());
                 input->setScreenSize(screen_w, screen_h);
                 input->setPointerQuery([] { return std::pair{cursor_x, cursor_y}; });
@@ -602,11 +613,12 @@ int main(int argc, char** argv) {
     // notification sounds, the volume not the machine's. (A write to the real
     // card could hold up exit for seconds in the sound driver.)
     // Nor its backlight: a pretend one (keys, clients, idle dimming on it).
-    if (g_headless) {
+    // (A remote test is as quiet; the backlight is its screen's.)
+    if (g_headless || HeadlessService::isRemoteTest()) {
         AudioService::getInstance().setSilent();
         NotifSoundService::setPlayer(nullptr);
-        BacklightService::setSilent();
     }
+    if (g_headless) BacklightService::setSilent();
     // Sleep (power menu): lock, a locked frame shown, then xsessiond suspends
     // as root. A headless run only says it would: the machine isn't its own.
     SleepService::init({
@@ -616,7 +628,7 @@ int main(int argc, char** argv) {
         .secure_frames = [] { return g_secure_frames.load(); },
         .secure_now = [] { return g_last_shown_secure.load(); },
         .suspend = []() -> int {
-            if (g_headless) {
+            if (g_headless || HeadlessService::isRemoteTest()) {   // (nobody there to wake it)
                 std::cout << "[Sleep] suspend (headless: not done)\n";
                 return 0;
             }
@@ -961,6 +973,12 @@ int main(int argc, char** argv) {
         HeadlessService::setCursorShapeQuery([]() { return g_cursor_shape; });
         LOG_INFO("Headless mode active: virtual output {}×{} (no DRM/KMS)",
                  screen_w, screen_h);
+    }
+
+    if (HeadlessService::isRemoteTest() && !headless) {
+        HeadlessService::initRemoteTest(comp.get(), screen_w, screen_h);
+        HeadlessService::setPointerQuery([]() { return std::pair{cursor_x, cursor_y}; });
+        HeadlessService::setCursorShapeQuery([]() { return g_cursor_shape; });
     }
 
     // DRM hot-plug monitor: listens for connector add/remove events via udev.
