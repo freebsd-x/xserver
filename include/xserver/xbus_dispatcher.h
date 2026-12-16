@@ -33,6 +33,7 @@ struct DnDDragState {
     char     mime_type[64]{};
     char     data[184]{};
     uint32_t current_target{UINT32_MAX};  // surface currently under cursor
+    bool     from_files{false};           // Files is where it started (by its executable)
 };
 
 DnDDragState& GetDnDState() noexcept;
@@ -43,7 +44,13 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
                      shared::DnDOpcode opcode,
                      float x, float y,
                      const char* mime_type,
-                     const char* data = nullptr) noexcept;
+                     const char* data = nullptr,
+                     int fd = -1) noexcept;
+
+// What a drop of `drag` hands over besides its text: for a file dragged out of Files, that
+// one file, opened; otherwise nothing. The drop is the user's choice of the file, as in
+// the file picker; any other app could name one it can't read itself.
+UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept;
 
 void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client);
 void InjectInputAction(const shared::InputMessage& input_msg);

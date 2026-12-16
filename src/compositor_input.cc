@@ -453,9 +453,10 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                             return w.surface_id_ == dnd.current_target; });
                     float rx = cursor_x - (wit != wins.end() ? wit->position_.x_ : 0);
                     float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
+                    const UniqueFd file = DnDOpenDropped(dnd);
                     DnDSendToClient(g_surface_clients[dnd.current_target],
                         shared::DnDOpcode::Drop,
-                        rx, ry, dnd.mime_type, dnd.data);
+                        rx, ry, dnd.mime_type, dnd.data, file.get());
                     std::cout << "[DnD] Drop on surface " << dnd.current_target
                               << " data=" << dnd.data << "\n";
                 }

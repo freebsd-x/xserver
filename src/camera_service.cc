@@ -1,6 +1,7 @@
 #include "xserver/fs_noexcept.h"
 #include "xserver/camera_service.h"
 #include "xserver/spawn_util.h"
+#include <sys/capsicum.h>
 #include <iostream>
 #include <climits>
 #include "xserver/async_shell.h"
@@ -68,13 +69,90 @@ uint32_t    CameraService::current_height_ = 480;
 bool        CameraService::recording_      = false;
 std::string CameraService::record_path_;
 pid_t       CameraService::record_pid_     = -1;
+pid_t       CameraService::preview_pid_    = -1;
 
-void CameraService::init() noexcept {
-    // Nothing to start — lazy device open
+// A camera gives its pictures to one program at a time. So there is one ffmpeg: for the
+// preview, or for a photo, or for a recording that makes the preview's pictures as well.
+
+// Tests have no camera: headless, FBX_TEST_CAMERA stands one in.
+static bool g_stand_in = false;
+static bool standIn() noexcept { return g_stand_in; }
+
+// "/dev/video0" and no other file or name: the compositor opens it for the app.
+static bool isCamera(const std::string& path) noexcept {
+    return path.size() == 11 && path.compare(0, 10, "/dev/video") == 0 && path[10] >= '0' && path[10] <= '9';
+}
+
+static std::string ffmpeg() { return spawn::firstExecutable({"/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"}); }
+
+static std::vector<std::string> from(const std::string& dev, uint32_t w, uint32_t h) {
+    std::vector<std::string> a{"-hide_banner", "-nostdin", "-loglevel", "error"};
+    if (standIn()) a.insert(a.end(), {"-re", "-f", "lavfi", "-i", "testsrc=size=640x480:rate=15"});
+    else a.insert(a.end(), {"-f", "v4l2", "-video_size", std::format("{}x{}", w, h), "-i", dev.empty() ? "/dev/video0" : dev});
+    return a;
+}
+
+static void addPreview(std::vector<std::string>& a) {
+    const uint32_t w = shared::kCameraPreviewWidth, h = shared::kCameraPreviewHeight;
+    a.insert(a.end(), {"-map", "0:v", "-vf", std::format("fps=15,scale={0}:{1}:force_original_aspect_ratio=decrease,"
+                                                         "pad={0}:{1}:-1:-1,setsar=1", w, h),
+                       "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"});
+}
+
+// Runs ffmpeg with its output into a pipe; `out` is where to read, for the app.
+static pid_t startPiped(const std::vector<std::string>& args, UniqueFd& out) noexcept {
+    int p[2];
+    if (::pipe2(p, O_CLOEXEC) != 0) return -1;
+    UniqueFd rd(p[0]), wr(p[1]);
+    cap_rights_t rights;
+    cap_rights_init(&rights, CAP_READ, CAP_EVENT, CAP_FSTAT);
+    if (::cap_rights_limit(rd.get(), &rights) != 0) return -1;
+    spawn::Options opt;
+    opt.stdout_fd = wr.get();
+    const pid_t pid = spawn::start(ffmpeg(), "ffmpeg", args, opt);
+    if (pid > 0) out = std::move(rd);
+    return pid;
+}
+
+void CameraService::stopPreview() noexcept {
+    if (preview_pid_ <= 0) return;
+    ::kill(preview_pid_, SIGKILL);       // nothing to finish: it writes no file
+    ::waitpid(preview_pid_, nullptr, 0);
+    preview_pid_ = -1;
+}
+
+// The app that recorded has quit: ffmpeg finished the file and ended by itself.
+void CameraService::noticeEnd() noexcept {
+    if (recording_ && ::waitpid(record_pid_, nullptr, WNOHANG) != 0) {
+        recording_ = false;
+        record_pid_ = -1;
+        record_path_.clear();
+    }
+}
+
+shared::CameraState CameraService::startPreview(UniqueFd& pictures) noexcept {
+    noticeEnd();
+    // (A recording has its own; it isn't cut short for a preview.)
+    if (PrivacyService::cameraBlocked() || recording_) return getState();
+    stopPreview();
+    std::vector<std::string> a = from(current_device_, current_width_, current_height_);
+    addPreview(a);
+    preview_pid_ = startPiped(a, pictures);
+    return getState();
+}
+
+void CameraService::blocked() noexcept {
+    stopPreview();
+    if (recording_) stopRecording();     // what there is of it is kept
+}
+
+void CameraService::init(bool headless) noexcept {
+    g_stand_in = headless && std::getenv("FBX_TEST_CAMERA") != nullptr;
 }
 
 std::vector<std::string> CameraService::enumerateDevices() noexcept {
     std::vector<std::string> devs;
+    if (standIn()) return {"/dev/video0"};
     for (int i = 0; i < 8; ++i) {
         std::string path = std::format("/dev/video{}", i);
         int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
@@ -150,7 +228,10 @@ shared::CameraState CameraService::openDevice(const shared::CameraOpenRequest& r
         st.open_ = 0;
         return st;
     }
-    current_device_ = req.path_[0] ? std::string(req.path_, strnlen(req.path_, sizeof(req.path_))) : "/dev/video0";
+    const std::string asked = req.path_[0] ? std::string(req.path_, strnlen(req.path_, sizeof(req.path_))) : "/dev/video0";
+    if (!isCamera(asked)) return {};
+    if (asked != current_device_) { stopPreview(); if (recording_) stopRecording(); }
+    current_device_ = asked;
     current_width_  = req.width_  ? req.width_  : 640;
     current_height_ = req.height_ ? req.height_ : 480;
 
@@ -163,6 +244,7 @@ shared::CameraState CameraService::openDevice(const shared::CameraOpenRequest& r
 }
 
 shared::CameraState CameraService::closeDevice() noexcept {
+    stopPreview();
     if (recording_) stopRecording();
     current_device_.clear();
     shared::CameraState st{};
@@ -198,33 +280,37 @@ static std::string outputDir(const char* requested, size_t max, const char* fall
     return def;
 }
 
-shared::CameraStillResult CameraService::captureStill(const shared::CameraStillRequest& req) noexcept {
+shared::CameraStillResult CameraService::captureStill(const shared::CameraStillRequest& req, UniqueFd& photo) noexcept {
     shared::CameraStillResult res{};
-    if (PrivacyService::cameraBlocked()) return res;   // denied (success_ = 0)
-    const std::string& dev = current_device_.empty() ? "/dev/video0" : current_device_;
+    noticeEnd();
+    if (PrivacyService::cameraBlocked() || recording_) return res;   // denied, or in use (success_ = 0)
+    stopPreview();                       // its user asks for it again afterwards
 
     std::string dir = outputDir(req.output_dir_, sizeof(req.output_dir_), "Pictures");
-
     std::string out = timestampedPath(dir, "camera", "jpg");
 
-    // ffmpeg grabs one frame. dev and out derive from client input (device
-    // path, output dir): argv, no shell. Capped so a wedged camera device
-    // can't hang the caller.
-    int ret = fbx::xserver::spawnArgvRun(
-        {"ffmpeg", "-f", "v4l2", "-video_size", std::format("{}x{}", current_width_, current_height_),
-         "-i", dev, "-vframes", "1", "-q:v", "2", out}, 20);
+    // ffmpeg grabs one frame. out derives from client input (the output dir): argv, no
+    // shell. Capped so a wedged camera device can't hang the caller.
+    std::vector<std::string> a = from(current_device_, current_width_, current_height_);
+    a.insert(a.begin(), "ffmpeg");
+    a.insert(a.end(), {"-frames:v", "1", "-q:v", "2", out});
+    int ret = fbx::xserver::spawnArgvRun(a, 20);
     if (ret == 0 && fsn::exists(out)) {
         res.success_ = 1;
         std::strncpy(res.path_, out.c_str(), sizeof(res.path_) - 1);
+        photo = UniqueFd(::open(out.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+        cap_rights_t rights;
+        cap_rights_init(&rights, CAP_READ, CAP_SEEK, CAP_FSTAT);
+        if (photo && ::cap_rights_limit(photo.get(), &rights) != 0) photo = UniqueFd();
     }
     return res;
 }
 
-shared::CameraState CameraService::startRecording(const shared::CameraRecordRequest& req) noexcept {
+shared::CameraState CameraService::startRecording(const shared::CameraRecordRequest& req, UniqueFd& pictures) noexcept {
     if (PrivacyService::cameraBlocked()) return getState();   // denied: no recording
     if (recording_) stopRecording();
 
-    const std::string& dev = current_device_.empty() ? "/dev/video0" : current_device_;
+    stopPreview();
     std::string dir = outputDir(req.output_dir_, sizeof(req.output_dir_), "Videos");
 
     record_path_ = timestampedPath(dir, "camera", "mp4");
@@ -233,10 +319,10 @@ shared::CameraState CameraService::startRecording(const shared::CameraRecordRequ
     // stopRecording's SIGTERM killed only the shell — ffmpeg was orphaned and
     // kept recording, its MP4 never finalized. (argv: dev and the path are
     // client-derived, only ever arguments.)
-    const pid_t pid = spawn::start(
-        spawn::firstExecutable({"/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"}), "ffmpeg",
-        {"-f", "v4l2", "-video_size", std::format("{}x{}", current_width_, current_height_),
-         "-i", dev, "-c:v", "libx264", "-preset", "ultrafast", record_path_});
+    std::vector<std::string> a = from(current_device_, current_width_, current_height_);
+    a.insert(a.end(), {"-map", "0:v", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", record_path_});
+    addPreview(a);
+    const pid_t pid = startPiped(a, pictures);
     if (pid < 0) return getState();
     record_pid_ = pid;
     recording_  = true;
@@ -250,8 +336,13 @@ shared::CameraRecordResult CameraService::stopRecording() noexcept {
 
     if (record_pid_ > 0) {
         ::kill(record_pid_, SIGTERM);
+        // It finishes the file, for which the app has to go on reading the pictures. If
+        // it doesn't, ffmpeg can't get there: it's ended after a while.
         int status = 0;
-        ::waitpid(record_pid_, &status, 0);
+        for (int i = 0; ::waitpid(record_pid_, &status, WNOHANG) == 0; ++i) {
+            if (i == 100) { ::kill(record_pid_, SIGKILL); ::waitpid(record_pid_, &status, 0); break; }
+            ::usleep(50'000);
+        }
         record_pid_ = -1;
     }
     recording_ = false;

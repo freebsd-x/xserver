@@ -519,7 +519,7 @@ int main(int argc, char** argv) {
     LoadTheme();
     PowerProfileService::init();
     SeatService::init();
-    CameraService::init();
+    CameraService::init(headless);
     TrayService::init();
     ClipboardHistoryService::init();
     SecurityEventsService::init();

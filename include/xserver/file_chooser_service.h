@@ -14,6 +14,10 @@ namespace fbx::xserver {
 // compositor opens the file and the reply carries the descriptor.
 class FileChooserService {
 public:
+    // `path` opened for an app, with only the rights reading and saving it need. Regular
+    // files only; otherwise `error` says why not. For a choice of the user's, nothing else.
+    static UniqueFd openPicked(const char* path, bool save, std::string& error) noexcept;
+
     static void init() noexcept;
 
     // Called by dispatcher for OpenFile/OpenFiles/SaveFile/OpenFd/SaveFd — assigns

@@ -46,6 +46,7 @@
 #include "xserver/camera_service.h"
 #include "xserver/tray_service.h"
 #include "xserver/file_chooser_service.h"
+#include "xserver/path_policy.h"
 #include "xserver/clipboard_history_service.h"
 #include "xserver/crash_reporter_service.h"
 #include "xserver/security_events_service.h"
@@ -339,6 +340,8 @@ private:
     bool                              started_ = false;
 };
 
+static SerialWorker& camera_worker = *new SerialWorker;   // opening a camera, and ffmpeg, can take seconds
+
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
     static constexpr ShellOnlyService kTable[] = {
         {"com.freebsdx.Services", &RcServicesService::handleMessage, true},
@@ -401,7 +404,8 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
                      shared::DnDOpcode opcode,
                      float x, float y,
                      const char* mime_type,
-                     const char* data) noexcept {
+                     const char* data,
+                     int fd) noexcept {
     if (!client) return;
     shared::XBusMessage msg{};
     msg.magic_ = shared::XBUS_MAGIC;
@@ -417,7 +421,21 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
     std::memcpy(msg.payload_, &ev, sizeof(ev));
 
     (void)client->sendMessage(
-        {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+        {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, fd);
+}
+
+UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept {
+    if (!drag.from_files || std::strncmp(drag.mime_type, "text/uri-list", sizeof(drag.mime_type)) != 0) return {};
+    try {
+        // Files shows the home folder and /tmp; nothing outside them, links included.
+        const std::string named(drag.data, strnlen(drag.data, sizeof(drag.data)));
+        const std::string path = pathpolicy::resolveWithin(named, {std::getenv("HOME"), "/tmp"});
+        if (path.empty()) return {};
+        std::string error;
+        UniqueFd fd = FileChooserService::openPicked(path.c_str(), /*save=*/false, error);
+        if (!fd) std::cerr << "[DnD] the dropped file can't be opened: " << error << "\n";
+        return fd;
+    } catch (...) { return {}; }
 }
 
 // ─── Dispatcher statics ───────────────────────────────────────────────────────
@@ -1094,6 +1112,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             g_dnd.active         = true;
             g_dnd.source_surface = req.surface_id_;
             g_dnd.source_client  = client;
+            g_dnd.from_files     = peer::isOneOf(client->fd(), {"files"});
             g_dnd.current_target = UINT32_MAX;
             std::memcpy(g_dnd.mime_type, req.mime_type_, sizeof(g_dnd.mime_type));
             std::memcpy(g_dnd.data,      req.data_,      sizeof(g_dnd.data));
@@ -1168,59 +1187,38 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Camera") == 0) {
-        auto respond = [&](const auto& payload) {
-            shared::XBusMessage resp = *msg;
-            std::memcpy(resp.payload_, &payload, sizeof(payload));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        };
-        auto respond_ok = [&]() {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        };
         // Runtime permission: a sandboxed app may use the camera only if the user
         // granted it (deny-by-default). Was previously a blanket deny for all
         // sandboxed apps; now it's a per-app grant via the AppSandbox panel.
         switch (gatePermission(client, *msg, PermissionStore::Camera, "camera")) {
             case Gate::Held: return {true};                  // replayed after the user's answer
-            case Gate::Deny: respond_ok(); return {true};
+            case Gate::Deny:
+                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+                return {true};
             case Gate::Allow: break;
         }
-        switch (static_cast<shared::CameraOpcode>(msg->opcode_)) {
-            case shared::CameraOpcode::ListDevices: {
-                uint32_t page = 0;
-                std::memcpy(&page, msg->payload_, sizeof(page));
-                auto pg = CameraService::listDevices(page);
-                return respond(pg), XBusResult{true};
+        camera_worker.post([m = *msg, client] {
+            using O = shared::CameraOpcode;
+            auto answer = [&](const auto& payload, int fd = -1) {
+                shared::XBusMessage resp = m;
+                std::memset(resp.payload_, 0, sizeof(resp.payload_));
+                std::memcpy(resp.payload_, &payload, sizeof(payload));
+                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}, fd);
+            };
+            auto take = [&](auto& req) { std::memcpy(&req, m.payload_, sizeof(req)); };
+            UniqueFd fd;                     // (the kernel dups it for the app)
+            switch (static_cast<O>(m.opcode_)) {
+            case O::ListDevices:    { uint32_t page = 0; take(page); answer(CameraService::listDevices(page)); break; }
+            case O::Open:           { shared::CameraOpenRequest r{}; take(r); answer(CameraService::openDevice(r)); break; }
+            case O::Close:          answer(CameraService::closeDevice()); break;
+            case O::Preview:        { const auto st = CameraService::startPreview(fd); answer(st, fd.get()); break; }
+            case O::CaptureStill:   { shared::CameraStillRequest r{}; take(r); const auto res = CameraService::captureStill(r, fd); answer(res, fd.get()); break; }
+            case O::StartRecording: { shared::CameraRecordRequest r{}; take(r); const auto st = CameraService::startRecording(r, fd); answer(st, fd.get()); break; }
+            case O::StopRecording:  answer(CameraService::stopRecording()); break;
+            default:                answer(uint32_t{0}); break;
             }
-            case shared::CameraOpcode::Open: {
-                shared::CameraOpenRequest req{};
-                std::memcpy(&req, msg->payload_, sizeof(req));
-                auto st = CameraService::openDevice(req);
-                return respond(st), XBusResult{true};
-            }
-            case shared::CameraOpcode::Close: {
-                auto st = CameraService::closeDevice();
-                return respond(st), XBusResult{true};
-            }
-            case shared::CameraOpcode::CaptureStill: {
-                shared::CameraStillRequest req{};
-                std::memcpy(&req, msg->payload_, sizeof(req));
-                auto res = CameraService::captureStill(req);
-                return respond(res), XBusResult{true};
-            }
-            case shared::CameraOpcode::StartRecording: {
-                shared::CameraRecordRequest req{};
-                std::memcpy(&req, msg->payload_, sizeof(req));
-                auto st = CameraService::startRecording(req);
-                return respond(st), XBusResult{true};
-            }
-            case shared::CameraOpcode::StopRecording: {
-                auto res = CameraService::stopRecording();
-                return respond(res), XBusResult{true};
-            }
-            default:
-                respond_ok();
-                return {true};
-        }
+        });
+        return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Tray") == 0) {
         auto respond = [&](const auto& payload) {
@@ -1547,6 +1545,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Privacy") == 0) {
         PrivacyService::handleMessage(*msg, client);
+        if (PrivacyService::cameraBlocked()) camera_worker.post([] { CameraService::blocked(); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.FocusMode") == 0) {

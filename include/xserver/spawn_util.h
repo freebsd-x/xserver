@@ -20,6 +20,7 @@ namespace fbx::xserver::spawn {
 struct Options {
     std::vector<std::pair<std::string, std::string>> env;   // set / override in the child
     std::string stdout_path;   // non-empty: stdout+stderr go here (truncated)
+    int stdout_fd = -1;        // otherwise, 0 or more: stdout is this descriptor
     bool new_group = false;    // lead a new process group (signal it as a unit)
 };
 
@@ -62,6 +63,7 @@ inline pid_t start(const std::string& path, const std::string& argv0,
                                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
         posix_spawn_file_actions_adddup2(&fa, STDOUT_FILENO, STDERR_FILENO);
     }
+    else if (opt.stdout_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.stdout_fd, STDOUT_FILENO);
     if (opt.new_group) {
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attr, 0);

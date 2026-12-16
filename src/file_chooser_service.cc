@@ -27,7 +27,7 @@ void FileChooserService::init() noexcept {
 // hang the compositor on open — and only a regular file is handed over anyway. No
 // O_TRUNC: the app replaces the contents when it has them, so a save that never
 // happens can't empty the file. The rights are limited to what the job needs.
-static UniqueFd openPicked(const char* path, bool save, std::string& error) noexcept {
+UniqueFd FileChooserService::openPicked(const char* path, bool save, std::string& error) noexcept {
     int fd = ::open(path, (save ? O_WRONLY | O_CREAT : O_RDWR) | O_NONBLOCK | O_CLOEXEC, 0644);
     if (fd < 0 && !save && (errno == EACCES || errno == EROFS || errno == EPERM))
         fd = ::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
