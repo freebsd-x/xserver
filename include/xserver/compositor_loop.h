@@ -37,6 +37,7 @@ struct CompositorContext {
     int master_fd = -1;                // the XBus socket clients connect to
     float last_cursor_x = 0;           // where the frame loop last drew the cursor
     float last_cursor_y = 0;
+    bool tick_waits = false;           // a tick found the last frame not shown yet
 };
 
 // compositor_input.cc
@@ -52,5 +53,6 @@ void acceptClient(CompositorContext& c);
 void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new);
 void gpuStopped();
 void renderTick(CompositorContext& c);
+void displayEvent(CompositorContext& c);
 
 }  // namespace fbx::xserver::compositor

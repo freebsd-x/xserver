@@ -103,8 +103,11 @@ public:
     // Flip a Framebuffer to the primary plane of output 0 (backward-compat wrapper)
     [[nodiscard]] std::expected<void, std::error_code> flip(uint32_t fb_id, void* user_data = nullptr) noexcept;
 
-    // Flip a Framebuffer to a specific output by index
-    [[nodiscard]] std::expected<void, std::error_code> flipOutput(size_t output_idx, uint32_t fb_id, void* user_data = nullptr) noexcept;
+    // Flip a Framebuffer to a specific output by index. `changed`: the only parts that
+    // differ from what the output shows now.
+    [[nodiscard]] std::expected<void, std::error_code> flipOutput(
+        size_t output_idx, uint32_t fb_id, void* user_data = nullptr,
+        const std::vector<PixelRect>* changed = nullptr) noexcept;
 
     // Copy scanout: for a display that can't show the renderer's buffers directly
     // (software rendering, or a driver without PRIME import such as xdrm_fb). The

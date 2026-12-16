@@ -199,7 +199,18 @@ void gpuStopped() {
     g_loop->stop();
 }
 
+// The display has something to say: mostly that it shows the last frame now. A tick that
+// had to wait for that is made up for at once: at the next one, a frame that takes most of
+// a refresh to draw would miss the one after, and only every other refresh get a new frame.
+void displayEvent(CompositorContext& c) {
+    if (!c.drm_ptr) return;
+    c.drm_ptr->handleEvent();
+    if (g_flip_pending || !c.tick_waits) return;
+    renderTick(c);
+}
+
 void renderTick(CompositorContext& c) {
+    c.tick_waits = false;
     [[maybe_unused]] auto& comp = c.comp;
     [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
     [[maybe_unused]] auto& loop = c.loop;
@@ -239,7 +250,10 @@ void renderTick(CompositorContext& c) {
         // hasn't in 200ms, its completion event was dropped (a lost flip would
         // otherwise wedge the display black forever) — force-clear and re-render.
         auto waited = std::chrono::steady_clock::now() - g_flip_issued;
-        if (waited < std::chrono::milliseconds(200)) return;
+        if (waited < std::chrono::milliseconds(200)) {
+            c.tick_waits = true;
+            return;
+        }
         drainDrmEvents(drm_ptr, 0);       // a busy loop, not a lost event?
         if (g_flip_pending) {
             LOG_WARN("[flip] page-flip completion not seen in 200ms — recovering (dropped event?)");
