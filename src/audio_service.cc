@@ -230,6 +230,9 @@ void AudioService::audioThreadLoop() noexcept {
         init_path = default_sink_path_;
     }
 
+    std::vector<int32_t> heard;          // for the listener, if there's one
+    std::vector<int16_t> heard_out;
+
     while (running_) {
         bool eq_changed = false;
         if (uint32_t v = eq_version_.load(); v != eq_seen) {
@@ -264,6 +267,7 @@ void AudioService::audioThreadLoop() noexcept {
 
         {
             std::lock_guard<std::mutex> lock(clients_mutex_);
+            heard.assign(listener_ ? mix_frames * 2 : 0, 0);
             for (const auto& [id, client] : clients_) {
                 if (!client->mapped_buffer_) continue;
                 Output* o = &outputFor(client->route_path_.empty() ? default_sink_path_ : client->route_path_);
@@ -285,6 +289,8 @@ void AudioService::audioThreadLoop() noexcept {
                     o->mix[i] += static_cast<int32_t>(
                         src[(client->read_offset_ + i) % total_samples] * stream_scale);
                 }
+                for (size_t i = 0; i < heard.size(); ++i)
+                    heard[i] += src[(client->read_offset_ + i) % total_samples] * static_cast<int32_t>(client->volume_) / 100;
                 if (client->clocked_) {
                     // Played: silent from now on, and where playing is, said.
                     for (size_t i = 0; i < mix_frames * 2; ++i) src[(client->read_offset_ + i) % total_samples] = 0;
@@ -293,6 +299,11 @@ void AudioService::audioThreadLoop() noexcept {
                 }
                 client->read_offset_ =
                     (client->read_offset_ + mix_frames * 2) % total_samples;
+            }
+            if (listener_) {
+                heard_out.resize(heard.size());
+                for (size_t i = 0; i < heard.size(); ++i) heard_out[i] = static_cast<int16_t>(std::clamp(heard[i], -32768, 32767));
+                listener_(heard_out);
             }
         }
 
@@ -313,6 +324,11 @@ void AudioService::audioThreadLoop() noexcept {
 
     for (auto& [path, o] : outputs)
         if (o.owned && o.fd >= 0) ::close(o.fd);
+}
+
+void AudioService::setListener(Listener l) noexcept {
+    std::lock_guard<std::mutex> lock(clients_mutex_);
+    listener_ = std::move(l);
 }
 
 // ── Routing ───────────────────────────────────────────────────────────────────

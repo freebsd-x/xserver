@@ -381,12 +381,7 @@ shared::ScreenCapturePageFlat capturePage(const std::vector<CaptureFile>& files,
 
 void takeCaptureNow() {
     if (!g_take_screenshot) { LOG_WARN("ScreenCaptureService: no screenshot backend"); return; }
-    g_take_screenshot();
-    auto files = listCaptures();
-    if (files.empty()) return;
-    auto pg = capturePage(files, 0);      // the newest = the one just taken
-    broadcast(kScreenCaptureName, static_cast<uint32_t>(shared::ScreenCaptureOpcode::CaptureAdded), &pg);
-    broadcast<char>(kCapturesName, static_cast<uint32_t>(shared::CaptureOpcode::CapturesChanged), nullptr);
+    g_take_screenshot();                  // (added() once there's a file)
 }
 
 // The file `path` names, if it's a regular file directly inside a capture dir.
@@ -449,6 +444,14 @@ void ScreenCaptureService::handleMessage(const shared::XBusMessage& msg,
     }
     default: break;
     }
+}
+
+void CapturesService::added() noexcept {
+    const auto files = listCaptures();
+    if (files.empty()) return;
+    auto pg = capturePage(files, 0);      // the newest = the one just taken
+    broadcast(kScreenCaptureName, static_cast<uint32_t>(shared::ScreenCaptureOpcode::CaptureAdded), &pg);
+    broadcast<char>(kCapturesName, static_cast<uint32_t>(shared::CaptureOpcode::CapturesChanged), nullptr);
 }
 
 void CapturesService::setScreenshotHook(void (*take)()) noexcept {

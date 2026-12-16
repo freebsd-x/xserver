@@ -1,71 +1,46 @@
 #pragma once
 
+// Pictures and videos of the screen (com.freebsdx.Screenshot), for the shell's capture
+// bar. On the compositor's thread; a picture is made into a file on one of its own.
+
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/recorder.h"
 #include "xserver/vulkan_compositor.h"
+#include "xserver/window_stack.h"
+
 #include <memory>
-#include <atomic>
-#include <thread>
-#include <string>
 
 namespace fbx::xserver {
+
+class DrmDevice;
 
 class ScreenshotService {
 public:
     static ScreenshotService& getInstance() noexcept;
 
-    // Set the compositor reference used by captureToShm().
-    void setCompositor(VulkanCompositor* comp) noexcept { comp_ = comp; }
+    void setCompositor(VulkanCompositor* comp, const WindowStack* stack) noexcept { comp_ = comp; stack_ = stack; }
 
-    // Capture full-screen PNG on behalf of a keyboard shortcut (no IPC client).
-    // Saves to ~/Pictures/Screenshots/screenshot-YYYYMMDD-HHMMSS.png.
-    // Broadcasts ScreenshotTaken when done.
-    void captureFullScreen(uint32_t output_idx = 0) noexcept;
+    // The whole first display: saved, copied, and the shell told.
+    void captureFullScreen() noexcept;
+    // Output `output_idx` to `path` (a PNG) and nothing else (fbx-screenshot's).
+    bool captureTo(uint32_t output_idx, const char* path) noexcept;
+    // Print Screen: the shell's bar, which starts with a part of the screen.
+    void showBar(uint32_t part) noexcept;
 
-    // Capture output_idx to `path` (a PNG) and nothing else: no ScreenshotTaken
-    // broadcast (fbx-screenshot's, see dev_capture.h). The path saved is put in
-    // path_out.
-    bool captureTo(uint32_t output_idx, const char* path, char* path_out, size_t path_out_sz) noexcept {
-        return doCapture(output_idx, 0, 0, 0, 0, path, path_out, path_out_sz);
-    }
-
-    // Broadcast the region-selector trigger (Shift+Print).
-    // The shell handles the overlay; when the user finishes selecting, it calls
-    // ProcessMessage(CaptureRegion) with the region coordinates.
-    void triggerRegionSelector() noexcept;
-
-    // Handle incoming XBus messages for com.freebsdx.Screenshot.
-    bool ProcessMessage(std::shared_ptr<IpcSocket> client,
-                        const shared::XBusMessage& msg) noexcept;
+    // From the shell; apps get this far only with GetStatus.
+    void ProcessMessage(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg) noexcept;
+    // After each of the desktop's frames.
+    void tick(const DrmDevice* drm, float cursor_x, float cursor_y, bool drawn, bool secret);
+    void shutdown() noexcept { recorder_.reset(); }
 
 private:
-    ScreenshotService() noexcept = default;
-    ~ScreenshotService() noexcept;
+    void take(const shared::CaptureWhat& what) noexcept;
+    Recorder& recorder();
 
-    // Shared capture implementation: reads SHM frame, encodes PNG, saves to path_.
-    // Returns true and fills path_out (≤251 chars) on success.
-    bool doCapture(uint32_t output_idx,
-                   int32_t crop_x, int32_t crop_y,
-                   int32_t crop_w, int32_t crop_h,
-                   const char* save_path_hint,
-                   char* path_out, size_t path_out_sz) noexcept;
-
-    std::string makeAutoPath() noexcept;
-    void        broadcastTaken(const char* path, bool ok) noexcept;
-    void        broadcastRecordingState() noexcept;
-
-    // Recording thread
-    void recordingLoop(uint32_t output_idx, uint32_t fps,
-                       std::string frames_dir) noexcept;
-
-    VulkanCompositor* comp_{nullptr};
-
-    std::atomic<bool>     recording_{false};
-    std::atomic<uint32_t> record_frame_count_{0};
-    std::atomic<uint32_t> record_fps_{10};
-    std::string           record_output_path_;
-    std::thread           record_thread_;
-    std::mutex            record_mutex_;
+    VulkanCompositor*  comp_{nullptr};
+    const WindowStack* stack_{nullptr};
+    std::unique_ptr<Recorder> recorder_;
 };
 
-} // namespace fbx::xserver
+}  // namespace fbx::xserver

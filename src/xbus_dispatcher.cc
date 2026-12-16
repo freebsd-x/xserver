@@ -511,9 +511,12 @@ static std::weak_ptr<IpcSocket> g_present_feedback_client;
 
 void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client) {
     const bool is_bridge = peer::isOneOf(client->fd(), {"xwayland-bridge"});
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    g_active_clients.push_back(client);
-    if (is_bridge) g_present_feedback_client = client;
+    {
+        std::lock_guard<std::mutex> lock(g_clients_mutex);
+        g_active_clients.push_back(client);
+        if (is_bridge) g_present_feedback_client = client;
+    }
+    if (is_bridge) ClipboardService::greetBridge();
 }
 
 void FlushUnsentToClients() noexcept {
@@ -664,6 +667,18 @@ void SendPresentFeedback(const shared::PresentFeedback& fb) {
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&fb), sizeof(fb)});
 }
 
+void tellClipboardChanged(const IpcSocket* by, bool picture) {
+    shared::XBusMessage m{};
+    m.magic_ = shared::XBUS_MAGIC;
+    std::strncpy(m.service_name_, "com.freebsdx.Clipboard", sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(shared::ClipboardOpcode::Changed);
+    const uint32_t is = picture ? 1u : 0u;
+    std::memcpy(m.payload_, &is, sizeof(is));
+    std::lock_guard<std::mutex> lock(g_clients_mutex);
+    if (const auto bridge = g_present_feedback_client.lock(); bridge && bridge.get() != by)
+        (void)bridge->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
+
 // The app has a window: to the front with it, and the app is told what to show.
 bool XBusDispatcher::openHere(const shared::OpenHere& o, WindowStack* stack) {
     const std::string app = wireString(o.app_);
@@ -756,9 +771,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         req.save_path_[sizeof(req.save_path_) - 1] = '\0';
         shared::ScreenshotResponse resp{};
         if (answer == devcapture::Answer::Capture && req.save_path_[0] == '/') {
-            char path[252]{};
-            resp.success_ = ScreenshotService::getInstance().captureTo(req.output_idx_, req.save_path_, path, sizeof(path)) ? 1u : 0u;
-            std::strncpy(resp.path_, resp.success_ ? path : "the capture failed", sizeof(resp.path_) - 1);
+            resp.success_ = ScreenshotService::getInstance().captureTo(req.output_idx_, req.save_path_) ? 1u : 0u;
+            std::strncpy(resp.path_, resp.success_ ? req.save_path_ : "the capture failed", sizeof(resp.path_) - 1);
             if (resp.success_) {   // never silently
                 shared::NotificationPayload n{};
                 n.timeout_ms_ = 3000;
@@ -917,15 +931,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0) {
-        // Sandboxed apps may call GetStatus or CaptureRegion (shell-initiated);
-        // StartRecording and StopRecording are denied to sandboxed clients.
-        const bool is_write = (msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::StartRecording) ||
-                               msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::StopRecording));
-        if (!client->isTrusted() && is_write) {
-            std::cerr << "[XBusDispatcher] DENIED: an app attempted Screenshot write\n";
-        } else {
-            ScreenshotService::getInstance().ProcessMessage(client, *msg);
-        }
+        // Only the shell starts or ends one, after the user's press: apps never.
+        if (!client->isTrusted()) std::cerr << "[XBusDispatcher] DENIED: an app asked for a capture of the screen\n";
+        else ScreenshotService::getInstance().ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Configuration") == 0) {
         // All apps may read and write configuration (single-user desktop, no privilege escalation risk)

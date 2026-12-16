@@ -21,7 +21,7 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> env;   // set / override in the child
     std::string stdout_path;   // non-empty: stdout+stderr go here (truncated)
     int stdout_fd = -1;        // otherwise, 0 or more: stdout is this descriptor
-    int stdin_fd = -1, third_fd = -1;   // 0 or more: descriptors 0 and 3 (give ones past 3)
+    int stdin_fd = -1, third_fd = -1, fourth_fd = -1;   // 0 or more: descriptors 0, 3 and 4 (give ones past 4)
     bool new_group = false;    // lead a new process group (signal it as a unit)
     pid_t group = 0;           // or join this one (it fails if nobody's left in it)
 };
@@ -68,6 +68,7 @@ inline pid_t start(const std::string& path, const std::string& argv0,
     else if (opt.stdout_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.stdout_fd, STDOUT_FILENO);
     if (opt.stdin_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.stdin_fd, STDIN_FILENO);
     if (opt.third_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.third_fd, 3);
+    if (opt.fourth_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.fourth_fd, 4);
     if (opt.new_group || opt.group > 0) {
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attr, opt.group);

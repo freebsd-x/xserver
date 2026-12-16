@@ -165,6 +165,7 @@ xbus_service_srcs = files(
   '../src/xblued_client.cc',
   '../src/vpn_service.cc',
   '../src/screenshot_service.cc',
+  '../src/recorder.cc',
   '../src/headless_service.cc',
   '../src/lock_service.cc',
   '../src/login_service.cc',

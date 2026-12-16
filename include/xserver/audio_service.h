@@ -7,6 +7,7 @@
 #include <span>
 #include <thread>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -48,6 +49,12 @@ public:
     [[nodiscard]] std::vector<StreamInfo> streams() noexcept;
     void setAppRoute(const std::string& app, const std::string& path) noexcept;
     [[nodiscard]] std::string defaultSinkPath() noexcept;
+
+    // All that apps play, mixed as loud as each plays it, whatever the speakers are set
+    // to: for a recording. Called on the sound thread; null: no longer. 16 bits, stereo.
+    using Listener = std::function<void(std::span<const int16_t>)>;
+    void setListener(Listener l) noexcept;
+    [[nodiscard]] uint32_t sampleRate() const noexcept { return dsp_sample_rate_; }
 
     // Handles incoming XBus Audio service messages.
     bool ProcessMessage(std::shared_ptr<IpcSocket> client,
@@ -93,6 +100,7 @@ private:
     std::mutex            eq_mutex_;
     eq::Gains             eq_gains_{};
     std::atomic<uint32_t> eq_version_{0};
+    Listener listener_;                                  // guarded by clients_mutex_
     std::string default_sink_path_{"/dev/dsp"};          // guarded by clients_mutex_
     std::map<std::string, std::string> app_routes_;      // app → /dev/dspN; clients_mutex_
 };

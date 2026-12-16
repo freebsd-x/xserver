@@ -586,11 +586,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Screenshot / screen-recording shortcuts ---
     if (msg.type_ == InputEventType::ScreenshotCapture ||
         msg.type_ == InputEventType::ScreenshotCaptureRegion) {
-        auto& ss = ScreenshotService::getInstance();
-        if (msg.type_ == InputEventType::ScreenshotCapture)
-            ss.captureFullScreen(static_cast<uint32_t>(msg.value_a_));
-        else
-            ss.triggerRegionSelector();
+        ScreenshotService::getInstance().showBar(msg.type_ == InputEventType::ScreenshotCapture ? shared::CaptureWhat::Screen : shared::CaptureWhat::Area);
         return;   // next event
     }
 

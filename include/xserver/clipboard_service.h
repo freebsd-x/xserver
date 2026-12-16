@@ -3,6 +3,7 @@
 #include "shared/protocol.h"
 #include <string>
 #include <memory>
+#include <mutex>
 #include <span>
 
 namespace fbx::xserver {
@@ -18,10 +19,15 @@ public:
                                UniqueFd* fd = nullptr) noexcept;
 
     // Puts `text` on the clipboard (an entry picked from the history).
-    static void set(std::string text) noexcept { clipboard_data_ = std::move(text); }
+    static void set(std::string text) noexcept;
+    // Or a picture, a PNG, in the place of any text. (From any thread.)
+    static void setPicture(std::string png) noexcept;
+    // The Wayland bridge has come: it's told what there is.
+    static void greetBridge() noexcept;
 
 private:
-    static std::string clipboard_data_;
+    static std::mutex mutex_;
+    static std::string clipboard_data_, picture_;
 };
 
 } // namespace fbx::xserver

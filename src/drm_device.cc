@@ -810,7 +810,9 @@ std::expected<void, std::error_code> DrmDevice::initCursor(float scale) noexcept
 
 void DrmDevice::moveCursor(size_t output_idx, int32_t x, int32_t y) noexcept {
     if (output_idx >= outputs_.size() || !outputs_[output_idx].active) return;
-    drmModeMoveCursor(fd_.get(), outputs_[output_idx].crtc_id, x, y);
+    cursor_at_[outputs_[output_idx].crtc_id] = {x, y};
+    // (The kernel puts the picture's corner there, not its hot spot.)
+    drmModeMoveCursor(fd_.get(), outputs_[output_idx].crtc_id, x - cursor_.hot_x, y - cursor_.hot_y);
 }
 
 void DrmDevice::hideCursor(size_t output_idx) noexcept {
@@ -987,6 +989,11 @@ bool DrmDevice::setDpms(bool on) noexcept {
     return all;
 }
 
+std::optional<DrmDevice::CursorPicture> DrmDevice::cursorPicture() const noexcept {
+    if (!cursor_.mapped || cursor_.mapped == MAP_FAILED) return std::nullopt;
+    return CursorPicture{static_cast<const uint32_t*>(cursor_.mapped), cursor_.pitch / 4, kCursorSize, cursor_.hot_x, cursor_.hot_y};
+}
+
 void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
     if (!cursor_.mapped || cursor_.mapped == MAP_FAILED) return;
 
@@ -1085,6 +1092,8 @@ void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
         drmModeSetCursor2(fd_.get(), out.crtc_id,
                           cursor_.gem_handle, kCursorSize, kCursorSize,
                           hot_x, hot_y);
+        if (const auto at = cursor_at_.find(out.crtc_id); at != cursor_at_.end())
+            drmModeMoveCursor(fd_.get(), out.crtc_id, at->second.first - hot_x, at->second.second - hot_y);
     }
 }
 

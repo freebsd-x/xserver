@@ -876,7 +876,7 @@ int main(int argc, char** argv) {
                             [c = comp.get()](bool on) { if (c->isDebugOverlayVisible() != on) c->toggleDebugOverlay(); });
 
     // Give ScreenshotService a back-pointer to the compositor for captureToShm().
-    ScreenshotService::getInstance().setCompositor(comp.get());
+    ScreenshotService::getInstance().setCompositor(comp.get(), &window_stack);
     CapturesService::setScreenshotHook([] { ScreenshotService::getInstance().captureFullScreen(); });
 
     // Give RemoteDesktopService a back-pointer to the compositor for screen capture.

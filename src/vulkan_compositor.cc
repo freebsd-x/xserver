@@ -112,6 +112,7 @@ void VulkanCompositor::destroyOutputTarget(PerOutputTarget& ot) noexcept {
 VulkanCompositor::~VulkanCompositor() noexcept {
     if (device_) {
         vkDeviceWaitIdle(device_);
+        endGrabs();
         frame_waiter_.reset();
         if (frame_fence_) vkDestroyFence(device_, frame_fence_, nullptr);
 
@@ -1574,13 +1575,105 @@ std::expected<int, VulkanError> VulkanCompositor::exportTarget() noexcept {
     return exportTarget(0);
 }
 
+void VulkanCompositor::copyOut(VkCommandBuffer cmd, PerOutputTarget& ot, Part part, VkBuffer to) noexcept {
+    const uint32_t buf_idx = lastBuffer(ot);
+    const auto barrier = [&](VkAccessFlags src, VkAccessFlags dst, VkImageLayout from, VkImageLayout into,
+                             VkPipelineStageFlags before, VkPipelineStageFlags after) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, src, dst, from, into,
+                               VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ot.target_image[buf_idx],
+                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        vkCmdPipelineBarrier(cmd, before, after, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    const bool shown = ot.handed_over[buf_idx];
+    handOver(cmd, ot, buf_idx, false);
+    barrier(VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageOffset      = {static_cast<int32_t>(part.x), static_cast<int32_t>(part.y), 0};
+    reg.imageExtent      = {part.w, part.h, 1};
+    vkCmdCopyImageToBuffer(cmd, ot.target_image[buf_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, 1, &reg);
+    barrier(VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    if (shown) handOver(cmd, ot, buf_idx, true);
+}
+
+bool VulkanCompositor::startGrab(size_t output_idx, Part part) noexcept {
+    if (grab_.busy || output_idx >= output_targets_.size()) return false;
+    auto& ot = output_targets_[output_idx];
+    if (part.w == 0 || part.h == 0 || part.x + part.w > ot.width || part.y + part.h > ot.height) return false;
+    const VkDeviceSize need = static_cast<VkDeviceSize>(part.w) * part.h * 4;
+    if (need > grab_.size) {
+        endGrabs();
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+        if (vkCreateBuffer(device_, &bci, nullptr, &grab_.buffer) != VK_SUCCESS) return false;
+        VkMemoryRequirements mr{};
+        vkGetBufferMemoryRequirements(device_, grab_.buffer, &mr);
+        // Memory the CPU reads fast, if there's any.
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physical_device_, &mp);
+        uint32_t type = UINT32_MAX;
+        for (const VkMemoryPropertyFlags want : {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT), VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)})
+            for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; ++i)
+                if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) type = i;
+        const VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, type};
+        const VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+        if (type == UINT32_MAX || vkAllocateMemory(device_, &mai, nullptr, &grab_.memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device_, grab_.buffer, grab_.memory, 0) != VK_SUCCESS ||
+            vkMapMemory(device_, grab_.memory, 0, VK_WHOLE_SIZE, 0, &grab_.mapped) != VK_SUCCESS ||
+            vkCreateFence(device_, &fci, nullptr, &grab_.fence) != VK_SUCCESS) { endGrabs(); return false; }
+        grab_.coherent = (mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        grab_.size = need;
+    }
+    const VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    if (vkAllocateCommandBuffers(device_, &cai, &grab_.cmd) != VK_SUCCESS) { grab_.cmd = VK_NULL_HANDLE; return false; }
+    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    vkBeginCommandBuffer(grab_.cmd, &begin);
+    copyOut(grab_.cmd, ot, part, grab_.buffer);
+    VkBufferMemoryBarrier seen{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+                               VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, grab_.buffer, 0, VK_WHOLE_SIZE};
+    vkCmdPipelineBarrier(grab_.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &seen, 0, nullptr);
+    vkEndCommandBuffer(grab_.cmd);
+    vkResetFences(device_, 1, &grab_.fence);
+    const VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &grab_.cmd, 0, nullptr};
+    if (vkQueueSubmit(graphics_queue_, 1, &si, grab_.fence) != VK_SUCCESS) {
+        vkFreeCommandBuffers(device_, command_pool_, 1, &grab_.cmd);
+        grab_.cmd = VK_NULL_HANDLE;
+        return false;
+    }
+    grab_.w = part.w;
+    grab_.h = part.h;
+    grab_.busy = true;
+    return true;
+}
+
+std::optional<VulkanCompositor::Grabbed> VulkanCompositor::takeGrab() noexcept {
+    if (!grab_.busy || vkGetFenceStatus(device_, grab_.fence) != VK_SUCCESS) return std::nullopt;
+    vkFreeCommandBuffers(device_, command_pool_, 1, &grab_.cmd);
+    grab_.cmd = VK_NULL_HANDLE;
+    grab_.busy = false;
+    if (!grab_.coherent) {
+        const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, grab_.memory, 0, VK_WHOLE_SIZE};
+        vkInvalidateMappedMemoryRanges(device_, 1, &all);
+    }
+    return Grabbed{static_cast<const uint8_t*>(grab_.mapped), grab_.w, grab_.h};
+}
+
+void VulkanCompositor::endGrabs() noexcept {
+    if (grab_.busy) (void)vkWaitForFences(device_, 1, &grab_.fence, VK_TRUE, 1'000'000'000ull);
+    if (grab_.cmd) vkFreeCommandBuffers(device_, command_pool_, 1, &grab_.cmd);
+    if (grab_.fence) vkDestroyFence(device_, grab_.fence, nullptr);
+    if (grab_.buffer) vkDestroyBuffer(device_, grab_.buffer, nullptr);
+    if (grab_.memory) vkFreeMemory(device_, grab_.memory, nullptr);     // (unmapped with it)
+    grab_ = {};
+}
+
 std::expected<std::pair<int, shared::ScreencopyFrameInfo>, VulkanError>
 VulkanCompositor::captureToShm(size_t output_idx) noexcept {
     if (output_idx >= output_targets_.size())
         return std::unexpected(VulkanError::ImportFailed);
 
     auto& ot = output_targets_[output_idx];
-    const uint32_t buf_idx = lastBuffer(ot);
     uint32_t w = ot.width, h = ot.height;
     uint32_t stride = w * 4; // XRGB8888 = 4 bytes/pixel
     VkDeviceSize total = static_cast<VkDeviceSize>(stride) * h;
@@ -1622,33 +1715,7 @@ VulkanCompositor::captureToShm(size_t output_idx) noexcept {
                                    nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(cmd, &cbbi);
 
-    auto barrier = [&](VkAccessFlags src, VkAccessFlags dst,
-                       VkImageLayout ol, VkImageLayout nl,
-                       VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
-                               src, dst, ol, nl,
-                               VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
-                               ot.target_image[buf_idx],
-                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
-    };
-
-    const bool shown = ot.handed_over[buf_idx];
-    handOver(cmd, ot, buf_idx, false);
-    barrier(VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-
-    VkBufferImageCopy reg{};
-    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    reg.imageExtent      = {w, h, 1};
-    vkCmdCopyImageToBuffer(cmd, ot.target_image[buf_idx],
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sbuf, 1, &reg);
-
-    barrier(VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    if (shown) handOver(cmd, ot, buf_idx, true);
+    copyOut(cmd, ot, {0, 0, w, h}, sbuf);
 
     vkEndCommandBuffer(cmd);
 

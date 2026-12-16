@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xserver/frame_waiter.h"
+#include <optional>
 #include <atomic>
 #include "xserver/scene_damage.h"
 #include "xserver/surface_coverage.h"
@@ -216,6 +217,8 @@ public:
     [[nodiscard]] uint32_t getStride(size_t output_idx = 0) const noexcept;
     [[nodiscard]] uint32_t getCurrentFrame(size_t output_idx = 0) const noexcept;
     [[nodiscard]] size_t outputCount() const noexcept { return output_targets_.size(); }
+    [[nodiscard]] uint32_t outputWidth(size_t i) const noexcept { return i < output_targets_.size() ? output_targets_[i].width : 0; }
+    [[nodiscard]] uint32_t outputHeight(size_t i) const noexcept { return i < output_targets_.size() ? output_targets_[i].height : 0; }
 
     // Debug overlay (Super+F3): renders a GPU-timing HUD on output 0.
     void toggleDebugOverlay() noexcept { debug_overlay_visible_ = !debug_overlay_visible_; }
@@ -258,6 +261,17 @@ public:
     [[nodiscard]] std::expected<std::pair<int, shared::ScreencopyFrameInfo>, VulkanError>
         captureToShm(size_t output_idx = 0) noexcept;
 
+    // A part of an output's last frame, copied by the GPU while it goes on: started, and
+    // looked for later. One at a time; for recording, where captureToShm's wait for
+    // everything drawn would be felt. On the thread that draws.
+    struct Part { uint32_t x, y, w, h; };
+    struct Grabbed { const uint8_t* pixels; uint32_t w, h; };          // XRGB8888, w * 4 a row
+    bool startGrab(size_t output_idx, Part part) noexcept;
+    [[nodiscard]] bool grabbing() const noexcept { return grab_.busy; }
+    // Once: the pixels are good until the next one is started.
+    [[nodiscard]] std::optional<Grabbed> takeGrab() noexcept;
+    void endGrabs() noexcept;
+
     [[nodiscard]] VkDevice getDevice() const noexcept { return device_; }
     [[nodiscard]] VkQueue getGraphicsQueue() const noexcept { return graphics_queue_; }
 
@@ -298,6 +312,18 @@ private:
     bool has_modifiers_{false};     // images in a DRM layout, passed on as dma-bufs
     uint32_t foreign_family_{VK_QUEUE_FAMILY_EXTERNAL};   // whom the display's images go to
     bool mappable_targets_{false};
+    struct Grab {
+        VkBuffer        buffer{VK_NULL_HANDLE};
+        VkDeviceMemory  memory{VK_NULL_HANDLE};
+        VkDeviceSize    size = 0;
+        void*           mapped = nullptr;
+        VkFence         fence{VK_NULL_HANDLE};
+        VkCommandBuffer cmd{VK_NULL_HANDLE};
+        uint32_t        w = 0, h = 0;
+        bool            busy = false, coherent = true;
+    } grab_;
+    // Copies a part of the output's last frame into `to`; the image is left as it was.
+    void copyOut(VkCommandBuffer cmd, PerOutputTarget& ot, Part part, VkBuffer to) noexcept;
     // A direct target's image to the display (away) or back to the GPU.
     void handOver(VkCommandBuffer cmd, PerOutputTarget& ot, uint32_t idx, bool away) noexcept;
     std::vector<std::vector<uint64_t>> scanout_modifiers_;   // per output

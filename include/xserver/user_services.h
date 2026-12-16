@@ -38,6 +38,7 @@ public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
     static void setScreenshotHook(void (*take)()) noexcept;
+    static void added() noexcept;        // there's a new one: whoever shows them is told
 };
 
 // com.freebsdx.ScreenCapture — the same folders as Captures, one file per page

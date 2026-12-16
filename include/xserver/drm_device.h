@@ -2,6 +2,8 @@
 
 #include "xserver/scene_damage.h"
 #include "xserver/unique_fd.h"
+#include <map>
+#include <optional>
 #include <string>
 #include <memory>
 #include <vector>
@@ -161,6 +163,9 @@ public:
     void setCursorShape(uint32_t shape, float scale = 1.0f) noexcept;
     // Move the cursor to (x, y) in CRTC-local coordinates for a given output.
     void moveCursor(size_t output_idx, int32_t x, int32_t y) noexcept;
+    // Its picture, for a recording: premultiplied ARGB. Null if there's none, or it's hidden.
+    struct CursorPicture { const uint32_t* pixels; uint32_t stride, size; int32_t hot_x, hot_y; };
+    [[nodiscard]] std::optional<CursorPicture> cursorPicture() const noexcept;
     // Hide the cursor on a specific output (handle=0 disables the hardware plane).
     void hideCursor(size_t output_idx) noexcept;
     // Re-show a previously hidden cursor using the current cursor image.
@@ -238,6 +243,7 @@ private:
     ISeatManager* seat_manager_;
     int device_id_{-1};
     CursorPlane cursor_{};
+    std::map<uint32_t, std::pair<int32_t, int32_t>> cursor_at_;   // where it points, by CRTC
 
     std::vector<DrmObject> connectors_;
     std::vector<DrmObject> crtcs_;

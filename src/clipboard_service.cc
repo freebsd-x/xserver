@@ -14,7 +14,11 @@
 
 namespace fbx::xserver {
 
-std::string ClipboardService::clipboard_data_ = "";
+// To the Wayland bridge, unless it's who changed it (xbus_dispatcher.cc).
+void tellClipboardChanged(const IpcSocket* by, bool picture);
+
+std::mutex  ClipboardService::mutex_;
+std::string ClipboardService::clipboard_data_, ClipboardService::picture_;
 
 namespace {
 
@@ -23,10 +27,12 @@ namespace {
 // has the first 255 bytes, for clients that don't look for the file).
 constexpr size_t kMaxClipboard = 8u << 20;   // 8 MiB: a log, not a disk image
 
-std::string readText(int fd) {
+constexpr size_t kMaxPicture   = 64u << 20;
+
+std::string readAll(int fd, size_t most) {
     struct stat st{};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return {};
-    const size_t size = std::min(static_cast<size_t>(st.st_size), kMaxClipboard);
+    const size_t size = std::min(static_cast<size_t>(st.st_size), most);
     std::string text(size, '\0');
     size_t got = 0;
     while (got < size) {
@@ -35,6 +41,11 @@ std::string readText(int fd) {
         got += static_cast<size_t>(n);
     }
     text.resize(got);
+    return text;
+}
+
+std::string readText(int fd) {
+    std::string text = readAll(fd, kMaxClipboard);
     if (const size_t nul = text.find('\0'); nul != std::string::npos) text.resize(nul);
     return text;
 }
@@ -53,6 +64,34 @@ UniqueFd textFd(const std::string& text) {
 
 }  // namespace
 
+void ClipboardService::set(std::string text) noexcept {
+    {
+        std::lock_guard lock(mutex_);
+        clipboard_data_ = std::move(text);
+        picture_.clear();
+    }
+    tellClipboardChanged(nullptr, false);
+}
+
+void ClipboardService::setPicture(std::string png) noexcept {
+    {
+        std::lock_guard lock(mutex_);
+        picture_ = std::move(png);
+        clipboard_data_.clear();
+    }
+    tellClipboardChanged(nullptr, true);
+}
+
+void ClipboardService::greetBridge() noexcept {
+    bool any = false, picture = false;
+    {
+        std::lock_guard lock(mutex_);
+        picture = !picture_.empty();
+        any = picture || !clipboard_data_.empty();
+    }
+    if (any) tellClipboardChanged(nullptr, picture);
+}
+
 bool ClipboardService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, bool has_focus,
                                       UniqueFd* fd) noexcept {
     if (std::strcmp(msg.service_name_, "com.freebsdx.Clipboard") != 0) return false;
@@ -64,24 +103,54 @@ bool ClipboardService::ProcessMessage(std::shared_ptr<IpcSocket> client, const s
 
     shared::XBusMessage response = msg;
     UniqueFd reply_fd;
+    using Op = shared::ClipboardOpcode;
 
-    if (msg.opcode_ == 0x01) { // SetClipboard
-        if (fd && *fd) {
-            clipboard_data_ = readText(fd->get());
-        } else {
-            const char* p = reinterpret_cast<const char*>(msg.payload_);
-            clipboard_data_.assign(p, ::strnlen(p, sizeof(msg.payload_)));
+    switch (static_cast<Op>(msg.opcode_)) {
+        case Op::SetText: {
+            std::string text;
+            if (fd && *fd) text = readText(fd->get());
+            else {
+                const char* p = reinterpret_cast<const char*>(msg.payload_);
+                text.assign(p, ::strnlen(p, sizeof(msg.payload_)));
+            }
+            std::cout << "[ClipboardService] Set " << text.size() << " bytes" << std::endl;
+            ClipboardHistoryService::record(text);
+            {
+                std::lock_guard lock(mutex_);
+                clipboard_data_ = std::move(text);
+                picture_.clear();
+            }
+            tellClipboardChanged(client.get(), false);
+            break;
         }
-        std::cout << "[ClipboardService] Set " << clipboard_data_.size() << " bytes" << std::endl;
-        ClipboardHistoryService::record(clipboard_data_);
-    }
-    else if (msg.opcode_ == 0x02) { // GetClipboard
-        std::memset(response.payload_, 0, sizeof(response.payload_));
-        std::memcpy(response.payload_, clipboard_data_.data(), std::min(clipboard_data_.size(), sizeof(response.payload_) - 1));
-        if (clipboard_data_.size() >= sizeof(response.payload_)) reply_fd = textFd(clipboard_data_);
-    }
-    else {
-        return false;
+        case Op::GetText: {
+            std::lock_guard lock(mutex_);
+            std::memset(response.payload_, 0, sizeof(response.payload_));
+            std::memcpy(response.payload_, clipboard_data_.data(), std::min(clipboard_data_.size(), sizeof(response.payload_) - 1));
+            if (clipboard_data_.size() >= sizeof(response.payload_)) reply_fd = textFd(clipboard_data_);
+            break;
+        }
+        case Op::SetPicture: {
+            std::string png = fd && *fd ? readAll(fd->get(), kMaxPicture) : std::string{};
+            if (!png.starts_with("\x89PNG\r\n\x1a\n")) return false;
+            std::cout << "[ClipboardService] Set a picture, " << png.size() << " bytes" << std::endl;
+            {
+                std::lock_guard lock(mutex_);
+                picture_ = std::move(png);
+                clipboard_data_.clear();
+            }
+            tellClipboardChanged(client.get(), true);
+            break;
+        }
+        case Op::GetPicture: {
+            std::lock_guard lock(mutex_);
+            std::memset(response.payload_, 0, sizeof(response.payload_));
+            const uint32_t size = static_cast<uint32_t>(picture_.size());
+            std::memcpy(response.payload_, &size, sizeof(size));
+            if (size) reply_fd = textFd(picture_);
+            break;
+        }
+        default: return false;
     }
 
     std::span<const uint8_t> resp_span(reinterpret_cast<const uint8_t*>(&response), sizeof(response));

@@ -268,6 +268,7 @@ public:
         updateLayout();
     }
 
+    [[nodiscard]] float outputLeft(size_t idx) const noexcept { return idx < outputs_.size() ? outputs_[idx].x_offset_ : 0.0f; }
     [[nodiscard]] float getOutputScale(size_t idx) const noexcept {
         return (idx < outputs_.size()) ? outputs_[idx].scale_ : 1.0f;
     }
