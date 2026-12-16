@@ -441,6 +441,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                         }
                         window_stack.removeWindow(win_id);
                         focused_surface = 999; // fall back to shell
+                        RebuildAndBroadcastWindowList(&window_stack);   // (its taskbar button stayed)
                     }
                 } else if (button == TitleButton::Minimize) {
                     window_stack.minimizeWindow(win_id);

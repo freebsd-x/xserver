@@ -181,6 +181,8 @@ void acceptClient(CompositorContext& c) {
                     g_subsurface_ids.erase(id);
                     g_layer_surface_ids.erase(id);
                 }
+                // An app that ended without closing its window (a crash) left its taskbar button.
+                if (!to_remove.empty()) RebuildAndBroadcastWindowList(&window_stack);
                 // Detach this client from any terminal sessions it held.
                 TerminalService::OnClientDisconnect(c_sock);
                 IdleService::onClientDisconnect(c_sock);
