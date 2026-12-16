@@ -628,7 +628,11 @@ int main(int argc, char** argv) {
         },
     });
     // (Not a headless run's: the machine's lid isn't its screen.)
-    if (input && !g_headless) input->setOnLid([](bool closed) { IdleService::setLid(closed); });
+    if (input && !g_headless) input->setOnLid([](bool closed) {
+        if (closed == IdleService::lidClosed()) return;
+        IdleService::setLid(closed);
+        if (closed) PowerService::lidClosed();
+    });
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); });
     NotifScheduleService::setExtraHold([] { return PresentationService::isActive() || GameModeService::isOn(); });
@@ -1133,6 +1137,7 @@ int main(int argc, char** argv) {
     // PowerChanged to all clients if the AC↔battery state changed.
     (void)loop->addTimer(3, 30000, []() {
         PowerService::pollAndBroadcast();
+        NightLightService::tick();
     });
 
     // App limits and old caches, every 10 seconds (timer id=4).

@@ -1,11 +1,18 @@
 #include "xserver/power_profile_service.h"
+#include "xserver/config_service.h"
+#include "xserver/headless_service.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/xbus_reply.h"
 #include <sys/sysctl.h>
+#include <cerrno>
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -14,7 +21,7 @@ namespace fbx::xserver {
 
 // ── Static state ─────────────────────────────────────────────────────────────
 
-shared::PowerProfileLevel PowerProfileService::current_    = shared::PowerProfileLevel::Balanced;
+std::atomic<shared::PowerProfileLevel> PowerProfileService::current_{shared::PowerProfileLevel::Balanced};
 uint32_t                  PowerProfileService::cpu_min_mhz_ = 0;
 uint32_t                  PowerProfileService::cpu_max_mhz_ = 0;
 uint32_t                  PowerProfileService::cpu_cur_mhz_ = 0;
@@ -59,79 +66,44 @@ void PowerProfileService::init() noexcept {
     readCpuFreqRange();
     std::cout << "[PowerProfileService] init: min=" << cpu_min_mhz_
               << " max=" << cpu_max_mhz_ << " cur=" << cpu_cur_mhz_ << " MHz\n";
+    // PowerService says which it is when it first looks; without a charger to look at, the
+    // kept choice comes back here.
+    int ac = 0;
+    size_t len = sizeof(ac);
+    if (::sysctlbyname("hw.acpi.acline", &ac, &len, nullptr, 0) != 0 && !ConfigService::get("power.profile", "").empty())
+        applyProfile(chosen(), false);
 }
 
 // ── Apply profile ────────────────────────────────────────────────────────────
 
-shared::PowerProfileLevel PowerProfileService::applyProfile(
-    shared::PowerProfileLevel level) noexcept
+// `chosen`: by the user, so it's kept and comes back next time; otherwise it only follows
+// the charger. The setting itself is the root daemon's to make (power.profile).
+void PowerProfileService::applyProfile(shared::PowerProfileLevel level, bool chosen) noexcept
 {
     using L = shared::PowerProfileLevel;
-
-    // Determine target frequency
-    uint32_t target_freq = 0;
-    const char* cx_state = "C1";
-
-    switch (level) {
-    case L::Performance:
-        target_freq = cpu_max_mhz_;
-        cx_state    = "C1";
-        break;
-    case L::Balanced:
-        target_freq = (cpu_max_mhz_ + cpu_min_mhz_) / 2;
-        cx_state    = "C2";
-        break;
-    case L::PowerSaver:
-        target_freq = cpu_min_mhz_;
-        cx_state    = "C3";
-        break;
-    case L::Emergency:
-        target_freq = cpu_min_mhz_;
-        cx_state    = "C3";
-        break;
-    }
-
-    // Set cx_lowest
-    if (cx_state[0]) {
-        sysctlbyname("hw.acpi.cpu.cx_lowest",
-                     nullptr, nullptr,
-                     cx_state, strlen(cx_state));
-    }
-
-    // Set freq on all CPUs
-    if (target_freq > 0) {
-        int ncpu = 1;
-        size_t len = sizeof(ncpu);
-        (void)sysctlbyname("hw.ncpu", &ncpu, &len, nullptr, 0);
-        for (int i = 0; i < ncpu; ++i) {
-            char oid[64];
-            std::snprintf(oid, sizeof(oid), "dev.cpu.%d.freq", i);
-            int freq = static_cast<int>(target_freq);
-            (void)sysctlbyname(oid, nullptr, nullptr, &freq, sizeof(freq));
+    const char* arg = level == L::Performance ? "performance" : level == L::Balanced ? "balanced" : "saver";
+    auto finish = [level, chosen](int rc) {
+        if (rc == 0) {
+            current_ = level;
+            if (chosen) ConfigService::set("power.profile", std::to_string(static_cast<uint32_t>(level)));
+        } else if (chosen) {
+            svc::tellUser("Power", "The power profile wasn't changed",
+                          rc == -ENOTSUP ? "This computer's processor has no such setting."
+                          : rc == -EINVAL ? "Restart the computer first, to finish the last update."
+                          : rc == kBrokerUnreachable ? kNoRootHelper : "The system refused.");
         }
-        cpu_cur_mhz_ = target_freq;
-    }
+        const shared::PowerProfileState st = getState();   // as it is now, changed or not
+        svc::broadcast("com.freebsdx.PowerProfile", static_cast<uint32_t>(shared::PowerProfileOpcode::ProfileChanged), &st);
+    };
+    if (HeadlessService::isHeadless()) { finish(0); return; }   // the processor isn't a test's to set
+    try {
+        std::thread([arg, finish]() { try { finish(runPrivilegedOp(privops::kPowerProfile, arg)); } catch (...) {} }).detach();
+    } catch (...) {}
+}
 
-    // For Emergency: dim backlight via hw.acpi.video.lcd0.brightness = 50
-    if (level == L::Emergency) {
-        int bright = 50;
-        (void)sysctlbyname("hw.acpi.video.lcd0.brightness",
-                           nullptr, nullptr, &bright, sizeof(bright));
-    }
-
-    current_ = level;
-
-    // Broadcast ProfileChanged
-    shared::XBusMessage msg{};
-    msg.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(msg.service_name_, "com.freebsdx.PowerProfile",
-                 sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::PowerProfileOpcode::ProfileChanged);
-    shared::PowerProfileState st = getState();
-    std::memcpy(msg.payload_, &st, sizeof(st));
-    BroadcastXBusMessage(msg);
-
-    return current_;
+shared::PowerProfileLevel PowerProfileService::chosen() noexcept {
+    const auto v = std::strtoul(ConfigService::get("power.profile", "1").c_str(), nullptr, 10);
+    return v <= 3 ? static_cast<shared::PowerProfileLevel>(v) : shared::PowerProfileLevel::Balanced;
 }
 
 // ── State helper ─────────────────────────────────────────────────────────────
@@ -144,7 +116,7 @@ shared::PowerProfileState PowerProfileService::getState() noexcept {
         cpu_cur_mhz_ = static_cast<uint32_t>(cur);
 
     shared::PowerProfileState st{};
-    st.profile_      = static_cast<uint32_t>(current_);
+    st.profile_      = static_cast<uint32_t>(current_.load());
     st.cpu_freq_mhz_ = cpu_cur_mhz_;
     st.cpu_max_mhz_  = cpu_max_mhz_;
     st.cpu_min_mhz_  = cpu_min_mhz_;
@@ -154,11 +126,10 @@ shared::PowerProfileState PowerProfileService::getState() noexcept {
 // ── onAcChanged ──────────────────────────────────────────────────────────────
 
 void PowerProfileService::onAcChanged(bool on_ac) noexcept {
+    // On battery a balanced computer saves power; anything else was asked for, and stays.
     using L = shared::PowerProfileLevel;
-    L new_level = on_ac ? L::Balanced : L::PowerSaver;
-    std::cout << "[PowerProfileService] AC changed → "
-              << (on_ac ? "Balanced" : "PowerSaver") << "\n";
-    applyProfile(new_level);
+    const L want = chosen();
+    applyProfile(!on_ac && want == L::Balanced ? L::PowerSaver : want, false);
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────
@@ -184,7 +155,7 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         PowerProfileRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         auto level = static_cast<PowerProfileLevel>(req.profile_);
-        applyProfile(level);
+        if (req.profile_ <= static_cast<uint32_t>(PowerProfileLevel::Emergency)) applyProfile(level, true);
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;

@@ -3,6 +3,7 @@
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
 #include <memory>
+#include <string>
 
 namespace fbx::xserver {
 
@@ -17,6 +18,9 @@ class UsbService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
+    // Unmounts and switches off the USB drive that `disk` ("da0") is. "" when done, else
+    // why not, in words for the user. Waits for the drive: not for the event loop.
+    static std::string ejectDisk(const std::string& disk);
 };
 
 class UsbDevicesService {

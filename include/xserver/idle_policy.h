@@ -16,6 +16,7 @@ struct Settings {
     uint32_t lock_secs = 0;         // without input before locking (0 = never)
     uint32_t off_secs = 0;          // before the screen goes dark (0 = never)
     uint32_t locked_off_secs = 30;  // the same, once it's locked: nobody's working at it
+    uint32_t sleep_secs = 0;        // before the computer sleeps (0 = never)
 };
 
 struct Now {
@@ -25,6 +26,7 @@ struct Now {
     bool held = false;              // something (a video) holds idle off
     bool at_greeter = false;        // nobody's logged in: nothing to lock
     bool lid_closed = false;        // the laptop's lid: nobody can see the screen
+    bool slept = false;             // it slept since the last input: once is enough
 };
 
 // A warning before either, while it can still be called off with a key.
@@ -33,10 +35,15 @@ inline constexpr uint32_t kDimSecs = 15;
 struct Decision {
     Phase phase = Phase::Active;
     bool lock = false;
+    bool sleep = false;
 };
 
 inline Decision decide(const Settings& s, const Now& n) noexcept {
     Decision d;
+    // Once per quiet spell: woken by something other than a key (the power button, the
+    // network), the time without input is still long past, and it would sleep again at once.
+    // Not at the login screen: nobody there has asked for it.
+    d.sleep = s.sleep_secs != 0 && n.idle_secs >= s.sleep_secs && !n.held && !n.slept && !n.at_greeter;
     // Lid closed: dark at once, whatever holds it on; locked too where it would lock
     // by itself (auto-lock on), as when walking away.
     if (n.lid_closed) {

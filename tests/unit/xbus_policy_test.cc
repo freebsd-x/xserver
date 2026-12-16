@@ -40,7 +40,7 @@ TEST(XBusPolicy, UnlistedServicesAreClosed) {
 }
 
 TEST(XBusPolicy, ShellOnlyServicesAreClosed) {
-    for (const char* s : {"com.freebsdx.Firewall", "com.freebsdx.Keychain", "com.freebsdx.Process",
+    for (const char* s : {"com.freebsdx.Firewall", "com.freebsdx.Keychain", "com.freebsdx.Netstat",
                           "com.freebsdx.Tray", "com.freebsdx.AppSandbox"}) {
         EXPECT_TRUE(xbus_policy::shellOnly(s)) << s;
         EXPECT_FALSE(xbus_policy::appMayAddress(s)) << s;

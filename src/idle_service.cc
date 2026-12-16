@@ -1,6 +1,8 @@
 #include "xserver/idle_service.h"
 #include "xserver/config_service.h"
 #include "xserver/lock_service.h"
+#include "xserver/power_service.h"
+#include "xserver/sleep_service.h"
 #include "xserver/screen_timeout_service.h"
 
 #include <algorithm>
@@ -22,6 +24,7 @@ Clock::time_point g_locked_at;
 bool g_was_locked = false;
 idle::Phase g_phase = idle::Phase::Active;
 bool g_lid_closed = false;
+bool g_slept = false;             // asked to sleep since the last input
 // Who holds idle off: each client once, however often it asks, and not beyond its end.
 std::vector<std::weak_ptr<IpcSocket>> g_holders;
 
@@ -64,6 +67,7 @@ idle::Phase IdleService::phase() noexcept { return g_phase; }
 
 bool IdleService::noteInput() noexcept {
     g_last_input = Clock::now();
+    g_slept = false;
     // Lid closed (a key brushed as it shut, an external keyboard): it stays dark, and
     // the key goes nowhere.
     if (g_lid_closed) return true;
@@ -80,6 +84,7 @@ void IdleService::setLid(bool closed) noexcept {
     std::cout << "[Idle] Lid " << (closed ? "closed" : "opened") << "\n" << std::flush;
     if (!closed) {
         g_last_input = Clock::now();
+        g_slept = false;
         setPhase(idle::Phase::Active);
     }
     tick();   // now, not within the second
@@ -102,6 +107,7 @@ void IdleService::tick() noexcept {
     s.lock_secs = LockService::timeoutSeconds();
     s.off_secs = ScreenTimeoutService::seconds();
     s.locked_off_secs = static_cast<uint32_t>(std::strtoul(ConfigService::get("idle.locked_off_secs", "30").c_str(), nullptr, 10));
+    s.sleep_secs = PowerService::getSleepTimeoutSeconds();
     idle::Now n;
     n.idle_secs = secondsSince(g_last_input);
     n.locked = locked;
@@ -109,6 +115,7 @@ void IdleService::tick() noexcept {
     n.held = held;
     n.at_greeter = g_hooks.at_greeter && g_hooks.at_greeter();
     n.lid_closed = g_lid_closed;
+    n.slept = g_slept;
 
     const idle::Decision d = idle::decide(s, n);
     if (d.lock && !locked) {
@@ -117,6 +124,10 @@ void IdleService::tick() noexcept {
         g_was_locked = true;
     }
     setPhase(d.phase);
+    if (d.sleep) {
+        g_slept = true;
+        (void)SleepService::now("no input");
+    }
 }
 
 void IdleService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {

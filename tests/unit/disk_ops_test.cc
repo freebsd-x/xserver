@@ -1,0 +1,99 @@
+// What xsessiond may mount, unmount and format: each refusal here is the safety of
+// somebody's disk.
+#include "xserver/disk_ops.h"
+#include <gtest/gtest.h>
+
+using namespace fbx::xserver::diskops;
+
+namespace {
+// A FreeBSD laptop's disk: ZFS root, swap, the EFI partition mounted.
+constexpr const char* kSystem =
+    "0 DISK nda0 256060514304 512 hd 0 sc 0\n"
+    "1 PART nda0p4 253639000064 512 i 4 o 2421161984 ty freebsd-zfs xs GPT\n"
+    "1 PART nda0p3 2147483648 512 i 3 o 273678336 ty freebsd-swap xs GPT\n"
+    "1 PART nda0p2 524288 512 i 2 o 272650240 ty freebsd-boot xs GPT\n"
+    "2 LABEL gpt/gptboot0 524288 512 i 0 o 0\n"
+    "1 PART nda0p1 272629760 512 i 1 o 20480 ty efi xs GPT\n"
+    "2 LABEL gpt/efiboot0 272629760 512 i 0 o 0\n"
+    "0 DISK da0 31457280 512 hd 255 sc 63\n"
+    "1 PART da0s1 31457000 512 i 1 o 63 ty fat32lba xs MBR\n"
+    "2 LABEL msdosfs/STICK 31457000 512 i 0 o 0\n"
+    "1 PART da0s2 1000 512 i 2 o 63 ty freebsd xs MBR\n"
+    "2 PART da0s2a 1000 512 i 1 o 0 ty freebsd-ufs xs BSD\n"
+    "0 DISK da1 31457280 512 hd 255 sc 63\n"
+    "1 LABEL msdosfs/WHOLE 31457280 512 i 0 o 0\n"
+    "0 MD md0 1048576 512 u 0\n";
+constexpr const char* kSystemModes =
+    "Geom name: nda0\nProviders:\n1. Name: nda0p1\n   Mode: r1w1e2\n2. Name: nda0p2\n   Mode: r0w0e0\n"
+    "3. Name: nda0p3\n   Mode: r1w1e0\n4. Name: nda0p4\n   Mode: r1w1e1\nConsumers:\n1. Name: nda0\n   Mode: r3w3e6\n";
+const std::map<std::string, bool> kStickIdle{{"da0", true}, {"da0s1", true}, {"da0s2", true}, {"da0s2a", true}};
+const std::vector<Mounted> kRoot{{"zroot/ROOT/default", "/", 0}, {"gpt/efiboot0", "/boot/efi", 0}};
+
+May may(const char* dev, const std::map<std::string, bool>& modes, std::vector<Mounted> mounts = {}) {
+    mounts.insert(mounts.end(), kRoot.begin(), kRoot.end());
+    return mayUse(locate(kSystem, dev), dev, modes, mounts, 1001);
+}
+}  // namespace
+
+TEST(DiskOps, TheSystemsDiskIsNeverTouched) {
+    const auto modes = idle(kSystemModes);
+    ASSERT_EQ(modes.size(), 5u);
+    EXPECT_FALSE(modes.at("nda0"));
+    EXPECT_TRUE(modes.at("nda0p2"));
+    for (const char* dev : {"nda0p1", "nda0p2", "nda0p3", "nda0p4"}) {
+        EXPECT_EQ(may(dev, modes), May::SystemDisk) << dev;      // p2 is idle, and no less the system's
+        // Nothing mounted from it that we'd know: swap and the pool still say so.
+        EXPECT_EQ(mayUse(locate(kSystem, dev), dev, modes, {}, 1001), May::SystemDisk) << dev;
+    }
+    EXPECT_EQ(may("nda0", modes), May::NoSuchPartition);         // it has partitions
+}
+
+TEST(DiskOps, AnUnusedStickMay) {
+    EXPECT_EQ(may("da0s1", kStickIdle), May::Yes);
+    EXPECT_EQ(may("da0s2a", kStickIdle), May::Yes);
+    EXPECT_EQ(may("da1", {{"da1", true}}), May::Yes);            // not divided: the disk itself
+    EXPECT_EQ(may("da0s2", kStickIdle), May::NoSuchPartition);   // divided further
+    for (const char* dev : {"da0", "da9", "md0", "msdosfs/STICK", "gpt/efiboot0"})
+        EXPECT_EQ(may(dev, kStickIdle), May::NoSuchPartition) << dev;
+}
+
+TEST(DiskOps, NothingKnownIsNo) {
+    EXPECT_EQ(may("da0s1", {}), May::SystemDisk);
+    EXPECT_EQ(may("da0s1", {{"da0s1", true}}), May::SystemDisk);
+    EXPECT_EQ(may("da0s1", {{"da0", true}}), May::SystemDisk);
+    EXPECT_TRUE(idle("geom: No such geom\n").empty());
+}
+
+TEST(DiskOps, BesideAMountedOne) {
+    std::map<std::string, bool> m = kStickIdle;
+    m["da0"] = m["da0s1"] = false;
+    // The stick's first partition is mounted where sticks are: its second may be used.
+    for (const char* from : {"da0s1", "msdosfs/STICK"}) {
+        EXPECT_EQ(may("da0s2a", m, {{from, "/media/da0s1", 0}}), May::Yes) << from;
+        EXPECT_EQ(may("da0s1", m, {{from, "/media/da0s1", 0}}), May::InUse) << from;
+        EXPECT_EQ(may("da0s2a", m, {{from, "/usr/local", 0}}), May::SystemDisk) << from;
+        EXPECT_EQ(may("da0s2a", m, {{from, "/home/me/disk", 1001}}), May::Yes) << from;   // mounted by them
+    }
+    // Open, and not by any mount: swap, a pool, an encrypted volume, a program.
+    EXPECT_EQ(may("da0s2a", m), May::SystemDisk);
+    EXPECT_EQ(may("da0s1", m), May::InUse);
+    // One mount explains itself only, not another open partition beside it.
+    m["da0s2"] = m["da0s2a"] = false;
+    EXPECT_EQ(may("da0s1", m, {{"msdosfs/STICK", "/media/da0s1", 0}}), May::SystemDisk);
+}
+
+TEST(DiskOps, Names) {
+    for (const char* s : {"da0", "da0s1", "nda1p2", "ada0s1a", "mmcsd0s1"}) EXPECT_TRUE(deviceName(s)) << s;
+    for (const char* s : {"", "da", "0da", "../etc", "da0/..", "/dev/da0", "-f0", "da0 x", "DA0", "gpt/x0", "abcdefghijklmnop0"})
+        EXPECT_FALSE(deviceName(s)) << s;
+}
+
+TEST(DiskOps, FormatArguments) {
+    Format f;
+    ASSERT_TRUE(parseFormat("da0s1:fat32:MY-STICK", f));
+    EXPECT_EQ(f.dev, "da0s1"); EXPECT_EQ(f.fs, "fat32"); EXPECT_EQ(f.label, "MY-STICK");
+    EXPECT_TRUE(parseFormat("da0s1:ufs:", f));
+    for (const char* s : {"da0s1", "da0s1:ufs", "da0s1:zfs:", "da0s1:ufs:-n", "da0s1:ufs:a b", "da0s1:ufs:a/b",
+                          "da0s1:ufs:123456789012", "da0s1:ufs:a:b", "/dev/da0:ufs:", "::"})
+        EXPECT_FALSE(parseFormat(s, f)) << s;
+}

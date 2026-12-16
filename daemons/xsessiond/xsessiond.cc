@@ -27,7 +27,9 @@
 #include "xserver/priv_ops.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
+#include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
+#include "xserver/vpn_conf.h"
 #include "xserver/wifi_saved.h"
 
 #include <security/pam_appl.h>
@@ -44,6 +46,7 @@
 #include <sys/wait.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <net/if.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -54,6 +57,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <functional>
 #include <map>
@@ -61,6 +65,7 @@
 #include <pwd.h>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unistd.h>
 #include <unordered_map>
@@ -87,7 +92,7 @@ bool g_dev_strict = true;   // require S_ISCHR on opened nodes (off in test mode
 void scrub_environment() {
     static char* empty[] = {nullptr};
     environ = empty;
-    setenv("PATH", "/usr/bin:/bin:/usr/local/bin", 1);
+    setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin", 1);
 }
 
 // Per-connection state: a connection carries exactly one session. Authenticate
@@ -391,9 +396,13 @@ pid_t g_beside_pid = -1;
 
 void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
     int status = 0;
-    if (g_beside_pid > 0 && ::waitpid(g_beside_pid, &status, WNOHANG) != 0) g_beside_pid = -1;
+    // The last one answers just before it ends: one asked for right after that isn't early.
+    for (int i = 0; g_beside_pid > 0 && i < 20; ++i) {
+        if (::waitpid(g_beside_pid, &status, WNOHANG) != 0) { g_beside_pid = -1; break; }
+        ::usleep(5000);
+    }
     if (g_beside_pid > 0) {
-        send_reply(fd, serial, Reply::PrivilegedResult, -EBUSY);
+        send_reply(fd, serial, Reply::PrivilegedResult, -EAGAIN);
         return;
     }
     const pid_t pid = ::fork();
@@ -474,6 +483,358 @@ int32_t shutDown(const char* how) {
     return runFixed(g_shutdown.c_str(), {"shutdown", how, "now"}) == 0 ? 0 : -EIO;
 }
 
+// ── disk.mount / disk.unmount / disk.format (rules: disk_ops.h) ──
+// Each runs in a process of its own (runBeside): a disk can be slow.
+
+struct DiskNow {
+    fbx::xserver::diskops::Place place;
+    std::map<std::string, bool> modes;
+    std::vector<fbx::xserver::diskops::Mounted> mounts;
+};
+
+int32_t lookAt(const std::string& dev, DiskNow& now) {
+    using namespace fbx::xserver;
+    size_t len = 0;
+    std::string conf;
+    if (::sysctlbyname("kern.geom.conftxt", nullptr, &len, nullptr, 0) != 0) return -errno;
+    conf.resize(len + 4096);
+    len = conf.size();
+    if (::sysctlbyname("kern.geom.conftxt", conf.data(), &len, nullptr, 0) != 0) return -errno;
+    conf.resize(len);
+    now.place = diskops::locate(conf, dev);
+    if (now.place.disk.empty()) return -ENODEV;
+
+    now.modes = diskops::idle(captureFixed("/sbin/geom", {"geom", "disk", "list", now.place.disk.c_str()}));
+    for (const auto& table : now.place.tables)
+        for (const auto& [name, quiet] : diskops::idle(captureFixed("/sbin/geom", {"geom", "part", "list", table.c_str()}))) {
+            auto [it, fresh] = now.modes.try_emplace(name, quiet);
+            if (!fresh) it->second = it->second && quiet;
+        }
+
+    int n = ::getfsstat(nullptr, 0, MNT_WAIT);
+    if (n < 0) return -errno;
+    std::vector<struct statfs> all(static_cast<size_t>(n) + 16);
+    n = ::getfsstat(all.data(), static_cast<long>(all.size() * sizeof(struct statfs)), MNT_WAIT);
+    if (n < 0) return -errno;
+    all.resize(static_cast<size_t>(n));
+    for (const auto& m : all) {
+        const std::string_view from = m.f_mntfromname;
+        if (from.substr(0, 5) == "/dev/") now.mounts.push_back({std::string(from.substr(5)), m.f_mntonname, m.f_owner});
+    }
+    return 0;
+}
+
+int32_t mayUse(const DiskNow& now, const std::string& dev, uid_t caller_uid) {
+    using fbx::xserver::diskops::May;
+    switch (fbx::xserver::diskops::mayUse(now.place, dev, now.modes, now.mounts, caller_uid)) {
+    case May::Yes:             return 0;
+    case May::NoSuchPartition: return -ENODEV;
+    case May::InUse:           return -EBUSY;
+    case May::SystemDisk:      break;
+    }
+    return -EPERM;
+}
+
+int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
+    const passwd* pw = caller_uid == 0 || caller_uid == static_cast<uid_t>(-1) ? nullptr : ::getpwuid(caller_uid);
+    if (!pw) return -EPERM;
+    const gid_t gid = pw->pw_gid;
+    DiskNow now;
+    if (const int32_t r = lookAt(dev, now); r != 0) return r;
+    if (const int32_t r = mayUse(now, dev, caller_uid); r != 0) return r;
+
+    const std::string node = "/dev/" + dev;
+    std::string type = captureFixed("/usr/sbin/fstyp", {"fstyp", node.c_str()});
+    while (!type.empty() && (type.back() == '\n' || type.back() == ' ')) type.pop_back();
+    if (type != "msdosfs" && type != "ufs" && type != "cd9660" && type != "ext2fs") return -EFTYPE;
+
+    // /media is root's, so nobody else can put anything in the way there.
+    const std::string where = "/media/" + dev;
+    if (::mkdir("/media", 0755) != 0 && errno != EEXIST) return -errno;
+    if (::mkdir(where.c_str(), 0755) != 0) {
+        struct stat st{};
+        if (errno != EEXIST) return -errno;
+        if (::lstat(where.c_str(), &st) != 0) return -errno;
+        if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    }
+    int rc = -1;
+    // Never with programs that would run as someone else (nosuid).
+    if (type == "msdosfs") {   // it has no owners: the person asking gets it
+        const std::string u = std::to_string(caller_uid), g = std::to_string(gid);
+        rc = runFixed("/sbin/mount_msdosfs", {"mount_msdosfs", "-o", "nosuid", "-L", "C.UTF-8", "-u", u.c_str(), "-g", g.c_str(),
+                                              "-m", "0644", "-M", "0755", node.c_str(), where.c_str()});
+        if (rc != 0)           // without the name conversion's kernel module
+            rc = runFixed("/sbin/mount_msdosfs", {"mount_msdosfs", "-o", "nosuid", "-u", u.c_str(), "-g", g.c_str(),
+                                                  "-m", "0644", "-M", "0755", node.c_str(), where.c_str()});
+    } else {
+        if (type == "ufs") (void)runFixed("/sbin/fsck_ffs", {"fsck_ffs", "-p", node.c_str()});   // pulled out last time
+        rc = runFixed("/sbin/mount", {"mount", "-t", type.c_str(), "-o", type == "cd9660" ? "nosuid,ro" : "nosuid",
+                                      node.c_str(), where.c_str()});
+    }
+    if (rc != 0) { ::rmdir(where.c_str()); return -EIO; }
+    if (type == "ufs") {
+        // A new one is root's, so nothing could be put on it: an empty one is theirs.
+        bool empty = true;
+        struct stat st{};
+        if (DIR* d = ::opendir(where.c_str())) {
+            while (const dirent* e = ::readdir(d)) {
+                const std::string_view n = e->d_name;
+                empty = empty && (n == "." || n == ".." || n == ".snap");
+            }
+            if (empty && ::fstat(::dirfd(d), &st) == 0 && st.st_uid == 0) (void)::fchown(::dirfd(d), caller_uid, gid);
+            ::closedir(d);
+        }
+    }
+    return 0;
+}
+
+int32_t unmountDisk(const std::string& dev, uid_t caller_uid) {
+    DiskNow now;
+    if (const int32_t r = lookAt(dev, now); r != 0) return r;
+    std::vector<std::string> places;
+    for (const auto& m : now.mounts) {
+        if (std::find(now.place.names.begin(), now.place.names.end(), m.from) == now.place.names.end()) continue;
+        if (!fbx::xserver::usbeject::mayUnmount(m.on, m.by, caller_uid)) return -EPERM;
+        places.push_back(m.on);
+    }
+    if (places.empty()) return -ENOENT;
+    for (auto p = places.rbegin(); p != places.rend(); ++p)
+        if (::unmount(p->c_str(), 0) != 0) return -errno;      // never by force
+    ::rmdir(("/media/" + dev).c_str());                        // (ours, and only if it's empty)
+    return 0;
+}
+
+int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
+    using namespace fbx::xserver;
+    diskops::Format f;
+    if (!diskops::parseFormat(arg, f)) return -EINVAL;
+    DiskNow now;
+    if (const int32_t r = lookAt(f.dev, now); r != 0) return r;
+    if (const int32_t r = mayUse(now, f.dev, caller_uid); r != 0) return r;
+    const std::string node = "/dev/" + f.dev;
+    std::vector<const char*> argv;
+    if (f.fs == "ufs") argv = {"newfs", "-U"};
+    else               argv = {"newfs_msdos", "-F", "32"};
+    if (!f.label.empty()) { argv.push_back("-L"); argv.push_back(f.label.c_str()); }
+    argv.push_back(node.c_str());
+    return runFixed(f.fs == "ufs" ? "/sbin/newfs" : "/sbin/newfs_msdos", argv) == 0 ? 0 : -EIO;
+}
+
+// ── power.profile ──
+// How the processor weighs speed against power: 0 (fastest) to 100 (least power), for
+// each core. Without that control: the highest, a middle or the lowest of its speeds.
+int32_t setPowerProfile(const std::string& profile) {
+    int epp = profile == "performance" ? 0 : profile == "saver" ? 100 : 50;
+    int ncpu = 1;
+    size_t len = sizeof(ncpu);
+    (void)::sysctlbyname("hw.ncpu", &ncpu, &len, nullptr, 0);
+    int done = 0, err = ENOTSUP;
+    for (int i = 0; i < ncpu; ++i)
+        for (const char* driver : {"hwpstate_intel", "hwpstate_amd"})
+            if (::sysctlbyname(("dev." + std::string(driver) + "." + std::to_string(i) + ".epp").c_str(),
+                               nullptr, nullptr, &epp, sizeof(epp)) == 0) ++done;
+            else if (errno != ENOENT) err = errno;
+    if (done > 0) return 0;
+
+    char levels[1024] = {};
+    len = sizeof(levels) - 1;
+    if (::sysctlbyname("dev.cpu.0.freq_levels", levels, &len, nullptr, 0) != 0) return -err;
+    std::vector<int> mhz;                           // "2400/35000 2200/…", highest first
+    for (char* p = levels; *p;) {
+        mhz.push_back(static_cast<int>(std::strtol(p, &p, 10)));
+        while (*p && *p != ' ') ++p;
+        while (*p == ' ') ++p;
+    }
+    if (mhz.size() < 2) return -err;
+    int want = epp == 0 ? mhz.front() : epp == 100 ? mhz.back() : mhz[mhz.size() / 2];
+    return ::sysctlbyname("dev.cpu.0.freq", nullptr, nullptr, &want, sizeof(want)) == 0 ? 0 : -errno;
+}
+
+// ── vpn.import / vpn.up / vpn.down (what a configuration may say: vpn_conf.h) ──
+// No wg-quick and no shell: the few commands it takes are fixed, with checked values.
+constexpr const char* kVpnMark = "# Added in FreeBSD-X Settings\n";
+std::string g_vpn_dir = "/etc/wireguard";
+std::string g_vpn_run = "/var/run";
+
+std::string readOwn(const std::string& path, size_t max, int32_t& err) {
+    err = 0;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { err = -errno; return {}; }
+    struct stat st{};
+    std::string text;
+    if (::fstat(fd, &st) != 0) err = -errno;
+    else if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || static_cast<size_t>(st.st_size) > max) err = -EPERM;
+    else {
+        text.resize(static_cast<size_t>(st.st_size));
+        if (::pread(fd, text.data(), text.size(), 0) != static_cast<ssize_t>(text.size())) err = -EIO;
+    }
+    ::close(fd);
+    return err ? std::string{} : text;
+}
+
+// A new file beside `path`, then in its place, for root alone.
+int32_t writeOwn(const std::string& path, const std::string& text) {
+    const std::string tmp = path + ".freebsdx";
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -errno;
+    int32_t err = 0;
+    if (::write(fd, text.data(), text.size()) != static_cast<ssize_t>(text.size())) err = -EIO;
+    ::close(fd);
+    if (!err && ::rename(tmp.c_str(), path.c_str()) != 0) err = -errno;
+    if (err) ::unlink(tmp.c_str());
+    return err;
+}
+
+int32_t importVpn(const std::string& arg) {
+    std::string name;
+    fbx::xserver::vpn::Conf conf;
+    if (!fbx::xserver::vpn::parseImport(arg, name, conf)) return -EINVAL;
+    if (::mkdir(g_vpn_dir.c_str(), 0700) != 0 && errno != EEXIST) return -errno;
+    const std::string path = g_vpn_dir + "/" + name + ".conf";
+    int32_t err = 0;
+    const std::string old = readOwn(path, 1 << 20, err);
+    // One put there by hand stays: only those added here are replaced.
+    if (err != -ENOENT && (err != 0 || old.compare(0, std::strlen(kVpnMark), kVpnMark) != 0)) return -EEXIST;
+    return writeOwn(path, kVpnMark + fbx::xserver::vpn::write(conf, true));
+}
+
+bool ifaceExists(const std::string& name) { return ::if_nametoindex(name.c_str()) != 0; }
+
+int32_t downVpn(const std::string& name) {
+    // Only what vpn.up brought up: a tunnel set up some other way isn't ours to take down.
+    const std::string state = g_vpn_run + "/freebsdx-vpn." + name;
+    int32_t err = 0;
+    const std::string route = readOwn(state, 256, err);
+    if (err) return err == -ENOENT ? -ENODEV : err;
+    (void)runFixed("/sbin/resolvconf", {"resolvconf", "-f", "-d", name.c_str()});
+    if (!route.empty())
+        (void)runFixed("/sbin/route", {"route", "-q", "-n", "delete", route.find(':') == std::string::npos ? "-inet" : "-inet6",
+                                       "-host", route.c_str()});
+    if (ifaceExists(name) && runFixed("/sbin/ifconfig", {"ifconfig", name.c_str(), "destroy"}) != 0) return -EIO;
+    ::unlink(state.c_str());
+    return 0;
+}
+
+// What vpn.up brought up, or what there is to bring up.
+std::vector<std::string> vpnNames(const std::string& dir, std::string_view before, std::string_view after) {
+    std::vector<std::string> names;
+    if (DIR* d = ::opendir(dir.c_str())) {
+        while (const dirent* e = ::readdir(d)) {
+            std::string_view n = e->d_name;
+            if (n.size() <= before.size() + after.size() || n.substr(0, before.size()) != before ||
+                n.substr(n.size() - after.size()) != after) continue;
+            n = n.substr(before.size(), n.size() - before.size() - after.size());
+            if (fbx::xserver::vpn::ifaceName(n)) names.emplace_back(n);
+        }
+        ::closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+int32_t upVpn(std::string name) {
+    using namespace fbx::xserver;
+    if (name.empty()) {
+        const auto all = vpnNames(g_vpn_dir, "", ".conf");
+        if (all.empty()) return -ENOENT;
+        name = all.front();
+    }
+    int32_t err = 0;
+    std::string text = readOwn(g_vpn_dir + "/" + name + ".conf", 16384, err);
+    if (err) return err;
+    vpn::Conf conf;
+    const auto parsed = vpn::parse(text, conf);
+    ::explicit_bzero(text.data(), text.size());
+    if (parsed != vpn::Result::Ok) return parsed == vpn::Result::HasCommands ? -EPERM : -EFTYPE;
+    if (ifaceExists(name)) return -EALREADY;
+
+    (void)runFixed("/sbin/kldload", {"kldload", "-n", "if_wg"});
+    if (runFixed("/sbin/ifconfig", {"ifconfig", "wg", "create", "name", name.c_str()}) != 0) return -EIO;
+    if ((err = writeOwn(g_vpn_run + "/freebsdx-vpn." + name, "")) != 0) {
+        (void)runFixed("/sbin/ifconfig", {"ifconfig", name.c_str(), "destroy"});
+        return err;
+    }
+    // From here on, whatever fails takes all of it down again.
+    const auto failed = [&] { (void)downVpn(name); return -EIO; };
+    std::string own = vpn::write(conf, false);
+    const int set = runFixed("/usr/bin/wg", {"wg", "setconf", name.c_str(), "/dev/stdin"}, own.c_str());
+    ::explicit_bzero(own.data(), own.size());
+    if (set != 0) return failed();
+    for (const auto& a : conf.address) {
+        const std::string ip = vpn::text(a);
+        if (runFixed("/sbin/ifconfig", {"ifconfig", name.c_str(), a.v6 ? "inet6" : "inet", ip.c_str(), "alias"}) != 0) return failed();
+    }
+    const std::string mtu = std::to_string(conf.mtu ? conf.mtu : 1420);
+    if (runFixed("/sbin/ifconfig", {"ifconfig", name.c_str(), "mtu", mtu.c_str(), "up"}) != 0) return failed();
+
+    bool all4 = false, all6 = false;
+    for (const auto& p : conf.peers) for (const auto& a : p.allowed) if (a.bits == 0) (a.v6 ? all6 : all4) = true;
+    if (all4 || all6) {
+        // Everything goes through the tunnel but the tunnel itself: its server keeps the
+        // way there is now. (wg knows the address the server's name stood for.)
+        std::istringstream in(captureFixed("/usr/bin/wg", {"wg", "show", name.c_str(), "endpoints"}));
+        std::string peer, at;
+        while (in >> peer >> at) {
+            if (at.rfind(':') == std::string::npos) continue;
+            std::string ip = at.substr(0, at.rfind(':'));
+            if (ip.size() > 2 && ip.front() == '[') ip = ip.substr(1, ip.size() - 2);
+            vpn::Cidr server;
+            if (!vpn::detail::cidr(ip, server) || !(server.v6 ? all6 : all4)) continue;
+            const char* family = server.v6 ? "-inet6" : "-inet";
+            std::istringstream way(captureFixed("/sbin/route", {"route", "-n", "get", family, server.ip.c_str()}));
+            std::string line, gateway;
+            while (std::getline(way, line))
+                if (const size_t g = line.find("gateway: "); g != std::string::npos) gateway = line.substr(g + 9);
+            vpn::Cidr gw;
+            if (gateway.empty() || gateway.find('/') != std::string::npos) continue;      // on our own network
+            if (!vpn::detail::cidr(gateway.substr(0, gateway.find('%')), gw)) continue;
+            if (runFixed("/sbin/route", {"route", "-q", "-n", "add", family, "-host", server.ip.c_str(), gateway.c_str()}) != 0) return failed();
+            if (writeOwn(g_vpn_run + "/freebsdx-vpn." + name, server.ip) != 0) return failed();
+            break;                                  // (one server is what such a VPN has)
+        }
+    }
+    for (const auto& p : conf.peers)
+        for (const auto& a : p.allowed) {
+            // All of it as two halves, which win over the default route and leave it there.
+            std::vector<std::string> nets{vpn::text(a)};
+            if (a.bits == 0) nets = a.v6 ? std::vector<std::string>{"::/1", "8000::/1"} : std::vector<std::string>{"0.0.0.0/1", "128.0.0.0/1"};
+            for (const auto& n : nets)              // (one its address covers already is there: fine)
+                (void)runFixed("/sbin/route", {"route", "-q", "-n", "add", a.v6 ? "-inet6" : "-inet", n.c_str(), "-interface", name.c_str()});
+        }
+    if (!conf.dns.empty()) {
+        std::string body;
+        for (const auto& d : conf.dns) body += "nameserver " + d.ip + "\n";
+        if (runFixed("/sbin/resolvconf", {"resolvconf", "-x", "-a", name.c_str()}, body.c_str()) != 0) return failed();
+    }
+    return 0;
+}
+
+int32_t downVpns(const std::string& name) {
+    if (!name.empty()) return downVpn(name);
+    int32_t err = 0;
+    const auto all = vpnNames(g_vpn_run, "freebsdx-vpn.", "");
+    for (const auto& n : all) if (const int32_t r = downVpn(n); r != 0) err = r;
+    return all.empty() ? -ENODEV : err;
+}
+
+// ── zfs.snapshot ──
+// Of the dataset the caller's home folder is on, named by the time; nothing else can be
+// named, and nothing here deletes one or goes back to one.
+int32_t snapshotHome(uid_t caller_uid) {
+    if (caller_uid == 0 || caller_uid == static_cast<uid_t>(-1)) return -EPERM;
+    const passwd* pw = ::getpwuid(caller_uid);
+    struct statfs fs{};
+    if (!pw || !pw->pw_dir || ::statfs(pw->pw_dir, &fs) != 0) return -ENOENT;
+    if (std::strcmp(fs.f_fstypename, "zfs") != 0) return -EFTYPE;
+    const std::time_t t = std::time(nullptr);
+    std::tm local{};
+    char name[40];
+    if (!::localtime_r(&t, &local) || std::strftime(name, sizeof(name), "@snap-%Y-%m-%dT%H%M%S", &local) == 0) return -EIO;
+    const std::string spec = std::string(fs.f_mntfromname) + name;
+    return runFixed("/sbin/zfs", {"zfs", "snapshot", spec.c_str()}) == 0 ? 0 : -EIO;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
     if (verb == kAdBlockApply) {
@@ -542,6 +903,14 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
                              arg[0] == '1' ? fbx::xserver::wifi::SavedEdit::AutoOn
                                            : fbx::xserver::wifi::SavedEdit::AutoOff);
     if (verb == kWifiSave)     return saveWifi(arg);
+    if (verb == kDiskMount)    return mountDisk(arg, caller_uid);
+    if (verb == kDiskUnmount)  return unmountDisk(arg, caller_uid);
+    if (verb == kDiskFormat)   return formatDisk(arg, caller_uid);
+    if (verb == kPowerProfile) return setPowerProfile(arg);
+    if (verb == kVpnImport)    return importVpn(arg);
+    if (verb == kVpnUp)        return upVpn(arg);
+    if (verb == kVpnDown)      return downVpns(arg);
+    if (verb == kZfsSnapshot)  return snapshotHome(caller_uid);
     if (verb == kPowerOff)     return shutDown("-p");
     if (verb == kPowerRestart) return shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
@@ -1168,8 +1537,15 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             runBeside(fd, hdr.serial, [&] { return ejectUsb(arg, peer_uid); });
             break;
         }
+        {   // What may take long: a disk, a name to look up, a snapshot of a busy pool.
+            using namespace fbx::xserver::privops;
+            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
+                runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
+                break;
+            }
+        }
         send_reply(fd, hdr.serial, Reply::PrivilegedResult, perform_privileged(verb, arg, peer_uid));
-        if (verb == fbx::xserver::privops::kWifiSave) {   // a network's key
+        if (verb == fbx::xserver::privops::kWifiSave || verb == fbx::xserver::privops::kVpnImport) {   // a network's key
             ::explicit_bzero(arg.data(), arg.size());
         }
         break;
@@ -1216,6 +1592,7 @@ int main() {
         g_update_helper = p;
         g_update_helper_strict = false;
     }
+    if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
     if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;   // (tests: never the real one)
     load_allowed_compositors();

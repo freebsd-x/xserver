@@ -1,4 +1,5 @@
 #include "xserver/power_service.h"
+#include "xserver/config_service.h"
 #include "xserver/sleep_service.h"
 #include "xserver/headless_service.h"
 #include "xserver/priv_broker.h"
@@ -10,6 +11,7 @@
 #include "xserver/ipc_socket.h"
 #include <sys/types.h>
 #include <sys/sysctl.h>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
@@ -20,10 +22,18 @@ namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& ms
 
 namespace fbx::xserver {
 
+namespace {
+// Both start as "do nothing": a computer that's never been told to doesn't sleep by itself.
+constexpr const char* kLidKey   = "power.lid_action";
+constexpr const char* kSleepKey = "power.sleep_after";
+uint32_t stored(const char* key) {
+    return static_cast<uint32_t>(std::strtoul(ConfigService::get(key, "0").c_str(), nullptr, 10));
+}
+const auto g_started = std::chrono::steady_clock::now();
+}  // namespace
+
 // ── Static state ────────────────────────────────────────────────────────────
 
-shared::PowerLidAction PowerService::lid_policy_           = shared::PowerLidAction::Suspend;
-uint32_t               PowerService::sleep_timeout_seconds_ = 15 * 60; // 15 min default
 uint32_t               PowerService::last_on_ac_            = 0xFF;    // uninitialised
 
 // ── ACPI helpers ─────────────────────────────────────────────────────────────
@@ -123,6 +133,17 @@ void PowerService::leave(bool restart) noexcept {
     }).detach();
 }
 
+void PowerService::lidClosed() noexcept {
+    // A lid that's shut as the desktop starts (a laptop on a desk, with a monitor) is
+    // reported like one being shut: not a wish to have it asleep or off.
+    if (std::chrono::steady_clock::now() - g_started < std::chrono::seconds(10)) return;
+    switch (getLidPolicy()) {
+    case shared::PowerLidAction::Suspend:  (void)SleepService::now("lid"); break;
+    case shared::PowerLidAction::Shutdown: leave(false); break;
+    default: break;
+    }
+}
+
 // ── ProcessMessage ────────────────────────────────────────────────────────────
 
 void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
@@ -163,12 +184,10 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::SetLidPolicy: {
         PowerLidPolicyRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        lid_policy_ = static_cast<PowerLidAction>(req.action_);
-        std::cout << "[PowerService] Lid policy set to " << req.action_ << "\n";
-        // Reflect to ACPI if possible (best-effort; may require root)
-        const char* states[] = {"none", "S3", "S4", "S5"};
-        if (req.action_ < 4) {
-            (void)fbx::xserver::spawnArgvRun({"sysctl", std::string("hw.acpi.lid_switch_state=") + states[req.action_]});
+        const auto want = static_cast<PowerLidAction>(req.action_);
+        if (want == PowerLidAction::DoNothing || want == PowerLidAction::Suspend || want == PowerLidAction::Shutdown) {
+            ConfigService::set(kLidKey, std::to_string(req.action_));
+            std::cout << "[PowerService] Lid policy set to " << req.action_ << "\n" << std::flush;
         }
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
@@ -176,7 +195,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case PowerOpcode::GetLidPolicy: {
         PowerLidPolicyRequest rep{};
-        rep.action_ = static_cast<uint32_t>(lid_policy_);
+        rep.action_ = static_cast<uint32_t>(getLidPolicy());
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &rep, sizeof(rep));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
@@ -186,7 +205,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::SetSleepTimeout: {
         PowerSleepTimeoutRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        sleep_timeout_seconds_ = req.seconds_;
+        ConfigService::set(kSleepKey, std::to_string(req.seconds_));
         std::cout << "[PowerService] Sleep timeout set to " << req.seconds_ << "s\n";
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
@@ -194,7 +213,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case PowerOpcode::GetSleepTimeout: {
         PowerSleepTimeoutRequest rep{};
-        rep.seconds_ = sleep_timeout_seconds_;
+        rep.seconds_ = getSleepTimeoutSeconds();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &rep, sizeof(rep));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
@@ -208,7 +227,13 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
 }
 
-shared::PowerLidAction PowerService::getLidPolicy() noexcept { return lid_policy_; }
-uint32_t PowerService::getSleepTimeoutSeconds() noexcept { return sleep_timeout_seconds_; }
+shared::PowerLidAction PowerService::getLidPolicy() noexcept {
+    switch (stored(kLidKey)) {
+    case 1:  return shared::PowerLidAction::Suspend;
+    case 3:  return shared::PowerLidAction::Shutdown;
+    default: return shared::PowerLidAction::DoNothing;
+    }
+}
+uint32_t PowerService::getSleepTimeoutSeconds() noexcept { return stored(kSleepKey); }
 
 } // namespace fbx::xserver

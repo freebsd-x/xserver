@@ -78,23 +78,28 @@ void reply(std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& req,
     client->sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
 }
 
-// Eject: the root daemon unmounts the drive and switches it off (usb_eject.h). On a
-// thread of its own: writing what is left to the drive can take a while.
+// Has the root daemon unmount the drive and switch it off (usb_eject.h). "" when done,
+// else why not. Writing what is left to the drive can take a while.
+const char* ejectDevice(uint32_t bus, uint32_t addr) {
+    const std::string arg = std::to_string(bus) + "." + std::to_string(addr);
+    const int rc = runPrivilegedOp(privops::kUsbEject, arg);
+    LOG_INFO("UsbService: eject {}: {}", arg, rc);
+    switch (rc) {
+    case 0: return "";
+    case -EBUSY:  return "Something on the drive is still in use. Close it and try again.";
+    case -EAGAIN: return "The system is busy with something else. Try again in a moment.";
+    case -EPERM:  return "This drive is part of the system, so it can't be ejected.";
+    case -ENODEV: return "There is no drive to eject there any more.";
+    case -EINVAL: return "Restart the computer first, to finish the last update.";   // an older xsessiond
+    case kBrokerUnreachable: return "The system service (xsessiond) isn't running.";
+    default: return "The drive couldn't be ejected. Don't pull it out yet.";
+    }
+}
+
 void eject(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, const char* service, uint32_t id) {
     std::thread([msg, client, service, id]() mutable {
-        const std::string arg = std::to_string(id >> 8) + "." + std::to_string(id & 0xff);
-        const int rc = runPrivilegedOp(privops::kUsbEject, arg);
-        const char* why = "";
-        switch (rc) {
-        case 0: break;
-        case -EBUSY:  why = "Something on the drive is still in use. Close it and try again."; break;
-        case -EPERM:  why = "This drive is part of the system, so it can't be ejected."; break;
-        case -ENODEV: why = "There is no drive to eject there any more."; break;
-        case -EINVAL: why = "Restart the computer first, to finish the last update."; break;   // an older xsessiond
-        case kBrokerUnreachable: why = "The system service (xsessiond) isn't running."; break;
-        default: why = "The drive couldn't be ejected. Don't pull it out yet."; break;
-        }
-        LOG_INFO("UsbService: eject {}: {}", arg, rc);
+        const char* why = ejectDevice(id >> 8, id & 0xff);
+        const int rc = *why == '\0' ? 0 : -1;
         shared::UsbEjectResult res{};
         res.ok_ = rc == 0 ? 1u : 0u;
         std::strncpy(res.message_, why, sizeof(res.message_) - 1);
@@ -108,6 +113,16 @@ void eject(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, co
 }
 
 }  // namespace
+
+std::string UsbService::ejectDisk(const std::string& disk) {
+    std::string serial;
+    for (const auto& d : geom::parseDisks(spawnArgvCapture({"geom", "disk", "list"})))
+        if (d.name == disk) serial = d.ident;
+    if (!serial.empty())
+        for (const auto& u : enumerate())
+            if (u.cls == "MSC" && u.serial == serial) return ejectDevice(u.bus, u.addr);
+    return "Only USB drives can be ejected.";
+}
 
 // ─── com.freebsdx.Usb (one device/page) ─────────────────────────────────────────
 void UsbService::handleMessage(const shared::XBusMessage& msg,

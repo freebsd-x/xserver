@@ -1,7 +1,9 @@
 #pragma once
 
 #include "xserver/dns_resolver.h"
+#include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
+#include "xserver/vpn_conf.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -36,6 +38,14 @@ inline constexpr const char* kWifiAuto         = "wifi.autoconnect";   // arg = 
 inline constexpr const char* kPowerOff         = "power.off";          // arg = "1": power this computer off
 inline constexpr const char* kPowerRestart     = "power.restart";      // arg = "1": restart this computer
 inline constexpr const char* kWifiSave         = "wifi.save";          // arg = the name in hex + ":" + its key (64 hex digits; none: open)
+inline constexpr const char* kDiskMount        = "disk.mount";         // arg = a partition ("da0s1"): mounted in /media
+inline constexpr const char* kDiskUnmount      = "disk.unmount";       // arg = a partition
+inline constexpr const char* kDiskFormat       = "disk.format";        // arg = "<partition>:<ufs|fat32>:<label>"
+inline constexpr const char* kPowerProfile     = "power.profile";      // arg = "performance" / "balanced" / "saver"
+inline constexpr const char* kVpnImport        = "vpn.import";         // arg = a name, a line end, a WireGuard configuration
+inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
+inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
+inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
@@ -46,7 +56,10 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kAdBlockApply    || v == kPowerSuspend ||
            v == kUpdateCheck     || v == kUpdateInstall ||
            v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
-           v == kPowerOff        || v == kPowerRestart;
+           v == kPowerOff        || v == kPowerRestart ||
+           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat ||
+           v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
+           v == kZfsSnapshot;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -213,7 +226,13 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         const std::string_view key = arg.substr(colon + 1);
         return key.empty() || (key.size() == 64 && ssidHexArg(key));
     }
-    if (verb == kPowerOff || verb == kPowerRestart) return arg == "1";   // triggers
+    if (verb == kPowerOff || verb == kPowerRestart || verb == kZfsSnapshot) return arg == "1";   // triggers
+    // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
+    if (verb == kDiskMount || verb == kDiskUnmount) return diskops::deviceName(arg);
+    if (verb == kDiskFormat) { diskops::Format f; return diskops::parseFormat(arg, f); }
+    if (verb == kPowerProfile) return arg == "performance" || arg == "balanced" || arg == "saver";
+    if (verb == kVpnUp || verb == kVpnDown) return arg.empty() || vpn::ifaceName(arg);
+    if (verb == kVpnImport) { std::string name; vpn::Conf c; return vpn::parseImport(arg, name, c); }
     return false;   // unknown verb
 }
 

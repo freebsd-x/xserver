@@ -1,6 +1,7 @@
 #pragma once
 #include "xserver/ipc_socket.h"
 #include "shared/protocol.h"
+#include <atomic>
 #include <memory>
 
 namespace fbx::xserver {
@@ -14,11 +15,12 @@ public:
     static void onAcChanged(bool on_ac) noexcept;
 
 private:
-    static shared::PowerProfileLevel applyProfile(shared::PowerProfileLevel level) noexcept;
+    static void applyProfile(shared::PowerProfileLevel level, bool chosen) noexcept;
+    static shared::PowerProfileLevel chosen() noexcept;   // by the user, the last time
     static shared::PowerProfileState getState() noexcept;
     static void readCpuFreqRange() noexcept;   // populate min_/max_ from sysctl
 
-    static shared::PowerProfileLevel current_;
+    static std::atomic<shared::PowerProfileLevel> current_;
     static uint32_t cpu_min_mhz_;
     static uint32_t cpu_max_mhz_;
     static uint32_t cpu_cur_mhz_;

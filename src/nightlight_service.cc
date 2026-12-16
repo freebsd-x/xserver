@@ -1,7 +1,10 @@
 #include "xserver/nightlight_service.h"
+#include "xserver/night_shift_service.h"
 #include "xserver/toggle_store.h"
 
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <array>
@@ -43,13 +46,55 @@ void broadcast(const shared::NightLightState& st) {
     b.opcode_ = static_cast<uint32_t>(shared::NightLightOpcode::StateChanged);
     std::memcpy(b.payload_, &st, sizeof(st));
     BroadcastXBusMessage(b);
+
+    shared::XBusMessage s{};
+    std::strncpy(s.service_name_, "com.freebsdx.NightShift", sizeof(s.service_name_) - 1);
+    s.opcode_ = static_cast<uint32_t>(shared::NightShiftOpcode::StateChanged);
+    const shared::NightShiftState ns = nightshift::fromLight(st);
+    std::memcpy(s.payload_, &ns, sizeof(ns));
+    BroadcastXBusMessage(s);
 }
 
 // Push the current tint matrix to the installed hook (if any).
 void pushTint(const shared::NightLightState& st) {
     if (g_apply) g_apply(NightLightService::computeMatrix(st));
 }
+// Whether it was within the schedule when last looked at; -1: not looked at yet.
+int g_within = -1;
+
+int minutes(const char* t) {
+    int h = 0, m = 0;
+    char end = 0;
+    if (!t || std::sscanf(t, "%2d:%2d%c", &h, &m, &end) != 2 || h < 0 || h > 23 || m < 0 || m > 59) return -1;
+    return h * 60 + m;
+}
 }  // namespace
+
+shared::NightLightState NightLightService::state() noexcept { return load(); }
+
+void NightLightService::set(const shared::NightLightState& st) noexcept {
+    save(st); pushTint(st); broadcast(st);
+}
+
+bool NightLightService::within(const char* from, const char* to, int now) noexcept {
+    const int a = minutes(from), b = minutes(to);
+    if (a < 0 || b < 0 || a == b) return false;
+    return a < b ? now >= a && now < b : now >= a || now < b;
+}
+
+void NightLightService::tick() noexcept {
+    shared::NightLightState st = load();
+    if (!st.schedule_enabled_) { g_within = -1; return; }
+    const std::time_t t = std::time(nullptr);
+    std::tm local{};
+    if (!::localtime_r(&t, &local)) return;
+    const int in = within(st.from_time_, st.to_time_, local.tm_hour * 60 + local.tm_min) ? 1 : 0;
+    if (in == g_within) return;
+    g_within = in;
+    if ((st.enabled_ != 0) == (in != 0)) return;
+    st.enabled_ = static_cast<uint32_t>(in);
+    set(st);
+}
 
 void NightLightService::handleMessage(const shared::XBusMessage& msg,
                                       std::shared_ptr<IpcSocket> client) noexcept {
@@ -92,6 +137,8 @@ void NightLightService::handleMessage(const shared::XBusMessage& msg,
         std::strncpy(st.from_time_, req.from_time_, sizeof(st.from_time_) - 1);
         std::strncpy(st.to_time_,   req.to_time_,   sizeof(st.to_time_) - 1);
         save(st); broadcast(st);
+        g_within = -1;   // new times: look at once
+        tick();
         break;
     }
     default: break;

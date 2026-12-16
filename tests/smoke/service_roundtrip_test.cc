@@ -79,6 +79,8 @@
 #include "xserver/screen_timeout_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
+#include "xserver/night_shift_service.h"
+#include "xserver/proc_enum.h"
 #include "xserver/nightlight_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/display_scale_service.h"
@@ -100,6 +102,10 @@
 #include "xserver/unique_fd.h"
 #include "shared/protocol.h"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <ctime>
+#include <csignal>
+#include <sys/wait.h>
 
 #include <sys/socket.h>
 #include <poll.h>
@@ -115,6 +121,7 @@
 #include "xserver/app_sandbox_service.h"
 #include "xserver/async_shell.h"
 #include <chrono>
+#include <atomic>
 #include <thread>
 #include <span>
 #include <set>
@@ -338,6 +345,52 @@ TEST_F(ServiceRoundtrip, ProcessListTop) {
     EXPECT_LE(pp.count_, 3u);
     if (pp.count_ >= 2)                    // sorted by CPU descending
         EXPECT_GE(pp.entries_[0].cpu_pct10_, pp.entries_[1].cpu_pct10_);
+}
+
+TEST_F(ServiceRoundtrip, ProcessNamesOwnerAndState) {
+    const auto all = fbx::xserver::proc::enumerateProcesses();
+    const auto me = std::find_if(all.begin(), all.end(), [](const auto& e) { return e.pid_ == static_cast<uint32_t>(::getpid()); });
+    ASSERT_NE(me, all.end());
+    EXPECT_NE(me->user_[0], '\0');
+    EXPECT_NE(me->state_, 0u);
+    for (const auto& e : all) EXPECT_STRNE(e.name_, "idle");
+}
+
+TEST_F(ServiceRoundtrip, ProcessesAreListedOnceNotPerThread) {
+    std::atomic<bool> stop{false};
+    std::thread other([&] { while (!stop) ::usleep(1000); });
+    const auto all = fbx::xserver::proc::enumerateProcesses();
+    stop = true;
+    other.join();
+    EXPECT_EQ(std::count_if(all.begin(), all.end(), [](const auto& e) { return e.pid_ == static_cast<uint32_t>(::getpid()); }), 1);
+}
+
+TEST_F(ServiceRoundtrip, ProcessKillSaysHowItWent) {
+    auto kill = [&](uint32_t pid) {
+        auto p = makePipe();
+        ProcessKillRequest kr{}; kr.pid_ = pid; kr.signal_ = 15;
+        XBusMessage req = makeReq("com.freebsdx.Process", static_cast<uint32_t>(ProcessOpcode::Kill), 0x77770002, &kr, sizeof(kr));
+        ProcessService::handleMessage(req, p.svc);
+        XBusMessage rep = recvReply(p.peer, "com.freebsdx.Process", static_cast<uint32_t>(ProcessOpcode::Kill), 0x77770002);
+        ProcessKillResult res{};
+        std::memcpy(&res, rep.payload_, sizeof(res));
+        return res;
+    };
+    const pid_t child = ::fork();
+    if (child == 0) { for (;;) ::pause(); }
+    ASSERT_GT(child, 0);
+    EXPECT_EQ(kill(static_cast<uint32_t>(child)).ok_, 1u);
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    EXPECT_EQ(kill(static_cast<uint32_t>(child)).ok_, 0u);          // gone
+    EXPECT_EQ(kill(static_cast<uint32_t>(::getpid())).ok_, 0u);     // the desktop itself
+    // init, and what kill(2) would take for a group or for everyone.
+    for (uint32_t pid : {0u, 1u, 0xFFFFFFFFu, 0x80000001u}) {
+        const auto res = kill(pid);
+        EXPECT_EQ(res.ok_, 0u) << pid;
+        EXPECT_NE(res.message_[0], '\0') << pid;
+    }
 }
 
 // ── USB: all three enumeration services return well-framed pages ──────────────
@@ -1907,6 +1960,66 @@ TEST_F(ServiceRoundtrip, NightLightAppliesTintThroughHook) {
     EXPECT_NEAR(got[8], 0.54, 1e-9) << "warm tint reached the hook (blue reduced)";
 
     NightLightService::init(nullptr);   // detach (lambda captures locals by ref)
+}
+
+TEST_F(ServiceRoundtrip, NightShiftIsNightLight) {
+    std::array<double, 9> got{};
+    NightLightService::init([&](const std::array<double, 9>& m) { got = m; });
+    NightShiftConfig cfg{}; cfg.enabled_ = 1; cfg.intensity_ = 100;
+    auto p = makePipe();
+    XBusMessage req = makeReq("com.freebsdx.NightShift", static_cast<uint32_t>(NightShiftOpcode::SetConfig), 0x4E000501, &cfg, sizeof(cfg));
+    EXPECT_TRUE(NightShiftService::ProcessMessage(p.svc, req));
+    EXPECT_NEAR(got[8], 0.54, 1e-9) << "the screen is tinted";
+    EXPECT_EQ(NightLightService::state().temperature_k_, 2700u);
+    cfg.enabled_ = 0; cfg.intensity_ = 0;                  // how the shell's schedule ends
+    req = makeReq("com.freebsdx.NightShift", static_cast<uint32_t>(NightShiftOpcode::SetConfig), 0x4E000502, &cfg, sizeof(cfg));
+    EXPECT_TRUE(NightShiftService::ProcessMessage(p.svc, req));
+    EXPECT_NEAR(got[8], 1.0, 1e-9);
+    EXPECT_EQ(NightLightService::state().temperature_k_, 2700u) << "how warm it was is kept";
+    for (uint32_t i = 0; i <= 100; ++i) {
+        NightLightState l{}; l.temperature_k_ = nightshift::kelvin(i);
+        EXPECT_EQ(nightshift::fromLight(l).intensity_, i);
+    }
+    NightLightService::init(nullptr);
+}
+
+TEST_F(ServiceRoundtrip, NightLightScheduleTimes) {
+    auto in = [](const char* a, const char* b, int h, int m) { return NightLightService::within(a, b, h * 60 + m); };
+    EXPECT_TRUE(in("22:00", "06:00", 22, 0));
+    EXPECT_TRUE(in("22:00", "06:00", 3, 30));
+    EXPECT_FALSE(in("22:00", "06:00", 6, 0));
+    EXPECT_FALSE(in("22:00", "06:00", 21, 59));
+    EXPECT_TRUE(in("09:00", "17:00", 12, 0));
+    EXPECT_FALSE(in("09:00", "17:00", 17, 0));
+    for (const char* bad : {"", "25:00", "12:60", "noon", "12", "12:30x"}) EXPECT_FALSE(in(bad, "06:00", 1, 0)) << bad;
+    EXPECT_FALSE(in("08:00", "08:00", 8, 0));
+}
+
+TEST_F(ServiceRoundtrip, NightLightScheduleSwitchesIt) {
+    const std::time_t now = std::time(nullptr);
+    auto hm = [](std::time_t t) { std::tm l{}; ::localtime_r(&t, &l); char b[6]; std::strftime(b, sizeof(b), "%H:%M", &l); return std::string(b); };
+    auto schedule = [&](std::time_t from, std::time_t to) {
+        NightLightScheduleRequest sr{}; sr.enabled_ = 1;
+        std::strncpy(sr.from_time_, hm(from).c_str(), sizeof(sr.from_time_) - 1);
+        std::strncpy(sr.to_time_, hm(to).c_str(), sizeof(sr.to_time_) - 1);
+        auto p = makePipe();
+        NightLightService::handleMessage(makeReq("com.freebsdx.NightLight", static_cast<uint32_t>(NightLightOpcode::SetSchedule), 0x4E000503, &sr, sizeof(sr)), p.svc);
+    };
+    schedule(now - 3600, now + 3600);
+    EXPECT_EQ(NightLightService::state().enabled_, 1u);
+    auto st = NightLightService::state();
+    st.enabled_ = 0;                                       // by hand, in between
+    NightLightService::set(st);
+    NightLightService::tick();
+    EXPECT_EQ(NightLightService::state().enabled_, 0u) << "it stays as the user put it";
+    st.enabled_ = 1;
+    NightLightService::set(st);
+    schedule(now + 3600, now + 7200);
+    EXPECT_EQ(NightLightService::state().enabled_, 0u);
+    st = NightLightService::state();
+    st.schedule_enabled_ = 0;
+    NightLightService::set(st);
+    NightLightService::tick();
 }
 
 TEST_F(ServiceRoundtrip, ColorFilterSetTypeReflectedInState) {

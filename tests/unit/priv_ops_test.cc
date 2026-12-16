@@ -284,3 +284,31 @@ TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {
     }
     EXPECT_GT(accepted, 100);   // the generator does reach the accepting paths
 }
+
+// ── disk.*, power.profile, vpn.*, zfs.snapshot ────────────────────────────────
+
+TEST(PrivOps, DisksByNameOnly) {
+    for (const char* v : {kDiskMount, kDiskUnmount}) {
+        EXPECT_TRUE(knownVerb(v));
+        EXPECT_TRUE(validateOp(v, "da0s1"));
+        for (const char* a : {"", "/dev/da0s1", "../da0", "da0s1 /etc", "-a0", "msdosfs/X"}) EXPECT_FALSE(validateOp(v, a)) << v << " " << a;
+    }
+    EXPECT_TRUE(validateOp(kDiskFormat, "da0s1:ufs:data"));
+    for (const char* a : {"", "da0s1", "da0s1:ext4:", "da0s1:ufs:-N", "da0s1:ufs:x y"}) EXPECT_FALSE(validateOp(kDiskFormat, a)) << a;
+}
+
+TEST(PrivOps, ProfileVpnAndSnapshot) {
+    for (const char* a : {"performance", "balanced", "saver"}) EXPECT_TRUE(validateOp(kPowerProfile, a));
+    for (const char* a : {"", "50", "emergency"}) EXPECT_FALSE(validateOp(kPowerProfile, a)) << a;
+    for (const char* v : {kVpnUp, kVpnDown}) {
+        EXPECT_TRUE(validateOp(v, "wg0"));
+        EXPECT_TRUE(validateOp(v, ""));
+        for (const char* a : {"../wg0", "-x", "wg0 up", "wg0;id"}) EXPECT_FALSE(validateOp(v, a)) << a;
+    }
+    const std::string conf = "wg0\n[Interface]\nPrivateKey=YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress=10.0.0.2/24\n"
+                             "[Peer]\nPublicKey=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs=10.0.0.0/24\n";
+    EXPECT_TRUE(validateOp(kVpnImport, conf));
+    EXPECT_FALSE(validateOp(kVpnImport, conf + "PostUp=id\n"));
+    EXPECT_TRUE(validateOp(kZfsSnapshot, "1"));
+    for (const char* a : {"", "zroot", "zroot/home@x"}) EXPECT_FALSE(validateOp(kZfsSnapshot, a)) << a;
+}

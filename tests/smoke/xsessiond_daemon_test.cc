@@ -158,6 +158,14 @@ int main(int argc, char** argv) {
                                   "network={\n\tssid=\"Cafe\"\n\tkey_mgmt=NONE\n}\n"; }
     ::chmod(wifi.c_str(), 0600);
     ::setenv("XSESSIOND_WIFI_CONF", wifi.c_str(), 1);
+    // VPN configurations: one put there by hand, one with a command in it.
+    const std::string vpn = std::string(dir) + "/vpn";
+    ::mkdir(vpn.c_str(), 0700);
+    const std::string vpn_conf = "[Interface]\nPrivateKey=YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress=10.0.0.2/24\n"
+                                 "[Peer]\nPublicKey=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs=10.0.0.0/24\n";
+    { std::ofstream f(vpn + "/mine.conf"); f << vpn_conf; }
+    { std::ofstream f(vpn + "/bad.conf"); f << "[Interface]\nPostUp=touch " << dir << "/ran\n" << vpn_conf.substr(12); }
+    ::setenv("XSESSIOND_VPN_DIR", vpn.c_str(), 1);
     // Stands in for /sbin/shutdown, and only writes down how it was called.
     const std::string down = g_devdir + "shutdown.sh";
     { std::ofstream f(down); f << "#!/bin/sh\necho \"$@\" >> " << g_devdir << "down\n"; }
@@ -248,6 +256,30 @@ int main(int argc, char** argv) {
         std::ifstream f(g_devdir + "/updates");
         std::stringstream got; got << f.rdbuf();
         check("the updater got its one word", got.str() == "check 1\ninstall 1\n");
+    }
+
+    // --- VPN configurations, disks, the power profile, snapshots --------------------
+    // (Never anything that could change the machine this runs on, even as root.)
+    {
+        struct stat st{};
+        check("vpn.import", runPrivilegedOp("vpn.import", "wg-test\n" + vpn_conf) == 0);
+        check("kept for root alone", ::stat((vpn + "/wg-test.conf").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+        check("one added here is replaced", runPrivilegedOp("vpn.import", "wg-test\n" + vpn_conf) == 0);
+        check("one put there by hand isn't (-EEXIST)", runPrivilegedOp("vpn.import", "mine\n" + vpn_conf) == -EEXIST);
+        check("one with a command is refused", runPrivilegedOp("vpn.import", "x\n[Interface]\nPostUp=id\n" + vpn_conf.substr(12)) == -EINVAL);
+        check("a name that is a path is refused", runPrivilegedOp("vpn.import", "../x\n" + vpn_conf) == -EINVAL);
+        check("vpn.up of one with a command is refused (-EPERM)", runPrivilegedOp("vpn.up", "bad") == -EPERM);
+        check("and it didn't run", ::stat((std::string(dir) + "/ran").c_str(), &st) != 0);
+        check("vpn.up of none (-ENOENT)", runPrivilegedOp("vpn.up", "absent") == -ENOENT);
+        check("vpn.down of one not brought up here (-ENODEV)", runPrivilegedOp("vpn.down", "mine") == -ENODEV);
+        check("disk.mount of no such disk (-ENODEV)", runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV);
+        check("disk.format of no such disk (-ENODEV)", runPrivilegedOp("disk.format", "zz99s1:ufs:") == -ENODEV);
+        bool each = true;
+        for (int i = 0; i < 10; ++i) each = each && runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV;
+        check("one right after another is answered too", each);
+        check("disk.mount by path refused", runPrivilegedOp("disk.mount", "/dev/zz99s1") == -EINVAL);
+        check("an unknown power profile refused", runPrivilegedOp("power.profile", "turbo") == -EINVAL);
+        check("zfs.snapshot of a named dataset refused", runPrivilegedOp("zfs.snapshot", "zroot") == -EINVAL);
     }
 
     // --- Power off and restart ----------------------------------------------------

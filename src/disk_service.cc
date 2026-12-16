@@ -6,11 +6,15 @@
 
 #include "xserver/disk_service.h"
 #include "xserver/shell_util.h"
+#include "xserver/usb_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
 #include "xserver/async_shell.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -37,14 +41,7 @@ bool DiskService::isValidDevice(const std::string& dev) noexcept {
     return true;
 }
 
-bool DiskService::isValidPath(const std::string& path) noexcept {
-    if (path.empty() || path.size() > 128 || path[0] != '/') return false;
-    for (char c : path)
-        if (!std::isalnum(static_cast<unsigned char>(c)) &&
-            c != '/' && c != '_' && c != '.' && c != '-')
-            return false;
-    return true;
-}
+static std::string wire(const char* s, size_t max) { return std::string(s, strnlen(s, max)); }
 
 // ── Size helpers ──────────────────────────────────────────────────────────────
 
@@ -295,77 +292,46 @@ void DiskService::handleMessage(const XBusMessage& msg,
         return;
     }
 
-    // ── Mount ─────────────────────────────────────────────────────────────────
-    if (op == DiskOpcode::Mount) {
-        const auto* req = reinterpret_cast<const DiskMountRequest*>(msg.payload_);
-        std::string dev(req->device_,      strnlen(req->device_,      sizeof(req->device_)));
-        std::string mnt(req->mount_point_, strnlen(req->mount_point_, sizeof(req->mount_point_)));
-        if (!isValidDevice(dev) || !isValidPath(mnt)) {
-            sendStatus(client, txn, false, "Invalid device or mount point"); return;
+    // ── Mount, unmount, format: the root daemon's (what it refuses: disk_ops.h) ──
+    if (op == DiskOpcode::Mount || op == DiskOpcode::Unmount || op == DiskOpcode::Format) {
+        std::string verb, arg, done;
+        if (op == DiskOpcode::Format) {
+            DiskFormatRequest req{};
+            std::memcpy(&req, msg.payload_, sizeof(req));
+            std::string fs = wire(req.fs_type_, sizeof(req.fs_type_));
+            if (fs == "msdos") fs = "fat32";
+            verb = xserver::privops::kDiskFormat;
+            arg = wire(req.device_, sizeof(req.device_)) + ":" + fs + ":" + wire(req.label_, sizeof(req.label_));
+            done = "Format complete";
+        } else {                                  // (both start with the partition's name)
+            arg = wire(reinterpret_cast<const char*>(msg.payload_), sizeof(DiskNameRequest::name_));
+            verb = op == DiskOpcode::Mount ? xserver::privops::kDiskMount : xserver::privops::kDiskUnmount;
+            done = op == DiskOpcode::Mount ? "Mounted in /media/" + arg : "Unmounted";
         }
-        std::thread([dev, mnt, client, txn]() {
-            try {
-                int rc = -1;
-                std::string out = fbx::xserver::spawnArgvCapture({"mount", "/dev/" + dev, mnt},
-                                                                 {.timeout_sec = 60, .exit_code = &rc, .merge_stderr = true});
-                broadcastDiskChanged();
-                DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? "Mounted" : out);
-            } catch (...) {
-                DiskService::sendStatus(client, txn, false, "Internal error");
-            }
-        }).detach();
-        return;
-    }
-
-    // ── Unmount ───────────────────────────────────────────────────────────────
-    if (op == DiskOpcode::Unmount) {
-        const auto* req = reinterpret_cast<const DiskNameRequest*>(msg.payload_);
-        std::string dev(req->name_, strnlen(req->name_, sizeof(req->name_)));
-        if (!isValidDevice(dev)) { sendStatus(client, txn, false, "Invalid device"); return; }
-        std::thread([dev, client, txn]() {
-            try {
-                int rc = -1;
-                std::string out = fbx::xserver::spawnArgvCapture({"umount", "/dev/" + dev},
-                                                                 {.timeout_sec = 60, .exit_code = &rc, .merge_stderr = true});
-                broadcastDiskChanged();
-                DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? "Unmounted" : out);
-            } catch (...) {
-                DiskService::sendStatus(client, txn, false, "Internal error");
-            }
-        }).detach();
-        return;
-    }
-
-    // ── Format ────────────────────────────────────────────────────────────────
-    if (op == DiskOpcode::Format) {
-        const auto* req = reinterpret_cast<const DiskFormatRequest*>(msg.payload_);
-        std::string dev(req->device_, strnlen(req->device_, sizeof(req->device_)));
-        std::string fs (req->fs_type_,strnlen(req->fs_type_,sizeof(req->fs_type_)));
-        std::string lbl(req->label_,  strnlen(req->label_,  sizeof(req->label_)));
-
-        if (!isValidDevice(dev)) { sendStatus(client, txn, false, "Invalid device"); return; }
-
-        // Build format command based on fs type
-        // argv: the label is client text, only ever an argument.
-        std::vector<std::string> cmd;
-        if (fs == "ufs") {
-            cmd = {"newfs"};
-        } else if (fs == "msdos" || fs == "fat32") {
-            cmd = {"newfs_msdos", "-F", "32"};
-        } else {
-            sendStatus(client, txn, false, "Unsupported filesystem: " + fs);
+        if (!xserver::privops::validateOp(verb, arg)) {
+            sendStatus(client, txn, false, op == DiskOpcode::Format
+                ? "A label can have up to 11 letters, digits, - and _." : "That isn't a partition.");
             return;
         }
-        if (!lbl.empty()) { cmd.push_back("-L"); cmd.push_back(lbl); }
-        cmd.push_back("/dev/" + dev);
-
-        std::thread([cmd = std::move(cmd), client, txn]() mutable {
+        std::thread([verb, arg, done, op, client, txn]() {
             try {
-                int rc = -1;
-                // No timeout: killing newfs partway would leave a half-formatted disk.
-                std::string out = fbx::xserver::spawnArgvCapture(std::move(cmd), {.exit_code = &rc, .merge_stderr = true});
+                const int rc = xserver::runPrivilegedOp(verb, arg);
                 broadcastDiskChanged();
-                DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? "Format complete" : out);
+                const char* why = "";
+                switch (rc) {
+                case 0:       break;
+                case -EPERM:  why = "The system uses that disk, so it can't be changed from here."; break;
+                case -EBUSY:  why = "Something on it is in use. Close it, or unmount it first, and try again."; break;
+                case -EAGAIN: why = "The system is busy with something else. Try again in a moment."; break;
+                case -ENODEV: why = "There is no such partition any more."; break;
+                case -ENOENT: why = "It isn't mounted."; break;
+                case -EFTYPE: why = "FreeBSD-X can't read what is on it."; break;
+                case -EINVAL: why = "Restart the computer first, to finish the last update."; break;   // an older xsessiond
+                case xserver::kBrokerUnreachable: why = "The system service (xsessiond) isn't running."; break;
+                default: why = op == DiskOpcode::Format ? "It couldn't be formatted." : op == DiskOpcode::Mount
+                                                        ? "It couldn't be mounted." : "It couldn't be unmounted."; break;
+                }
+                DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? done : why);
             } catch (...) {
                 DiskService::sendStatus(client, txn, false, "Internal error");
             }
@@ -380,11 +346,9 @@ void DiskService::handleMessage(const XBusMessage& msg,
         if (!isValidDevice(dev)) { sendStatus(client, txn, false, "Invalid device"); return; }
         std::thread([dev, client, txn]() {
             try {
-                int rc = -1;
-                std::string out = fbx::xserver::spawnArgvCapture({"camcontrol", "eject", "/dev/" + dev},
-                                                                 {.timeout_sec = 60, .exit_code = &rc, .merge_stderr = true});
+                const std::string why = fbx::xserver::UsbService::ejectDisk(dev);
                 broadcastDiskChanged();
-                DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? "Ejected" : out);
+                DiskService::sendStatus(client, txn, why.empty(), why.empty() ? "Ejected" : why);
             } catch (...) {
                 DiskService::sendStatus(client, txn, false, "Internal error");
             }

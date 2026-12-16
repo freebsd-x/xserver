@@ -91,3 +91,27 @@ TEST(Idle, LidClosedIsDarkAtOnceAndLocks) {
     n.locked_secs = 1000;
     EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Active);
 }
+
+TEST(Idle, SleepsOnceWhenAsked) {
+    Settings s{600, 600, 30};
+    s.sleep_secs = 900;
+    Now n;
+    n.idle_secs = 899;
+    EXPECT_FALSE(decide(s, n).sleep);
+    n.idle_secs = 900;
+    EXPECT_TRUE(decide(s, n).sleep);
+    n.locked = true;
+    EXPECT_TRUE(decide(s, n).sleep);                  // locked or not
+    n.slept = true;
+    EXPECT_FALSE(decide(s, n).sleep);                 // woken without a key: stays awake
+    n.slept = false;
+    n.held = true;
+    EXPECT_FALSE(decide(s, n).sleep);                 // a film
+    n.held = false;
+    n.at_greeter = true;
+    EXPECT_FALSE(decide(s, n).sleep);
+    s.sleep_secs = 0;
+    n.at_greeter = false;
+    n.idle_secs = 1u << 30;
+    EXPECT_FALSE(decide(s, n).sleep);                 // never
+}

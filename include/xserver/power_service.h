@@ -21,13 +21,14 @@ public:
     // Powers this computer off, or restarts it. Only for the shell and Settings.
     static void leave(bool restart) noexcept;
 
+    // The lid was shut: what Settings > When Lid Closes says.
+    static void lidClosed() noexcept;
+
     static shared::PowerState getPowerState() noexcept;
     static shared::PowerLidAction getLidPolicy() noexcept;
     static uint32_t getSleepTimeoutSeconds() noexcept;
 
 private:
-    static shared::PowerLidAction lid_policy_;
-    static uint32_t               sleep_timeout_seconds_;
     static uint32_t               last_on_ac_;  // 0xFF = uninitialised
 };
 

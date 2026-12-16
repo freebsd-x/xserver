@@ -206,6 +206,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
                is(PowerOpcode::GetSleepTimeout) || from({"settings"});
     if (svc == "com.freebsdx.Network")
         return is(NetworkOpcode::GetStatus) || from({"settings"});
+    if (svc == "com.freebsdx.NightLight")
+        return is(NightLightOpcode::GetState) || from({"settings"});
     if (svc == "com.freebsdx.VPN")
         return is(VpnOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.Bluetooth")
@@ -215,13 +217,15 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Disk")
         return is(DiskOpcode::ListDisks) || is(DiskOpcode::ListPartitions) || is(DiskOpcode::ListZpools) ||
                is(DiskOpcode::GetIoStats) || from({"diskmanager"});
+    if (svc == "com.freebsdx.Process")      // what everyone runs, and ending it
+        return from({"taskmanager"});
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands
         return from({"terminal"});
     if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only
         return from({"fbx-session"});
     if (svc == "com.freebsdx.AppManager")
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
-               from({"appmanager", "installer"});
+               from({"appmanager"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
