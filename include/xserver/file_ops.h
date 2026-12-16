@@ -19,7 +19,9 @@
 //   - a copy is made under a hidden name and takes its own when it's whole, so a
 //     stopped or failed one leaves nothing half done;
 //   - only emptying the Trash deletes for good (and a move to another drive, the
-//     files it has copied and that haven't changed since).
+//     files it has copied and that haven't changed since);
+//   - undoing follows the same rules: what was copied goes to the Trash, and what
+//     has changed since, or whose place is taken, stays as it is.
 // No desktop in here, so it can be tested on throwaway folders.
 namespace fbx::xserver::fileops {
 
@@ -66,14 +68,29 @@ struct Entry {
     std::string origin;        //   and where it was
 };
 
-// The folder's entries but the hidden ones, folders first, by name. 0 or an errno.
-int list(const Areas& areas, const std::string& path, std::vector<Entry>& out);
+// The folder's entries, folders first, by name; those whose name starts with a dot only
+// if `hidden`. 0 or an errno.
+int list(const Areas& areas, const std::string& path, std::vector<Entry>& out, bool hidden = false);
 // What's in the Trash, of every drive, the latest first.
 int listTrash(const Areas& areas, std::vector<Entry>& out);
 
-int rename(const Areas& areas, const std::string& item, const std::string& name);
+// One thing that was done, so it can be undone: what's at `to` now, and where it was.
+struct Change {
+    enum class What : uint8_t { Renamed, Made, Copied, Moved, Trashed };
+    What        what = What::Renamed;
+    bool        aside = false;          // Trashed to make room for the next
+    std::string from, to;               // (Made: no `from`)
+    dev_t       dev = 0;
+    ino_t       ino = 0;
+    off_t       size = 0;
+    timespec    mtime{};
+    timespec    when{};                 // when it was done
+};
+
+// What was done is added to `done` (nothing, if there was nothing to do).
+int rename(const Areas& areas, const std::string& item, const std::string& name, std::vector<Change>* done = nullptr);
 // `name` comes back as the one it got ("New Folder (2)").
-int makeFolder(const Areas& areas, const std::string& parent, std::string& name);
+int makeFolder(const Areas& areas, const std::string& parent, std::string& name, std::vector<Change>* done = nullptr);
 
 struct Progress {
     uint64_t    bytes = 0, total = 0;
@@ -90,8 +107,9 @@ struct Hooks {
 struct Outcome {
     uint32_t    done = 0, skipped = 0, failed = 0;
     bool        stopped = false;
-    std::string failed_name;   // the first
+    std::string failed_name{}; // the first
     int         error = 0;
+    std::vector<Change> changes{}; // in the order they were made
 };
 
 Outcome copy(const Areas& areas, const std::vector<std::string>& items, const std::string& folder, const Hooks& hooks);
@@ -100,11 +118,15 @@ Outcome trash(const Areas& areas, const std::vector<std::string>& items, const H
 // `items`: Entry::path of listTrash.
 Outcome restore(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks);
 Outcome emptyTrash(const Areas& areas, const Hooks& hooks);
+// Undoes `changes`, the last first, and takes out of them those it has undone.
+Outcome undo(const Areas& areas, std::vector<Change>& changes, const Hooks& hooks);
 
 // An errno, in words; and a whole outcome ("3 items copied", "1 couldn't be moved…").
 [[nodiscard]] std::string errorText(int error);
-enum class Verb : uint32_t { Copy = 1, Move = 2, Trash = 3, Restore = 4, Empty = 5 };
+enum class Verb : uint32_t { Copy = 1, Move = 2, Trash = 3, Restore = 4, Empty = 5, Undo = 6 };
 [[nodiscard]] std::string say(Verb verb, const Outcome& o);
+// Of an undo; `what`: the kind of the changes there were.
+[[nodiscard]] std::string sayUndone(Change::What what, const Outcome& o);
 
 // For the tests.
 [[nodiscard]] bool goodName(const std::string& name) noexcept;

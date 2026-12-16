@@ -256,9 +256,10 @@ std::string freeName(int dir, const std::string& name, bool folder) {
     return {};
 }
 
+constexpr const char* kPart = ".fbx-part-";
 std::string hiddenName() {
     static std::atomic<unsigned> count{0};
-    return ".fbx-part-" + std::to_string(::getpid()) + "-" + std::to_string(++count);
+    return kPart + std::to_string(::getpid()) + "-" + std::to_string(++count);
 }
 
 // ── The Trash ────────────────────────────────────────────────────────────────
@@ -362,7 +363,23 @@ std::string shorter(std::string s, size_t most) {
     return s.substr(0, most);
 }
 
-int toTrash(const Areas& areas, const Dir& dir, const std::string& name) {
+// What's at dir/name now, as `what` was done to it.
+void note(std::vector<Change>* done, Change::What what, const std::string& from, int dir, const std::string& to_folder, const std::string& name) {
+    struct stat st{};
+    if (!done || !look(dir, name, st)) return;
+    Change c;
+    c.what = what;
+    c.from = from;
+    c.to = join(to_folder, name);
+    c.dev = st.st_dev;
+    c.ino = st.st_ino;
+    c.size = st.st_size;
+    c.mtime = st.st_mtim;
+    (void)::clock_gettime(CLOCK_REALTIME, &c.when);
+    done->push_back(std::move(c));
+}
+
+int toTrash(const Areas& areas, const Dir& dir, const std::string& name, std::vector<Change>* done = nullptr) {
     struct stat st{};
     if (!look(dir.fd.get(), name, st)) return errno;
     if (isTrash(areas, join(dir.path, name))) return EINVAL;
@@ -390,7 +407,10 @@ int toTrash(const Areas& areas, const Dir& dir, const std::string& name) {
         }
         int e = ::write(fd.get(), text.data(), text.size()) == static_cast<ssize_t>(text.size()) ? 0 : (errno ? errno : ENOSPC);
         if (!e) e = renameNew(dir.fd.get(), name, can.files.get(), as);
-        if (!e) return 0;
+        if (!e) {
+            fileops::note(done, Change::What::Trashed, join(dir.path, name), can.files.get(), can.path, as);
+            return 0;
+        }
         (void)::unlinkat(can.info.get(), note.c_str(), 0);
         if (e != EEXIST) return e;
     }
@@ -483,31 +503,46 @@ struct Job {
         }
         if (as.empty()) return EEXIST;
 
+        std::vector<Change> done;
         if (moving && st.st_dev == to.dev) {
-            const int e = land(from.fd.get(), name, to, as, folder, replace);
-            if (e != EXDEV) return e;
+            const int e = land(from.fd.get(), name, to, as, folder, replace, done);
+            if (!e) note(&done, Change::What::Moved, here, to.fd.get(), to.path, as);
+            if (e != EXDEV) return keep(done, e);
         }
         Copier c(hooks, progress, moving);
         const std::string part = hiddenName();
         int e = c.tree(from.fd.get(), name, to.fd.get(), part);
         if (!e && moving && c.left_out) e = EFTYPE;                          // it can't all come along
-        if (!e) e = land(to.fd.get(), part, to, as, folder, replace);
+        if (!e) e = land(to.fd.get(), part, to, as, folder, replace && done.empty(), done);
         if (e) {
             (void)removeTree(to.fd.get(), part, to.dev, nullptr, nullptr);
-            return e;
+            return keep(done, e);
         }
+        note(&done, moving ? Change::What::Moved : Change::What::Copied, here, to.fd.get(), to.path, as);
         // It's all there, and on the disk. (Not stopped halfway now.)
         if (moving) {
             (void)::fsync(to.fd.get());
-            return removeTree(from.fd.get(), name, st.st_dev, &c.copied, nullptr);
+            // (Some of it still there as well: putting it back isn't one step then.)
+            if (const int left = removeTree(from.fd.get(), name, st.st_dev, &c.copied, nullptr)) return left;
         }
-        return 0;
+        return keep(done, 0);
     }
 
 private:
-    int land(int from, const std::string& name, const Dir& to, std::string as, bool folder, bool replace) {
+    // What was done stays noted, also when it ended halfway: the one that made room is
+    // in the Trash then.
+    int keep(std::vector<Change>& done, int e) {
+        for (auto& c : done) {
+            if (c.what == Change::What::Trashed && !e) c.aside = true;
+            out.changes.push_back(std::move(c));
+        }
+        return e;
+    }
+
+    // `as` comes back as the name it got.
+    int land(int from, const std::string& name, const Dir& to, std::string& as, bool folder, bool replace, std::vector<Change>& done) {
         if (replace)
-            if (const int e = toTrash(areas, to, as); e && e != ENOENT) return e;
+            if (const int e = toTrash(areas, to, as, &done); e && e != ENOENT) return e;
         for (int tries = 0; tries < 20; ++tries) {
             const int e = renameNew(from, name, to.fd.get(), as);
             if (e != EEXIST) return e;
@@ -669,14 +704,14 @@ Areas usersAreas() {
 
 // ── The operations ───────────────────────────────────────────────────────────
 
-int list(const Areas& areas, const std::string& path, std::vector<Entry>& out) {
+int list(const Areas& areas, const std::string& path, std::vector<Entry>& out, bool hidden) {
     int e = 0;
     const Dir d = areas.open(path, false, e);
     if (!d.fd.isValid()) return e;
     std::vector<std::string> in;
     if ((e = names(d.fd.get(), in)) != 0) return e;
     for (auto& n : in) {
-        if (n[0] == '.') continue;
+        if (n[0] == '.' && (!hidden || n.starts_with(kPart))) continue;   // (a copy being made is never shown)
         struct stat st{};
         if (!look(d.fd.get(), n, st)) continue;                  // just gone
         Entry x;
@@ -720,7 +755,7 @@ int listTrash(const Areas& areas, std::vector<Entry>& out) {
     return 0;
 }
 
-int rename(const Areas& areas, const std::string& item, const std::string& name) {
+int rename(const Areas& areas, const std::string& item, const std::string& name, std::vector<Change>* done) {
     const auto [parent, old] = split(item);
     if (!goodName(old) || !goodName(name)) return name.size() > 255 ? ENAMETOOLONG : EINVAL;
     int e = 0;
@@ -732,11 +767,14 @@ int rename(const Areas& areas, const std::string& item, const std::string& name)
     if (!look(d.fd.get(), old, a)) return errno;
     // "photo" to "Photo" where those are one name (a FAT drive).
     if (look(d.fd.get(), name, b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_nlink == 1)
-        return ::renameat(d.fd.get(), old.c_str(), d.fd.get(), name.c_str()) == 0 ? 0 : errno;
-    return renameNew(d.fd.get(), old, d.fd.get(), name);
+        e = ::renameat(d.fd.get(), old.c_str(), d.fd.get(), name.c_str()) == 0 ? 0 : errno;
+    else
+        e = renameNew(d.fd.get(), old, d.fd.get(), name);
+    if (!e) note(done, Change::What::Renamed, join(d.path, old), d.fd.get(), d.path, name);
+    return e;
 }
 
-int makeFolder(const Areas& areas, const std::string& parent, std::string& name) {
+int makeFolder(const Areas& areas, const std::string& parent, std::string& name, std::vector<Change>* done) {
     if (!goodName(name)) return name.size() > 255 ? ENAMETOOLONG : EINVAL;
     int e = 0;
     const Dir d = areas.open(parent, true, e);
@@ -744,7 +782,10 @@ int makeFolder(const Areas& areas, const std::string& parent, std::string& name)
     if (isTrash(areas, d.path)) return EPERM;
     const std::string wanted = name;
     for (unsigned n = 2; n < 10000; ++n) {
-        if (::mkdirat(d.fd.get(), name.c_str(), 0755) == 0) return 0;
+        if (::mkdirat(d.fd.get(), name.c_str(), 0755) == 0) {
+            note(done, Change::What::Made, {}, d.fd.get(), d.path, name);
+            return 0;
+        }
         if (errno != EEXIST) return errno;
         name = numbered(wanted, n, true);
     }
@@ -767,7 +808,7 @@ Outcome trash(const Areas& areas, const std::vector<std::string>& items, const H
         job.step(name);
         int e = goodName(name) ? 0 : EINVAL;
         const Dir d = e ? Dir{} : areas.open(parent, true, e);
-        job.count(name, e ? e : toTrash(areas, d, name));
+        job.count(name, e ? e : toTrash(areas, d, name, &job.out.changes));
     }
     return job.out;
 }
@@ -824,6 +865,91 @@ Outcome emptyTrash(const Areas& areas, const Hooks& hooks) {
     return job.out;
 }
 
+// ── Undoing ──────────────────────────────────────────────────────────────────
+
+namespace {
+
+// Nothing in dir/name changed after `when`. (The time a change is stamped with can't be
+// set by a program, as a file's own date can.)
+bool unchangedSince(int dir, const std::string& name, const timespec& when, const Hooks& hooks, bool top = true, int depth = 0) {
+    struct stat st{};
+    if (depth > kDeepest || (hooks.stop && hooks.stop->load()) || !look(dir, name, st)) return false;
+    // (Its own last name is what it was given just before.)
+    if (!top && (st.st_ctim.tv_sec > when.tv_sec || (st.st_ctim.tv_sec == when.tv_sec && st.st_ctim.tv_nsec > when.tv_nsec))) return false;
+    if (!S_ISDIR(st.st_mode)) return true;
+    const UniqueFd fd(::openat(dir, name.c_str(), kFolder));
+    std::vector<std::string> in;
+    if (!fd.isValid() || names(fd.get(), in) != 0) return false;
+    return std::all_of(in.begin(), in.end(), [&](const std::string& n) { return unchangedSince(fd.get(), n, when, hooks, false, depth + 1); });
+}
+
+// 0: undone. Nothing is asked: what's in the way stays.
+int undoOne(Job& job, const std::vector<TrashCan>& all, const Change& c) {
+    const Areas& areas = job.areas;
+    const auto [folder, name] = split(c.to);
+    int e = 0;
+    const Dir now = areas.open(folder, true, e);
+    if (!now.fd.isValid()) return e;
+    struct stat st{};
+    if (!look(now.fd.get(), name, st)) return errno;
+    // The very one, as it was. (A folder's own date changes with what's put in it: that
+    // matters only where it would go away with it.)
+    if (st.st_dev != c.dev || st.st_ino != c.ino) return ESTALE;
+    if ((!S_ISDIR(st.st_mode) || c.what == Change::What::Copied) &&
+        (st.st_size != c.size || st.st_mtim.tv_sec != c.mtime.tv_sec || st.st_mtim.tv_nsec != c.mtime.tv_nsec)) return ESTALE;
+
+    switch (c.what) {
+    case Change::What::Made:                                     // an empty one, or it stays
+        return ::unlinkat(now.fd.get(), name.c_str(), AT_REMOVEDIR) == 0 ? 0 : errno == ENOTEMPTY || errno == EEXIST ? ESTALE : errno;
+    case Change::What::Copied:
+        if (!unchangedSince(now.fd.get(), name, c.when, job.hooks)) return job.stopped() ? ECANCELED : ESTALE;
+        return toTrash(areas, now, name);
+    case Change::What::Renamed: case Change::What::Moved: case Change::What::Trashed: break;
+    }
+    const auto [back, old] = split(c.from);
+    const bool trashed = c.what == Change::What::Trashed;
+    const auto can = std::find_if(all.begin(), all.end(), [&, p = folder](const TrashCan& t) { return t.path == p; });
+    if (trashed && (can == all.end() || originOf(*can, name) != c.from)) return ENOENT;
+    const Dir to = trashed ? openMaking(areas, back, e) : areas.open(back, true, e);
+    if (!to.fd.isValid()) return e;
+    if (isTrash(areas, to.path)) return EPERM;
+    if (c.what == Change::What::Renamed) {                       // ("Photo" to "photo" again, on a FAT drive)
+        struct stat there{};
+        if (look(to.fd.get(), old, there) && there.st_dev == st.st_dev && there.st_ino == st.st_ino && st.st_nlink == 1)
+            return ::renameat(now.fd.get(), name.c_str(), to.fd.get(), old.c_str()) == 0 ? 0 : errno;
+        return renameNew(now.fd.get(), name, to.fd.get(), old);
+    }
+    const int r = job.put(now, name, to, old, true);
+    if (r == 0 && trashed) (void)::unlinkat(can->info.get(), (name + ".trashinfo").c_str(), 0);
+    return r == -1 ? EEXIST : r;
+}
+
+}  // namespace
+
+Outcome undo(const Areas& areas, std::vector<Change>& changes, const Hooks& hooks) {
+    Hooks quiet = hooks;
+    quiet.ask = nullptr;
+    Job job{areas, quiet, {}, {}};
+    job.progress.items = static_cast<uint32_t>(std::count_if(changes.begin(), changes.end(), [](const Change& c) { return !c.aside; }));
+    const auto all = cans(areas);
+    std::vector<Change> left;
+    for (size_t i = changes.size(); i-- > 0;) {
+        Change& c = changes[i];
+        if (job.stopped()) { left.push_back(std::move(c)); continue; }
+        const std::string name = split(c.from.empty() ? c.to : c.from).second;
+        // What made room goes back only after the one that took it.
+        const bool waits = c.aside && !left.empty() && left.back().to == c.from;
+        if (!c.aside) job.step(name);
+        const int e = waits ? 0 : undoOne(job, all, c);
+        if (waits || e) left.push_back(c);
+        if (!waits && (e || !c.aside)) job.count(name, e);
+    }
+    std::reverse(left.begin(), left.end());
+    changes = std::move(left);
+    job.out.changes.clear();
+    return job.out;
+}
+
 // ── In words ─────────────────────────────────────────────────────────────────
 
 std::string errorText(int e) {
@@ -846,6 +972,26 @@ std::string errorText(int e) {
         case EBUSY:        return "It's in use.";
         default:           return std::string(std::strerror(e)) + ".";
     }
+}
+
+std::string sayUndone(Change::What what, const Outcome& o) {
+    const bool one = o.done == 1;
+    const std::string n = std::to_string(o.done) + (one ? " item " : " items ");
+    std::string s;
+    if (o.done) switch (what) {
+        case Change::What::Renamed: s = "Undone: it has its old name again."; break;
+        case Change::What::Made:    s = "Undone: the new folder is gone."; break;
+        case Change::What::Copied:  s = std::string("Undone: ") + (one ? "the copy is" : std::to_string(o.done) + " copies are") + " in the Trash."; break;
+        case Change::What::Moved:   s = "Undone: " + n + "moved back."; break;
+        case Change::What::Trashed: s = "Undone: " + n + "put back."; break;
+    }
+    if (o.failed) {
+        const std::string why = o.error == ESTALE ? "It has changed since." : o.error == EEXIST ? "Something else has that name now." : errorText(o.error);
+        s += std::string(s.empty() ? "" : " ") +
+             (o.failed == 1 ? "“" + shorter(o.failed_name, 80) + "” stays as it is. " : std::to_string(o.failed) + " items stay as they are. “" + shorter(o.failed_name, 60) + "”: ") + why;
+    }
+    if (o.stopped) s += std::string(s.empty() ? "" : " ") + "Stopped.";
+    return s.empty() ? "There's nothing to undo." : s;
 }
 
 std::string say(Verb verb, const Outcome& o) {

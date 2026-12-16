@@ -40,6 +40,17 @@ int g_small = 0;                             // requests being answered
 FilesVerb g_held_verb{};
 std::vector<std::string> g_held;
 
+// The last thing each window did, for it to undo. Gone with its connection.
+std::map<std::weak_ptr<IpcSocket>, std::vector<fileops::Change>, std::owner_less<>> g_undo;
+
+void remember(const std::shared_ptr<IpcSocket>& client, std::vector<fileops::Change> changes) {
+    std::lock_guard lk(g_mu);
+    std::erase_if(g_undo, [](const auto& u) { return u.first.expired(); });
+    if (!client) return;
+    if (changes.empty()) g_undo.erase(client);
+    else g_undo[client] = std::move(changes);
+}
+
 template <size_t N>
 void putText(char (&to)[N], const std::string& s) {
     size_t n = std::min(s.size(), N - 1);
@@ -125,13 +136,17 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     if (op == FilesOpcode::Rename || op == FilesOpcode::NewFolder) {
         if (text.size() != 2) { reply(client, msg, EINVAL); return; }
         std::string name = text[1];
-        const int e = op == FilesOpcode::Rename ? fileops::rename(areas, text[0], name) : fileops::makeFolder(areas, text[0], name);
+        std::vector<fileops::Change> done;
+        const int e = op == FilesOpcode::Rename ? fileops::rename(areas, text[0], name, &done) : fileops::makeFolder(areas, text[0], name, &done);
+        if (!done.empty()) remember(client, std::move(done));
         reply(client, msg, e, name);
         return;
     }
     std::vector<fileops::Entry> entries;
     if (op == FilesOpcode::List && text.size() != 1) { reply(client, msg, EINVAL); return; }
-    const int e = op == FilesOpcode::List ? fileops::list(areas, text[0], entries) : fileops::listTrash(areas, entries);
+    shared::FilesList want{};
+    std::memcpy(&want, msg.payload_, sizeof(want));
+    const int e = op == FilesOpcode::List ? fileops::list(areas, text[0], entries, want.hidden_ != 0) : fileops::listTrash(areas, entries);
     if (e) { reply(client, msg, e); return; }
     std::string out;
     for (const auto& x : entries) {
@@ -188,7 +203,15 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         to = text.front();
         text.erase(text.begin());
     }
+    std::vector<fileops::Change> changes;
+    auto what = fileops::Change::What::Renamed;
+    if (verb == FilesVerb::Undo) {
+        std::lock_guard lk(g_mu);
+        if (const auto it = g_undo.find(job->client); it != g_undo.end()) changes = std::move(it->second);
+        if (!changes.empty()) what = changes.back().what;
+    }
     switch (verb) {
+        case FilesVerb::Undo:    o = fileops::undo(areas, changes, hooks); break;
         case FilesVerb::Copy:    o = fileops::copy(areas, text, to, hooks); break;
         case FilesVerb::Move:    o = fileops::move(areas, text, to, hooks); break;
         case FilesVerb::Trash:   o = fileops::trash(areas, text, hooks); break;
@@ -197,6 +220,10 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
     }
     LOG_INFO("Files: job {} (verb {}): {} done, {} skipped, {} failed{}", job->id, static_cast<uint32_t>(verb), o.done, o.skipped, o.failed,
              o.stopped ? ", stopped" : "");
+    if (verb != FilesVerb::Undo) changes = std::move(o.changes);
+    // (A job that did nothing leaves what could be undone before it.)
+    if (verb == FilesVerb::Undo || o.done || !changes.empty()) remember(job->client.lock(), std::move(changes));
+    bool undoable = false;
     if (verb == FilesVerb::Move && o.done) {                     // what was cut isn't there to paste again
         std::lock_guard lk(g_mu);
         if (g_held_verb == FilesVerb::Move) { g_held.clear(); g_held_verb = {}; }
@@ -204,9 +231,10 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
     {
         std::lock_guard lk(g_mu);                                // the next may start once it's heard
         g_jobs.erase(job->id);
+        undoable = g_undo.contains(job->client);
     }
-    shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, 0, o.failed, {}};
-    putText(ev.text_, fileops::say(static_cast<fileops::Verb>(verb), o));
+    shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, undoable ? 1u : 0u, o.failed, {}};
+    putText(ev.text_, verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
     tell(*job, ev, true);
 }
 
@@ -258,7 +286,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         shared::FilesJob want{};
         std::memcpy(&want, msg.payload_, sizeof(want));
         const bool job_like = op == FilesOpcode::Start || op == FilesOpcode::Hold;
-        const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places || (op == FilesOpcode::Start && want.verb_ == FilesVerb::Empty);
+        const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places ||
+                              (op == FilesOpcode::Start && (want.verb_ == FilesVerb::Empty || want.verb_ == FilesVerb::Undo));
         if (!wordless) {
             auto got = textOf(fd);
             if (!got) { refuse(EINVAL); return; }
@@ -267,7 +296,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         if (job_like) {
             const auto v = static_cast<uint32_t>(want.verb_);
             const bool places = want.verb_ == FilesVerb::Copy || want.verb_ == FilesVerb::Move;
-            if (v < 1 || v > 5 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start && places ? 2u : 1u))) {
+            if (v < 1 || v > 6 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start && places ? 2u : 1u))) {
                 refuse(EINVAL);
                 return;
             }
@@ -324,6 +353,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
 
 void FilesService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
     std::lock_guard lk(g_mu);
+    g_undo.erase(client);
     for (const auto& [id, job] : g_jobs) {
         if (job->client.lock() != client) continue;
         { std::lock_guard jl(job->mu); job->stop = true; }

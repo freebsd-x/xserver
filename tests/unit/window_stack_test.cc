@@ -744,3 +744,19 @@ TEST(WindowStackPlace, AWindowWithItsOwnBarStaysWhereItWas) {
     ws.removeWindow(4);
     EXPECT_EQ(first, told);
 }
+
+TEST(WindowStackPlace, DrawnOnWholePixelsWhenItIsStill) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 691, 432);                // centred: it starts on a half
+    const auto at = [&] { return ws.getWindowsForOutput(0).front().position_; };
+    ASSERT_FLOAT_EQ(614.5f, ws.getWindows().front().position_.x_);
+    EXPECT_FLOAT_EQ(615.0f, at().x_);
+    ws.setOutputScale(0, 1.5f);                               // whole ones of the screen, not logical ones
+    EXPECT_FLOAT_EQ(std::round(at().x_ * 1.5f), at().x_ * 1.5f);
+    int picture = 0;
+    ws.updateSurface(1, reinterpret_cast<VkImage>(&picture), 1037, 648, 0, 0, 0, 0, 1.0f, {691, 432});
+    const auto size = ws.getWindowsForOutput(0).front().size_;
+    EXPECT_FLOAT_EQ(1037.0f, size.width_ * 1.5f);             // one of its pixels to one of the screen's
+    EXPECT_FLOAT_EQ(648.0f, size.height_ * 1.5f);
+    EXPECT_FLOAT_EQ(691.0f, ws.getWindows().front().size_.width_);
+}

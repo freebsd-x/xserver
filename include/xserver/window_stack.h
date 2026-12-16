@@ -302,11 +302,32 @@ public:
         const auto& ws = workspaces_[active_workspace_];
         float x_off = (output_idx < outputs_.size()) ? outputs_[output_idx].x_offset_ : 0.0f;
 
+        // A window that isn't moving is on whole pixels of the screen. (Centred on a half
+        // one, all of it was blurred.)
+        const float scale = getOutputScale(output_idx);
+        const auto whole = [scale, x_off](const Window& w) -> xkit::Offset {
+            xkit::Offset at{w.position_.x_ - x_off, w.position_.y_};
+            if (scale <= 0.0f || std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||
+                std::abs(w.position_.y_ - w.target_position_.y_) > 0.1f) return at;
+            return {std::round(at.x_ * scale) / scale, std::round(at.y_ * scale) / scale};
+        };
+
+        // Likewise its size, if its frame is as many pixels as that to within one: 691 at
+        // 150% is 1036.5, and drawn in 1037, which went blurred into the half.
+        const auto exact = [scale](Window& w) {
+            const auto side = [scale](float now, float wanted, uint32_t pixels) {
+                return std::abs(now - wanted) < 0.1f && std::abs(static_cast<float>(pixels) - now * scale) <= 1.0f
+                           ? static_cast<float>(pixels) / scale : now;
+            };
+            if (scale <= 0.0f || w.frame_w_ == 0 || w.frame_h_ == 0) return;
+            w.size_ = {side(w.size_.width_, w.target_size_.width_, w.frame_w_), side(w.size_.height_, w.target_size_.height_, w.frame_h_)};
+        };
+
         // Build lookup of current animated positions for subsurface parent resolution.
         std::unordered_map<uint32_t, xkit::Offset> parent_pos;
         for (const auto& w : ws.windows_) {
             if (!w.is_subsurface_)
-                parent_pos[w.surface_id_] = w.position_;
+                parent_pos[w.surface_id_] = whole(w);
         }
 
         std::vector<Window> result;
@@ -316,8 +337,9 @@ public:
                 auto pit = parent_pos.find(w.parent_id_);
                 if (pit == parent_pos.end()) continue; // parent not visible
                 Window adjusted = w;
-                adjusted.position_.x_ = pit->second.x_ + w.sub_x_ - x_off;
+                adjusted.position_.x_ = pit->second.x_ + w.sub_x_;
                 adjusted.position_.y_ = pit->second.y_ + w.sub_y_;
+                exact(adjusted);
                 result.push_back(std::move(adjusted));
                 continue;
             }
@@ -325,8 +347,9 @@ public:
             if (!w.is_shell_ && w.layer_ < 0 && w.output_idx_ != output_idx) continue;
             Window adjusted = w;
             // Shift to output-local coordinates so the compositor renders correctly.
-            adjusted.position_.x_        -= x_off;
+            adjusted.position_            = whole(w);
             adjusted.target_position_.x_ -= x_off;
+            exact(adjusted);
             result.push_back(std::move(adjusted));
         }
         // Sort by z-order: background(0) → bottom(1) → normal(-1) → top(2) → shell → overlay(3)

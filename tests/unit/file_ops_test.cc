@@ -2,6 +2,7 @@
 // another place beside the test, on another file system where there is one.
 #include "xserver/file_ops.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 
 using namespace fbx::xserver;
@@ -397,6 +399,152 @@ TEST_F(FileOps, AReadOnlyPlaceIsOnlyRead) {
     EXPECT_EQ(EROFS, copy(with, {home + "/f"}, snaps + "/snap/me", quiet).error);
     EXPECT_EQ(EROFS, rename(with, snaps + "/snap/me/f", "g"));
     fs::remove_all(snaps);
+}
+
+// ── Undoing ──────────────────────────────────────────────────────────────────
+
+TEST_F(FileOps, HiddenNamesAreListedWhenAsked) {
+    write(home + "/.profile", "");
+    write(home + "/.fbx-part-1-1", "");
+    write(home + "/a", "");
+    std::vector<Entry> some, all;
+    EXPECT_EQ(0, list(*areas, home, some));
+    EXPECT_EQ(0, list(*areas, home, all, true));
+    ASSERT_EQ(1u, some.size());
+    ASSERT_EQ(2u, all.size());
+    EXPECT_EQ(".profile", all[0].name);
+}
+
+TEST_F(FileOps, UndoesANameAndANewFolder) {
+    write(home + "/a", "a");
+    std::vector<Change> c;
+    EXPECT_EQ(0, fileops::rename(*areas, home + "/a", "b", &c));
+    ASSERT_EQ(1u, c.size());
+    EXPECT_EQ(1u, undo(*areas, c, quiet).done);
+    EXPECT_TRUE(c.empty());
+    EXPECT_EQ("a", read(home + "/a"));
+    EXPECT_FALSE(fs::exists(home + "/b"));
+
+    EXPECT_EQ(0, fileops::rename(*areas, home + "/a", "b", &c));          // its old place is taken
+    write(home + "/a", "another");
+    Outcome o = undo(*areas, c, quiet);
+    EXPECT_EQ(1u, o.failed);
+    EXPECT_EQ(EEXIST, o.error);
+    EXPECT_EQ("another", read(home + "/a"));
+    EXPECT_EQ("a", read(home + "/b"));
+    ASSERT_EQ(1u, c.size());                                               // and again when it's free
+    fs::remove(home + "/a");
+    EXPECT_EQ(1u, undo(*areas, c, quiet).done);
+    EXPECT_EQ("a", read(home + "/a"));
+
+    EXPECT_EQ(0, fileops::rename(*areas, home + "/a", "b", &c));          // another file has its name now
+    fs::remove(home + "/b");
+    write(home + "/b", "somebody else's");
+    o = undo(*areas, c, quiet);
+    EXPECT_EQ(0u, o.done);
+    EXPECT_EQ("somebody else's", read(home + "/b"));
+    c.clear();
+
+    std::string name = "New Folder";
+    EXPECT_EQ(0, makeFolder(*areas, home, name, &c));
+    write(home + "/New Folder/kept", "kept");
+    EXPECT_EQ(1u, undo(*areas, c, quiet).failed);
+    EXPECT_EQ("kept", read(home + "/New Folder/kept"));
+    fs::remove(home + "/New Folder/kept");
+    EXPECT_EQ(1u, undo(*areas, c, quiet).done);
+    EXPECT_FALSE(fs::exists(home + "/New Folder"));
+}
+
+TEST_F(FileOps, UndoesACopyIntoTheTrash) {
+    write(home + "/a", "a");
+    write(home + "/d/x/y", "y");
+    Outcome o = copy(*areas, {home + "/a", home + "/d"}, other, quiet);
+    ASSERT_EQ(2u, o.changes.size());
+    EXPECT_EQ(2u, undo(*areas, o.changes, quiet).done);
+    EXPECT_FALSE(fs::exists(other + "/a"));
+    EXPECT_FALSE(fs::exists(other + "/d"));
+    EXPECT_EQ("a", read(home + "/a"));
+    EXPECT_EQ("y", read(home + "/d/x/y"));
+    EXPECT_EQ(2u, inTrash().size());                                       // never deleted
+
+    // Changed since, also deep inside and with its old date put back: it stays.
+    o = copy(*areas, {home + "/a", home + "/d"}, other, quiet);
+    const auto date = fs::last_write_time(other + "/d/x/y");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    write(other + "/d/x/y", "z");
+    fs::last_write_time(other + "/d/x/y", date);
+    write(other + "/a", "more than it was");
+    const Outcome u = undo(*areas, o.changes, quiet);
+    EXPECT_EQ(2u, u.failed);
+    EXPECT_EQ(ESTALE, u.error);
+    EXPECT_EQ("z", read(other + "/d/x/y"));
+    EXPECT_EQ("more than it was", read(other + "/a"));
+}
+
+TEST_F(FileOps, UndoesAMoveAndTheTrash) {
+    write(home + "/a", "a");
+    write(home + "/d/x/y", "y");
+    fs::create_directories(home + "/to");
+    for (const std::string& to : {home + "/to", other}) {                  // here, and on another drive
+        Outcome o = move(*areas, {home + "/a", home + "/d"}, to, quiet);
+        EXPECT_EQ(2u, o.changes.size());
+        EXPECT_EQ(2u, undo(*areas, o.changes, quiet).done) << to;
+        EXPECT_EQ("a", read(home + "/a"));
+        EXPECT_EQ("y", read(home + "/d/x/y"));
+        EXPECT_EQ(0, count(to));
+    }
+    Outcome t = trash(*areas, {home + "/a", home + "/d"}, quiet);
+    EXPECT_EQ(2u, t.changes.size());
+    EXPECT_EQ(2u, inTrash().size());
+    EXPECT_EQ(2u, undo(*areas, t.changes, quiet).done);
+    EXPECT_TRUE(inTrash().empty());
+    EXPECT_EQ("a", read(home + "/a"));
+    EXPECT_EQ("y", read(home + "/d/x/y"));
+    // Deleted from the Trash, and another one there by the same name: not that one.
+    t = trash(*areas, {home + "/a"}, quiet);
+    EXPECT_EQ(1u, emptyTrash(*areas, quiet).done);
+    write(home + "/a", "another");
+    (void)trash(*areas, {home + "/a"}, quiet);
+    EXPECT_EQ(1u, undo(*areas, t.changes, quiet).failed);
+    EXPECT_FALSE(fs::exists(home + "/a"));
+}
+
+TEST_F(FileOps, UndoesAReplacing) {
+    write(home + "/a", "new");
+    write(home + "/to/a", "old");
+    for (const bool moving : {false, true}) {
+        Outcome o = moving ? move(*areas, {home + "/a"}, home + "/to", answering(Choice::Replace))
+                           : copy(*areas, {home + "/a"}, home + "/to", answering(Choice::Replace));
+        EXPECT_EQ("new", read(home + "/to/a"));
+        const Outcome u = undo(*areas, o.changes, quiet);
+        EXPECT_EQ(1u, u.done) << errorText(u.error);
+        EXPECT_EQ(0u, u.failed);
+        EXPECT_EQ("old", read(home + "/to/a"));
+        EXPECT_EQ("new", read(home + "/a"));
+    }
+    // The new one can't go: the old one waits in the Trash.
+    Outcome o = copy(*areas, {home + "/a"}, home + "/to", answering(Choice::Replace));
+    write(home + "/to/a", "worked on since");
+    const Outcome u = undo(*areas, o.changes, quiet);
+    EXPECT_EQ(1u, u.failed);
+    EXPECT_EQ(2u, o.changes.size());
+    EXPECT_EQ("worked on since", read(home + "/to/a"));
+    const auto t = inTrash();
+    EXPECT_EQ(1, std::count_if(t.begin(), t.end(), [](const Entry& e) { return read(e.path) == "old"; }));
+}
+
+TEST(FileOpsNames, SaysWhatWasUndone) {
+    Outcome o;
+    EXPECT_EQ("There's nothing to undo.", sayUndone(Change::What::Moved, o));
+    o.done = 1;
+    EXPECT_EQ("Undone: the copy is in the Trash.", sayUndone(Change::What::Copied, o));
+    o.done = 3;
+    EXPECT_EQ("Undone: 3 items moved back.", sayUndone(Change::What::Moved, o));
+    o = {};
+    o.failed = 1;
+    o.failed_name = "a";
+    o.error = ESTALE;
+    EXPECT_EQ("“a” stays as it is. It has changed since.", sayUndone(Change::What::Renamed, o));
 }
 
 TEST(FileOpsNames, Numbered) {

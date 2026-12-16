@@ -184,8 +184,8 @@ void processPointerMotion(CompositorContext& c) noexcept {
         if (dnd.active) {
             fbx::xkit::Offset dpos{cursor_x, cursor_y};
             uint32_t new_target = window_stack.bodyHitTest(dpos).value_or(UINT32_MAX);
-            if (new_target == dnd.source_surface)
-                new_target = UINT32_MAX;  // ignore drops back on the source
+            if (new_target == dnd.source_surface && !dnd.from_files)
+                new_target = UINT32_MAX;  // ignore drops back on the source (Files has places in its window)
             if (new_target != dnd.current_target) {
                 if (dnd.current_target != UINT32_MAX &&
                     g_surface_clients.contains(dnd.current_target)) {

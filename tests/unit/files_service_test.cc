@@ -194,6 +194,47 @@ TEST_F(FilesServiceTest, HeldForAnyWindow) {
     EXPECT_EQ(0u, one.ask(FilesOpcode::Held, 0u).first.count_);                                  // it's been moved
 }
 
+TEST_F(FilesServiceTest, EachWindowUndoesItsOwn) {
+    write("a", "a");
+    write("b", "b");
+    Window one, two;
+    EXPECT_EQ(0, one.ask(FilesOpcode::Rename, 0u, {home + "/a", "c"}).first.error_);
+    EXPECT_EQ(0, two.ask(FilesOpcode::Start, FilesJob{FilesVerb::Trash}, {home + "/b"}).first.error_);
+    const FilesEvent gone = two.event(FilesEventKind::Done);
+    EXPECT_EQ(1u, gone.folder_);
+    EXPECT_FALSE(fs::exists(home + "/b"));
+    auto undo = [](Window& w) {
+        EXPECT_EQ(0, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Undo}).first.error_);
+        return w.event(FilesEventKind::Done);
+    };
+    const FilesEvent r = undo(one);
+    EXPECT_STREQ("Undone: it has its old name again.", r.text_);
+    EXPECT_EQ(0u, r.folder_);
+    EXPECT_EQ("a", read("a"));
+    EXPECT_FALSE(fs::exists(home + "/b"));
+    EXPECT_STREQ("There's nothing to undo.", undo(one).text_);
+    write("b", "another");                                                                       // in its place: it can be tried again
+    EXPECT_EQ(1u, undo(two).folder_);
+    EXPECT_EQ("another", read("b"));
+    fs::remove(home + "/b");
+    EXPECT_STREQ("Undone: 1 item put back.", undo(two).text_);
+    EXPECT_EQ("b", read("b"));
+    // Emptying the Trash can't be undone, nor what was before it.
+    EXPECT_EQ(0, two.ask(FilesOpcode::Start, FilesJob{FilesVerb::Trash}, {home + "/b"}).first.error_);
+    (void)two.event(FilesEventKind::Done);
+    EXPECT_EQ(0, two.ask(FilesOpcode::Start, FilesJob{FilesVerb::Empty}).first.error_);
+    (void)two.event(FilesEventKind::Done);
+    EXPECT_STREQ("There's nothing to undo.", undo(two).text_);
+}
+
+TEST_F(FilesServiceTest, HiddenNamesWhenAsked) {
+    write(".secret", "");
+    write("plain", "");
+    Window w;
+    EXPECT_EQ(1u, w.ask(FilesOpcode::List, FilesList{0}, {home}).first.count_);
+    EXPECT_EQ(2u, w.ask(FilesOpcode::List, FilesList{1}, {home}).first.count_);
+}
+
 TEST_F(FilesServiceTest, NonsenseIsRefused) {
     Window w;
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::List, 0u).first.error_);                                // nothing came along
@@ -205,7 +246,7 @@ TEST_F(FilesServiceTest, NonsenseIsRefused) {
     EXPECT_TRUE(w.read().any);
     ::close(p[0]);
     ::close(p[1]);
-    for (const uint32_t v : {0u, 6u, 99u})
+    for (const uint32_t v : {0u, 7u, 99u})
         EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{static_cast<FilesVerb>(v)}, {home, home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Copy}, {home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Hold, FilesJob{FilesVerb::Empty}, {home}).first.error_);
