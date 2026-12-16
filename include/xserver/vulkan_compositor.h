@@ -15,6 +15,7 @@
 #include <vector>
 #include <array>
 #include <unordered_map>
+#include <unordered_set>
 #include <expected>
 #include <string>
 #include <system_error>
@@ -360,14 +361,22 @@ private:
     VkPipelineLayout      title_pipeline_layout_{VK_NULL_HANDLE};
     VkPipeline            title_pipeline_{VK_NULL_HANDLE};
     VkDescriptorPool      title_desc_pool_{VK_NULL_HANDLE};
-    VkDescriptorSet       title_desc_set_{VK_NULL_HANDLE};
     VkSampler             title_sampler_{VK_NULL_HANDLE};
-    VkImage               title_atlas_image_{VK_NULL_HANDLE};
-    VkDeviceMemory        title_atlas_memory_{VK_NULL_HANDLE};
-    VkImageView           title_atlas_view_{VK_NULL_HANDLE};
-    std::unique_ptr<xrender::FontAtlas>  title_font_atlas_;
-    std::unique_ptr<xrender::TextShaper> title_text_shaper_;
+    struct GlyphPage {   // a page of the glyph atlas, on the GPU
+        VkImage         image{VK_NULL_HANDLE};
+        VkDeviceMemory  memory{VK_NULL_HANDLE};
+        VkImageView     view{VK_NULL_HANDLE};
+        VkDescriptorSet set{VK_NULL_HANDLE};
+    };
+    static constexpr size_t kMaxGlyphPages = 4;   // 4 MB each; about 1500 characters
+    std::vector<GlyphPage> glyph_pages_;
+    std::unique_ptr<xrender::GlyphCache> glyphs_;
+    std::unordered_set<std::string> titles_made_;   // their glyphs are in the atlas
 
+    // Makes and uploads the glyphs these windows' titles need and aren't there yet.
+    // Not inside a render pass.
+    void makeTitleGlyphs(const std::vector<Window>& windows) noexcept;
+    [[nodiscard]] bool uploadGlyphPage(uint32_t page) noexcept;
     void initTitleTextPipeline() noexcept;
     void renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx) noexcept;
 

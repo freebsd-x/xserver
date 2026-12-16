@@ -661,6 +661,36 @@ TEST_F(OffscreenRenderTest, GpuDrawsOnlyWhatChanged) {
     for (VkImage i : theirs) whole.releaseImage(i);
 }
 
+// A window's title is in its title bar, at the left: it changes with the title, has the
+// fallback fonts' characters, and one too long for the bar stops before the buttons.
+TEST_F(OffscreenRenderTest, TitleIsDrawn) {
+    WindowStack stack;
+    addWindow(stack, makeSolid(0xFF203040u), 7, 4, 40, 250, 100);
+    stack.getWindowsMutable().back().is_shell_ = false;
+    // How many light pixels the bar has between two columns of the window.
+    const auto light = [&](const std::string& title, uint32_t from, uint32_t to) {
+        stack.getWindowsMutable().back().title_ = title;
+        compositor_->damageAll();
+        EXPECT_TRUE(compositor_->composite(stack).has_value());
+        const auto p = readback();
+        int n = 0;
+        for (uint32_t y = 12; y < 38; ++y)
+            for (uint32_t x = 4 + from; x < 4 + to; ++x) n += (px(p, x, y) & 0xFF) > 0x70;
+        return n;
+    };
+    const uint32_t buttons = static_cast<uint32_t>(buttonX(TitleButton::Minimize, 250));
+    EXPECT_EQ(light("", 0, buttons), 0);
+    const int few = light("Mail", 0, buttons);
+    EXPECT_GT(few, 8);
+    EXPECT_GT(light("Mail Mail", 0, buttons), few + 8);
+    EXPECT_EQ(light("Mail", 60, buttons), 0);
+    if (fbx::xrender::FontManager::getHangulFace() || fbx::xrender::FontManager::getCjkFace())
+        EXPECT_GT(light("\uBA54\uC77C", 0, buttons), 4);   // "Mail" in Korean
+    const std::string longest(200, 'M');
+    EXPECT_GT(light(longest, 0, buttons), 3 * few);
+    EXPECT_EQ(light(longest, buttons - 11, buttons), 0);
+}
+
 TEST_F(OffscreenRenderTest, ZDeferredFrames) {
     if (compositor_->isSoftware()) {
         EXPECT_FALSE(compositor_->deferFrames());

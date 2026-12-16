@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan.h>
 #include <memory>
+#include <string>
+#include <vector>
 #include "xserver/window_buttons.h"
 #include "xserver/window_stack.h"
 #include "xrender/font_atlas.h"
@@ -48,10 +50,23 @@ public:
         bool is_focused = true,
         TitleButton hovered = TitleButton::None) noexcept;
 
-    void setTitleTextResources(VkPipeline pipeline, VkPipelineLayout layout,
-                                VkDescriptorSet desc_set,
-                                const xrender::FontAtlas* atlas,
-                                xrender::TextShaper* shaper) noexcept;
+    // What text is drawn with: the pipeline (ui_text's shaders) and the glyphs, with a
+    // descriptor set for each of the atlas's pages that's on the GPU.
+    void setTextPipeline(VkPipeline pipeline, VkPipelineLayout layout) noexcept {
+        text_pipeline_ = pipeline;
+        text_layout_ = layout;
+    }
+    void setGlyphs(const xrender::GlyphCache* atlas, std::vector<VkDescriptorSet> pages) noexcept {
+        glyphs_ = atlas;
+        glyph_pages_ = std::move(pages);
+    }
+
+    // A line of text, shaped with the fallback fonts apps use.
+    [[nodiscard]] static std::vector<xrender::ShapedGlyph> shapeLine(const std::string& text) noexcept;
+    // Draws a shaped line from x, on its baseline. Glyphs that aren't in the atlas are left out.
+    void drawLine(VkCommandBuffer cmd, const std::vector<xrender::ShapedGlyph>& line,
+                  float x, float baseline, float size,
+                  float r, float g, float b, float a) noexcept;
 
     // Registers the rounded-rect pipeline (uses the same pipeline_layout_flat_ 48-byte layout).
     void setRoundedPipeline(VkPipeline pipeline) noexcept { rounded_pipeline_ = pipeline; }
@@ -73,7 +88,7 @@ private:
     void drawButtons(VkCommandBuffer cmd, float x, float by, float w,
                      bool maximized, bool is_focused, TitleButton hovered) noexcept;
 
-    // Renders the window title, centred in the title bar and cut off before the buttons.
+    // Renders the window title at the left of the title bar; one too long for it ends in "…".
     // is_focused controls text colour (bright vs. dimmed).
     void drawTitle(VkCommandBuffer cmd, const Window& window, bool is_focused) noexcept;
 
@@ -86,11 +101,10 @@ private:
 
     VkPipeline rounded_pipeline_{VK_NULL_HANDLE};
 
-    VkPipeline            title_pipeline_{VK_NULL_HANDLE};
-    VkPipelineLayout      title_layout_{VK_NULL_HANDLE};
-    VkDescriptorSet       title_desc_set_{VK_NULL_HANDLE};
-    const xrender::FontAtlas*  title_atlas_{nullptr};
-    xrender::TextShaper*       title_shaper_{nullptr};
+    VkPipeline       text_pipeline_{VK_NULL_HANDLE};
+    VkPipelineLayout text_layout_{VK_NULL_HANDLE};
+    const xrender::GlyphCache*   glyphs_{nullptr};
+    std::vector<VkDescriptorSet> glyph_pages_;
 };
 
 } // namespace fbx::xserver

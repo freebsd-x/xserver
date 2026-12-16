@@ -220,6 +220,7 @@ void acceptClient(CompositorContext& c) {
                 const auto* t = reinterpret_cast<const BridgeTitleMessage*>(d.data());
                 if (owned_by_other(t->surface_id_)) return;
                 window_stack.setWindowTitle(t->surface_id_, t->title_);
+                g_scene_dirty = true;   // its title bar shows it
                 RebuildAndBroadcastWindowList(&window_stack);
                 return;
             }

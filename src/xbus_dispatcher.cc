@@ -1754,6 +1754,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&req, msg->payload_, sizeof(req));
             req.title_[sizeof(req.title_) - 1] = '\0';
             stack->setWindowTitle(req.surface_id_, req.title_);
+            if (redraw_cb_) redraw_cb_();   // its title bar shows it
             std::cout << "[WM] Surface " << req.surface_id_ << " title: " << req.title_ << "\n";
             RebuildAndBroadcastWindowList(stack); // title changed — refresh taskbar
         }

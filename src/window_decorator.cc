@@ -147,84 +147,78 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     return {};
 }
 
-// ── Text resources ────────────────────────────────────────────────────────────
+// ── Text ──────────────────────────────────────────────────────────────────────
 
-void WindowDecorator::setTitleTextResources(VkPipeline pipeline, VkPipelineLayout layout,
-                                             VkDescriptorSet desc_set,
-                                             const xrender::FontAtlas* atlas,
-                                             xrender::TextShaper* shaper) noexcept {
-    title_pipeline_  = pipeline;
-    title_layout_    = layout;
-    title_desc_set_  = desc_set;
-    title_atlas_     = atlas;
-    title_shaper_    = shaper;
+std::vector<xrender::ShapedGlyph> WindowDecorator::shapeLine(const std::string& text) noexcept {
+    const auto* face = xrender::FontManager::getFace();
+    if (!face) return {};
+    const auto* emoji = xrender::FontManager::getEmojiFace();
+    return xrender::TextShaper::getInstance().shapeText(
+        text, face->hb_font_, face->face_id_,
+        emoji ? emoji->hb_font_ : nullptr, emoji ? emoji->face_id_ : 0);
 }
 
-// ── Title text rendering ──────────────────────────────────────────────────────
+void WindowDecorator::drawLine(VkCommandBuffer cmd, const std::vector<xrender::ShapedGlyph>& line,
+                               float x, float baseline, float size,
+                               float r, float g, float b, float a) noexcept {
+    if (!text_pipeline_ || !glyphs_) return;
+    const float scale = size / xrender::GlyphCache::kRefSize;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, text_pipeline_);
+    uint32_t bound = UINT32_MAX;
+    for (const auto& glyph : line) {
+        const float at = x;
+        x += glyph.x_advance_ * scale;
+        const auto* m = glyphs_->lookup(glyph.face_id_, glyph.glyph_index_);
+        if (!m || m->width_ == 0.0f || m->page_ >= glyph_pages_.size()) continue;
+        if (m->page_ != bound) {
+            bound = m->page_;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, text_layout_, 0, 1,
+                                    &glyph_pages_[bound], 0, nullptr);
+        }
+        // ui_text.vert's order: the colour first.
+        const float pc[14] = {
+            r, g, b, a,
+            at + (m->bearing_x_ + glyph.x_offset_) * scale,
+            baseline - (m->bearing_y_ + glyph.y_offset_) * scale,
+            m->width_ * scale, m->height_ * scale,
+            screen_w_, screen_h_,
+            m->atlas_u_, m->atlas_v_, m->atlas_u2_ - m->atlas_u_, m->atlas_v2_ - m->atlas_v_
+        };
+        vkCmdPushConstants(cmd, text_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof pc, pc);
+        vkCmdDraw(cmd, 4, 1, 0, 0);
+    }
+}
 
 void WindowDecorator::drawTitle(VkCommandBuffer cmd, const Window& window,
-                                 bool is_focused) noexcept {
-    if (!title_pipeline_ || !title_shaper_ || !title_atlas_ || window.title_.empty()) return;
+                                bool is_focused) noexcept {
+    if (!text_pipeline_ || !glyphs_ || window.title_.empty()) return;
+    constexpr float kSize = 12.0f;      // as Windows 11's
+    constexpr float kInset = 12.0f;     // from the window's left, and clear of the buttons
+    constexpr float kBaseline = 18.0f;  // from the bar's top: the capitals in its middle
+    constexpr float scale = kSize / xrender::GlyphCache::kRefSize;
+    const auto width = [](const std::vector<xrender::ShapedGlyph>& line) {
+        float w = 0.0f;
+        for (const auto& g : line) w += g.x_advance_ * scale;
+        return w;
+    };
 
-    constexpr float kFontSize = 12.0f;
-    constexpr float kAtlasRef = 48.0f;
-    const float scale = kFontSize / kAtlasRef;
-    constexpr float atlas_w = static_cast<float>(xrender::GlyphCache::kPageSize);
-    constexpr float atlas_h = static_cast<float>(xrender::GlyphCache::kPageSize);
-
-    auto* face = xrender::FontManager::getFace();
-    auto glyphs = (face && title_shaper_)
-        ? title_shaper_->shapeText(window.title_, face->hb_font_, face->face_id_)
-        : std::vector<xrender::ShapedGlyph>{};
-
-    // Measure total advance width for horizontal centering.
-    float text_w = 0.0f;
-    for (const auto& g : glyphs) text_w += g.x_advance_ * scale;
-
-    // Centre in the title bar; move left to stay clear of the buttons, and cut off what
-    // still doesn't fit.
-    const float min_x = window.position_.x_ + 10.0f;
-    const float max_x = window.position_.x_ + buttonX(TitleButton::Minimize, window.size_.width_) - 10.0f;
-    float pen_x = window.position_.x_ + (window.size_.width_ - text_w) * 0.5f;
-    pen_x = std::max(std::min(pen_x, max_x - text_w), min_x);
-
-    // Vertical centre of the title bar.
-    const float pen_y = window.position_.y_ - kTitleBarHeight
-                      + kFontSize
-                      + (kTitleBarHeight - kFontSize) * 0.5f;
-
-    // Active: near-white.  Inactive: dimmed cool grey (macOS style).
-    const float tr = is_focused ? 0.95f : 0.50f;
-    const float tg = is_focused ? 0.95f : 0.50f;
-    const float tb = is_focused ? 0.97f : 0.52f;
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, title_pipeline_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-        title_layout_, 0, 1, &title_desc_set_, 0, nullptr);
-
-    for (const auto& glyph : glyphs) {
-        if (pen_x + glyph.x_advance_ * scale > max_x + 0.5f) break;
-        const auto* m = title_atlas_->lookup(glyph.face_id_, glyph.glyph_index_);
-        if (!m || m->width_ == 0.0f) { pen_x += glyph.x_advance_ * scale; continue; }
-
-        float gx = pen_x + (m->bearing_x_ + glyph.x_offset_) * scale;
-        float gy = pen_y - (m->bearing_y_ + glyph.y_offset_) * scale;
-        float gw = m->width_  * scale;
-        float gh = m->height_ * scale;
-
-        float pc[14] = {
-            gx, gy, gw, gh,
-            screen_w_, screen_h_,
-            tr, tg, tb, 1.0f,
-            m->atlas_u_, m->atlas_v_,
-            m->width_ / atlas_w, m->height_ / atlas_h
-        };
-        vkCmdPushConstants(cmd, title_layout_,
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-            0, 56, pc);
-        vkCmdDraw(cmd, 4, 1, 0, 0);
-        pen_x += glyph.x_advance_ * scale;
+    const float room = buttonX(TitleButton::Minimize, window.size_.width_) - 2.0f * kInset;
+    auto line = shapeLine(window.title_);
+    if (width(line) > room) {
+        const auto dots = shapeLine("\u2026");
+        const float dots_w = width(dots);
+        if (dots_w > room) return;
+        // (A whole cluster at a time: an accent goes with its letter.)
+        while (!line.empty() && width(line) + dots_w > room) {
+            const uint32_t last = line.back().cluster_;
+            while (!line.empty() && line.back().cluster_ == last) line.pop_back();
+        }
+        line.insert(line.end(), dots.begin(), dots.end());
     }
+    const float c = is_focused ? 0.95f : 0.50f;   // dimmed with the buttons
+    drawLine(cmd, line, window.position_.x_ + kInset, window.position_.y_ - kTitleBarHeight + kBaseline, kSize,
+             c, c, c, 1.0f);
 }
 
 } // namespace fbx::xserver

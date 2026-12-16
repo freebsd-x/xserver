@@ -153,9 +153,11 @@ VulkanCompositor::~VulkanCompositor() noexcept {
         if (title_desc_set_layout_) vkDestroyDescriptorSetLayout(device_, title_desc_set_layout_, nullptr);
         if (title_desc_pool_) vkDestroyDescriptorPool(device_, title_desc_pool_, nullptr);
         if (title_sampler_) vkDestroySampler(device_, title_sampler_, nullptr);
-        if (title_atlas_view_) vkDestroyImageView(device_, title_atlas_view_, nullptr);
-        if (title_atlas_image_) vkDestroyImage(device_, title_atlas_image_, nullptr);
-        if (title_atlas_memory_) vkFreeMemory(device_, title_atlas_memory_, nullptr);
+        for (const GlyphPage& p : glyph_pages_) {
+            vkDestroyImageView(device_, p.view, nullptr);
+            vkDestroyImage(device_, p.image, nullptr);
+            vkFreeMemory(device_, p.memory, nullptr);
+        }
         if (command_pool_) vkDestroyCommandPool(device_, command_pool_, nullptr);
         vkDestroyDevice(device_, nullptr);
     }
@@ -984,6 +986,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         }
     }
     const bool partial = rects.size() != 1 || rects[0] != whole;
+    makeTitleGlyphs(windows);
 
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,0,command_pool_,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
     VkCommandBuffer cmd; vkAllocateCommandBuffers(device_, &ai, &cmd);
@@ -1754,7 +1757,7 @@ void VulkanCompositor::renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx
     vkCmdDraw(cmd, 4, 1, 0, 0);
 
     // ── Text lines ────────────────────────────────────────────────────────────
-    if (!title_pipeline_ || !title_text_shaper_ || !title_font_atlas_) return;
+    if (!decorator_) return;
 
     const GpuProfiler* prof = (output_idx < gpu_profilers_.size())
                             ? gpu_profilers_[output_idx].get() : nullptr;
@@ -1767,39 +1770,9 @@ void VulkanCompositor::renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx
     std::snprintf(line2, sizeof(line2), "Avg (%d): %.2f ms   #%llu",
         GpuProfiler::kHistorySize, avg_ms, static_cast<unsigned long long>(frames));
 
-    constexpr float kFontSize = 12.0f;
-    constexpr float kAtlasRef = 48.0f;
-    float scale    = kFontSize / kAtlasRef;
-    constexpr float atlas_w = static_cast<float>(xrender::GlyphCache::kPageSize);
-    constexpr float atlas_h = static_cast<float>(xrender::GlyphCache::kPageSize);
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, title_pipeline_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-        title_pipeline_layout_, 0, 1, &title_desc_set_, 0, nullptr);
-
-    auto renderLine = [&](const char* text, float pen_x, float pen_y) {
-        auto* face = xrender::FontManager::getFace();
-        auto glyphs = (face && title_text_shaper_)
-            ? title_text_shaper_->shapeText(std::string(text), face->hb_font_, face->face_id_)
-            : std::vector<xrender::ShapedGlyph>{};
-        for (const auto& glyph : glyphs) {
-            const auto* m = title_font_atlas_->lookup(glyph.face_id_, glyph.glyph_index_);
-            if (!m || m->width_ == 0.0f) { pen_x += glyph.x_advance_ * scale; continue; }
-            float gx = pen_x + (m->bearing_x_ + glyph.x_offset_) * scale;
-            float gy = pen_y - (m->bearing_y_ + glyph.y_offset_) * scale;
-            float gw = m->width_  * scale;
-            float gh = m->height_ * scale;
-            float tpc[14] = {
-                gx, gy, gw, gh, sw, sh,
-                0.20f, 1.0f, 0.45f, 1.0f, // green-on-dark, readable at a glance
-                m->atlas_u_, m->atlas_v_,
-                m->width_ / atlas_w, m->height_ / atlas_h
-            };
-            vkCmdPushConstants(cmd, title_pipeline_layout_,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 56, tpc);
-            vkCmdDraw(cmd, 4, 1, 0, 0);
-            pen_x += glyph.x_advance_ * scale;
-        }
+    decorator_->setScreenSize(sw, sh);
+    const auto renderLine = [&](const char* text, float x, float y) {   // green on dark, readable at a glance
+        decorator_->drawLine(cmd, WindowDecorator::shapeLine(text), x, y, 12.0f, 0.20f, 1.0f, 0.45f, 1.0f);
     };
 
     renderLine(line1, px + 8.0f, py + 20.0f);
@@ -1807,89 +1780,13 @@ void VulkanCompositor::renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx
 }
 
 void VulkanCompositor::initTitleTextPipeline() noexcept {
-    // 1. Initialise font system and create the glyph cache
+    // The glyphs themselves come with the titles that need them (makeTitleGlyphs).
     xrender::FontManager::init();
-    title_font_atlas_  = xrender::GlyphCache::create();
-    if (!title_font_atlas_) {
+    glyphs_ = xrender::GlyphCache::create();
+    if (!glyphs_) {
         std::cerr << "[compositor] Font atlas creation failed — title text disabled\n";
         return;
     }
-    title_text_shaper_ = std::make_unique<xrender::TextShaper>();
-
-    // 2. Upload atlas bitmap to a Vulkan R8_UNORM image
-    // The atlas starts empty; if no glyphs have been rasterised yet, skip upload.
-    if (title_font_atlas_->getPageCount() == 0) {
-        std::cerr << "[compositor] Font atlas is empty — title text disabled\n";
-        return;
-    }
-    constexpr uint32_t aw = xrender::GlyphCache::kPageSize;
-    constexpr uint32_t ah = xrender::GlyphCache::kPageSize;
-    const auto& bitmap = title_font_atlas_->getPageBitmap(0);
-    VkDeviceSize atlas_size = static_cast<VkDeviceSize>(aw) * ah;
-
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, nullptr, 0,
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8_UNORM, {aw, ah, 1},
-        1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
-    vkCreateImage(device_, &ii, nullptr, &title_atlas_image_);
-
-    VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(device_, title_atlas_image_, &mr);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
-        mr.size, findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    vkAllocateMemory(device_, &mai, nullptr, &title_atlas_memory_);
-    vkBindImageMemory(device_, title_atlas_image_, title_atlas_memory_, 0);
-
-    // Upload via staging buffer
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, atlas_size,
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
-    VkBuffer sb; VkDeviceMemory sm;
-    vkCreateBuffer(device_, &bci, nullptr, &sb);
-    VkMemoryRequirements br; vkGetBufferMemoryRequirements(device_, sb, &br);
-    VkMemoryAllocateInfo bmai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, br.size,
-        findMemoryType(br.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-    vkAllocateMemory(device_, &bmai, nullptr, &sm);
-    vkBindBufferMemory(device_, sb, sm, 0);
-    void* mapped; vkMapMemory(device_, sm, 0, atlas_size, 0, &mapped);
-    std::memcpy(mapped, bitmap.data(), static_cast<size_t>(atlas_size));
-    vkUnmapMemory(device_, sm);
-
-    VkCommandBuffer cmd;
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
-        command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-    vkAllocateCommandBuffers(device_, &cbai, &cmd);
-    VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
-        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
-    vkBeginCommandBuffer(cmd, &cbbi);
-
-    VkImageMemoryBarrier b1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
-        0, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, title_atlas_image_,
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        0, 0, nullptr, 0, nullptr, 1, &b1);
-    VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0,0,0}, {aw, ah, 1}};
-    vkCmdCopyBufferToImage(cmd, sb, title_atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier b2 = b1;
-    b2.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    b2.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b2.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        0, 0, nullptr, 0, nullptr, 1, &b2);
-    vkEndCommandBuffer(cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
-    vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE);
-    vkQueueWaitIdle(graphics_queue_);
-    vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
-    vkDestroyBuffer(device_, sb, nullptr);
-    vkFreeMemory(device_, sm, nullptr);
-
-    // 3. Create image view + sampler
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, title_atlas_image_,
-        VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8_UNORM, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vkCreateImageView(device_, &vi, nullptr, &title_atlas_view_);
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, nullptr, 0,
         VK_FILTER_LINEAR, VK_FILTER_LINEAR,
@@ -1900,36 +1797,25 @@ void VulkanCompositor::initTitleTextPipeline() noexcept {
         VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_FALSE};
     vkCreateSampler(device_, &sci, nullptr, &title_sampler_);
 
-    // 4. Descriptor set layout + pool + set
+    // Descriptor set layout, and a pool with a set for each page of the atlas
     VkDescriptorSetLayoutBinding dslb{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
         VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         nullptr, 0, 1, &dslb};
     vkCreateDescriptorSetLayout(device_, &dslci, nullptr, &title_desc_set_layout_);
 
-    VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxGlyphPages};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        nullptr, 0, 1, 1, &dps};
+        nullptr, 0, kMaxGlyphPages, 1, &dps};
     vkCreateDescriptorPool(device_, &dpci, nullptr, &title_desc_pool_);
 
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr,
-        title_desc_pool_, 1, &title_desc_set_layout_};
-    vkAllocateDescriptorSets(device_, &dsai, &title_desc_set_);
-
-    VkDescriptorImageInfo dii{title_sampler_, title_atlas_view_,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-        title_desc_set_, 0, 0, 1,
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
-    vkUpdateDescriptorSets(device_, 1, &wds, 0, nullptr);
-
-    // 5. Pipeline layout (push constants 56 bytes)
+    // Pipeline layout (push constants 56 bytes)
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 56};
     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0,
         1, &title_desc_set_layout_, 1, &pcr};
     vkCreatePipelineLayout(device_, &plci, nullptr, &title_pipeline_layout_);
 
-    // 6. Create text pipeline using ui_text shaders
+    // Create text pipeline using ui_text shaders
     auto vm = createShaderModule("freebsdx.p/ui_text.vert.spv");
     auto fm = createShaderModule("freebsdx.p/ui_text.frag.spv");
     if (!vm || !fm) {
@@ -1979,13 +1865,138 @@ void VulkanCompositor::initTitleTextPipeline() noexcept {
     vkDestroyShaderModule(device_, vm.value(), nullptr);
     vkDestroyShaderModule(device_, fm.value(), nullptr);
 
-    // 7. Pass everything to the decorator
-    decorator_->setTitleTextResources(
-        title_pipeline_, title_pipeline_layout_,
-        title_desc_set_,
-        title_font_atlas_.get(), title_text_shaper_.get());
+    decorator_->setTextPipeline(title_pipeline_, title_pipeline_layout_);
 
     std::cout << "[compositor] Title text pipeline ready\n";
+}
+
+void VulkanCompositor::makeTitleGlyphs(const std::vector<Window>& windows) noexcept {
+    if (!title_pipeline_ || !glyphs_ || !decorator_) return;
+    auto* face = xrender::FontManager::getFace();
+    if (!face) return;
+    const auto make = [&] {
+        if (titles_made_.empty()) {   // what most titles are made of, at once, and the overlay's text
+            std::string common = "\u2026";
+            for (char c = '!'; c <= '~'; ++c) common += c;
+            xrender::FontManager::ensureGlyphs(common, face, *glyphs_);
+        }
+        for (const Window& w : windows)
+            if (!w.is_shell_ && !w.is_subsurface_ && w.layer_ < 0 && !w.title_.empty() &&
+                titles_made_.insert(w.title_).second)
+                xrender::FontManager::ensureGlyphs(w.title_, face, *glyphs_);
+    };
+    make();
+    // Full of what titles once had, or very many of them: again, with what's there now.
+    if (glyphs_->getPageCount() > kMaxGlyphPages || titles_made_.size() > 10000)
+        if (auto fresh = xrender::GlyphCache::create()) {
+            glyphs_ = std::move(fresh);
+            titles_made_.clear();
+            make();
+        }
+    if (!glyphs_->isDirty()) return;
+    const size_t pages = std::min<size_t>(glyphs_->getPageCount(), kMaxGlyphPages);
+    std::vector<VkDescriptorSet> sets;
+    for (uint32_t p = 0; p < pages && uploadGlyphPage(p); ++p) sets.push_back(glyph_pages_[p].set);
+    glyphs_->clearDirty();
+    decorator_->setGlyphs(glyphs_.get(), std::move(sets));
+}
+
+bool VulkanCompositor::uploadGlyphPage(uint32_t page) noexcept {
+    constexpr uint32_t side = xrender::GlyphCache::kPageSize;
+    constexpr VkDeviceSize bytes = static_cast<VkDeviceSize>(side) * side;
+    const bool is_new = page >= glyph_pages_.size();
+    if (is_new) {
+        GlyphPage p;
+        const VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, nullptr, 0,
+            VK_IMAGE_TYPE_2D, VK_FORMAT_R8_UNORM, {side, side, 1},
+            1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
+        bool ok = vkCreateImage(device_, &ii, nullptr, &p.image) == VK_SUCCESS;
+        if (ok) {
+            VkMemoryRequirements mr;
+            vkGetImageMemoryRequirements(device_, p.image, &mr);
+            const VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
+                mr.size, findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+            ok = vkAllocateMemory(device_, &mai, nullptr, &p.memory) == VK_SUCCESS &&
+                 vkBindImageMemory(device_, p.image, p.memory, 0) == VK_SUCCESS;
+        }
+        if (ok) {
+            const VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, p.image,
+                VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8_UNORM, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            const VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr,
+                title_desc_pool_, 1, &title_desc_set_layout_};
+            ok = vkCreateImageView(device_, &vi, nullptr, &p.view) == VK_SUCCESS &&
+                 vkAllocateDescriptorSets(device_, &dsai, &p.set) == VK_SUCCESS;
+        }
+        if (!ok) {
+            vkDestroyImageView(device_, p.view, nullptr);
+            vkDestroyImage(device_, p.image, nullptr);
+            vkFreeMemory(device_, p.memory, nullptr);
+            std::cerr << "[compositor] No memory for title text\n";
+            return false;
+        }
+        const VkDescriptorImageInfo dii{title_sampler_, p.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, p.set, 0, 0, 1,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
+        vkUpdateDescriptorSets(device_, 1, &wds, 0, nullptr);
+        glyph_pages_.push_back(p);
+    }
+
+    const VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bytes,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    bool ok = vkCreateBuffer(device_, &bci, nullptr, &staging) == VK_SUCCESS;
+    if (ok) {
+        VkMemoryRequirements br;
+        vkGetBufferMemoryRequirements(device_, staging, &br);
+        const VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, br.size,
+            findMemoryType(br.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+        ok = vkAllocateMemory(device_, &mai, nullptr, &memory) == VK_SUCCESS &&
+             vkBindBufferMemory(device_, staging, memory, 0) == VK_SUCCESS &&
+             vkMapMemory(device_, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
+    }
+    if (ok) {
+        std::memcpy(mapped, glyphs_->getPageBitmap(page).data(), static_cast<size_t>(bytes));
+        vkUnmapMemory(device_, memory);
+
+        VkCommandBuffer cmd;
+        const VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+            command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        ok = vkAllocateCommandBuffers(device_, &cbai, &cmd) == VK_SUCCESS;
+        if (ok) {
+            const VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+            vkBeginCommandBuffer(cmd, &cbbi);
+            // (After the frames that read it: the whole page is written again.)
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, glyph_pages_[page].image,
+                {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &b);
+            const VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {side, side, 1}};
+            vkCmdCopyBufferToImage(cmd, staging, glyph_pages_[page].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &b);
+            vkEndCommandBuffer(cmd);
+            const VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+            ok = vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS &&
+                 vkQueueWaitIdle(graphics_queue_) == VK_SUCCESS;
+            vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+        }
+    }
+    vkDestroyBuffer(device_, staging, nullptr);
+    vkFreeMemory(device_, memory, nullptr);
+    return ok;
 }
 
 void VulkanCompositor::setGpuCursorEnabled(bool enabled) noexcept {
