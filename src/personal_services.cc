@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <set>
 #include <filesystem>
 #include <string>
@@ -67,16 +68,23 @@ constexpr const char* kDoneKey = "reminder.done";
 std::vector<personal::Reminder> currentReminders() {
     std::vector<personal::Reminder> all;
     std::set<uint32_t> live;
-    for (auto& r : CalendarService::reminders()) {
-        live.insert(r.event_id);
-        all.push_back({r.event_id, std::move(r.title), r.start, r.due});
+    std::map<uint32_t, uint32_t> event_of;
+    const std::time_t now = std::time(nullptr);
+    for (auto& r : CalendarService::reminders(now)) {
+        live.insert(r.key);
+        event_of[r.key] = r.event_id;
+        all.push_back({r.key, std::move(r.title), r.start, r.due});
     }
     // Forget "done" marks for events that no longer exist.
     auto done = personal::parseIdSet(ConfigService::get(kDoneKey));
     std::set<uint32_t> kept;
     for (uint32_t id : done) if (live.count(id)) kept.insert(id);
     if (kept != done) ConfigService::set(kDoneKey, personal::formatIdSet(kept));
-    return personal::selectReminders(std::move(all), std::time(nullptr), kept);
+    // Of an event that repeats, only the next time is still to come.
+    auto out = personal::selectReminders(std::move(all), now, kept);
+    std::set<uint32_t> coming;
+    std::erase_if(out, [&](const personal::Reminder& r) { return r.due > now && !coming.insert(event_of[r.event_id]).second; });
+    return out;
 }
 
 // ── Screen lock ──────────────────────────────────────────────────────────────

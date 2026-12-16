@@ -1,459 +1,247 @@
-#include "xserver/wire_string.h"
 #include "xserver/contacts_service.h"
+#include "xserver/personal_formats.h"
+#include "xserver/safe_store.h"
+#include "xserver/shared_text.h"
+#include "xserver/user_files.h"
+#include "xserver/xbus_reply.h"
 #include "shared/logger.h"
+
+#include <fcntl.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <sstream>
 
 namespace fbx::xserver {
 
-void BroadcastXBusMessage(const shared::XBusMessage&);
+using svc::sendReply;
 
-// ─── Static member definitions ────────────────────────────────────────────────
-std::mutex            ContactsService::mutex_;
-std::vector<ContactsService::Contact> ContactsService::items_;
-uint32_t              ContactsService::next_id_{1};
-std::string           ContactsService::contacts_path_;
+using namespace shared::personal;
+using shared::ContactsOpcode;
 
-// ─── Pipe-escape helpers ──────────────────────────────────────────────────────
-// Fields are stored pipe-separated; literal '|' and '\n' are escaped.
-static std::string pipeEscape(const std::string& s) {
+std::mutex           ContactsService::mutex_;
+std::vector<Contact> ContactsService::items_;
+uint32_t             ContactsService::next_id_{1};
+std::string          ContactsService::path_;
+
+namespace {
+
+constexpr size_t kMostContact = 2 * kMostDescription + 64 * 1024, kMostFile = 64 * 1024 * 1024;     // (cards can have photos)
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+// A phone number is also found without its spaces and dashes.
+std::string digits(std::string_view s) {
     std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if      (c == '|')  out += "\\|";
-        else if (c == '\n') out += "\\n";
-        else if (c == '\\') out += "\\\\";
-        else                out += c;
-    }
+    for (const char c : s) if (c >= '0' && c <= '9') out += c;
     return out;
 }
 
-[[maybe_unused]] static std::string pipeUnescape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\\' && i + 1 < s.size()) {
-            ++i;
-            if      (s[i] == '|')  out += '|';
-            else if (s[i] == 'n')  out += '\n';
-            else if (s[i] == '\\') out += '\\';
-            else { out += '\\'; out += s[i]; }
-        } else {
-            out += s[i];
-        }
+bool matches(const Contact& c, const std::string& words) {
+    const auto in = [&](std::string_view s) { return lower(s).find(words) != std::string::npos; };
+    if (in(c.first + " " + c.last) || in(c.last + " " + c.first) || in(c.last + c.first) || in(c.organization) || in(c.address)) return true;
+    for (const auto& [label, v] : c.emails) if (in(v)) return true;
+    const std::string number = digits(words);
+    const bool only_number = words.find_first_not_of("0123456789 -+().") == std::string::npos && number.size() > 1;
+    for (const auto& [label, v] : c.phones) if (in(v) || (only_number && digits(v).find(number) != std::string::npos)) return true;
+    return false;
+}
+
+std::string converted(const std::string& text) {
+    std::vector<Contact> all;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto f = safestore::oldFields(line);      // id|first|last|email|phone|organization|notes
+        if (f.size() < 7) continue;
+        Contact c = contactFrom({{"id", f[0]}, {"first", f[1]}, {"last", f[2]}, {"organization", f[5]}, {"notes", f[6]}});
+        if (!f[3].empty()) c.emails.emplace_back("Email", f[3]);
+        if (!f[4].empty()) c.phones.emplace_back("Phone", f[4]);
+        if (c.id) all.push_back(std::move(c));
     }
-    return out;
+    return writeAll(all);
 }
 
-static std::vector<std::string> splitPipe(const std::string& line) {
-    std::vector<std::string> fields;
-    std::string cur;
-    for (size_t i = 0; i < line.size(); ++i) {
-        if (line[i] == '\\' && i + 1 < line.size()) {
-            ++i;
-            if      (line[i] == '|')  cur += '|';
-            else if (line[i] == 'n')  cur += '\n';
-            else if (line[i] == '\\') cur += '\\';
-            else { cur += '\\'; cur += line[i]; }
-        } else if (line[i] == '|') {
-            fields.push_back(cur);
-            cur.clear();
-        } else {
-            cur += line[i];
-        }
-    }
-    fields.push_back(cur);
-    return fields;
-}
+}  // namespace
 
-// ─── Init ─────────────────────────────────────────────────────────────────────
-void ContactsService::init() noexcept {
-    const char* home = std::getenv("HOME");
-    contacts_path_ = home ? std::string(home) + "/.freebsdx-contacts"
-                          : "/tmp/.freebsdx-contacts";
-    loadFromDisk();
-    LOG_INFO("ContactsService: ready ({} contacts)", items_.size());
-}
-
-// ─── Disk I/O ─────────────────────────────────────────────────────────────────
-// Format: one contact per line, 7 pipe-separated fields:
-//   id|first_name|last_name|email|phone|organization|notes
-bool ContactsService::loadFromDisk() noexcept {
-    std::ifstream f(contacts_path_);
-    if (!f.is_open()) return true;
-
+void ContactsService::init() noexcept try {
+    std::lock_guard lk(mutex_);
     items_.clear();
     next_id_ = 1;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        auto fields = splitPipe(line);
-        if (fields.size() < 7) continue;
-        Contact c;
-        // stoul throws on a corrupt line; skip it (loadFromDisk is noexcept).
-        try { c.id = static_cast<uint32_t>(std::stoul(fields[0])); }
-        catch (...) { continue; }
-        c.first_name   = fields[1];
-        c.last_name    = fields[2];
-        c.email        = fields[3];
-        c.phone        = fields[4];
-        c.organization = fields[5];
-        c.notes        = fields[6];
-        if (c.id >= next_id_) next_id_ = c.id + 1;
+    const std::string path = safestore::folder() + "/contacts";
+    const auto text = safestore::load(path, userfiles::homeDir() + "/.freebsdx-contacts", converted);
+    path_ = text ? path : "";
+    for (const Fields& f : readRecords(text.value_or(""))) {
+        items_.push_back(contactFrom(f));
+        next_id_ = std::max(next_id_, items_.back().id + 1);
+    }
+    for (Contact& c : items_) if (!c.id) c.id = next_id_++;
+    LOG_INFO("ContactsService: ready ({} contacts)", items_.size());
+} catch (const std::exception& e) {
+    LOG_ERROR("Contacts: {}", e.what());
+}
+
+std::vector<const Contact*> ContactsService::view(std::string_view words) {
+    std::vector<const Contact*> v;
+    const std::string w = lower(words);
+    for (const Contact& c : items_) if (w.empty() || matches(c, w)) v.push_back(&c);
+    std::stable_sort(v.begin(), v.end(), [](const Contact* a, const Contact* b) {
+        const auto key = [](const Contact& c) { return c.last.empty() ? std::pair{lower(c.name()), std::string()} : std::pair{lower(c.last), lower(c.first)}; };
+        return key(*a) < key(*b);
+    });
+    return v;
+}
+
+uint32_t ContactsService::import(std::string_view card) {
+    uint32_t n = 0;
+    for (Contact& c : formats::readVcf(card)) {
+        const auto sameBut = [&](const Contact& o) {
+            Contact x = c;
+            x.id = o.id;
+            if (x.uid.empty()) x.uid = o.uid;
+            return fieldsOf(x) == fieldsOf(o);
+        };
+        auto it = std::find_if(items_.begin(), items_.end(), [&](const Contact& o) { return (!c.uid.empty() && o.uid == c.uid) || sameBut(o); });
+        ++n;
+        if (it != items_.end()) {                       // the same one again: not twice
+            c.id = it->id;
+            if (c.uid.empty()) c.uid = it->uid;
+            *it = std::move(c);
+            continue;
+        }
+        c.id = next_id_++;
         items_.push_back(std::move(c));
     }
-    return true;
+    return n;
 }
 
-bool ContactsService::saveToDisk() noexcept {
-    std::ofstream f(contacts_path_, std::ios::trunc);
-    if (!f.is_open()) return false;
-    f << "# FreeBSD-X Contacts v1\n";
-    for (const auto& c : items_) {
-        f << c.id << '|'
-          << pipeEscape(c.first_name)   << '|'
-          << pipeEscape(c.last_name)    << '|'
-          << pipeEscape(c.email)        << '|'
-          << pipeEscape(c.phone)        << '|'
-          << pipeEscape(c.organization) << '|'
-          << pipeEscape(c.notes)        << '\n';
+void ContactsService::save(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& client, uint32_t count, uint32_t id) {
+    const auto answer = [msg, client, count, id](bool ok) { sendReply(client, msg, shared::ContactsStatusResponse{ok ? 1u : 0u, count, id, {}}, -1, 25); };
+    if (path_.empty()) answer(false);
+    else safestore::write(path_, writeAll(items_), answer);
+    svc::broadcast<char>("com.freebsdx.Contacts", static_cast<uint32_t>(ContactsOpcode::ContactChanged), nullptr);
+}
+
+std::vector<Event> ContactsService::birthdays() noexcept {
+    std::vector<Event> out;
+    std::lock_guard lk(mutex_);
+    for (const Contact& c : items_) {
+        if (!c.birth_month) continue;
+        Event& e = out.emplace_back();
+        e.id = c.id;
+        e.birthday = true;
+        e.all_day = true;
+        e.start = e.end = 0;
+        e.repeat = Repeat::Yearly;
+        // (Without the year: a leap year long ago, for those born on February 29.)
+        e.day = dayOf(c.birth_year ? c.birth_year : 1904, c.birth_month, c.birth_day);
+        e.title = c.name() + "'s birthday";
     }
-    return true;
+    return out;
 }
 
-// ─── vCard importer ───────────────────────────────────────────────────────────
-// Parses a subset of RFC 6350 / vCard 3.0:
-//   FN, N, EMAIL, TEL, ORG, NOTE
-// Supports CRLF and LF line endings; ignores folded lines for simplicity.
-uint32_t ContactsService::importVCard(const std::string& path) noexcept {
-    std::ifstream f(path);
-    if (!f.is_open()) return 0;
-
-    uint32_t added = 0;
-    Contact cur{};
-    bool in_vcard = false;
-
-    auto trim = [](std::string s) -> std::string {
-        size_t a = s.find_first_not_of(" \t\r");
-        size_t b = s.find_last_not_of(" \t\r");
-        return (a == std::string::npos) ? "" : s.substr(a, b - a + 1);
+void ContactsService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, int fd) noexcept try {
+    const auto op = static_cast<ContactsOpcode>(msg.opcode_);
+    const auto status = [&](bool ok, uint32_t count = 0, uint32_t id = 0, int with = -1) {
+        sendReply(client, msg, shared::ContactsStatusResponse{ok ? 1u : 0u, count, id, {}}, with);
     };
-
-    // Strip property parameters: "EMAIL;TYPE=INTERNET:value" → "value"
-    auto valueAfterColon = [](const std::string& line) -> std::string {
-        auto pos = line.find(':');
-        return (pos == std::string::npos) ? "" : line.substr(pos + 1);
+    std::lock_guard lk(mutex_);
+    const auto byId = [&](uint32_t id) { return std::find_if(items_.begin(), items_.end(), [id](const Contact& c) { return c.id == id; }); };
+    shared::ContactsIdRequest which{};
+    std::memcpy(&which, msg.payload_, sizeof(which));
+    const auto entry = [](const Contact& c) {
+        shared::ContactEntry e{};
+        e.id_ = c.id;
+        put(e.first_name_, c.first);
+        put(e.last_name_, c.last);
+        if (c.first.empty() && c.last.empty()) put(e.first_name_, c.name());
+        if (!c.emails.empty()) put(e.email_, c.emails[0].second);
+        if (!c.phones.empty()) put(e.phone_, c.phones[0].second);
+        put(e.organization_, c.organization);
+        put(e.notes_, c.notes);
+        return e;
     };
-
-    auto propName = [](const std::string& line) -> std::string {
-        std::string name;
-        for (char c : line) {
-            if (c == ':' || c == ';') break;
-            name += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        }
-        return name;
-    };
-
-    std::string line;
-    while (std::getline(f, line)) {
-        // Strip trailing CR
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-
-        std::string prop = propName(line);
-        std::string val  = trim(valueAfterColon(line));
-
-        if (prop == "BEGIN" && val == "VCARD") {
-            cur = Contact{};
-            in_vcard = true;
-            continue;
-        }
-        if (!in_vcard) continue;
-        if (prop == "END" && val == "VCARD") {
-            // Commit if we have at least a name or email
-            if (!cur.first_name.empty() || !cur.last_name.empty() || !cur.email.empty()) {
-                cur.id = next_id_++;
-                items_.push_back(cur);
-                ++added;
-            }
-            in_vcard = false;
-            continue;
-        }
-
-        if (prop == "FN" && cur.first_name.empty() && cur.last_name.empty()) {
-            // Split "First Last" → first/last
-            auto sp = val.find(' ');
-            if (sp == std::string::npos) {
-                cur.first_name = val;
-            } else {
-                cur.first_name = val.substr(0, sp);
-                cur.last_name  = val.substr(sp + 1);
-            }
-        } else if (prop == "N") {
-            // N:Last;First;Middle;Prefix;Suffix
-            auto semi = val.find(';');
-            if (semi != std::string::npos) {
-                cur.last_name  = val.substr(0, semi);
-                auto s2 = val.find(';', semi + 1);
-                cur.first_name = val.substr(semi + 1, s2 == std::string::npos
-                                            ? std::string::npos : s2 - semi - 1);
-            }
-        } else if (prop == "EMAIL") {
-            if (cur.email.empty()) cur.email = val;
-        } else if (prop == "TEL") {
-            if (cur.phone.empty()) cur.phone = val;
-        } else if (prop == "ORG") {
-            // ORG:Company;Department → take company
-            auto semi = val.find(';');
-            cur.organization = (semi == std::string::npos) ? val : val.substr(0, semi);
-        } else if (prop == "NOTE") {
-            cur.notes = val;
-        }
-    }
-    return added;
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-void ContactsService::fillEntry(shared::ContactEntry& out, const Contact& c) noexcept {
-    out.id_ = c.id;
-    std::strncpy(out.first_name_,   c.first_name.c_str(),   sizeof(out.first_name_)   - 1);
-    std::strncpy(out.last_name_,    c.last_name.c_str(),    sizeof(out.last_name_)    - 1);
-    std::strncpy(out.email_,        c.email.c_str(),        sizeof(out.email_)        - 1);
-    std::strncpy(out.phone_,        c.phone.c_str(),        sizeof(out.phone_)        - 1);
-    std::strncpy(out.organization_, c.organization.c_str(), sizeof(out.organization_) - 1);
-    std::strncpy(out.notes_,        c.notes.c_str(),        sizeof(out.notes_)        - 1);
-}
-
-ContactsService::Contact ContactsService::fromEntry(const shared::ContactEntry& e) noexcept {
-    Contact c;
-    c.id           = e.id_;
-    c.first_name   = e.first_name_;
-    c.last_name    = e.last_name_;
-    c.email        = e.email_;
-    c.phone        = e.phone_;
-    c.organization = e.organization_;
-    c.notes        = e.notes_;
-    return c;
-}
-
-void ContactsService::sendEntry(IpcSocket* client, uint32_t tid, const Contact& c) noexcept {
-    shared::ContactEntry entry{};
-    fillEntry(entry, c);
-    shared::XBusMessage reply{};
-    reply.transaction_id_ = tid;
-    std::strncpy(reply.service_name_, "com.freebsdx.Contacts",
-                 sizeof(reply.service_name_) - 1);
-    std::memcpy(reply.payload_, &entry, sizeof(entry));
-    client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
-}
-
-void ContactsService::sendStatus(IpcSocket* client, uint32_t tid, bool ok, uint32_t count) noexcept {
-    shared::ContactsStatusResponse resp{};
-    resp.success_ = ok ? 1u : 0u;
-    resp.count_   = count;
-    shared::XBusMessage reply{};
-    reply.transaction_id_ = tid;
-    std::strncpy(reply.service_name_, "com.freebsdx.Contacts",
-                 sizeof(reply.service_name_) - 1);
-    std::memcpy(reply.payload_, &resp, sizeof(resp));
-    client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
-}
-
-void ContactsService::broadcastChanged() noexcept {
-    shared::XBusMessage bcast{};
-    std::strncpy(bcast.service_name_, "com.freebsdx.Contacts",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::ContactsOpcode::ContactChanged);
-    BroadcastXBusMessage(bcast);
-}
-
-void ContactsService::sendListPage(IpcSocket* client, uint32_t tid,
-                                    const std::vector<const Contact*>& filtered,
-                                    uint32_t page) noexcept {
-    shared::ContactsListPage pg{};
-    pg.total_    = static_cast<uint32_t>(filtered.size());
-    pg.page_     = page;
-    pg.has_more_ = (page + 1 < pg.total_) ? 1u : 0u;
-    if (page < static_cast<uint32_t>(filtered.size())) {
-        pg.valid_ = 1u;
-        fillEntry(pg.entry_, *filtered[page]);
-    }
-    shared::XBusMessage reply{};
-    reply.transaction_id_ = tid;
-    std::strncpy(reply.service_name_, "com.freebsdx.Contacts",
-                 sizeof(reply.service_name_) - 1);
-    std::memcpy(reply.payload_, &pg, sizeof(pg));
-    client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
-}
-
-// ─── Message handler ──────────────────────────────────────────────────────────
-void ContactsService::handleMessage(const shared::XBusMessage& msg,
-                                     std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::ContactsOpcode;
-    const auto op = static_cast<O>(msg.opcode_);
 
     switch (op) {
-
-    case O::Add: {
-        shared::ContactEntry entry{};
-        std::memcpy(&entry, msg.payload_, sizeof(entry));
-        // Null-terminate all strings
-        entry.first_name_[sizeof(entry.first_name_) - 1] = '\0';
-        entry.last_name_[sizeof(entry.last_name_) - 1]   = '\0';
-        entry.email_[sizeof(entry.email_) - 1]           = '\0';
-        entry.phone_[sizeof(entry.phone_) - 1]           = '\0';
-        entry.organization_[sizeof(entry.organization_) - 1] = '\0';
-        entry.notes_[sizeof(entry.notes_) - 1]           = '\0';
-
-        Contact c = fromEntry(entry);
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
+    case ContactsOpcode::Add:
+    case ContactsOpcode::Update: {
+        const auto records = readRecords(fromShared(fd, kMostContact).value_or(""));
+        if (records.size() != 1) return status(false);
+        Contact c = contactFrom(records[0]);
+        if (op == ContactsOpcode::Add) {
             c.id = next_id_++;
+            char uid[32];
+            std::snprintf(uid, sizeof(uid), "%08x%08x%08x", ::arc4random(), ::arc4random(), ::arc4random());
+            c.uid = uid;
             items_.push_back(c);
-            saveToDisk();
+            return save(msg, client, static_cast<uint32_t>(items_.size()), c.id);
         }
-        broadcastChanged();
-        sendEntry(client.get(), msg.transaction_id_, c);
-        LOG_INFO("ContactsService: added id={} {}", c.id, c.first_name + " " + c.last_name);
-        break;
+        const auto it = byId(c.id);
+        if (it == items_.end()) return status(false);
+        c.uid = it->uid;
+        c.other = it->other;
+        *it = std::move(c);
+        return save(msg, client, static_cast<uint32_t>(items_.size()), it->id);
     }
-
-    case O::Update: {
-        shared::ContactEntry entry{};
-        std::memcpy(&entry, msg.payload_, sizeof(entry));
-        entry.first_name_[sizeof(entry.first_name_) - 1] = '\0';
-        entry.last_name_[sizeof(entry.last_name_) - 1]   = '\0';
-        entry.email_[sizeof(entry.email_) - 1]           = '\0';
-        entry.phone_[sizeof(entry.phone_) - 1]           = '\0';
-        entry.organization_[sizeof(entry.organization_) - 1] = '\0';
-        entry.notes_[sizeof(entry.notes_) - 1]           = '\0';
-
-        Contact updated = fromEntry(entry);
-        bool found = false;
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            for (auto& c : items_) {
-                if (c.id == updated.id) {
-                    c = updated;
-                    found = true;
-                    break;
-                }
-            }
-            if (found) saveToDisk();
-        }
-        if (found) broadcastChanged();
-        if (found) sendEntry(client.get(), msg.transaction_id_, updated);
-        else       sendStatus(client.get(), msg.transaction_id_, false);
-        LOG_INFO("ContactsService: update id={} found={}", updated.id, found);
-        break;
+    case ContactsOpcode::Delete: {
+        const auto it = byId(which.id_);
+        if (it == items_.end()) return status(false, static_cast<uint32_t>(items_.size()));
+        items_.erase(it);
+        return save(msg, client, static_cast<uint32_t>(items_.size()), which.id_);
     }
-
-    case O::Delete: {
-        shared::ContactsIdRequest req{};
+    case ContactsOpcode::Get: {
+        const auto it = byId(which.id_);
+        return it == items_.end() ? status(false) : sendReply(client, msg, entry(*it));
+    }
+    case ContactsOpcode::List:
+    case ContactsOpcode::Search: {
+        shared::ContactsSearchRequest req{};            // (a ContactsPageRequest begins the same)
         std::memcpy(&req, msg.payload_, sizeof(req));
-
-        bool removed = false;
-        uint32_t remaining = 0;
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            auto it = std::find_if(items_.begin(), items_.end(),
-                [&](const Contact& c){ return c.id == req.id_; });
-            if (it != items_.end()) {
-                items_.erase(it);
-                saveToDisk();
-                removed = true;
-            }
-            remaining = static_cast<uint32_t>(items_.size());
+        const auto v = view(op == ContactsOpcode::List ? "" : std::string(req.query_, ::strnlen(req.query_, sizeof(req.query_))));
+        shared::ContactsListPage page{};
+        page.page_ = req.page_;
+        page.total_ = static_cast<uint32_t>(v.size());
+        if (req.page_ < v.size()) {
+            page.valid_ = 1;
+            page.has_more_ = req.page_ + 1 < v.size();
+            page.entry_ = entry(*v[req.page_]);
         }
-        if (removed) broadcastChanged();
-        sendStatus(client.get(), msg.transaction_id_, removed, remaining);
-        LOG_INFO("ContactsService: delete id={} removed={}", req.id_, removed);
-        break;
+        return sendReply(client, msg, page);
     }
-
-    case O::Get: {
-        shared::ContactsIdRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-
-        std::lock_guard<std::mutex> lk(mutex_);
-        for (const auto& c : items_) {
-            if (c.id == req.id_) {
-                sendEntry(client.get(), msg.transaction_id_, c);
-                return;
-            }
+    case ContactsOpcode::ListAll: {
+        std::vector<Contact> all;
+        for (const Contact* c : view("")) all.push_back(*c);
+        const UniqueFd with = toShared(writeAll(all));
+        return status(with.isValid(), static_cast<uint32_t>(all.size()), 0, with.get());
+    }
+    case ContactsOpcode::ExportVCard: {
+        std::vector<Contact> some;
+        for (const Contact* c : view("")) if (!which.id_ || c->id == which.id_) some.push_back(*c);
+        const UniqueFd with = toShared(formats::writeVcf(some));
+        return status(with.isValid() && !some.empty(), static_cast<uint32_t>(some.size()), which.id_, with.get());
+    }
+    case ContactsOpcode::ImportVCard: {
+        // A file the user picked or dropped comes open; a path only as the app was started with it.
+        UniqueFd opened;
+        if (fd < 0) {
+            shared::ContactsImportRequest req{};
+            std::memcpy(&req, msg.payload_, sizeof(req));
+            opened = UniqueFd(::open(std::string(req.path_, ::strnlen(req.path_, sizeof(req.path_))).c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+            fd = opened.get();
         }
-        sendStatus(client.get(), msg.transaction_id_, false);
-        break;
+        const uint32_t n = import(fromShared(fd, kMostFile).value_or(""));
+        return n ? save(msg, client, n, 0) : status(false);
     }
-
-    case O::List: {
-        shared::ContactsPageRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-
-        std::lock_guard<std::mutex> lk(mutex_);
-        // Sort view: alphabetical by last_name, then first_name
-        std::vector<const Contact*> sorted;
-        sorted.reserve(items_.size());
-        for (const auto& c : items_) sorted.push_back(&c);
-        std::sort(sorted.begin(), sorted.end(), [](const Contact* a, const Contact* b) {
-            if (a->last_name != b->last_name) return a->last_name < b->last_name;
-            return a->first_name < b->first_name;
-        });
-        sendListPage(client.get(), msg.transaction_id_, sorted, req.page_);
-        break;
+    default:
+        return;
     }
-
-    case O::Search: {
-        shared::ContactsSearchRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.query_[sizeof(req.query_) - 1] = '\0';
-        std::string query = wireString(req.query_);
-        // Case-insensitive substring search
-        auto toLower = [](std::string s) {
-            for (auto& c : s) c = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(c)));
-            return s;
-        };
-        std::string ql = toLower(query);
-
-        std::lock_guard<std::mutex> lk(mutex_);
-        std::vector<const Contact*> matches;
-        for (const auto& c : items_) {
-            if (toLower(c.first_name).find(ql)   != std::string::npos ||
-                toLower(c.last_name).find(ql)    != std::string::npos ||
-                toLower(c.email).find(ql)        != std::string::npos ||
-                toLower(c.phone).find(ql)        != std::string::npos ||
-                toLower(c.organization).find(ql) != std::string::npos) {
-                matches.push_back(&c);
-            }
-        }
-        sendListPage(client.get(), msg.transaction_id_, matches, req.page_);
-        break;
-    }
-
-    case O::ImportVCard: {
-        shared::ContactsImportRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string path = wireString(req.path_);
-
-        uint32_t added = 0;
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            added = importVCard(path);
-            if (added > 0) saveToDisk();
-        }
-        if (added > 0) broadcastChanged();
-        sendStatus(client.get(), msg.transaction_id_, added > 0, added);
-        LOG_INFO("ContactsService: importVCard {} → {} contacts", path, added);
-        break;
-    }
-
-    default: break;
-    }
+} catch (const std::exception& e) {
+    LOG_ERROR("Contacts: {}", e.what());
 }
 
-} // namespace fbx::xserver
+}  // namespace fbx::xserver

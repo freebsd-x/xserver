@@ -2,9 +2,12 @@
 
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -28,6 +31,23 @@ void reply(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& cli
         std::memcpy(r.payload_, payload, sizeof(T));
     }
     client->sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
+}
+
+// Any thread. Sending never waits: to a program that's slow to read there may be no room
+// just now, so it's tried for up to `tries` × 20 ms (on the event loop: once).
+template <typename T>
+void sendReply(const std::shared_ptr<IpcSocket>& to, const shared::XBusMessage& request, const T& payload, int fd = -1, int tries = 1) noexcept {
+    static_assert(sizeof(T) <= sizeof(shared::XBusMessage::payload_));
+    shared::XBusMessage m{};
+    m.transaction_id_ = request.transaction_id_;
+    m.opcode_ = request.opcode_;
+    std::memcpy(m.service_name_, request.service_name_, sizeof(m.service_name_));
+    std::memcpy(m.payload_, &payload, sizeof(payload));
+    for (;;) {
+        const auto sent = to->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
+        if (sent || --tries <= 0 || (sent.error().value() != EAGAIN && sent.error().value() != EWOULDBLOCK && sent.error().value() != ENOBUFS)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 inline void ack(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& client,

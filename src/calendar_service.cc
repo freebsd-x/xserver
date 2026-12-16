@@ -1,516 +1,412 @@
 #include "xserver/calendar_service.h"
-#include <unistd.h>
-#include <sys/stat.h>
-#include <algorithm>
-#include <cstring>
-#include <cstdlib>
-#include <cstdio>
-#include <ctime>
-#include <fstream>
-#include <sstream>
-#include <iostream>
+#include "xserver/contacts_service.h"
+#include "xserver/notification_service.h"
+#include "xserver/personal_formats.h"
+#include "xserver/safe_store.h"
+#include "xserver/shared_text.h"
+#include "xserver/user_files.h"
+#include "xserver/xbus_reply.h"
+#include "shared/logger.h"
 
-namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
+#include <fcntl.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
 
 namespace fbx::xserver {
 
+using svc::sendReply;
+
+using namespace shared::personal;
+using shared::CalendarOpcode;
+
 std::mutex         CalendarService::mutex_;
-std::vector<CalendarService::Event> CalendarService::events_;
+std::vector<Event> CalendarService::events_;
 bool               CalendarService::loaded_ = false;
 uint32_t           CalendarService::next_id_ = 1;
+std::string        CalendarService::path_;
 
-// ── Persistence ───────────────────────────────────────────────────────────────
+namespace {
 
-std::string CalendarService::calendarPath() noexcept {
-    const char* home = getenv("HOME");
-    if (!home) home = "/tmp";
-    return std::string(home) + "/.freebsdx-calendar";
+constexpr size_t kMostEvent = 2 * kMostDescription + 64 * 1024, kMostFile = 32 * 1024 * 1024;
+
+std::string newUid() {
+    char b[32];
+    std::snprintf(b, sizeof(b), "%08x%08x%08x", ::arc4random(), ::arc4random(), ::arc4random());
+    return b;
 }
 
-uint32_t CalendarService::nextId() noexcept {
-    for (const auto& e : events_)
-        if (e.id >= next_id_) next_id_ = e.id + 1;
-    return next_id_++;
+std::time_t timeOf(int day, int minute) {
+    const Date d = dateOf(day);
+    std::tm tm{};
+    tm.tm_year = d.year - 1900;
+    tm.tm_mon = d.month - 1;
+    tm.tm_mday = d.day;
+    tm.tm_hour = minute / 60;
+    tm.tm_min = minute % 60;
+    tm.tm_isdst = -1;
+    return std::mktime(&tm);
+}
+int dayAt(std::time_t t) {
+    std::tm tm{};
+    ::localtime_r(&t, &tm);
+    return dayOf(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
 }
 
-// Format: one event per line, pipe-separated
-// id|year|month|day|hour|minute|end_hour|end_minute|reminder_min|all_day|title|description|location
-static std::string escape(const std::string& s) {
-    std::string r;
-    for (char c : s) {
-        if (c == '|') r += "\\|";
-        else if (c == '\n') r += "\\n";
-        else r += c;
+std::string converted(const std::string& text) {
+    std::vector<Event> all;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        // id|year|month|day|hour|minute|end_hour|end_minute|reminder_min|all_day|title|description|location
+        const auto f = safestore::oldFields(line);
+        if (f.size() < 13) continue;
+        const auto n = [&f](size_t i, long long most) { return static_cast<int>(intOr(f[i], 0, most, 0)); };
+        if (!validDate(n(1, 9999), n(2, 12), n(3, 31))) continue;
+        Event e;
+        e.id = static_cast<uint32_t>(intOr(f[0], 1, UINT32_MAX - 1, 0));
+        e.uid = newUid();
+        e.day = dayOf(n(1, 9999), n(2, 12), n(3, 31));
+        e.start = n(4, 23) * 60 + n(5, 59);
+        e.end = n(6, 23) * 60 + n(7, 59);
+        e.reminder = static_cast<int>(std::min<long long>(intOr(f[8], 0, 65535, 0), kMostReminder));
+        e.all_day = f[9] == "1";
+        e.title = f[10];
+        e.notes = f[11];
+        e.place = f[12];
+        if (e.id) all.push_back(std::move(e));
     }
-    return r;
-}
-static std::string unescape(const std::string& s) {
-    std::string r;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\\' && i + 1 < s.size()) {
-            if (s[i+1] == '|')  { r += '|'; ++i; }
-            else if (s[i+1] == 'n') { r += '\n'; ++i; }
-            else r += s[i];
-        } else {
-            r += s[i];
-        }
-    }
-    return r;
+    return writeAll(all);
 }
 
-void CalendarService::load() noexcept {
+// What can be in an event to begin with, whoever sent it.
+void tidy(Event& e) {
+    if (e.repeat == Repeat::Never) {
+        e.every = 1;
+        e.weekdays = 0;
+        e.nth = 0;
+        e.until = kNoDay;
+        e.skipped.clear();
+    } else if (e.until != kNoDay) e.until = std::max(e.until, e.day);
+    e.birthday = false;
+}
+
+}  // namespace
+
+void CalendarService::load() {
     if (loaded_) return;
     loaded_ = true;
-    std::ifstream f(calendarPath());
-    if (!f.is_open()) return;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        // Split on unescaped '|'
-        std::vector<std::string> fields;
-        std::string cur;
-        for (size_t i = 0; i < line.size(); ++i) {
-            if (line[i] == '\\' && i+1 < line.size()) {
-                cur += line[i]; cur += line[i+1]; ++i;
-            } else if (line[i] == '|') {
-                fields.push_back(unescape(cur)); cur.clear();
-            } else {
-                cur += line[i];
-            }
-        }
-        fields.push_back(unescape(cur));
-        if (fields.size() < 13) continue;
-        Event ev{};
-        try {
-            ev.id            = std::stoul(fields[0]);
-            ev.year          = (uint16_t)std::stoul(fields[1]);
-            ev.month         = (uint8_t)std::stoul(fields[2]);
-            ev.day           = (uint8_t)std::stoul(fields[3]);
-            ev.hour          = (uint8_t)std::stoul(fields[4]);
-            ev.minute        = (uint8_t)std::stoul(fields[5]);
-            ev.end_hour      = (uint8_t)std::stoul(fields[6]);
-            ev.end_minute    = (uint8_t)std::stoul(fields[7]);
-            ev.reminder_min  = (uint16_t)std::stoul(fields[8]);
-            ev.all_day       = (uint8_t)std::stoul(fields[9]);
-            ev.title         = fields[10];
-            ev.description   = fields[11];
-            ev.location      = fields[12];
-        } catch (...) { continue; }
-        events_.push_back(std::move(ev));
+    const std::string path = safestore::folder() + "/calendar";
+    const auto text = safestore::load(path, userfiles::homeDir() + "/.freebsdx-calendar", converted);
+    path_ = text ? path : "";
+    for (const Fields& f : readRecords(text.value_or(""))) {
+        Event e = eventFrom(f);
+        if (e.day == kNoDay) { LOG_ERROR("Calendar: \"{}\" has no day", e.title); continue; }
+        next_id_ = std::max(next_id_, e.id + 1);
+        events_.push_back(std::move(e));
     }
+    for (Event& e : events_) if (!e.id) e.id = next_id_++;
 }
 
-void CalendarService::save() noexcept {
-    std::ofstream f(calendarPath(), std::ios::trunc);
-    f << "# FreeBSD-X Calendar — do not edit manually\n";
-    for (const auto& e : events_) {
-        f << e.id << '|' << e.year << '|' << (int)e.month << '|' << (int)e.day
-          << '|' << (int)e.hour << '|' << (int)e.minute
-          << '|' << (int)e.end_hour << '|' << (int)e.end_minute
-          << '|' << (int)e.reminder_min << '|' << (int)e.all_day
-          << '|' << escape(e.title)
-          << '|' << escape(e.description)
-          << '|' << escape(e.location) << '\n';
-    }
+void CalendarService::init() noexcept try {
+    std::lock_guard lk(mutex_);
+    events_.clear();
+    next_id_ = 1;
+    loaded_ = false;
+    load();
+    LOG_INFO("CalendarService: ready ({} events)", events_.size());
+} catch (const std::exception& e) {
+    LOG_ERROR("Calendar: {}", e.what());
 }
 
-// ── ICS parser ────────────────────────────────────────────────────────────────
+std::vector<CalendarService::OnDay> CalendarService::on(const std::vector<Event>& events, int from, int to) {
+    std::vector<OnDay> out;
+    for (const Event& e : events) for (const int d : occurrences(e, from, to)) out.push_back({d, &e});
+    std::stable_sort(out.begin(), out.end(), [](const OnDay& a, const OnDay& b) {
+        const auto key = [](const OnDay& o) { return std::pair{o.day, o.event->all_day ? -1 : o.event->start}; };
+        return key(a) < key(b);
+    });
+    return out;
+}
 
-// Parse DTSTART / DTEND value:  YYYYMMDD or YYYYMMDDTHHMMSSz
-static bool parseDt(const std::string& val,
-                    uint16_t& year, uint8_t& month, uint8_t& day,
-                    uint8_t& hour, uint8_t& minute) {
-    std::string v;
-    for (char c : val) if (c != ':' && c != 'Z' && c != 'z') v += c;
-    // Remove UTC offset if present (simplification)
-    if (v.size() >= 8) {
-        try {
-            year  = (uint16_t)std::stoul(v.substr(0,4));
-            month = (uint8_t) std::stoul(v.substr(4,2));
-            day   = (uint8_t) std::stoul(v.substr(6,2));
-        } catch (...) { return false; }
-        if (v.size() >= 15 && v[8] == 'T') {
-            try {
-                hour   = (uint8_t)std::stoul(v.substr(9,2));
-                minute = (uint8_t)std::stoul(v.substr(11,2));
-            } catch (...) {}
+// Change the event, or (`to` null) delete it. False if there's no such event on such a day.
+bool CalendarService::change(const shared::CalendarChange& c, const Event* to, uint32_t& id) {
+    const auto it = std::find_if(events_.begin(), events_.end(), [&](const Event& e) { return e.id == c.id_; });
+    if (it == events_.end()) return false;
+    id = it->id;
+    if (c.only_day_ && it->repeat != Repeat::Never) {
+        if (occurrences(*it, c.day_, c.day_).empty()) return false;
+        it->skipped.insert(std::upper_bound(it->skipped.begin(), it->skipped.end(), c.day_), c.day_);
+        const bool none_left = it->until != kNoDay && it->until - it->day < 4000 && occurrences(*it, it->day, it->until).empty();
+        if (none_left) events_.erase(it);
+        if (to) {
+            Event one = *to;
+            one.repeat = Repeat::Never;
+            tidy(one);
+            one.id = id = next_id_++;
+            one.uid = newUid();
+            events_.push_back(std::move(one));
         }
         return true;
     }
-    return false;
-}
-
-// Unfold RFC 5545 line continuations (line ends with CRLF or LF; next line
-// begins with space or tab → continuation).
-static std::vector<std::string> unfoldIcs(std::istream& in) {
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!lines.empty() && !line.empty() &&
-            (line[0] == ' ' || line[0] == '\t')) {
-            lines.back() += line.substr(1);
-        } else {
-            lines.push_back(std::move(line));
-        }
+    if (!to) {
+        events_.erase(it);
+        return true;
     }
-    return lines;
-}
-
-int CalendarService::importIcs(const std::string& path) noexcept {
-    std::ifstream f(path);
-    return f.is_open() ? importIcs(f) : 0;
-}
-
-// What the app sent with a file the user picked. This runs on the compositor's
-// thread, so a pipe or a device, which could block it forever, isn't read.
-static bool readPickedFile(int fd, std::string& out) noexcept {
-    constexpr off_t kMaxIcs = 8 * 1024 * 1024;
-    struct stat st{};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > kMaxIcs) return false;
-    out.resize(static_cast<size_t>(st.st_size));
-    size_t got = 0;
-    while (got < out.size()) {
-        const ssize_t n = ::pread(fd, out.data() + got, out.size() - got, static_cast<off_t>(got));
-        if (n <= 0) break;
-        got += static_cast<size_t>(n);
+    Event e = *to;
+    e.id = it->id;
+    e.uid = it->uid;
+    e.other = it->other;
+    if (it->repeat != Repeat::Never) {
+        // Seen on one of its days and put on another: they all go as much later, or earlier.
+        const int by = e.day - c.day_;
+        e.day = it->day;
+        if (by) moveSeries(e, by);
     }
-    out.resize(got);
+    tidy(e);
+    *it = std::move(e);
     return true;
 }
 
-int CalendarService::importIcs(std::istream& f) noexcept {
-    auto lines = unfoldIcs(f);
-
-    int imported = 0;
-    bool in_event = false;
-    bool in_alarm = false;
-    Event ev{};
-    uint16_t e_year{}; uint8_t e_month{}, e_day{}, e_hour{}, e_min{};
-    uint16_t eh_year{}; uint8_t eh_month{}, eh_day{}, eh_hour{}, eh_min{};
-
-    auto getVal = [](const std::string& line) -> std::string {
-        auto colon = line.find(':');
-        [[maybe_unused]] auto semi  = line.find(';');
-        // take the part after last ':' (handles DTSTART;TZID=...:value)
-        if (colon == std::string::npos) return {};
-        return line.substr(colon + 1);
-    };
-    auto getKey = [](const std::string& line) -> std::string {
-        auto colon = line.find(':');
-        auto semi  = line.find(';');
-        size_t end = std::min({colon, semi, line.size()});
-        std::string k = line.substr(0, end);
-        std::transform(k.begin(), k.end(), k.begin(), ::toupper);
-        return k;
-    };
-
-    for (const auto& raw : lines) {
-        std::string key = getKey(raw);
-        if (key == "BEGIN" && getVal(raw) == "VEVENT") {
-            in_event = true; in_alarm = false;
-            ev = {}; ev.end_hour = 23; ev.end_minute = 59;
-            e_year=0; e_month=0; e_day=0; e_hour=0; e_min=0;
-            eh_year=0; eh_month=0; eh_day=0; eh_hour=0; eh_min=0;
+shared::CalendarImportResult CalendarService::import(std::string_view file) {
+    formats::Ics ics = formats::readIcs(file);
+    for (Event& e : ics.events) {
+        const auto it = std::find_if(events_.begin(), events_.end(), [&](const Event& o) {
+            if (!e.uid.empty()) return o.uid == e.uid;
+            Event x = e;
+            x.id = o.id;
+            x.uid = o.uid;
+            return fieldsOf(x) == fieldsOf(o);
+        });
+        if (it != events_.end()) {                      // the same one again: not twice
+            e.id = it->id;
+            e.uid = it->uid;
+            *it = std::move(e);
             continue;
         }
-        if (key == "END" && getVal(raw) == "VEVENT") {
-            if (in_event && e_year && e_month && e_day && !ev.title.empty()) {
-                ev.year = e_year; ev.month = e_month; ev.day = e_day;
-                ev.hour = e_hour; ev.minute = e_min;
-                if (eh_year) { ev.end_hour = eh_hour; ev.end_minute = eh_min; }
-                ev.id = nextId();
-                events_.push_back(ev);
-                ++imported;
-            }
-            in_event = false; in_alarm = false;
-            continue;
-        }
-        if (key == "BEGIN" && getVal(raw) == "VALARM") { in_alarm = true; continue; }
-        if (key == "END"   && getVal(raw) == "VALARM") { in_alarm = false; continue; }
-        if (!in_event) continue;
-
-        if (key == "SUMMARY") {
-            ev.title = getVal(raw).substr(0, 79);
-        } else if (key == "DESCRIPTION") {
-            std::string d = getVal(raw);
-            // Unescape ICS \n
-            std::string out;
-            for (size_t i = 0; i < d.size(); ++i)
-                if (d[i]=='\\' && i+1<d.size() && d[i+1]=='n') { out+='\n'; ++i; }
-                else out += d[i];
-            ev.description = out.substr(0, 79);
-        } else if (key == "LOCATION") {
-            ev.location = getVal(raw).substr(0, 31);
-        } else if (key.starts_with("DTSTART")) {
-            parseDt(getVal(raw), e_year, e_month, e_day, e_hour, e_min);
-            if (raw.find("VALUE=DATE") != std::string::npos) ev.all_day = 1;
-        } else if (key.starts_with("DTEND")) {
-            parseDt(getVal(raw), eh_year, eh_month, eh_day, eh_hour, eh_min);
-        } else if (in_alarm && key == "TRIGGER") {
-            // e.g. -PT15M or -PT1H
-            std::string v = getVal(raw);
-            uint16_t mins = 0;
-            // Remove leading '-' and 'PT'
-            auto pt = v.find("PT");
-            if (pt != std::string::npos) {
-                std::string after = v.substr(pt + 2);
-                auto h = after.find('H');
-                auto m = after.find('M');
-                try {
-                    if (h != std::string::npos)
-                        mins += (uint16_t)(std::stoul(after.substr(0, h)) * 60);
-                    if (m != std::string::npos) {
-                        size_t start = (h != std::string::npos) ? h+1 : 0;
-                        mins += (uint16_t)std::stoul(after.substr(start, m - start));
-                    }
-                } catch (...) {}
-            }
-            if (mins > 0) ev.reminder_min = mins;
-        }
+        e.id = next_id_++;
+        if (e.uid.empty()) e.uid = newUid();
+        events_.push_back(std::move(e));
     }
-    return imported;
+    return {static_cast<uint32_t>(ics.events.size()), ics.simplified, {}};
 }
 
-// ── IPC message handler ───────────────────────────────────────────────────────
+// Write it all, answer once it's on the disk, and tell those who show it.
+void CalendarService::save(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& client, shared::CalendarSaved done) {
+    const auto answer = [msg, client, done](bool ok) {
+        sendReply(client, msg, shared::CalendarSaved{done.id_, ok ? 1u : 0u, {}}, -1, 25);
+    };
+    if (path_.empty()) answer(false);
+    else safestore::write(path_, writeAll(events_), answer);
+    svc::broadcast<char>("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::Changed), nullptr);
+}
 
-bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client,
-                                     const shared::XBusMessage& msg, int fd) noexcept {
-    using namespace shared;
-    if (std::strncmp(msg.service_name_, "com.freebsdx.Calendar",
-                     sizeof(msg.service_name_)) != 0)
-        return false;
+bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, int fd) noexcept try {
+    if (std::strncmp(msg.service_name_, "com.freebsdx.Calendar", sizeof(msg.service_name_)) != 0) return false;
 
-    std::lock_guard<std::mutex> lk(mutex_);
+    std::lock_guard lk(mutex_);
     load();
-
-    XBusMessage resp = msg;
-    resp.magic_ = XBUS_MAGIC;
+    const auto eventIn = [&]() -> std::optional<Event> {
+        const auto records = readRecords(fromShared(fd, kMostEvent).value_or(""));
+        if (records.size() != 1) return std::nullopt;
+        Event e = eventFrom(records[0]);
+        if (e.day == kNoDay) return std::nullopt;
+        return e;
+    };
 
     switch (static_cast<CalendarOpcode>(msg.opcode_)) {
-
     case CalendarOpcode::AddEvent: {
-        CalendarEvent req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        Event ev{};
-        ev.id          = nextId();
-        ev.year        = req.year_;
-        ev.month       = req.month_;
-        ev.day         = req.day_;
-        ev.hour        = req.hour_;
-        ev.minute      = req.minute_;
-        ev.end_hour    = req.end_hour_;
-        ev.end_minute  = req.end_minute_;
-        ev.reminder_min = req.reminder_min_;
-        ev.all_day     = req.all_day_;
-        ev.title       = std::string(req.title_,
-            strnlen(req.title_, sizeof(req.title_)));
-        ev.description = std::string(req.description_,
-            strnlen(req.description_, sizeof(req.description_)));
-        ev.location    = std::string(req.location_,
-            strnlen(req.location_, sizeof(req.location_)));
-        events_.push_back(ev);
-        save();
-        // Return the new id in response
-        CalendarEvent out{}; out.id_ = ev.id;
-        resp.opcode_ = static_cast<uint32_t>(CalendarOpcode::AddEvent);
-        std::memcpy(resp.payload_, &out, sizeof(out));
-        client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        break;
-    }
-
-    case CalendarOpcode::UpdateEvent: {
-        CalendarEvent req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        for (auto& e : events_) {
-            if (e.id != req.id_) continue;
-            e.year        = req.year_;
-            e.month       = req.month_;
-            e.day         = req.day_;
-            e.hour        = req.hour_;
-            e.minute      = req.minute_;
-            e.end_hour    = req.end_hour_;
-            e.end_minute  = req.end_minute_;
-            e.reminder_min = req.reminder_min_;
-            e.all_day     = req.all_day_;
-            e.title       = std::string(req.title_,
-                strnlen(req.title_, sizeof(req.title_)));
-            e.description = std::string(req.description_,
-                strnlen(req.description_, sizeof(req.description_)));
-            e.location    = std::string(req.location_,
-                strnlen(req.location_, sizeof(req.location_)));
-            break;
-        }
-        save();
-        resp.opcode_ = static_cast<uint32_t>(CalendarOpcode::UpdateEvent);
-        client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        break;
-    }
-
-    case CalendarOpcode::DeleteEvent: {
-        CalendarDeleteRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        events_.erase(std::remove_if(events_.begin(), events_.end(),
-            [&](const Event& e){ return e.id == req.event_id_; }),
-            events_.end());
-        save();
-        resp.opcode_ = static_cast<uint32_t>(CalendarOpcode::DeleteEvent);
-        client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        break;
-    }
-
-    case CalendarOpcode::ListEvents: {
-        CalendarListRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-
-        // Build filtered list
-        std::vector<const Event*> filtered;
-        for (const auto& e : events_) {
-            if (req.year_  && e.year  != req.year_)  continue;
-            if (req.month_ && e.month != req.month_) continue;
-            filtered.push_back(&e);
-        }
-        // Sort by date/time
-        std::sort(filtered.begin(), filtered.end(),
-            [](const Event* a, const Event* b){
-                if (a->year   != b->year)   return a->year   < b->year;
-                if (a->month  != b->month)  return a->month  < b->month;
-                if (a->day    != b->day)    return a->day    < b->day;
-                if (a->hour   != b->hour)   return a->hour   < b->hour;
-                return a->minute < b->minute;
-            });
-
-        uint32_t total = (uint32_t)filtered.size();
-        uint32_t page  = req.page_;
-
-        CalendarEventPage ep{};
-        ep.page_  = page;
-        ep.total_ = total;
-
-        if (page < total) {
-            const Event* e = filtered[page];
-            ep.valid_       = 1;
-            ep.event_id_    = e->id;
-            ep.year_        = e->year;
-            ep.month_       = e->month;
-            ep.day_         = e->day;
-            ep.hour_        = e->hour;
-            ep.minute_      = e->minute;
-            ep.end_hour_    = e->end_hour;
-            ep.end_minute_  = e->end_minute;
-            ep.reminder_min_ = e->reminder_min;
-            ep.all_day_     = e->all_day;
-            std::strncpy(ep.title_,
-                e->title.c_str(), sizeof(ep.title_) - 1);
-            std::strncpy(ep.description_,
-                e->description.c_str(), sizeof(ep.description_) - 1);
-            std::strncpy(ep.location_,
-                e->location.c_str(), sizeof(ep.location_) - 1);
-        }
-
-        resp.opcode_ = static_cast<uint32_t>(CalendarOpcode::EventPage);
-        std::memcpy(resp.payload_, &ep, sizeof(ep));
-        client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        break;
-    }
-
-    case CalendarOpcode::ImportIcs: {
-        // A file the user picked comes as a descriptor; a path only from a drop.
-        int n = 0;
+        Event e;
         if (fd >= 0) {
-            std::string text;
-            if (readPickedFile(fd, text)) {
-                std::istringstream in(text);
-                n = importIcs(in);
-            }
+            auto sent = eventIn();
+            if (!sent) { sendReply(client, msg, shared::CalendarSaved{}); break; }
+            e = std::move(*sent);
         } else {
-            CalendarImportRequest req{};
-            std::memcpy(&req, msg.payload_, sizeof(req));
-            req.path_[sizeof(req.path_) - 1] = '\0';
-            n = importIcs(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));
+            shared::CalendarEvent c{};
+            std::memcpy(&c, msg.payload_, sizeof(c));
+            if (!validDate(c.year_, c.month_, c.day_)) { sendReply(client, msg, shared::CalendarSaved{}); break; }
+            e.day = dayOf(c.year_, c.month_, c.day_);
+            e.start = std::min<int>(c.hour_, 23) * 60 + std::min<int>(c.minute_, 59);
+            e.end = std::min<int>(c.end_hour_, 23) * 60 + std::min<int>(c.end_minute_, 59);
+            e.reminder = std::min<int>(c.reminder_min_, kMostReminder);
+            e.all_day = c.all_day_ != 0;
+            e.title.assign(c.title_, ::strnlen(c.title_, sizeof(c.title_)));
+            e.notes.assign(c.description_, ::strnlen(c.description_, sizeof(c.description_)));
+            e.place.assign(c.location_, ::strnlen(c.location_, sizeof(c.location_)));
         }
-        if (n > 0) save();
-        CalendarImportResult res{}; res.imported_ = (uint32_t)n;
-        resp.opcode_ = static_cast<uint32_t>(CalendarOpcode::ImportIcs);
-        std::memcpy(resp.payload_, &res, sizeof(res));
-        client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        tidy(e);
+        const uint32_t id = e.id = next_id_++;
+        e.uid = newUid();
+        events_.push_back(std::move(e));
+        save(msg, client, {id, 0, {}});
         break;
     }
+    case CalendarOpcode::UpdateEvent:
+    case CalendarOpcode::DeleteEvent: {
+        shared::CalendarChange c{};
+        std::memcpy(&c, msg.payload_, sizeof(c));
+        const bool update = msg.opcode_ == static_cast<uint32_t>(CalendarOpcode::UpdateEvent);
+        const auto to = update ? eventIn() : std::nullopt;
+        uint32_t id = 0;
+        if ((update && !to) || !change(c, to ? &*to : nullptr, id)) sendReply(client, msg, shared::CalendarSaved{});
+        else save(msg, client, {id, 0, {}});
+        break;
+    }
+    case CalendarOpcode::EventsIn: {
+        shared::CalendarDays days{};
+        std::memcpy(&days, msg.payload_, sizeof(days));
+        const int from = std::clamp(days.from_, dayOf(1, 1, 1), dayOf(9998, 1, 1)), to = std::clamp(days.to_, from, from + 400);
+        std::vector<Event> all = events_;
+        for (Event& e : ContactsService::birthdays()) all.push_back(std::move(e));
+        std::vector<Fields> records;
+        for (const auto& [day, e] : on(all, from, to)) {
+            records.push_back(fieldsOf(*e));
+            records.back().emplace_back("on", dayText(day));
+        }
+        const UniqueFd with = toShared(writeRecords(records));
+        sendReply(client, msg, shared::CalendarSaved{static_cast<uint32_t>(records.size()), with.isValid() ? 1u : 0u, {}}, with.get());
+        break;
+    }
+    case CalendarOpcode::ListEvents: {
+        shared::CalendarListRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        const int year = req.year_ ? std::clamp<int>(req.year_, 1, 9998) : dateOf(dayAt(std::time(nullptr))).year;
+        const int month = std::min<int>(req.month_, 12);
+        const int from = dayOf(year, month ? month : 1, 1), to = month ? from + daysIn(year, month) - 1 : dayOf(year, 12, 31);
+        std::vector<Event> birthdays;
+        if (client->isTrusted()) birthdays = ContactsService::birthdays();   // (for other apps, people are Contacts' business)
+        std::vector<Event> all = events_;
+        for (Event& e : birthdays) all.push_back(std::move(e));
+        const auto list = on(all, from, to);
 
+        shared::CalendarEventPage page{};
+        page.page_ = req.page_;
+        page.total_ = static_cast<uint32_t>(list.size());
+        if (req.page_ < list.size()) {
+            const Event& e = *list[req.page_].event;
+            const Date d = dateOf(list[req.page_].day);
+            page.valid_ = 1;
+            page.event_id_ = e.birthday ? 0 : e.id;
+            page.year_ = static_cast<uint16_t>(d.year);
+            page.month_ = static_cast<uint8_t>(d.month);
+            page.day_ = static_cast<uint8_t>(d.day);
+            page.hour_ = static_cast<uint8_t>(e.start / 60);
+            page.minute_ = static_cast<uint8_t>(e.start % 60);
+            page.end_hour_ = static_cast<uint8_t>(e.end / 60);
+            page.end_minute_ = static_cast<uint8_t>(e.end % 60);
+            page.reminder_min_ = static_cast<uint16_t>(e.reminder);
+            page.all_day_ = e.all_day;
+            put(page.title_, e.title);
+            put(page.description_, e.notes);
+            put(page.location_, e.place);
+        }
+        shared::XBusMessage as_page = msg;
+        as_page.opcode_ = static_cast<uint32_t>(CalendarOpcode::EventPage);
+        sendReply(client, as_page, page);
+        break;
+    }
+    case CalendarOpcode::ImportIcs: {
+        // A file the user picked or dropped comes open; a path only as the app was started with it.
+        UniqueFd opened;
+        if (fd < 0) {
+            shared::CalendarImportRequest req{};
+            std::memcpy(&req, msg.payload_, sizeof(req));
+            opened = UniqueFd(::open(std::string(req.path_, ::strnlen(req.path_, sizeof(req.path_))).c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+            fd = opened.get();
+        }
+        const auto result = import(fromShared(fd, kMostFile).value_or(""));
+        // (CalendarImportResult says how many; that they're saved goes without saying, or is in the log.)
+        if (result.imported_ && !path_.empty()) safestore::write(path_, writeAll(events_));
+        sendReply(client, msg, result);
+        if (result.imported_) {
+            svc::broadcast<char>("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::Changed), nullptr);
+        }
+        break;
+    }
+    case CalendarOpcode::ExportIcs: {
+        const UniqueFd with = toShared(formats::writeIcs(events_));
+        sendReply(client, msg, shared::CalendarSaved{static_cast<uint32_t>(events_.size()), with.isValid() ? 1u : 0u, {}}, with.get());
+        break;
+    }
     default:
         break;
     }
     return true;
+} catch (const std::exception& e) {
+    LOG_ERROR("Calendar: {}", e.what());
+    return true;
 }
 
-// ── Reminder poller ───────────────────────────────────────────────────────────
-// Called ~1 Hz from compositor. Fires EventReminder broadcast when an event
-// is within reminder_min_ minutes of its start time.
+// ── Reminders ───────────────────────────────────────────────────────────────
 
-void CalendarService::pollReminders() noexcept {
-    std::lock_guard<std::mutex> lk(mutex_);
-    if (!loaded_) return;
-
-    std::time_t now = std::time(nullptr);
-    std::tm* lt = std::localtime(&now);
-    if (!lt) return;
-
-    for (const auto& e : events_) {
-        if (e.reminder_min == 0) continue;
-
-        // Build event start as time_t
-        std::tm ev_tm{};
-        ev_tm.tm_year  = e.year - 1900;
-        ev_tm.tm_mon   = e.month - 1;
-        ev_tm.tm_mday  = e.day;
-        ev_tm.tm_hour  = e.hour;
-        ev_tm.tm_min   = e.minute;
-        ev_tm.tm_isdst = -1;
-        std::time_t ev_t = std::mktime(&ev_tm);
-        if (ev_t == (std::time_t)-1) continue;
-
-        double secs_until = std::difftime(ev_t, now);
-        double target = e.reminder_min * 60.0;
-        // Fire when within a 2-second window of the reminder time
-        if (secs_until >= target - 1.0 && secs_until <= target + 1.0) {
-            shared::XBusMessage bcast{};
-            bcast.magic_ = shared::XBUS_MAGIC;
-            std::strncpy(bcast.service_name_, "com.freebsdx.Calendar",
-                         sizeof(bcast.service_name_) - 1);
-            bcast.opcode_ = static_cast<uint32_t>(
-                shared::CalendarOpcode::EventReminder);
-            shared::CalendarEventPage ep{};
-            ep.event_id_ = e.id;
-            ep.year_     = e.year;
-            ep.month_    = e.month;
-            ep.day_      = e.day;
-            ep.hour_     = e.hour;
-            ep.minute_   = e.minute;
-            std::strncpy(ep.title_, e.title.c_str(), sizeof(ep.title_) - 1);
-            std::memcpy(bcast.payload_, &ep, sizeof(ep));
-            BroadcastXBusMessage(bcast);
+std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t since, std::time_t now) noexcept try {
+    std::vector<Notice> out;
+    std::lock_guard lk(mutex_);
+    load();
+    const int today = dayAt(now);
+    for (const Event& e : events_) {
+        if (!e.reminder) continue;
+        const int ahead = e.reminder / 1440 + 1;
+        for (const int d : occurrences(e, dayAt(since) - 1, today + ahead)) {
+            const std::time_t start = timeOf(d, e.all_day ? 0 : e.start), due = start - static_cast<std::time_t>(e.reminder) * 60;
+            if (due <= since || due > now) continue;
+            const std::time_t end = e.all_day ? timeOf(d + 1, 0) : timeOf(d + (e.end < e.start), e.end);
+            if (end < now && start < now) continue;             // (the computer slept through it)
+            const long long minutes = (start - now + 30) / 60;
+            const std::string when = minutes <= 0 ? "Now" : minutes == 1 ? "In a minute" : minutes < 120 ? "In " + std::to_string(minutes) + " minutes"
+                                   : d == today ? "Today" : d == today + 1 ? "Tomorrow" : dayText(d);
+            char clock[16] = "All day";
+            if (!e.all_day) std::snprintf(clock, sizeof(clock), "%02d:%02d", e.start / 60, e.start % 60);
+            out.push_back({when + ": " + e.title, clock + (e.place.empty() ? "" : " · " + e.place)});
         }
     }
+    return out;
+} catch (...) {
+    return {};
 }
 
-std::vector<CalendarService::ReminderInfo> CalendarService::reminders() noexcept {
-    std::lock_guard<std::mutex> lk(mutex_);
+void CalendarService::pollReminders() noexcept {
+    static std::time_t last = std::time(nullptr);
+    const std::time_t now = std::time(nullptr);
+    if (now <= last) {                                          // (the clock was set back)
+        if (last - now > 60) last = now;
+        return;
+    }
+    const auto due = dueBetween(std::max(last, now - 7 * 24 * 3600), now);
+    last = now;
+    for (const Notice& n : due) {
+        shared::NotificationPayload p{};
+        p.timeout_ms_ = 10000;
+        put(p.title_, n.title);
+        put(p.message_, n.message);
+        put(p.app_name_, "Calendar");
+        NotificationService::post(p);
+    }
+    if (due.empty()) return;
+    svc::broadcast<char>("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::EventReminder), nullptr);
+}
+
+std::vector<CalendarService::ReminderInfo> CalendarService::reminders(std::time_t now) noexcept try {
+    std::lock_guard lk(mutex_);
     load();
     std::vector<ReminderInfo> out;
-    for (const auto& e : events_) {
-        if (e.reminder_min == 0) continue;
-        std::tm tm{};
-        tm.tm_year  = e.year - 1900;
-        tm.tm_mon   = e.month - 1;
-        tm.tm_mday  = e.day;
-        tm.tm_hour  = e.all_day ? 0 : e.hour;
-        tm.tm_min   = e.all_day ? 0 : e.minute;
-        tm.tm_isdst = -1;
-        std::time_t start = std::mktime(&tm);
-        if (start == static_cast<std::time_t>(-1)) continue;
-        out.push_back({e.id, e.title, start, start - static_cast<std::time_t>(e.reminder_min) * 60});
+    for (const Event& e : events_) {
+        if (!e.reminder) continue;
+        // (One that doesn't repeat is always there: "done" is remembered as long as it is.)
+        const bool again = e.repeat != Repeat::Never;
+        for (const int d : again ? occurrences(e, dayAt(now) - 2, dayAt(now) + 8 + e.reminder / 1440) : std::vector<int>{e.day}) {
+            const std::time_t start = timeOf(d, e.all_day ? 0 : e.start);
+            if (start == static_cast<std::time_t>(-1)) continue;
+            uint32_t key = e.id;
+            if (again) key = 0x80000000u | ((e.id * 2654435761u ^ static_cast<uint32_t>(d) * 40503u) & 0x7fffffffu);
+            out.push_back({key, e.id, e.title, start, start - static_cast<std::time_t>(e.reminder) * 60});
+        }
     }
     return out;
+} catch (...) {
+    return {};
 }
 
 }  // namespace fbx::xserver

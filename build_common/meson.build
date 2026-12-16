@@ -267,6 +267,8 @@ xbus_service_srcs = files(
   '../src/contacts_service.cc',
   '../src/keychain_service.cc',
   '../src/notes_service.cc',
+  '../src/safe_store.cc',
+  '../src/personal_formats.cc',
   '../src/archive_service.cc',
   '../src/media_player_service.cc',
   '../src/weather_service.cc',

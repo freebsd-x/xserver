@@ -28,6 +28,7 @@
 #include "xserver/infra_services.h"
 #include "xserver/personal_services.h"
 #include "xserver/notif_services.h"
+#include "xserver/notification_service.h"
 #include "xserver/desktop_services.h"
 #include "xserver/extras_services.h"
 #include "shared/ime_text.h"
@@ -138,6 +139,8 @@ bool SendToShell(const shared::XBusMessage& m) { g_to_shell.push_back(m); return
 
 // Counts LockService::lock() calls (lock_service_stub.cc).
 namespace fbx::xserver { extern std::atomic<int> g_stub_lock_calls; }
+// (The real one puts notices on a screen; the calendar posts its reminders with it.)
+uint32_t fbx::xserver::NotificationService::post(fbx::shared::NotificationPayload) noexcept { return 1; }
 
 using namespace fbx::xserver;
 using namespace fbx::shared;

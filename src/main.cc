@@ -70,6 +70,7 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
 #include "xserver/files_service.h"
+#include "xserver/safe_store.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -822,6 +823,7 @@ int main(int argc, char** argv) {
         LoginService::spawnGreeter();
     });
     ContactsService::init();
+    CalendarService::init();
     KeychainService::init();
     NotesService::init();
     ArchiveService::init();
@@ -1515,6 +1517,7 @@ int main(int argc, char** argv) {
     loop->run();
     window_stack.tellPlaces();   // (those open now were never closed)
     FilesService::stopAll();     // no copy is left half done
+    if (!safestore::flush(3000)) LOG_ERROR("Some changes to notes, events or contacts aren't saved");
     unlink(kSocketPath);
 
     // Bring the console keyboard back FIRST (before the GPU/seat teardown) so the

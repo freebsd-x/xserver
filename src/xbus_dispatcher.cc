@@ -246,9 +246,11 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Archive")         // packs, unpacks and lists any path
         return from({"archive"});
     if (svc == "com.freebsdx.Calendar")
-        return !is(CalendarOpcode::ImportIcs) || from({"calendar"});
+        return !(is(CalendarOpcode::ImportIcs) || is(CalendarOpcode::ExportIcs) || is(CalendarOpcode::EventsIn)) ||
+               from({"calendar"});         // (EventsIn has people's birthdays in it)
     if (svc == "com.freebsdx.Contacts")
-        return !is(ContactsOpcode::ImportVCard) || from({"contacts"});
+        return !(is(ContactsOpcode::ImportVCard) || is(ContactsOpcode::ExportVCard) || is(ContactsOpcode::ListAll)) ||
+               from({"contacts"});
     if (svc == "com.freebsdx.Wallpaper")       // decodes the file it's given, and changes the desktop
         return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::GetWorkspaceWallpaper) ||
                from({"settings"});
@@ -1642,7 +1644,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Contacts") == 0) {
-        ContactsService::handleMessage(*msg, client);
+        ContactsService::handleMessage(*msg, client, fd_opt.get());
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Keychain") == 0) {
@@ -1650,7 +1652,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notes") == 0) {
-        NotesService::handleMessage(*msg, client);
+        NotesService::handleMessage(*msg, client, fd_opt.get());
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Archive") == 0) {
