@@ -38,12 +38,14 @@ VulkanCompositor::VulkanCompositor(VulkanCompositor&& other) noexcept
       pipeline_layout_(std::exchange(other.pipeline_layout_, VK_NULL_HANDLE)),
       pipeline_layout_flat_(std::exchange(other.pipeline_layout_flat_, VK_NULL_HANDLE)),
       graphics_pipeline_(std::exchange(other.graphics_pipeline_, VK_NULL_HANDLE)),
+      exact_pipeline_(std::exchange(other.exact_pipeline_, VK_NULL_HANDLE)),
       path_pipeline_(std::exchange(other.path_pipeline_, VK_NULL_HANDLE)),
       solid_pipeline_(std::exchange(other.solid_pipeline_, VK_NULL_HANDLE)),
       rounded_pipeline_(std::exchange(other.rounded_pipeline_, VK_NULL_HANDLE)),
       blur_h_pipeline_(std::exchange(other.blur_h_pipeline_, VK_NULL_HANDLE)),
       blur_v_pipeline_(std::exchange(other.blur_v_pipeline_, VK_NULL_HANDLE)),
       sampler_(std::exchange(other.sampler_, VK_NULL_HANDLE)),
+      nearest_sampler_(std::exchange(other.nearest_sampler_, VK_NULL_HANDLE)),
       descriptor_pool_(std::exchange(other.descriptor_pool_, VK_NULL_HANDLE)),
       output_targets_(std::move(other.output_targets_)),
       command_pool_(std::exchange(other.command_pool_, VK_NULL_HANDLE)),
@@ -67,6 +69,7 @@ VulkanCompositor& VulkanCompositor::operator=(VulkanCompositor&& other) noexcept
         pipeline_layout_ = std::exchange(other.pipeline_layout_, VK_NULL_HANDLE);
         pipeline_layout_flat_ = std::exchange(other.pipeline_layout_flat_, VK_NULL_HANDLE);
         graphics_pipeline_ = std::exchange(other.graphics_pipeline_, VK_NULL_HANDLE);
+        exact_pipeline_ = std::exchange(other.exact_pipeline_, VK_NULL_HANDLE);
         path_pipeline_ = std::exchange(other.path_pipeline_, VK_NULL_HANDLE);
         solid_pipeline_ = std::exchange(other.solid_pipeline_, VK_NULL_HANDLE);
         rounded_pipeline_ = std::exchange(other.rounded_pipeline_, VK_NULL_HANDLE);
@@ -74,6 +77,7 @@ VulkanCompositor& VulkanCompositor::operator=(VulkanCompositor&& other) noexcept
         blur_v_pipeline_ = std::exchange(other.blur_v_pipeline_, VK_NULL_HANDLE);
         descriptor_pool_ = std::exchange(other.descriptor_pool_, VK_NULL_HANDLE);
         sampler_ = std::exchange(other.sampler_, VK_NULL_HANDLE);
+        nearest_sampler_ = std::exchange(other.nearest_sampler_, VK_NULL_HANDLE);
         output_targets_ = std::move(other.output_targets_);
         command_pool_ = std::exchange(other.command_pool_, VK_NULL_HANDLE);
         vertex_buffer_ = std::exchange(other.vertex_buffer_, VK_NULL_HANDLE);
@@ -125,10 +129,13 @@ VulkanCompositor::~VulkanCompositor() noexcept {
         ds_free_list_.clear();
         if (descriptor_pool_) vkDestroyDescriptorPool(device_, descriptor_pool_, nullptr);
         if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
+        if (nearest_sampler_) vkDestroySampler(device_, nearest_sampler_, nullptr);
         if (vertex_mapped_) vkUnmapMemory(device_, vertex_memory_);
         if (vertex_buffer_) vkDestroyBuffer(device_, vertex_buffer_, nullptr);
         if (vertex_memory_) vkFreeMemory(device_, vertex_memory_, nullptr);
         if (graphics_pipeline_) vkDestroyPipeline(device_, graphics_pipeline_, nullptr);
+        freeCoverageBuffer();
+        if (exact_pipeline_) vkDestroyPipeline(device_, exact_pipeline_, nullptr);
         if (path_pipeline_) vkDestroyPipeline(device_, path_pipeline_, nullptr);
         if (solid_pipeline_) vkDestroyPipeline(device_, solid_pipeline_, nullptr);
         if (rounded_pipeline_) vkDestroyPipeline(device_, rounded_pipeline_, nullptr);
@@ -267,6 +274,9 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
     // ── Sampler created first so setupPipeline() can bake it as immutable ────
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,0,0,VK_FILTER_LINEAR,VK_FILTER_LINEAR,VK_SAMPLER_MIPMAP_MODE_LINEAR,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,0,0,0,0,VK_COMPARE_OP_NEVER,0,0,VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,0};
     vkCreateSampler(device_, &si, 0, &sampler_);
+    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    vkCreateSampler(device_, &si, 0, &nearest_sampler_);
 
     // ── Pipeline cache: load persisted data from disk ─────────────────────────
     loadPipelineCache();
@@ -274,7 +284,7 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
     if (auto res = setupPipeline(); !res) return res;
 
     // ── Descriptor pool — FREE_DESCRIPTOR_SET_BIT enables per-set freeing ────
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1024};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * 1024};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0,
         VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1024, 1, &ps};
     vkCreateDescriptorPool(device_, &dpci, 0, &descriptor_pool_);
@@ -333,12 +343,14 @@ std::expected<void, VulkanError> VulkanCompositor::setupPipeline() noexcept {
     VkRenderPassCreateInfo rpi_load{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,0,0,1,&ca_load,1,&sub,0,0};
     vkCreateRenderPass(device_, &rpi_load, 0, &render_pass_load_);
 
-    // Immutable sampler baked into the layout: vkUpdateDescriptorSets for surface
+    // Immutable samplers baked into the layout: vkUpdateDescriptorSets for surface
     // descriptors only needs to write the image-view portion, not the sampler.
+    // (Filtered, and as it is: blit.frag reads one of them.)
     // sampler_ is valid here because it is created before setupPipeline() in init().
-    VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-        VK_SHADER_STAGE_FRAGMENT_BIT, &sampler_};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,1,&b};
+    const VkDescriptorSetLayoutBinding b[] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &sampler_},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &nearest_sampler_}};
+    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,2,b};
     vkCreateDescriptorSetLayout(device_, &lci, 0, &descriptor_set_layout_);
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40};
     VkPushConstantRange pcr_flat{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
@@ -349,10 +361,11 @@ std::expected<void, VulkanError> VulkanCompositor::setupPipeline() noexcept {
     VkPipelineLayoutCreateInfo pli_flat{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,0,0,0,nullptr,1,&pcr_flat};
     vkCreatePipelineLayout(device_, &pli_flat, 0, &pipeline_layout_flat_);
 
-    auto createPipe = [&](const char* v, const char* f, VkPrimitiveTopology t, bool vi, VkPipelineLayout l) -> VkPipeline {
+    auto createPipe = [&](const char* v, const char* f, VkPrimitiveTopology t, bool vi, VkPipelineLayout l,
+                          const VkSpecializationInfo* constants = nullptr) -> VkPipeline {
         auto vm = createShaderModule(v); auto fm = createShaderModule(f);
         if (!vm || !fm) return VK_NULL_HANDLE;
-        VkPipelineShaderStageCreateInfo ss[] = { {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,0,0,VK_SHADER_STAGE_VERTEX_BIT,vm.value(),"main",0}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,0,0,VK_SHADER_STAGE_FRAGMENT_BIT,fm.value(),"main",0} };
+        VkPipelineShaderStageCreateInfo ss[] = { {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,0,0,VK_SHADER_STAGE_VERTEX_BIT,vm.value(),"main",0}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,0,0,VK_SHADER_STAGE_FRAGMENT_BIT,fm.value(),"main",constants} };
         VkVertexInputBindingDescription bind{0, 8, VK_VERTEX_INPUT_RATE_VERTEX};
         VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
         VkPipelineVertexInputStateCreateInfo vis{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,0,0,0,0,0,0};
@@ -372,6 +385,13 @@ std::expected<void, VulkanError> VulkanCompositor::setupPipeline() noexcept {
     };
 
     graphics_pipeline_ = createPipe("freebsdx.p/blit.vert.spv", "freebsdx.p/blit.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_);
+    if (software_) {
+        const VkBool32 exact = VK_TRUE;   // blit.frag's kExact
+        const VkSpecializationMapEntry entry{0, 0, sizeof(exact)};
+        const VkSpecializationInfo constants{1, &entry, sizeof(exact), &exact};
+        exact_pipeline_ = createPipe("freebsdx.p/blit.vert.spv", "freebsdx.p/blit.frag.spv",
+                                     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_, &constants);
+    }
     path_pipeline_ = createPipe("freebsdx.p/path.vert.spv", "freebsdx.p/path.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, pipeline_layout_flat_);
     solid_pipeline_ = createPipe("freebsdx.p/solid.vert.spv", "freebsdx.p/solid.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_flat_);
     rounded_pipeline_ = createPipe("freebsdx.p/rounded.vert.spv", "freebsdx.p/rounded.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_flat_);
@@ -658,11 +678,8 @@ std::expected<VkImage, VulkanError> VulkanCompositor::importExternalBuffer(int f
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
 
     // Reuse a descriptor set from the pool; sampler is immutable — only write image view.
-    VkDescriptorSet set = allocateDescriptorSet();
-    VkDescriptorImageInfo dii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,0,set,0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&dii,0,0};
-    vkUpdateDescriptorSets(device_, 1, &ws, 0, 0);
-    descriptor_sets_[img] = {set, view, mem}; return img;
+    VkDescriptorSet set = describeSurface(view);
+    descriptor_sets_[img] = {set, view, mem, true}; return img;
 }
 
 std::expected<VkImage, VulkanError> VulkanCompositor::createSolidColorImage(uint32_t argb) noexcept {
@@ -767,11 +784,7 @@ std::expected<VkImage, VulkanError> VulkanCompositor::createSolidColorImage(uint
     vkCreateImageView(device_, &vi, nullptr, &view);
 
     // Reuse a descriptor set from the pool; sampler is immutable — only write image view.
-    VkDescriptorSet set = allocateDescriptorSet();
-    VkDescriptorImageInfo dii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-        set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
-    vkUpdateDescriptorSets(device_, 1, &ws, 0, nullptr);
+    VkDescriptorSet set = describeSurface(view);
 
     descriptor_sets_[img] = {set, view, mem};
     return img;
@@ -876,11 +889,7 @@ VulkanCompositor::createImageFromPixels(const uint8_t* rgba, uint32_t w, uint32_
     VkImageView view;
     vkCreateImageView(device_, &vi, nullptr, &view);
 
-    VkDescriptorSet set = allocateDescriptorSet();
-    VkDescriptorImageInfo dii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-        set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
-    vkUpdateDescriptorSets(device_, 1, &ws, 0, nullptr);
+    VkDescriptorSet set = describeSurface(view);
 
     descriptor_sets_[img] = {set, view, mem};
     return img;
@@ -963,8 +972,19 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     if (output_idx >= output_targets_.size())
         return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
+    // (What changed is forgotten after each frame: looked at even if none is drawn.)
+    if (software_ && output_idx == 0 && !checking_damage_) lookAtShell(ws);
     // Use per-output filtered + coordinate-adjusted window list
-    const auto windows = ws.getWindowsForOutput(output_idx);
+    auto windows = ws.getWindowsForOutput(output_idx);
+    if (software_) {
+        // At whole pixels, also while they glide: copied then, not filtered (which a CPU
+        // takes twice as long for, and which blurs them).
+        const float to_px = ws.getOutputScale(output_idx);
+        for (Window& w : windows) {
+            w.position_.x_ = std::round(w.position_.x_ * to_px) / to_px;
+            w.position_.y_ = std::round(w.position_.y_ * to_px) / to_px;
+        }
+    }
     const PixelRect whole{0, 0, static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height)};
     std::vector<PixelRect> rects{whole};
     if (!checking_damage_) {
@@ -1102,7 +1122,6 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         if (blank_ || (locked_ && w.surface_id_ != shared::kLockSurfaceId)) continue;
         auto it = descriptor_sets_.find(w.surface_image_);
         if (it != descriptor_sets_.end() && graphics_pipeline_ != VK_NULL_HANDLE) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline_);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &it->second.set_, 0, 0);
             // When window geometry is set the buffer is larger than the content
             // area (includes CSD shadows). Shift the render origin so the geometry
@@ -1114,8 +1133,32 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                              logical_w, logical_h,
                              w.scale_, w.opacity_, (w.is_shell_?0:ws.scene_offset_),
                              high_contrast_ ? 1.0f : 0.0f };   // blit.frag's effects
+            // Is each of its pixels one of the screen's? (Not while it glides, say.)
+            const float sx = (render_x + pc[8]) * scale, sy = render_y * scale;
+            const bool exact = exact_pipeline_ != VK_NULL_HANDLE && vp.width == static_cast<float>(ot.width) &&
+                sx == std::round(sx) && sy == std::round(sy) &&
+                w.size_.width_ * scale == static_cast<float>(w.frame_w_) &&
+                w.size_.height_ * scale == static_cast<float>(w.frame_h_);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, exact ? exact_pipeline_ : graphics_pipeline_);
             vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
-            vkCmdDraw(cmd, 4, 1, 0, 0);
+            const auto covered = exact && w.is_shell_ ? coverage_.find(w.surface_id_) : coverage_.end();
+            if (covered != coverage_.end() && covered->second.width() == static_cast<int32_t>(w.frame_w_) &&
+                covered->second.height() == static_cast<int32_t>(w.frame_h_)) {
+                // Only where it shows anything.
+                const auto ox = static_cast<int32_t>(sx), oy = static_cast<int32_t>(sy);
+                for (const PixelRect& r : covered->second.rects()) {
+                    const PixelRect part{std::max(r.x0 + ox, rect.x0), std::max(r.y0 + oy, rect.y0),
+                                         std::min(r.x1 + ox, rect.x1), std::min(r.y1 + oy, rect.y1)};
+                    if (part.empty()) continue;
+                    const VkRect2D only{{part.x0, part.y0}, {static_cast<uint32_t>(part.x1 - part.x0),
+                                                             static_cast<uint32_t>(part.y1 - part.y0)}};
+                    vkCmdSetScissor(cmd, 0, 1, &only);
+                    vkCmdDraw(cmd, 4, 1, 0, 0);
+                }
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+            } else {
+                vkCmdDraw(cmd, 4, 1, 0, 0);
+            }
             if (!w.is_shell_ && decorator_) {
                 // Decorator SSD chrome is positioned relative to the content rect,
                 // not the full buffer. Use geometry dims when set.
@@ -1323,6 +1366,88 @@ const std::vector<PixelRect>& VulkanCompositor::drawnRects(size_t output_idx) co
     return output_idx < output_targets_.size() ? output_targets_[output_idx].damage.rects() : kNone;
 }
 
+void VulkanCompositor::freeCoverageBuffer() noexcept {
+    if (coverage_buffer_) vkDestroyBuffer(device_, coverage_buffer_, nullptr);
+    if (coverage_memory_) vkFreeMemory(device_, coverage_memory_, nullptr);   // (unmaps it)
+    coverage_buffer_ = VK_NULL_HANDLE;
+    coverage_memory_ = VK_NULL_HANDLE;
+    coverage_mapped_ = nullptr;
+    coverage_size_ = 0;
+}
+
+bool VulkanCompositor::readSurface(VkImage image, const PixelRect& r) noexcept {
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(r.area()) * 4;
+    if (bytes > coverage_size_) {
+        freeCoverageBuffer();
+        const VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bytes,
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+        if (vkCreateBuffer(device_, &bci, nullptr, &coverage_buffer_) != VK_SUCCESS) {
+            coverage_buffer_ = VK_NULL_HANDLE;
+            return false;
+        }
+        VkMemoryRequirements mr;
+        vkGetBufferMemoryRequirements(device_, coverage_buffer_, &mr);
+        const VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
+            findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+        if (vkAllocateMemory(device_, &mai, nullptr, &coverage_memory_) != VK_SUCCESS) {
+            coverage_memory_ = VK_NULL_HANDLE;
+            freeCoverageBuffer();
+            return false;
+        }
+        if (vkBindBufferMemory(device_, coverage_buffer_, coverage_memory_, 0) != VK_SUCCESS ||
+            vkMapMemory(device_, coverage_memory_, 0, VK_WHOLE_SIZE, 0, &coverage_mapped_) != VK_SUCCESS) {
+            freeCoverageBuffer();
+            return false;
+        }
+        coverage_size_ = bytes;
+    }
+    const VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, command_pool_,
+                                         VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    VkCommandBuffer cmd;
+    if (vkAllocateCommandBuffers(device_, &ai, &cmd) != VK_SUCCESS) return false;
+    const VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                      VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    vkBeginCommandBuffer(cmd, &bi);
+    const VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {r.x0, r.y0, 0},
+        {static_cast<uint32_t>(r.x1 - r.x0), static_cast<uint32_t>(r.y1 - r.y0), 1}};
+    vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_GENERAL, coverage_buffer_, 1, &region);
+    vkEndCommandBuffer(cmd);
+    const VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+    const bool ok = vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS &&
+                    vkQueueWaitIdle(graphics_queue_) == VK_SUCCESS;
+    vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+    return ok;
+}
+
+// Bring coverage_ up to date with what the shell's surfaces changed. One that can't be
+// looked at has none, and is drawn whole.
+void VulkanCompositor::lookAtShell(const WindowStack& ws) noexcept {
+    const auto& windows = ws.getWindows();
+    std::erase_if(coverage_, [&](const auto& c) {
+        return std::ranges::none_of(windows, [&](const Window& w) { return w.surface_id_ == c.first && w.is_shell_; }); });
+    for (const Window& w : windows) {
+        if (!w.is_shell_ || w.surface_image_ == VK_NULL_HANDLE) continue;
+        const bool known = coverage_.contains(w.surface_id_);
+        if (known && !w.damage_full_ && w.damage_size_.width_ <= 0) continue;
+        const auto image = descriptor_sets_.find(w.surface_image_);
+        if (image == descriptor_sets_.end() || !image->second.readable_) {
+            coverage_.erase(w.surface_id_);
+            continue;
+        }
+        SurfaceCoverage& c = coverage_[w.surface_id_];
+        const auto fw = static_cast<int32_t>(w.frame_w_), fh = static_cast<int32_t>(w.frame_h_);
+        const bool all = !known || w.damage_full_ || c.width() != fw || c.height() != fh;
+        c.resize(fw, fh);
+        const PixelRect r = c.tiles(all ? PixelRect{0, 0, fw, fh}
+            : pixelRect(w.damage_pos_.x_, w.damage_pos_.y_, w.damage_size_.width_, w.damage_size_.height_, 1.0f));
+        if (r.empty()) continue;
+        if (readSurface(w.surface_image_, r))
+            c.update(r, static_cast<const uint32_t*>(coverage_mapped_), static_cast<size_t>(r.x1 - r.x0));
+        else
+            coverage_.erase(w.surface_id_);
+    }
+}
+
 void VulkanCompositor::checkDamage(PerOutputTarget& ot, size_t output_idx, const WindowStack& ws) noexcept {
     checking_damage_ = true;
     (void)composite(output_idx, ws);
@@ -1347,7 +1472,7 @@ void VulkanCompositor::checkDamage(PerOutputTarget& ot, size_t output_idx, const
         const auto* b = reinterpret_cast<const uint32_t*>(at[1] + static_cast<size_t>(y) * ot.stride);
         if (std::memcmp(a, b, static_cast<size_t>(ot.width) * 4) == 0) continue;
         for (uint32_t x = 0; x < ot.width; ++x)
-            if (a[x] != b[x]) {
+            if ((a[x] ^ b[x]) & 0xffffff) {   // (the display has no use for alpha)
                 if (!count) { first[0] = a[x]; first[1] = b[x]; }
                 ++count;
                 const auto px = static_cast<int32_t>(x), py = static_cast<int32_t>(y);
@@ -1729,6 +1854,17 @@ VkDescriptorSet VulkanCompositor::allocateDescriptorSet() noexcept {
     VkDescriptorSet s = VK_NULL_HANDLE;
     vkAllocateDescriptorSets(device_, &dsai, &s);
     return s;
+}
+
+VkDescriptorSet VulkanCompositor::describeSurface(VkImageView view) noexcept {
+    const VkDescriptorSet set = allocateDescriptorSet();
+    const VkDescriptorImageInfo dii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet ws[2];
+    for (uint32_t i = 0; i < 2; ++i)
+        ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
+    vkUpdateDescriptorSets(device_, 2, ws, 0, nullptr);
+    return set;
 }
 
 void VulkanCompositor::freeDescriptorSet(VkDescriptorSet set) noexcept {
