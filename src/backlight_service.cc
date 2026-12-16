@@ -1,12 +1,16 @@
 #include "xserver/backlight_service.h"
-#include "xserver/backlight.h"
-#include "xserver/async_shell.h"
+#include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
 #include <chrono>
 #include <sys/types.h>
+#include <sys/backlight.h>
+#include <sys/ioctl.h>
 #include <sys/sysctl.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -20,26 +24,66 @@ std::atomic<uint32_t> BacklightService::current_level_{0xFFu}; // uninitialised
 
 namespace {
 std::atomic<bool> g_silent{false};   // setSilent(): a pretend backlight
+
+std::atomic<uint32_t> g_saved{0};    // the level idle began at; 0 while not idle
+
+constexpr const char* kLevelKey = "backlight.level";
+constexpr uint32_t kLowestAtStart = 5;   // a login screen nobody can see helps nobody
+
+// The screen's backlight(9) device (group `video`, which the compositor is in for DRM:
+// no root needed), asked directly: running backlight(8) for it held the desktop up at
+// each press of a brightness key. Not the keyboard's light. -1 if there's none.
+int openPanel() noexcept {
+    for (int i = 0; i < 8; ++i) {
+        const std::string path = "/dev/backlight/backlight" + std::to_string(i);
+        const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+        backlight_info info{};
+        if (::ioctl(fd, BACKLIGHTGETINFO, &info) != 0 || info.type != BACKLIGHT_TYPE_KEYBOARD) return fd;
+        ::close(fd);
+    }
+    return -1;
 }
 
-// ── Sysctl helpers ───────────────────────────────────────────────────────────
+// ACPI video is for machines that only have that.
+int readDevice() noexcept {
+    if (const int fd = openPanel(); fd >= 0) {
+        backlight_props p{};
+        const bool ok = ::ioctl(fd, BACKLIGHTGETSTATUS, &p) == 0;
+        ::close(fd);
+        if (ok) return static_cast<int>(std::min<uint32_t>(p.brightness, 100u));
+    }
+    int brightness = 0;
+    size_t len = sizeof(brightness);
+    if (sysctlbyname("hw.acpi.video.lcd0.brightness", &brightness, &len, nullptr, 0) == 0)
+        return std::clamp(brightness, 0, 100);
+    return -1;
+}
+
+bool writeDevice(uint32_t level) noexcept {
+    if (const int fd = openPanel(); fd >= 0) {
+        backlight_props p{};
+        bool ok = ::ioctl(fd, BACKLIGHTGETSTATUS, &p) == 0;
+        p.brightness = level;
+        ok = ok && ::ioctl(fd, BACKLIGHTUPDATESTATUS, &p) == 0;
+        ::close(fd);
+        if (ok) return true;
+    }
+    int val = static_cast<int>(level);
+    return sysctlbyname("hw.acpi.video.lcd0.brightness", nullptr, nullptr, &val, sizeof(val)) == 0;
+}
+
+BacklightService::Device g_device{readDevice, writeDevice};
+}  // namespace
+
+void BacklightService::setDevice(Device d) noexcept { g_device = d; }
+
+// ── The level ────────────────────────────────────────────────────────────────
 
 uint32_t BacklightService::getLevel() noexcept {
     if (g_silent) return current_level_;
-    // Prefer the backlight(8) device (/dev/backlight0 is group `video`, which the
-    // compositor is already in for DRM — no root needed). Fall back to the ACPI
-    // video sysctl on machines that only expose that.
-    int b = backlight::parseBrightness(spawnArgvCapture({"backlight"}));
-    if (b >= 0) { current_level_ = static_cast<uint32_t>(b); return current_level_; }
-
-    int brightness = 80; // safe fallback
-    size_t len = sizeof(brightness);
-    if (sysctlbyname("hw.acpi.video.lcd0.brightness", &brightness, &len,
-                     nullptr, 0) == 0) {
-        current_level_ = static_cast<uint32_t>(std::clamp(brightness, 0, 100));
-    } else if (current_level_ == 0xFFu) {
-        current_level_ = 80; // no backlight device or ACPI video — assume 80%
-    }
+    if (const int b = g_device.read(); b >= 0) current_level_ = static_cast<uint32_t>(b);
+    else if (current_level_ == 0xFFu) current_level_ = 80;   // no backlight: say 80%
     return current_level_;
 }
 
@@ -47,19 +91,28 @@ void BacklightService::writeLevel(uint32_t level) noexcept {
     level = std::min(level, 100u);
     current_level_ = level;
     if (g_silent) return;
-    // backlight(8) device first (video group, no root); argv, no shell. ACPI
-    // sysctl fallback.
-    if (spawnArgvRun({"backlight", std::to_string(level)}) == 0) {
-        std::cout << "[BacklightService] Brightness set to " << level << "% (backlight device)\n";
-        return;
-    }
-    int val = static_cast<int>(level);
-    if (sysctlbyname("hw.acpi.video.lcd0.brightness", nullptr, nullptr,
-                     &val, sizeof(val)) == 0) {
-        std::cout << "[BacklightService] Brightness set to " << level << "% (ACPI)\n";
-    } else {
-        std::cerr << "[BacklightService] no backlight device or ACPI video — not applied\n";
-    }
+    if (g_device.write(level)) std::cout << "[BacklightService] Brightness set to " << level << "%\n";
+    else std::cerr << "[BacklightService] no backlight device or ACPI video — not applied\n";
+}
+
+// The user's choice, kept for the next start: the firmware begins each at its own.
+// (Idle dimming isn't one: it uses writeLevel.)
+void BacklightService::setLevel(uint32_t level) noexcept {
+    level = std::min(level, 100u);
+    // Set while idle: what it comes back to. (Unless idle has just ended.)
+    for (uint32_t was = g_saved; was && !g_saved.compare_exchange_weak(was, std::max(1u, level));) {}
+    writeLevel(level);
+    const std::string kept = std::to_string(level);
+    if (ConfigService::get(kLevelKey) != kept) ConfigService::set(kLevelKey, kept);
+}
+
+void BacklightService::init() noexcept {
+    const std::string kept = ConfigService::get(kLevelKey);
+    uint32_t level = 0;
+    const auto [end, err] = std::from_chars(kept.data(), kept.data() + kept.size(), level);
+    if (kept.empty() || err != std::errc{} || end != kept.data() + kept.size()) return;   // never set here: left as it is
+    if (!g_silent && g_device.read() < 0) return;
+    writeLevel(std::clamp(level, kLowestAtStart, 100u));
 }
 
 // ── Idle dimming ─────────────────────────────────────────────────────────────
@@ -71,7 +124,6 @@ BacklightService::Idle g_idle_wanted = BacklightService::Idle::Active;
 bool g_idle_changed = false;
 std::atomic<int> g_has_device{-1};   // -1 not looked yet
 constexpr uint32_t kDimPercent = 30;  // of the level it was at
-std::atomic<uint32_t> g_saved{0};     // the level idle began at; 0 while not idle
 }  // namespace
 
 void BacklightService::leaveIdleNow() noexcept {
@@ -90,13 +142,8 @@ void BacklightService::setIdle(Idle phase) noexcept {
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread([] {
-            // Whether there's a backlight at all: backlight(8) answers, or ACPI video.
-            if (!g_silent) {
-                int b = backlight::parseBrightness(spawnArgvCapture({"backlight"}));
-                int acpi = 0;
-                size_t len = sizeof(acpi);
-                g_has_device = (b >= 0 || sysctlbyname("hw.acpi.video.lcd0.brightness", &acpi, &len, nullptr, 0) == 0) ? 1 : 0;
-            }
+            // Whether there's a backlight at all.
+            if (!g_silent) g_has_device = g_device.read() >= 0 ? 1 : 0;
             Idle applied = Idle::Active;
             uint32_t saved = 0;
             for (;;) {
@@ -116,7 +163,7 @@ void BacklightService::setIdle(Idle phase) noexcept {
                     g_saved = saved;
                 }
                 if (want == Idle::Active) {
-                    if (g_saved.exchange(0)) writeLevel(saved);   // (unless shutdown did already)
+                    if (const uint32_t back = g_saved.exchange(0)) writeLevel(back);   // (unless shutdown did already)
                 }
                 else if (want == Idle::Dim) writeLevel(std::max(1u, saved * kDimPercent / 100));
                 else writeLevel(0);
@@ -135,9 +182,9 @@ void BacklightService::setIdle(Idle phase) noexcept {
 // ── step() — called directly from key handler in main.cc ─────────────────────
 
 void BacklightService::step(int delta) noexcept {
-    uint32_t cur = getLevel();
-    int next = static_cast<int>(cur) + delta;
-    writeLevel(static_cast<uint32_t>(std::clamp(next, 0, 100)));
+    const uint32_t before_idle = g_saved;   // (a key pressed while it's dimmed: from where it was)
+    const int next = static_cast<int>(before_idle ? before_idle : getLevel()) + delta;
+    setLevel(static_cast<uint32_t>(std::clamp(next, 0, 100)));
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────
@@ -151,8 +198,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case BacklightOpcode::GetBrightness: {
         BacklightState st{};
-        // The shell asks every second, and asking the device is a process run while the
-        // desktop waits: what we know will do, but for a look now and then.
+        // The shell asks every second: what we know will do, but for a look now and then.
         static auto looked = std::chrono::steady_clock::time_point{};
         const auto now = std::chrono::steady_clock::now();
         if (current_level_ == 0xFFu || now - looked > std::chrono::seconds(30)) {
@@ -169,7 +215,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case BacklightOpcode::SetBrightness: {
         BacklightState req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        writeLevel(req.level_);
+        setLevel(req.level_);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         BacklightState st{};
         st.level_ = current_level_;

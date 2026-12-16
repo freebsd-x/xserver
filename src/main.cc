@@ -621,6 +621,7 @@ int main(int argc, char** argv) {
         BacklightService::setSilent();
         KbdBacklightService::setSilent();
     }
+    BacklightService::init();
     KbdBacklightService::init();
     MonoAudioService::init();
     // Sleep (power menu): lock, a locked frame shown, then xsessiond suspends
