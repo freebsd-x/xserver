@@ -1,6 +1,7 @@
 // Tests for WindowStack — pure logic, no Vulkan calls, no hardware required.
 // VkImage is used as an opaque handle (uint64_t on 64-bit); VK_NULL_HANDLE = 0.
 
+#include "xserver/window_buttons.h"
 #include "xserver/window_stack.h"
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
@@ -11,6 +12,29 @@ class WindowStackTest : public ::testing::Test {
 protected:
     WindowStack stack_;
 };
+
+// ── Title bar buttons ─────────────────────────────────────────────────────────
+
+TEST(WindowButtons, AtTheRightCloseOutermost) {
+    EXPECT_EQ(buttonAt(800, 800, -14), TitleButton::Close);      // the very corner too
+    EXPECT_EQ(buttonAt(800, 777, -14), TitleButton::Close);
+    EXPECT_EQ(buttonAt(800, 731, -14), TitleButton::Maximize);
+    EXPECT_EQ(buttonAt(800, 685, -14), TitleButton::Minimize);
+    EXPECT_EQ(buttonAt(800, 661, -14), TitleButton::None);       // the bar itself
+    EXPECT_EQ(buttonAt(800, 16, -14), TitleButton::None);
+    EXPECT_EQ(buttonAt(800, 777, 0), TitleButton::None);         // the content
+    EXPECT_EQ(buttonAt(800, 777, -29), TitleButton::None);
+    EXPECT_EQ(buttonAt(800, 801, -14), TitleButton::None);
+    EXPECT_EQ(buttonAt(100, 10, -14), TitleButton::None);        // a narrow one can still be dragged
+}
+
+TEST(WindowButtons, ShadowIsNotPartOfTheFrame) {
+    Window w{};
+    w.size_ = {832, 632};
+    EXPECT_FLOAT_EQ(frameWidth(w), 832);
+    w.geom_w_ = 800;
+    EXPECT_FLOAT_EQ(frameWidth(w), 800);
+}
 
 // ── Basic window management ───────────────────────────────────────────────────
 

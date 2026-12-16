@@ -129,6 +129,28 @@ using namespace fbx::xserver::compositor;
 
 namespace fbx::xserver::compositor {
 
+// The title button at a point, and its window's id. None where the point is for something
+// else: a window over it, one of the shell's popups, the window's edge (a maximized
+// window has no edge to drag, so its close button reaches the corner of the screen).
+static std::pair<uint32_t, TitleButton> titleButtonAt(fbx::xkit::Offset at) noexcept {
+    constexpr std::pair<uint32_t, TitleButton> kNone{0u, TitleButton::None};
+    const auto id = window_stack.hitTest(at);
+    if (!id || window_stack.bodyHitTest(at) != id || pointerTarget(at) == std::optional<uint32_t>(999u)) return kNone;
+    const auto& wins = window_stack.getWindows();
+    const auto w = std::find_if(wins.begin(), wins.end(), [&](const Window& o) { return o.surface_id_ == *id; });
+    if (w == wins.end() || w->is_subsurface_) return kNone;
+    const TitleButton b = buttonAt(frameWidth(*w), at.x_ - w->position_.x_, at.y_ - w->position_.y_);
+    if (b == TitleButton::None || (!w->is_maximized_ && window_stack.resizeHitTest(at))) return kNone;
+    return {*id, b};
+}
+
+TitleButton updateHoveredButton(CompositorContext& c, bool resizing) noexcept {
+    const bool busy = resizing || GetDnDState().active || window_stack.isDragging() || LockService::isLocked();
+    const auto [of, button] = busy ? std::pair{0u, TitleButton::None} : titleButtonAt({cursor_x, cursor_y});
+    if (c.comp && c.comp->setHoveredButton(of, button)) g_scene_dirty = true;
+    return button;
+}
+
 // Shared pointer-motion processing — active-resize drive, server-side
 // hover-cursor arbitration, and the hardware cursor move — run for both real
 // (libinput) and injected input so injected motion drives the same cursor
@@ -185,6 +207,8 @@ void processPointerMotion(CompositorContext& c) noexcept {
         }
     }
 
+    const TitleButton button = updateHoveredButton(c, resize_res.has_value());
+
     uint32_t want = g_cursor_shape;
     if (GetDnDState().active) {
         // Reflect the drag-and-drop operation: no valid drop target under the
@@ -197,6 +221,8 @@ void processPointerMotion(CompositorContext& c) noexcept {
         // active resize — keep the cursor chosen on hover
     } else if (window_stack.isDragging()) {
         want = 1;   // default arrow while moving a window
+    } else if (button != TitleButton::None) {
+        want = 1;
     } else if (auto rh = window_stack.resizeHitTest({cursor_x, cursor_y})) {
         uint32_t e = rh->second;  // edge bitmask: L=4 R=8 B=2
         if      (e == (2u | 8u)) want = 23;  // bottom-right → se_resize
@@ -368,7 +394,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             const bool on_shell_popup = pointerTarget(mpos) == std::optional<uint32_t>(999u);
             if (on_shell_popup) focused_surface = 999;
             // Check for resize zone first (takes priority over drag/focus)
-            auto resize_hit = on_shell_popup ? decltype(window_stack.resizeHitTest(mpos)){}
+            const TitleButton button = titleButtonAt(mpos).second;
+            auto resize_hit = on_shell_popup || button != TitleButton::None ? decltype(window_stack.resizeHitTest(mpos)){}
                                              : window_stack.resizeHitTest(mpos);
             if (is_left && resize_hit) {
                 auto [rsid, redges] = *resize_hit;
@@ -378,52 +405,34 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             } else {
             auto title_hit = on_shell_popup ? decltype(window_stack.hitTest(mpos)){}
                                             : window_stack.hitTest(mpos);
+            // (A title bar under another window isn't what was clicked.)
+            if (title_hit && window_stack.bodyHitTest(mpos) != title_hit) title_hit.reset();
             if (is_left && title_hit) {
                 uint32_t win_id = *title_hit;
                 focused_surface = win_id;
                 window_stack.raiseToFocus(win_id);
 
-                // Identify which zone within the title bar was clicked
-                const auto& wins = window_stack.getWindows();
-                auto wit = std::find_if(wins.begin(), wins.end(),
-                    [win_id](const Window& w){ return w.surface_id_ == win_id; });
-                if (wit != wins.end()) {
-                    float wx = wit->position_.x_;
-                    float wy = wit->position_.y_;
-                    // Accept a click anywhere in the title-bar band
-                    // (not just the 12px dot) so the close/min/max
-                    // buttons are easy to hit with the mouse.
-                    float btn_top = wy - kTitleBarHeight;
-                    float btn_bot = wy;
-
-                    if (cursor_y >= btn_top && cursor_y <= btn_bot) {
-                        // Within the button row — check which button
-                        if (cursor_x >= wx + kCloseX && cursor_x <= wx + kCloseX + kButtonSize) {
-                            // Close button — notify client then remove (or ask it to close)
-                            if (!askedToClose(win_id)) {   // (asked: its app closes it)
-                                if (g_surface_clients.contains(win_id)) {
-                                    RenderMessage close_msg{
-                                        .surface_id_ = win_id,
-                                        .status_ = RenderMessageStatus::SurfaceClosed
-                                    };
-                                    (void)g_surface_clients[win_id]->sendMessage(
-                                        {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
-                                }
-                                window_stack.removeWindow(win_id);
-                                focused_surface = 999; // fall back to shell
-                            }
-                        } else if (cursor_x >= wx + kMinimizeX && cursor_x <= wx + kMinimizeX + kButtonSize) {
-                            window_stack.minimizeWindow(win_id);
-                            focused_surface = 999;
-                        } else if (cursor_x >= wx + kMaximizeX && cursor_x <= wx + kMaximizeX + kButtonSize) {
-                            window_stack.maximizeWindow(win_id);
-                        } else {
-                            window_stack.startDrag(win_id, mpos);
+                if (button == TitleButton::Close) {
+                    // Notify client then remove (or ask it to close)
+                    if (!askedToClose(win_id)) {   // (asked: its app closes it)
+                        if (g_surface_clients.contains(win_id)) {
+                            RenderMessage close_msg{
+                                .surface_id_ = win_id,
+                                .status_ = RenderMessageStatus::SurfaceClosed
+                            };
+                            (void)g_surface_clients[win_id]->sendMessage(
+                                {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
                         }
-                    } else {
-                        // Click in title bar but outside button row — drag
-                        window_stack.startDrag(win_id, mpos);
+                        window_stack.removeWindow(win_id);
+                        focused_surface = 999; // fall back to shell
                     }
+                } else if (button == TitleButton::Minimize) {
+                    window_stack.minimizeWindow(win_id);
+                    focused_surface = 999;
+                } else if (button == TitleButton::Maximize) {
+                    window_stack.maximizeWindow(win_id);
+                } else {
+                    window_stack.startDrag(win_id, mpos);
                 }
             } else {
                 // Click in window body — focus without drag

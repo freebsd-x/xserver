@@ -85,6 +85,7 @@ struct SceneItem {
     float x{0}, y{0}, w{0}, h{0};   // its content, as drawn
     float opacity{1.0f};
     bool focused{false};            // (its frame is brighter)
+    uint32_t buttons{0};            // how its title bar's buttons look
     bool drawn{true};               // has something to show
     uint32_t geometry[4]{};         // where its frame goes, if not around its content
     std::string title;
@@ -93,7 +94,7 @@ struct SceneItem {
 
     [[nodiscard]] bool looksLike(const SceneItem& o) const noexcept {
         return x == o.x && y == o.y && w == o.w && h == o.h && opacity == o.opacity && focused == o.focused &&
-               drawn == o.drawn && std::equal(geometry, geometry + 4, o.geometry) && title == o.title &&
+               buttons == o.buttons && drawn == o.drawn && std::equal(geometry, geometry + 4, o.geometry) && title == o.title &&
                bounds == o.bounds;
     }
 };

@@ -330,6 +330,7 @@ void renderTick(CompositorContext& c) {
     g_scene_dirty = false;
 
     comp->setFocusedSurface(focused_surface);
+    (void)updateHoveredButton(c);
     comp->setLocked(LockService::isLocked());
     g_composing_secure = LockService::isLocked() || dark;
     // (Not also every few seconds, just in case: a still screen is then never

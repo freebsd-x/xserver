@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 #include <memory>
+#include "xserver/window_buttons.h"
 #include "xserver/window_stack.h"
 #include "xrender/font_atlas.h"
 #include "xrender/text_shaper.h"
@@ -17,22 +18,9 @@ enum class DecorationError {
 // ── Geometry constants ────────────────────────────────────────────────────────
 // All offsets are relative to window.position_ (top-left of the client area).
 
-constexpr float kTitleBarHeight = 28.0f;
-constexpr float kCornerRadius   = 10.0f;  // macOS-style rounded window top corners
-constexpr float kButtonDiameter = 12.0f;  // traffic-light circle diameter
-constexpr float kBtnCX0         = 16.0f;  // close button centre x from window left
-constexpr float kBtnSpacing     = 20.0f;  // centre-to-centre between buttons
+constexpr float kCornerRadius   = 10.0f;  // rounded window top corners (a maximized one's are square)
 constexpr float kShadowReach    = 30.0f;  // how far the shadow goes, at most (see decorate())
 constexpr float kResizeHandle   =  6.0f;  // hit-zone width for resize edges
-
-// Hit-test bounds (top-left of each button's bounding box, relative to window.position_).
-// Used by main.cc input handling — keep in sync with drawing constants above.
-constexpr float kCloseX    = kBtnCX0 - kButtonDiameter * 0.5f;               //  10.0f
-constexpr float kMinimizeX = kBtnCX0 + kBtnSpacing     - kButtonDiameter * 0.5f; //  30.0f
-constexpr float kMaximizeX = kBtnCX0 + kBtnSpacing * 2 - kButtonDiameter * 0.5f; //  50.0f
-constexpr float kButtonSize = kButtonDiameter;                                 //  12.0f
-// Top of the button bounding box, relative to window.position_.y_
-constexpr float kButtonY   = -(kTitleBarHeight / 2.0f + kButtonDiameter / 2.0f); // -20.0f
 
 // ── WindowDecorator ───────────────────────────────────────────────────────────
 
@@ -50,13 +38,15 @@ public:
     // windows: the frame is placed by it, as the window's content is.
     void setScreenSize(float w, float h) noexcept { screen_w_ = w; screen_h_ = h; }
 
-    // Renders macOS-style SSD chrome (shadow, title bar, traffic lights, title).
-    // is_focused: true when this window has keyboard focus (colours the traffic lights).
+    // Renders the window frame (shadow, title bar, buttons at its right end, title).
+    // is_focused: true when this window has keyboard focus (its frame is brighter).
+    // hovered: the one of its buttons the pointer is on.
     [[nodiscard]] std::expected<void, DecorationError> decorate(
         VkCommandBuffer cmd,
         const Window& window,
         VkDescriptorSet windowDescriptor,
-        bool is_focused = true) noexcept;
+        bool is_focused = true,
+        TitleButton hovered = TitleButton::None) noexcept;
 
     void setTitleTextResources(VkPipeline pipeline, VkPipelineLayout layout,
                                 VkDescriptorSet desc_set,
@@ -72,18 +62,18 @@ private:
                   float x, float y, float w, float h,
                   float r, float g, float b, float a) noexcept;
 
-    // Draws a rounded rectangle with per-pixel SDF anti-aliasing.
+    // Draws a rounded rectangle with per-pixel SDF anti-aliasing, or with mark set a
+    // title button's sign in the middle of it (see rounded.frag).
     // Binds rounded_pipeline_ internally.
     void drawRoundedRect(VkCommandBuffer cmd,
                          float x, float y, float w, float h, float radius,
-                         float r, float g, float b, float a) noexcept;
+                         float r, float g, float b, float a, float mark = 0.0f) noexcept;
 
-    // Draws a filled circle (special case of rounded rect with radius = diameter/2).
-    void drawCircle(VkCommandBuffer cmd,
-                    float x, float y, float diameter,
-                    float r, float g, float b, float a) noexcept;
+    // Draws the title bar's buttons, for a frame whose bar is w wide at (x, by).
+    void drawButtons(VkCommandBuffer cmd, float x, float by, float w,
+                     bool maximized, bool is_focused, TitleButton hovered) noexcept;
 
-    // Renders the window title, centred in the title bar.
+    // Renders the window title, centred in the title bar and cut off before the buttons.
     // is_focused controls text colour (bright vs. dimmed).
     void drawTitle(VkCommandBuffer cmd, const Window& window, bool is_focused) noexcept;
 

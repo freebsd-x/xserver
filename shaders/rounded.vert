@@ -5,14 +5,14 @@
 //   vec2  size        — width × height in pixels
 //   vec2  screen_size — output resolution
 //   float radius      — corner radius in pixels
-//   float pad
+//   float mark        — a title button's sign (see rounded.frag)
 //   vec4  color       — RGBA
 layout(push_constant) uniform PC {
     vec2  pos;
     vec2  size;
     vec2  screen_size;
     float radius;
-    float pad;
+    float mark;
     vec4  color;
 } pc;
 

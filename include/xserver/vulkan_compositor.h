@@ -231,6 +231,14 @@ public:
     // Informs the decorator which surface currently has keyboard focus so it
     // can colour the traffic-light buttons appropriately (active vs. inactive).
     void setFocusedSurface(uint32_t surface_id) noexcept { focused_surface_id_ = surface_id; }
+    // The title button the pointer is on, and whose. True if that's news: draw again.
+    bool setHoveredButton(uint32_t surface_id, TitleButton button) noexcept {
+        if (button == TitleButton::None) surface_id = 0;
+        if (surface_id == hovered_surface_id_ && button == hovered_button_) return false;
+        hovered_surface_id_ = surface_id;
+        hovered_button_ = button;
+        return true;
+    }
 
     // GPU cursor mode (iOS-style blob) — disabled by default.
     // Enable for touchpad/tablet mode; disable to use DRM hardware cursor.
@@ -306,6 +314,8 @@ private:
     VkPipeline path_pipeline_{VK_NULL_HANDLE};
     VkPipeline solid_pipeline_{VK_NULL_HANDLE};
     VkPipeline rounded_pipeline_{VK_NULL_HANDLE};
+    uint32_t    hovered_surface_id_{0};
+    TitleButton hovered_button_{TitleButton::None};
     uint32_t   focused_surface_id_{999}; // surface with keyboard focus (999 = none)
     VkPipeline blur_h_pipeline_{VK_NULL_HANDLE};
     VkPipeline blur_v_pipeline_{VK_NULL_HANDLE};

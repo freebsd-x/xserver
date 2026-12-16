@@ -7,6 +7,7 @@
 
 #include "shared/protocol.h"
 #include "xserver/compositor_state.h"
+#include "xserver/window_buttons.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,10 @@ struct CompositorContext {
 // compositor_input.cc
 void handleInput(CompositorContext& c, shared::InputMessage& msg);
 void processPointerMotion(CompositorContext& c) noexcept;
+
+// Lights the title button under the pointer: after it moves, and before each frame, as
+// windows come and go under a pointer that's still. Returns that button.
+TitleButton updateHoveredButton(CompositorContext& c, bool resizing = false) noexcept;
 // compositor_clients.cc: a client connecting on master_fd.
 void acceptClient(CompositorContext& c);
 // compositor_frames.cc

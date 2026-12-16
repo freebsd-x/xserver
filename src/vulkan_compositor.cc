@@ -1125,7 +1125,8 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                                  static_cast<float>(w.geom_h_) };
                 }
                 (void)decorator_->decorate(cmd, dw, it->second.set_,
-                                            w.surface_id_ == focused_surface_id_);
+                                            w.surface_id_ == focused_surface_id_,
+                                            w.surface_id_ == hovered_surface_id_ ? hovered_button_ : TitleButton::None);
             }
         }
     }
@@ -1298,6 +1299,8 @@ void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const 
         it.h = w.size_.height_;
         it.opacity = w.opacity_;
         it.focused = !w.is_shell_ && w.surface_id_ == focused_surface_id_;
+        it.buttons = (w.surface_id_ == hovered_surface_id_ ? static_cast<uint32_t>(hovered_button_) : 0u) |
+                     (w.is_maximized_ ? 4u : 0u);
         it.drawn = w.surface_image_ != VK_NULL_HANDLE;
         it.geometry[0] = static_cast<uint32_t>(w.geom_x_);
         it.geometry[1] = static_cast<uint32_t>(w.geom_y_);

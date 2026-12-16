@@ -24,18 +24,19 @@ void WindowDecorator::drawRect(VkCommandBuffer cmd,
 
 void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
                                       float x, float y, float w, float h, float radius,
-                                      float r, float g, float b, float a) noexcept {
+                                      float r, float g, float b, float a, float mark) noexcept {
     if (rounded_pipeline_ == VK_NULL_HANDLE) {
         // Fallback to solid rect if rounded pipeline not yet wired up.
+        if (mark != 0.0f) return;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
         drawRect(cmd, x, y, w, h, r, g, b, a);
         return;
     }
     // Rounded push-constant layout (48 bytes, matches pipeline_layout_flat_):
-    //   vec2 pos, vec2 size, vec2 screen_size, float radius, float pad, vec4 color
+    //   vec2 pos, vec2 size, vec2 screen_size, float radius, float mark, vec4 color
     float pc[12] = { x, y, w, h,
                      screen_w_, screen_h_,
-                     radius, 0.0f,
+                     radius, mark,
                      r, g, b, a };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rounded_pipeline_);
     vkCmdPushConstants(cmd, solid_layout_,
@@ -44,10 +45,30 @@ void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
     vkCmdDraw(cmd, 4, 1, 0, 0);
 }
 
-void WindowDecorator::drawCircle(VkCommandBuffer cmd,
-                                  float x, float y, float diameter,
-                                  float r, float g, float b, float a) noexcept {
-    drawRoundedRect(cmd, x, y, diameter, diameter, diameter * 0.5f, r, g, b, a);
+void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float w,
+                                  bool maximized, bool is_focused, TitleButton hovered) noexcept {
+    const float bw = buttonWidth(w);
+    for (TitleButton b : {TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close}) {
+        const float bx = x + buttonX(b, w);
+        const bool hover = b == hovered;
+        if (hover && b == TitleButton::Close) {
+            // Red, with the window's round corner at its top right.
+            const float corner = maximized ? 0.0f : kCornerRadius;
+            constexpr float r = 0.769f, g = 0.169f, bl = 0.110f;   // #C42B1C
+            drawRoundedRect(cmd, bx, by, bw, kTitleBarHeight, corner, r, g, bl, 1.0f);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
+            drawRect(cmd, bx, by, bw - corner, kTitleBarHeight, r, g, bl, 1.0f);
+            drawRect(cmd, bx, by + corner, bw, kTitleBarHeight - corner, r, g, bl, 1.0f);
+        } else if (hover) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
+            drawRect(cmd, bx, by, bw, kTitleBarHeight, 1.0f, 1.0f, 1.0f, 0.10f);
+        }
+        const float mark = b == TitleButton::Minimize ? 1.0f
+                         : b == TitleButton::Close    ? 4.0f
+                         : maximized                  ? 3.0f : 2.0f;
+        const float c = hover || is_focused ? 1.0f : 0.50f;
+        drawRoundedRect(cmd, bx, by, bw, kTitleBarHeight, 0.0f, c, c, c, 1.0f, mark);
+    }
 }
 
 // ── Main decoration pass ──────────────────────────────────────────────────────
@@ -56,7 +77,8 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     VkCommandBuffer cmd,
     const Window& window,
     VkDescriptorSet /*unused*/,
-    bool is_focused) noexcept {
+    bool is_focused,
+    TitleButton hovered) noexcept {
 
     if (window.is_shell_ || window.is_minimized_ || window.is_subsurface_ || window.layer_ >= 0)
         return {};
@@ -105,32 +127,19 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
 
     // ── Title bar: rounded top corners, square bottom ─────────────────────────
     // 1. Full rounded rect (provides the antialiased top curve).
-    drawRoundedRect(cmd, x, by, w, kTitleBarHeight, kCornerRadius,
+    const float corner = window.is_maximized_ ? 0.0f : kCornerRadius;
+    drawRoundedRect(cmd, x, by, w, kTitleBarHeight, corner,
                     bar_r, bar_g, bar_b, bar_a);
     // 2. Solid rect covering the bottom kCornerRadius pixels → squares the bottom edge.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
-    if (kCornerRadius > 0.0f)
-        drawRect(cmd, x, y - kCornerRadius, w, kCornerRadius, bar_r, bar_g, bar_b, bar_a);
+    if (corner > 0.0f)
+        drawRect(cmd, x, y - corner, w, corner, bar_r, bar_g, bar_b, bar_a);
 
     // ── Separator line (1 px) ─────────────────────────────────────────────────
     const float sep_a = is_focused ? 0.45f : 0.22f;
     drawRect(cmd, x, y - 1.0f, w, 1.0f, 0.36f, 0.36f, 0.38f, sep_a);
 
-    // ── Traffic-light buttons ─────────────────────────────────────────────────
-    // Circles positioned at kBtnCX0, +kBtnSpacing, +kBtnSpacing*2 from window left,
-    // vertically centred in the title bar.
-    const float btn_y = by + (kTitleBarHeight - kButtonDiameter) * 0.5f; // top of circle
-
-    if (is_focused) {
-        drawCircle(cmd, x + kCloseX,    btn_y, kButtonDiameter, 0.988f, 0.373f, 0.337f, 1.0f);
-        drawCircle(cmd, x + kMinimizeX, btn_y, kButtonDiameter, 1.000f, 0.737f, 0.180f, 1.0f);
-        drawCircle(cmd, x + kMaximizeX, btn_y, kButtonDiameter, 0.157f, 0.784f, 0.251f, 1.0f);
-    } else {
-        constexpr float gi = 0.37f;
-        drawCircle(cmd, x + kCloseX,    btn_y, kButtonDiameter, gi, gi, gi, 1.0f);
-        drawCircle(cmd, x + kMinimizeX, btn_y, kButtonDiameter, gi, gi, gi, 1.0f);
-        drawCircle(cmd, x + kMaximizeX, btn_y, kButtonDiameter, gi, gi, gi, 1.0f);
-    }
+    drawButtons(cmd, x, by, w, window.is_maximized_, is_focused, hovered);
 
     // ── Title text ────────────────────────────────────────────────────────────
     drawTitle(cmd, window, is_focused);
@@ -172,10 +181,12 @@ void WindowDecorator::drawTitle(VkCommandBuffer cmd, const Window& window,
     float text_w = 0.0f;
     for (const auto& g : glyphs) text_w += g.x_advance_ * scale;
 
-    // Centre in the title bar; clamp left edge so it never overlaps the buttons.
-    const float min_x = window.position_.x_ + kMaximizeX + kButtonDiameter + 10.0f;
+    // Centre in the title bar; move left to stay clear of the buttons, and cut off what
+    // still doesn't fit.
+    const float min_x = window.position_.x_ + 10.0f;
+    const float max_x = window.position_.x_ + buttonX(TitleButton::Minimize, window.size_.width_) - 10.0f;
     float pen_x = window.position_.x_ + (window.size_.width_ - text_w) * 0.5f;
-    pen_x = std::max(pen_x, min_x);
+    pen_x = std::max(std::min(pen_x, max_x - text_w), min_x);
 
     // Vertical centre of the title bar.
     const float pen_y = window.position_.y_ - kTitleBarHeight
@@ -192,6 +203,7 @@ void WindowDecorator::drawTitle(VkCommandBuffer cmd, const Window& window,
         title_layout_, 0, 1, &title_desc_set_, 0, nullptr);
 
     for (const auto& glyph : glyphs) {
+        if (pen_x + glyph.x_advance_ * scale > max_x + 0.5f) break;
         const auto* m = title_atlas_->lookup(glyph.face_id_, glyph.glyph_index_);
         if (!m || m->width_ == 0.0f) { pen_x += glyph.x_advance_ * scale; continue; }
 
