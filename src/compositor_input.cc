@@ -1,6 +1,7 @@
 // The compositor: input routing (keyboard, pointer, shortcuts, focus). Moved out of main() (review #8);
 // compositor_loop.h says how the parts fit together.
 
+#include "xserver/window_switcher.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
 #include <cstdio>
@@ -292,6 +293,38 @@ static bool askedToClose(uint32_t id) {
     return true;
 }
 
+// As its title bar's close button: its app is asked, or it's told and the window goes.
+void closeWindow(uint32_t id) {
+    if (id == 0 || id == 999 || id == 998 || !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
+    RenderMessage close_msg{};
+    close_msg.surface_id_ = id;
+    close_msg.status_ = RenderMessageStatus::SurfaceClosed;
+    (void)g_surface_clients[id]->sendMessage({reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+    window_stack.removeWindow(id);
+    if (focused_surface == id) focused_surface = 999;   // fall back to shell
+    RebuildAndBroadcastWindowList(&window_stack);       // (its taskbar button stayed)
+    g_scene_dirty = true;
+}
+
+void minimizeWindow(uint32_t id) {
+    window_stack.minimizeWindow(id);
+    if (focused_surface == id) focused_surface = 999;
+    if (g_focus_before_grab == id) g_focus_before_grab = 0;   // (no popup gives it back to a window that's out of sight)
+    g_scene_dirty = true;
+}
+
+static WindowSwitcher g_switcher;
+static std::vector<uint32_t> idsOf(const std::vector<const Window*>& windows) {
+    std::vector<uint32_t> ids;
+    for (const Window* w : windows) ids.push_back(w->surface_id_);
+    return ids;
+}
+void endSwitcher() {
+    if (!g_switcher.on()) return;
+    g_switcher.cancel();
+    SendSwitcherEnd();
+}
+
 // One input event from libinput or injected (VNC, the headless harness):
 // shortcuts, focus, pointer routing, delivery to the right surface.
 void handleInput(CompositorContext& c, shared::InputMessage& msg) {
@@ -386,6 +419,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         if (!is_media_key) {
             // With no lock screen (starting, or it died) nobody gets it: it went to
             // the desktop, locked or not.
+            endSwitcher();
             if (auto ls_client = LockService::lockscreenClient()) {
                 // Absolute, as for the greeter: its client takes it for that.
                 shared::InputMessage lm = msg;
@@ -446,24 +480,9 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 window_stack.raiseToFocus(win_id);
 
                 if (button == TitleButton::Close) {
-                    // Notify client then remove (or ask it to close)
-                    if (!askedToClose(win_id)) {   // (asked: its app closes it)
-                        if (g_surface_clients.contains(win_id)) {
-                            RenderMessage close_msg{
-                                .surface_id_ = win_id,
-                                .status_ = RenderMessageStatus::SurfaceClosed
-                            };
-                            (void)g_surface_clients[win_id]->sendMessage(
-                                {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
-                        }
-                        window_stack.removeWindow(win_id);
-                        focused_surface = 999; // fall back to shell
-                        RebuildAndBroadcastWindowList(&window_stack);   // (its taskbar button stayed)
-                    }
+                    closeWindow(win_id);
                 } else if (button == TitleButton::Minimize) {
-                    window_stack.minimizeWindow(win_id);
-                    focused_surface = 999;
-                    g_focus_before_grab = 0;   // (no popup gives it back to a window that's out of sight)
+                    minimizeWindow(win_id);
                 } else if (button == TitleButton::Maximize) {
                     window_stack.maximizeWindow(win_id);
                 } else if (isDoubleClick(win_id, mpos)) {
@@ -649,52 +668,27 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         }
     }
 
-    // --- Alt+Tab: cycle window focus ---
+    // --- Alt+Tab: through the windows, the one used last first; what it's at when Alt is
+    // let go comes to the front ---
     if (msg.type_ == InputEventType::CycleFocus) {
-        const auto& wins = window_stack.getWindows();
-        std::vector<uint32_t> switchable;
-        for (const auto& w : wins) {
-            if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_ && !w.tab_hidden_)   // (a tab group: one)
-                switchable.push_back(w.surface_id_);
-        }
-        if (!switchable.empty()) {
-            int cur = -1;
-            for (int i = 0; i < (int)switchable.size(); ++i)
-                if (switchable[i] == focused_surface) { cur = i; break; }
-            int dir = msg.value_b_;
-            int next = (cur < 0)
-                ? (dir > 0 ? 0 : (int)switchable.size() - 1)
-                : (int)(((cur + dir) % (int)switchable.size()
-                         + (int)switchable.size()) % (int)switchable.size());
-            focused_surface = switchable[next];
-            window_stack.raiseToFocus(focused_surface);
-
-            // Build and broadcast switcher payload
-            shared::SwitcherPayload sp{};
-            sp.focused_id_ = focused_surface;
-            sp.count_ = static_cast<uint32_t>(
-                std::min(switchable.size(), size_t{7}));
-            for (uint32_t i = 0; i < sp.count_; ++i) {
-                sp.entries_[i].surface_id_ = switchable[i];
-                // Find title from window list
-                auto wit = std::find_if(wins.begin(), wins.end(),
-                    [sid = switchable[i]](const Window& w){
-                        return w.surface_id_ == sid; });
-                if (wit != wins.end()) {
-                    std::strncpy(sp.entries_[i].title_,
-                        wit->title_.empty()
-                            ? ("App " + std::to_string(switchable[i])).c_str()
-                            : wit->title_.c_str(),
-                        sizeof(sp.entries_[i].title_) - 1);
-                }
-            }
-            BroadcastSwitcherUpdate(sp);
+        const auto open = window_stack.openWindows();
+        if (const uint32_t at = g_switcher.step(msg.value_b_, idsOf(open), !open.empty() && !open.front()->is_minimized_)) {
+            RebuildAndBroadcastWindowList(&window_stack);      // (what it's of, first)
+            SendSwitcherAt(at);
         }
     }
-
-    // --- Alt release: dismiss switcher ---
-    if (msg.type_ == InputEventType::SwitcherDismiss) {
-        BroadcastSwitcherDismiss();
+    if (msg.type_ == InputEventType::SwitcherDismiss && g_switcher.on()) {
+        if (const uint32_t id = g_switcher.end(idsOf(window_stack.openWindows()))) {
+            window_stack.raiseToFocus(id);
+            focused_surface = id;
+            g_scene_dirty = true;
+        }
+        SendSwitcherEnd();
+    }
+    // (Esc: stay here.)
+    if (g_switcher.on() && msg.type_ == InputEventType::KeyPress && msg.value_a_ == 1) {
+        if (msg.value_b_ != 0) endSwitcher();
+        return;
     }
 
     // --- Snap: maximize / half / quarter / restore ---
@@ -779,20 +773,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     if (shortcuts::enabled(shortcuts::kClose)
         && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
         && msg.value_b_ != 0 && msg.value_a_ == 16 /* KEY_Q */) {
-        uint32_t fid = focused_surface;
-        if (fid != 0 && fid != 999 && g_surface_clients.contains(fid) && askedToClose(fid))
-            return;   // its app closes it when it's ready; the key isn't typed into it
-        if (fid != 0 && fid != 999 && g_surface_clients.contains(fid)) {
-            RenderMessage close_msg{};
-            close_msg.surface_id_ = fid;
-            close_msg.status_ = RenderMessageStatus::SurfaceClosed;
-            (void)g_surface_clients[fid]->sendMessage(
-                {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
-            window_stack.removeWindow(fid);
-            focused_surface = 999;
-            RebuildAndBroadcastWindowList(&window_stack);
-            g_scene_dirty = true;
-        }
+        const uint32_t id = focused_surface;
+        const bool asks = id != 999 && window_stack.isOpen(id);
+        closeWindow(id);
+        if (asks && window_stack.isOpen(id)) return;   // its app closes it when it's ready; the key isn't typed into it
+        RebuildAndBroadcastWindowList(&window_stack);
     }
 
     // --- Super+L: lock the screen (spawns the lock screen via
@@ -836,6 +821,14 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             };
             tell(pointer_over, 0);
             tell(target, target);
+            // The shell is told it's gone too: what it shows while pointed at goes as well.
+            if (pointer_over == 999u)
+                if (const auto it = g_surface_clients.find(999u); it != g_surface_clients.end() && it->second) {
+                    shared::InputMessage gone{};
+                    gone.type_ = InputEventType::MouseMove;
+                    gone.value_a_ = gone.value_b_ = -1;
+                    (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&gone), sizeof(gone)});
+                }
             pointer_over = target;
         }
         if (g_surface_clients.contains(target)) {

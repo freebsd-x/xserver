@@ -278,6 +278,7 @@ void renderTick(CompositorContext& c) {
             }
         }
     }
+    RebuildAndBroadcastWindowList(&window_stack);   // (if anything about them changed)
     if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
     // A held key's repeat, as if typed (before anything here can wait on a frame).
     if (auto again = g_key_repeat.due(fbx::xserver::KeyRepeat::Clock::now())) handleInput(c, *again);

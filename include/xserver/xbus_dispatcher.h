@@ -66,10 +66,10 @@ void InjectInputAction(const shared::InputMessage& input_msg);
 void BroadcastXBusMessage(const shared::XBusMessage& msg);
 void SendPresentFeedback(const shared::PresentFeedback& fb);
 void BroadcastWorkspaceChanged(uint32_t index) noexcept;
-void BroadcastSwitcherUpdate(const shared::SwitcherPayload& payload) noexcept;
-void BroadcastSwitcherDismiss() noexcept;
-void BroadcastWindowListUpdate(const shared::WindowListPayload& payload) noexcept;
-void RebuildAndBroadcastWindowList(const WindowStack* stack) noexcept;
+void SendSwitcherAt(uint32_t surface_id);
+void SendSwitcherEnd();
+// The open windows, to the shell, if they changed since it was last told (or `again`).
+void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again = false);
 void LoadTheme();
 
 struct XBusResult {
@@ -84,6 +84,7 @@ public:
     using CursorLockCallback    = std::function<void(bool locked)>;
     using CursorShapeCallback   = std::function<void(uint32_t shape)>;
     using RaiseCallback         = std::function<void(uint32_t surface_id)>;
+    using WindowCallback        = std::function<void(uint32_t surface_id, bool close)>;   // or minimize
     using RedrawCallback        = std::function<void()>;
 
     using SessionEndCallback    = std::function<void(bool restart)>;
@@ -91,6 +92,7 @@ public:
     static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
     static void OnCursorShape(CursorShapeCallback cb)  { cursor_shape_cb_  = std::move(cb); }
     static void OnRaise(RaiseCallback cb)              { raise_cb_         = std::move(cb); }
+    static void OnWindow(WindowCallback cb)            { window_cb_        = std::move(cb); }
     // Fired when a server-side change (e.g. wallpaper) needs the scene recomposited.
     static void OnRedraw(RedrawCallback cb)            { redraw_cb_        = std::move(cb); }
 
@@ -102,6 +104,7 @@ private:
     static CursorLockCallback  cursor_lock_cb_;
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
+    static WindowCallback      window_cb_;
     static RedrawCallback      redraw_cb_;
     static bool openHere(const shared::OpenHere& what, WindowStack* stack);
 };

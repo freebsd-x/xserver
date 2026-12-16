@@ -147,6 +147,8 @@
 #include "xserver/default_apps_service.h"
 #include "xserver/keyboard_shortcuts_service.h"
 #include "xserver/ipc_socket.h"
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <cstring>
 #include <thread>
@@ -470,6 +472,7 @@ XBusDispatcher::CursorLockCallback  XBusDispatcher::cursor_lock_cb_  = nullptr;
 XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
 XBusDispatcher::RedrawCallback      XBusDispatcher::redraw_cb_       = nullptr;
 XBusDispatcher::RaiseCallback       XBusDispatcher::raise_cb_        = nullptr;
+XBusDispatcher::WindowCallback      XBusDispatcher::window_cb_       = nullptr;
 
 static std::vector<std::weak_ptr<IpcSocket>> g_active_clients;
 static std::mutex g_clients_mutex;
@@ -561,46 +564,52 @@ void BroadcastWorkspaceChanged(uint32_t index) noexcept {
     broadcastXBusMsg(msg);
 }
 
-void BroadcastSwitcherUpdate(const shared::SwitcherPayload& payload) noexcept {
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
+bool SendToShell(const shared::XBusMessage& to_shell);
+static void tellShell(shared::ShellOpcode op, const void* with, size_t size) {
     shared::XBusMessage msg{};
     std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::SwitcherUpdate);
-    std::memcpy(msg.payload_, &payload, sizeof(payload));
-    broadcastXBusMsg(msg);
+    msg.opcode_ = static_cast<uint32_t>(op);
+    if (size) std::memcpy(msg.payload_, with, size);
+    (void)SendToShell(msg);
 }
 
-void BroadcastSwitcherDismiss() noexcept {
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    shared::XBusMessage msg{};
-    std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::SwitcherDismiss);
-    broadcastXBusMsg(msg);
-}
+void SendSwitcherAt(uint32_t surface_id) { tellShell(shared::ShellOpcode::SwitcherUpdate, &surface_id, sizeof(surface_id)); }
+void SendSwitcherEnd() { tellShell(shared::ShellOpcode::SwitcherDismiss, nullptr, 0); }
 
-void BroadcastWindowListUpdate(const shared::WindowListPayload& payload) noexcept {
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    shared::XBusMessage msg{};
-    std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::WindowListUpdate);
-    std::memcpy(msg.payload_, &payload, sizeof(payload));
-    broadcastXBusMsg(msg);
-}
-
-void RebuildAndBroadcastWindowList(const WindowStack* stack) noexcept {
+// Only if it changed since: asked each frame.
+void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
     if (!stack) return;
-    shared::WindowListPayload payload{};
-    for (const auto& w : stack->getWindows()) {
-        if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_ && !w.tab_hidden_ && payload.count_ < 7) {   // (a tab group: one)
-            auto& e = payload.entries_[payload.count_++];
-            e.surface_id_ = w.surface_id_;
-            const std::string& t = w.title_;
-            std::strncpy(e.title_,
-                t.empty() ? ("App " + std::to_string(w.surface_id_)).c_str() : t.c_str(),
-                sizeof(e.title_) - 1);
-        }
+    static std::vector<shared::WindowRow> told;
+    static uint32_t list = 0;
+    std::vector<shared::WindowRow> rows;
+    for (const Window* w : stack->openWindows()) {
+        shared::WindowRow r{};
+        r.index_ = static_cast<uint32_t>(rows.size());
+        r.window_ = r.surface_id_ = w->surface_id_;       // (each has the one surface, so far)
+        r.minimized_ = w->is_minimized_ ? 1u : 0u;
+        const bool geom = w->geom_w_ > 0 && w->geom_h_ > 0;
+        const auto side = [](float v) { return static_cast<uint16_t>(std::clamp(v, 1.0f, 65535.0f)); };
+        r.w_ = side(geom ? static_cast<float>(w->geom_w_) : w->target_size_.width_);
+        r.h_ = side(geom ? static_cast<float>(w->geom_h_) : w->target_size_.height_);
+        std::strncpy(r.app_, w->app_.c_str(), sizeof(r.app_) - 1);
+        size_t n = std::min(w->title_.size(), sizeof(r.title_) - 1);     // (not through a letter)
+        while (n && n < w->title_.size() && (static_cast<unsigned char>(w->title_[n]) & 0xC0) == 0x80) --n;
+        std::memcpy(r.title_, w->title_.data(), n);
+        rows.push_back(r);
     }
-    BroadcastWindowListUpdate(payload);
+    for (auto& r : rows) r.count_ = static_cast<uint32_t>(rows.size());
+    if (!again && rows.size() == told.size() && (rows.empty() || std::memcmp(rows.data(), told.data(), rows.size() * sizeof(rows[0])) == 0)) return;
+    told = rows;
+    ++list;
+    if (rows.empty()) {
+        shared::WindowRow none{};
+        none.list_ = list;
+        tellShell(shared::ShellOpcode::WindowRows, &none, sizeof(none));
+    }
+    for (auto& r : rows) {
+        r.list_ = list;
+        tellShell(shared::ShellOpcode::WindowRows, &r, sizeof(r));
+    }
 }
 
 void BroadcastXBusMessage(const shared::XBusMessage& msg) {
@@ -1160,6 +1169,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memset(response.payload_, 0, sizeof(response.payload_));
             std::memcpy(response.payload_, &there, sizeof(there));
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        }
+        // A shell just started: it has no list yet, and no pictures up.
+        else if (trusted && msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::WindowRows)) {
+            if (stack) stack->setPictures({});
+            RebuildAndBroadcastWindowList(stack, true);
         }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&
@@ -1843,6 +1857,29 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (raise_cb_) raise_cb_(sid);
             RebuildAndBroadcastWindowList(stack);
             std::cout << "[WM] Raise surface " << sid << "\n";
+        }
+        else if (trusted && stack && msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Pictures)) {
+            shared::WindowPictures req{};
+            std::memcpy(&req, msg->payload_, sizeof(req));
+            std::vector<WindowStack::Picture> all;
+            if (req.more_) all = stack->pictures();
+            for (uint32_t i = 0; i < std::min<uint32_t>(req.count_, std::size(req.pictures_)) && all.size() < 64; ++i) {
+                const auto& p = req.pictures_[i];
+                if (std::isfinite(p.x_) && std::isfinite(p.y_) && p.w_ > 0.0f && p.h_ > 0.0f && p.w_ < 10000.0f && p.h_ < 10000.0f)
+                    all.push_back({p.surface_id_, p.x_, p.y_, p.w_, p.h_});
+            }
+            stack->setPictures(std::move(all));
+            if (redraw_cb_) redraw_cb_();
+        }
+        else if (trusted && stack && msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Maximize)) {
+            for (const Window* w : stack->openWindows())
+                if (w->surface_id_ == target && !w->is_maximized_) { stack->maximizeWindow(target); break; }
+            if (redraw_cb_) redraw_cb_();
+        }
+        else if (trusted && (msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Minimize) ||
+                             msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Close))) {
+            if (window_cb_) window_cb_(target, msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Close));
+            RebuildAndBroadcastWindowList(stack);
         }
     }
 

@@ -42,6 +42,9 @@ struct CompositorContext {
 
 // compositor_input.cc
 void handleInput(CompositorContext& c, shared::InputMessage& msg);
+void closeWindow(uint32_t id);      // as its title bar's buttons
+void minimizeWindow(uint32_t id);
+void endSwitcher();                 // Alt+Tab, without going anywhere
 void processPointerMotion(CompositorContext& c) noexcept;
 
 // Lights the title button under the pointer: after it moves, and before each frame, as

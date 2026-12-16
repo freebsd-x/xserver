@@ -17,6 +17,22 @@ layout(constant_id = 0) const bool kExact = false;
 void main() {
     vec4 texColor = kExact ? texture(texNearest, inTexCoord) : texture(texSampler, inTexCoord);
 
+    // Drawn much smaller than it is (a window's small picture): the average of what each
+    // pixel covers. One look in the middle of it missed thin things, letters above all.
+    vec2 dx = dFdx(inTexCoord), dy = dFdy(inTexCoord);
+    vec2 covers = (abs(dx) + abs(dy)) * vec2(textureSize(texSampler, 0));
+    float most = max(covers.x, covers.y);
+    if (most > 1.5) {
+        int n = int(clamp(ceil(most * 0.5), 2.0, 6.0));   // (each look is at 2 x 2 pixels)
+        vec4 sum = vec4(0.0);
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                vec2 at = (vec2(x, y) + 0.5) / float(n) - 0.5;
+                sum += textureLod(texSampler, inTexCoord + at.x * dx + at.y * dy, 0.0);
+            }
+        texColor = sum / float(n * n);
+    }
+
     // Output RGB directly. Vulkan format (B8G8R8A8) and DRM format (XRGB8888)
     // will natively align the bytes correctly for the physical display.
     // Multiply the surface's own per-pixel alpha by the window opacity so a

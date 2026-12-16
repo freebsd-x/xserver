@@ -511,6 +511,12 @@ int main(int argc, char** argv) {
 
     XBusDispatcher::OnRaise([](uint32_t sid) {
         focused_surface = sid;
+        g_scene_dirty = true;
+        endSwitcher();            // (one of its pictures was clicked)
+    });
+    XBusDispatcher::OnWindow([](uint32_t sid, bool close) {
+        if (close) closeWindow(sid);
+        else minimizeWindow(sid);
     });
 
     // The Browser going on to another site in a new process: its window where the old

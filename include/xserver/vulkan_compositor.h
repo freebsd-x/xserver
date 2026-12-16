@@ -278,7 +278,7 @@ private:
     }
     // What's to be drawn again, of the windows and everything else.
     void findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
-                    float scale, float scene_offset) noexcept;
+                    float scale, float scene_offset, PixelRect outline) noexcept;
     // FBX_CHECK_DAMAGE: draw the frame whole too, and complain if it's another.
     void checkDamage(PerOutputTarget& ot, size_t output_idx, const WindowStack& ws) noexcept;
     bool checking_damage_{false};   // composite() is drawing that

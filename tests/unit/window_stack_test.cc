@@ -3,6 +3,7 @@
 
 #include "xserver/window_buttons.h"
 #include "xserver/window_stack.h"
+#include "xserver/window_switcher.h"
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
 
@@ -831,4 +832,112 @@ TEST(WindowStackFullscreen, RestoringOrSnappingEndsItAndItsPlaceIsKept) {
     ASSERT_TRUE(ws.setFullscreen(1, true));
     ws.removeWindow(1);                                       // closed so: it opens as it was before
     EXPECT_EQ((fbx::xserver::place::Place{200, 150, 700, 500}), told);
+}
+
+TEST(WindowStackMinimize, ComesBackWhenRaisedAndGoesToTheEndOfTheList) {
+    fbx::xserver::WindowStack ws;
+    for (uint32_t id : {1u, 2u, 3u}) ws.addWindow(id, VK_NULL_HANDLE, 800, 600);
+    const auto order = [&] {
+        std::vector<uint32_t> ids;
+        for (const auto* w : ws.openWindows()) ids.push_back(w->surface_id_);
+        return ids;
+    };
+    EXPECT_EQ((std::vector<uint32_t>{3, 2, 1}), order());
+    ws.minimizeWindow(3);
+    EXPECT_EQ((std::vector<uint32_t>{2, 1, 3}), order());
+    ws.raiseToFocus(3);
+    EXPECT_EQ((std::vector<uint32_t>{3, 2, 1}), order());
+    EXPECT_FALSE(only(ws, 3).is_minimized_);
+    EXPECT_FLOAT_EQ(1.0f, only(ws, 3).target_opacity_);
+    EXPECT_FLOAT_EQ(1.0f, only(ws, 3).target_scale_);
+}
+
+TEST(WindowStackSnap, DraggedToAnEdgeItTakesThatPartAndPulledOutItsOwnSize) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.setResizes(1);
+    const auto was = only(ws, 1).target_position_;
+    const auto press = [&] { const auto& w = only(ws, 1); ws.startDrag(1, {w.target_position_.x_ + 200, w.target_position_.y_ - 10}); };
+    press();
+    EXPECT_FALSE(ws.landing());
+    ws.updateDrag({0, 500});
+    ASSERT_TRUE(ws.landing());
+    EXPECT_FLOAT_EQ(960, ws.landing()->frame_.w);
+    ws.updateDrag({900, 500});                                // thought better of it
+    EXPECT_FALSE(ws.landing());
+    ws.updateDrag({0, 500});
+    ws.endDrag();
+    EXPECT_FALSE(ws.landing());
+    EXPECT_FLOAT_EQ(0, only(ws, 1).target_position_.x_);
+    EXPECT_FLOAT_EQ(960, only(ws, 1).target_size_.width_);
+    ws.snapWindow(1, 1);                                      // on from there with the keys:
+    ws.restoreWindow(1);                                      // still what it was before all that
+    EXPECT_FLOAT_EQ(800, only(ws, 1).target_size_.width_);
+    EXPECT_FLOAT_EQ(was.x_, only(ws, 1).target_position_.x_);
+    press();
+    ws.updateDrag({1000, 0});
+    ws.endDrag();
+    EXPECT_TRUE(only(ws, 1).is_maximized_);
+    ws.startDrag(1, {960, 10});                               // a click that isn't quite still
+    ws.updateDrag({962, 12});
+    EXPECT_TRUE(only(ws, 1).is_maximized_);
+    ws.updateDrag({980, 200});                                // and a pull
+    EXPECT_FALSE(only(ws, 1).is_maximized_);
+    EXPECT_FLOAT_EQ(800, only(ws, 1).target_size_.width_);
+    EXPECT_GT(980, only(ws, 1).target_position_.x_);          // still under the pointer
+    EXPECT_LT(980, only(ws, 1).target_position_.x_ + 800);
+    ws.endDrag();
+    EXPECT_FLOAT_EQ(800, only(ws, 1).target_size_.width_);
+}
+
+TEST(WindowStackPictures, AreDrawnOverTheShellInTheirShape) {
+    fbx::xserver::WindowStack ws;
+    ws.addShellWindow(999, VK_NULL_HANDLE, 1920, 1080);
+    ws.addShellWindow(998, VK_NULL_HANDLE, 1920, 1080);
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 400);
+    ws.minimizeWindow(1);
+    ws.setPictures({{1, 100, 700, 200, 200}, {77, 0, 0, 10, 10}});   // (no window 77)
+    const auto drawn = ws.getWindowsForOutput(0);
+    ASSERT_EQ(4u, drawn.size());
+    EXPECT_EQ(999u, drawn[1].surface_id_);
+    EXPECT_EQ(998u, drawn[3].surface_id_);                    // and under the lock screen
+    EXPECT_FLOAT_EQ(100, drawn[2].position_.x_);
+    EXPECT_FLOAT_EQ(750, drawn[2].position_.y_);
+    EXPECT_FLOAT_EQ(200, drawn[2].size_.width_);
+    EXPECT_FLOAT_EQ(100, drawn[2].size_.height_);
+    EXPECT_FLOAT_EQ(1, drawn[2].opacity_);
+    ws.setPictures({});
+    EXPECT_EQ(3u, ws.getWindowsForOutput(0).size());
+}
+
+TEST(WindowSwitcher, LastUsedFirstAndOnlyWhenAltIsLetGo) {
+    fbx::xserver::WindowSwitcher s;
+    const std::vector<uint32_t> open{3, 2, 1};
+    EXPECT_EQ(2u, s.step(1, open, true));                     // the one before this
+    EXPECT_EQ(2u, s.end(open));
+    EXPECT_FALSE(s.on());
+    EXPECT_EQ(2u, s.step(1, open, true));
+    EXPECT_EQ(1u, s.step(1, open, true));
+    EXPECT_EQ(3u, s.step(1, open, true));
+    EXPECT_EQ(1u, s.step(-1, open, true));
+    EXPECT_EQ(2u, s.end({3, 2}));                             // closed meanwhile: the nearest
+    EXPECT_EQ(3u, s.step(1, open, false));                    // all minimized, or the desktop
+    s.cancel();
+    EXPECT_EQ(0u, s.end(open));
+    EXPECT_EQ(0u, s.step(1, {}, false));
+}
+
+TEST(WindowSnap, EdgesAndCorners) {
+    using namespace fbx::xserver::snap;
+    EXPECT_EQ(To::Nowhere, at(500, 500, 1920, 1080));
+    EXPECT_EQ(To::Nowhere, at(500, 1079, 1920, 1080));        // the taskbar's side
+    EXPECT_EQ(To::Left, at(0, 500, 1920, 1080));
+    EXPECT_EQ(To::Right, at(1919, 500, 1920, 1080));
+    EXPECT_EQ(To::Whole, at(500, 0, 1920, 1080));
+    EXPECT_EQ(To::TopLeft, at(30, 0, 1920, 1080));
+    EXPECT_EQ(To::TopRight, at(1919, 30, 1920, 1080));
+    EXPECT_EQ(To::BottomLeft, at(0, 1060, 1920, 1080));
+    EXPECT_EQ(To::BottomRight, at(1919, 1079, 1920, 1080));
+    const Frame f = frame(To::BottomRight, 1920, 1001);
+    EXPECT_FLOAT_EQ(500, f.y); EXPECT_FLOAT_EQ(960, f.x); EXPECT_FLOAT_EQ(500, f.h);
 }

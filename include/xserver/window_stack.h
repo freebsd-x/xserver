@@ -3,6 +3,7 @@
 #include "xkit/layout.h"
 #include "xserver/window_layout.h"
 #include "xserver/window_place.h"
+#include "xserver/window_snap.h"
 #include "shared/protocol.h"
 #include <chrono>
 #include <functional>
@@ -83,6 +84,7 @@ struct Window {
     // shows as the one in front.
     bool tab_hidden_{false};
     bool is_maximized_{false};
+    bool is_snapped_{false};     // in a half or a quarter of the screen
     // Covers its output, without a frame; what it goes back to.
     bool is_fullscreen_{false};
     struct {
@@ -96,6 +98,11 @@ struct Window {
     xkit::Offset resize_pos_start_{0, 0};
     xkit::Size   resize_size_start_{0, 0};
     xkit::Offset drag_offset_{0, 0};
+    xkit::Offset drag_from_{0, 0};       // the pointer, as it began
+    struct {
+        xkit::Offset position_{0, 0};
+        xkit::Size size_{0, 0};
+    } drag_rect_;                        // and the window: what restoring it goes back to
 
     xkit::Offset damage_pos_{0, 0};
     xkit::Size damage_size_{0, 0};
@@ -380,6 +387,7 @@ public:
             };
             return z(a) < z(b);
         });
+        if (output_idx == 0 && !pictures_.empty()) addPictures(result);
         return result;
     }
 
@@ -601,6 +609,7 @@ public:
         for (auto& w : ws.windows_) {
             if (w.surface_id_ == surface_id && !w.is_shell_ && w.layer_ < 0) {
                 w.is_resizing_          = true;
+                w.is_snapped_           = false;
                 w.resize_edges_         = edges;
                 w.resize_cursor_start_  = cursor;
                 w.resize_pos_start_     = w.position_;
@@ -969,6 +978,10 @@ public:
             if (w.surface_id_ == surface_id) {
                 w.is_dragging_  = true;
                 w.drag_offset_  = {mouse_pos.x_ - w.position_.x_, mouse_pos.y_ - w.position_.y_};
+                w.drag_from_    = mouse_pos;
+                w.drag_rect_    = {w.target_position_, w.target_size_};
+                landing_ = snap::To::Nowhere;
+                drag_far_ = false;
                 return;
             }
         }
@@ -982,6 +995,19 @@ public:
         auto& ws = workspaces_[active_workspace_];
         for (auto& w : ws.windows_) {
             if (!w.is_dragging_) continue;
+            // (A click by a hand that isn't quite still pulls nothing out, and puts nothing in.)
+            if (!drag_far_) drag_far_ = std::abs(mouse_pos.x_ - w.drag_from_.x_) >= 8.0f || std::abs(mouse_pos.y_ - w.drag_from_.y_) >= 8.0f;
+            if (w.is_maximized_ || w.is_snapped_) {
+                // Pulled out of its place: its own size again, held at the same part of
+                // its title bar.
+                if (!drag_far_) return;
+                if (w.restore_rect_.size_.width_ > 0.0f) {
+                    w.drag_offset_.x_ *= w.restore_rect_.size_.width_ / std::max(1.0f, w.target_size_.width_);
+                    w.target_size_ = w.restore_rect_.size_;
+                }
+                w.is_maximized_ = w.is_snapped_ = false;
+                w.drag_rect_ = {w.restore_rect_.position_, w.restore_rect_.size_};
+            }
             w.target_position_ = {
                 mouse_pos.x_ - w.drag_offset_.x_,
                 mouse_pos.y_ - w.drag_offset_.y_
@@ -994,11 +1020,30 @@ public:
                           << " migrated to output " << new_oi << "\n";
                 w.output_idx_ = new_oi;
             }
+            // At an edge of the screen the pointer's on. (Only one that draws at the size
+            // it's told: another would be stretched.)
+            landing_ = snap::To::Nowhere;
+            landing_on_ = outputForX(mouse_pos.x_);
+            if (drag_far_ && w.resizes_ && w.toplevel_parent_id_ == 0 && ws.layout_mode_ == LayoutMode::Floating && landing_on_ < outputs_.size()) {
+                const auto& o = outputs_[landing_on_];
+                landing_ = snap::at(mouse_pos.x_ - o.x_offset_, mouse_pos.y_, o.width_, o.height_);
+            }
             return;
         }
     }
 
     void endDrag() noexcept {
+        if (const auto land = landing()) {
+            for (auto& w : workspaces_[active_workspace_].windows_) {
+                if (w.surface_id_ != land->surface_id_) continue;
+                w.restore_rect_ = {w.drag_rect_.position_, w.drag_rect_.size_};
+                w.output_idx_   = land->output_idx_;
+                w.placeFrame(land->frame_.x, land->frame_.y, land->frame_.w, land->frame_.h);
+                w.is_maximized_ = landing_ == snap::To::Whole;
+                w.is_snapped_   = !w.is_maximized_;
+            }
+        }
+        landing_ = snap::To::Nowhere;
         for (auto& ws : workspaces_) for (auto& w : ws.windows_) w.is_dragging_ = false;
     }
 
@@ -1129,6 +1174,9 @@ public:
                 w.target_scale_   = 0.5f;
             }
         }
+        // Below all the others: not the one used last.
+        auto& wins = workspaces_[active_workspace_].windows_;
+        std::stable_partition(wins.begin(), wins.end(), [](const Window& w) { return w.is_minimized_; });
     }
 
     void maximizeWindow(uint32_t surface_id) noexcept {
@@ -1139,8 +1187,10 @@ public:
                     w.target_position_ = w.restore_rect_.position_;
                     w.target_size_     = w.restore_rect_.size_;
                     w.is_maximized_    = false;
+                    w.is_snapped_      = false;
                 } else {
-                    w.restore_rect_ = {w.position_, w.size_};
+                    if (!w.is_snapped_) w.restore_rect_ = {w.position_, w.size_};
+                    w.is_snapped_ = false;
                     // Maximize within the window's assigned output.
                     float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
                     if (w.output_idx_ < outputs_.size()) {
@@ -1158,46 +1208,58 @@ public:
     // Snap a window to the left or right half of its output.
     // direction: -1 = left half, +1 = right half
     void snapWindow(uint32_t surface_id, int direction) noexcept {
-        for (auto& w : workspaces_[active_workspace_].windows_) {
-            if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
-            if (w.is_fullscreen_) { leaveFullscreen(w); return; }
-            if (!w.is_maximized_)
-                w.restore_rect_ = {w.position_, w.size_};
-            float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
-            if (w.output_idx_ < outputs_.size()) {
-                x_off = outputs_[w.output_idx_].x_offset_;
-                out_w = outputs_[w.output_idx_].width_;
-                out_h = outputs_[w.output_idx_].height_;
-            }
-            float half_w = out_w * 0.5f;
-            w.placeFrame(direction < 0 ? x_off : x_off + half_w, 0.0f, half_w, usableHeight(out_h));
-            w.is_maximized_    = false;
-            return;
-        }
+        snapTo(surface_id, direction < 0 ? snap::To::Left : snap::To::Right);
     }
 
     // Snap a window to one quarter of its output.
     // col: -1 = left half,  +1 = right half
     // row: -1 = top half,   +1 = bottom half
     void snapWindowQuarter(uint32_t surface_id, int col, int row) noexcept {
+        snapTo(surface_id, row < 0 ? (col < 0 ? snap::To::TopLeft : snap::To::TopRight)
+                                   : (col < 0 ? snap::To::BottomLeft : snap::To::BottomRight));
+    }
+
+    void snapTo(uint32_t surface_id, snap::To to) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
             if (w.is_fullscreen_) { leaveFullscreen(w); return; }
-            if (!w.is_maximized_)
+            if (!w.is_maximized_ && !w.is_snapped_)
                 w.restore_rect_ = {w.position_, w.size_};
-            float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
-            if (w.output_idx_ < outputs_.size()) {
-                x_off = outputs_[w.output_idx_].x_offset_;
-                out_w = outputs_[w.output_idx_].width_;
-                out_h = outputs_[w.output_idx_].height_;
-            }
-            float half_w  = out_w * 0.5f;
-            float half_h  = std::floor(usableHeight(out_h) * 0.5f);
-            w.placeFrame(col < 0 ? x_off : x_off + half_w, row < 0 ? 0.0f : half_h, half_w, half_h);
-            w.is_maximized_ = false;
+            const snap::Frame f = snapFrame(to, w.output_idx_);
+            w.placeFrame(f.x, f.y, f.w, f.h);
+            w.is_maximized_ = to == snap::To::Whole;
+            w.is_snapped_   = to != snap::To::Whole;
             return;
         }
     }
+
+    // Where the window being dragged would go if it were let go now (an outline shows it).
+    struct Landing { uint32_t surface_id_; uint32_t output_idx_; snap::Frame frame_; };
+    [[nodiscard]] std::optional<Landing> landing() const noexcept {
+        if (landing_ == snap::To::Nowhere) return std::nullopt;
+        for (const auto& w : workspaces_[active_workspace_].windows_)
+            if (w.is_dragging_) return Landing{w.surface_id_, landing_on_, snapFrame(landing_, landing_on_)};
+        return std::nullopt;
+    }
+
+    // The app windows, the one used last first; those minimized come last.
+    [[nodiscard]] std::vector<const Window*> openWindows() const {
+        std::vector<const Window*> out;
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        for (auto it = wins.rbegin(); it != wins.rend(); ++it)
+            if (isAppWindow(*it) && !it->tab_hidden_) out.push_back(&*it);   // (a tab group: one)
+        return out;
+    }
+
+    [[nodiscard]] bool isOpen(uint32_t surface_id) const noexcept {
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        return std::any_of(wins.begin(), wins.end(), [&](const Window& w) { return w.surface_id_ == surface_id && isAppWindow(w); });
+    }
+
+    // Small pictures of windows, drawn over the shell where it says.
+    struct Picture { uint32_t surface_id_; float x_, y_, w_, h_; };
+    void setPictures(std::vector<Picture> pictures) noexcept { pictures_ = std::move(pictures); }
+    [[nodiscard]] const std::vector<Picture>& pictures() const noexcept { return pictures_; }
 
     // Restore a window from maximised or snapped state to its pre-snap size.
     void restoreWindow(uint32_t surface_id) noexcept {
@@ -1209,6 +1271,7 @@ public:
                 w.target_size_     = w.restore_rect_.size_;
             }
             w.is_maximized_ = false;
+            w.is_snapped_   = false;
             return;
         }
     }
@@ -1318,6 +1381,52 @@ public:
     float scene_velocity_{0.0f};
 
 private:
+    // As things of the shell's, right above it: the windows' own frames, drawn small.
+    void addPictures(std::vector<Window>& drawn) const {
+        const auto above = std::find_if(drawn.begin(), drawn.end(), [](const Window& w) { return w.surface_id_ == 999u; });
+        if (above == drawn.end()) return;
+        std::vector<Window> small;
+        uint32_t id = kPictureIds;
+        for (const Picture& p : pictures_) {
+            const auto& wins = workspaces_[active_workspace_].windows_;      // (on any screen)
+            const auto of = std::find_if(wins.begin(), wins.end(), [&](const Window& w) { return w.surface_id_ == p.surface_id_ && isAppWindow(w); });
+            if (of == wins.end()) continue;
+            const bool geom = of->geom_w_ > 0 && of->geom_h_ > 0;
+            const float w = geom ? static_cast<float>(of->geom_w_) : of->size_.width_, h = geom ? static_cast<float>(of->geom_h_) : of->size_.height_;
+            if (w <= 0.0f || h <= 0.0f) continue;
+            const float by = std::min(p.w_ / w, p.h_ / h);      // whole, in the middle
+            const float x = p.x_ + (p.w_ - w * by) * 0.5f, y = p.y_ + (p.h_ - h * by) * 0.5f;
+            const auto add = [&](const Window& from, float dx, float dy) {
+                Window s = from;
+                s.surface_id_ = id++;
+                s.position_ = s.target_position_ = {x + dx * by, y + dy * by};
+                s.size_ = s.target_size_ = {from.size_.width_ * by, from.size_.height_ * by};
+                s.geom_x_ = s.geom_y_ = s.geom_w_ = s.geom_h_ = 0;
+                s.scale_ = s.opacity_ = 1.0f;
+                s.own_bar_ = 0.0f;
+                s.is_shell_ = true;                             // (no frame, and it doesn't move with the scene)
+                s.is_minimized_ = s.is_maximized_ = false;
+                small.push_back(std::move(s));
+            };
+            add(*of, geom ? -static_cast<float>(of->geom_x_) : 0.0f, geom ? -static_cast<float>(of->geom_y_) : 0.0f);
+            for (const Window& w2 : wins)
+                if (w2.is_subsurface_ && w2.parent_id_ == of->surface_id_) add(w2, w2.sub_x_, w2.sub_y_);
+        }
+        drawn.insert(above + 1, std::make_move_iterator(small.begin()), std::make_move_iterator(small.end()));
+    }
+    static constexpr uint32_t kPictureIds = 0xFFF00000u;        // (no client's surface has one)
+    std::vector<Picture> pictures_;
+
+    [[nodiscard]] snap::Frame snapFrame(snap::To to, uint32_t output_idx) const noexcept {
+        const bool known = output_idx < outputs_.size();
+        snap::Frame f = snap::frame(to, known ? outputs_[output_idx].width_ : screen_w_, usableHeight(known ? outputs_[output_idx].height_ : screen_h_));
+        if (known) f.x += outputs_[output_idx].x_offset_;
+        return f;
+    }
+    snap::To landing_{snap::To::Nowhere};
+    uint32_t landing_on_{0};
+    bool drag_far_{false};
+
     uint32_t cover_{0};
     void cover(Window& w) noexcept {
         float x = 0.0f, width = screen_w_, height = screen_h_;

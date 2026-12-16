@@ -964,6 +964,10 @@ static PixelRect windowBounds(const Window& w, float scale, float offset) noexce
                               ch + w.barAbove() + 2 * kShadowReach, scale));
 }
 
+static PixelRect outlineRect(const WindowStack::Landing& l, float scale) noexcept {
+    return pixelRect(l.frame_.x, l.frame_.y, l.frame_.w, l.frame_.h, scale);
+}
+
 std::expected<void, VulkanError> VulkanCompositor::composite(
     size_t output_idx,
     const WindowStack& ws,
@@ -987,10 +991,14 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
             w.position_.y_ = std::round(w.position_.y_ * to_px) / to_px;
         }
     }
+    auto landing = ws.landing();
+    if (landing && landing->output_idx_ == output_idx && output_idx < ws.outputLayout().size()) landing->frame_.x -= ws.outputLayout()[output_idx].x_offset_;
+    else landing.reset();
     const PixelRect whole{0, 0, static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height)};
     std::vector<PixelRect> rects{whole};
     if (!checking_damage_) {
-        findDamage(ot, output_idx, windows, ws.getOutputScale(output_idx), ws.scene_offset_);
+        findDamage(ot, output_idx, windows, ws.getOutputScale(output_idx), ws.scene_offset_,
+                   landing ? outlineRect(*landing, ws.getOutputScale(output_idx)) : PixelRect{});
         rects = ot.damage.rects();
         if (rects.empty()) return {};   // the last frame is still right
         if (!software_) {
@@ -1119,7 +1127,20 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         }
     }
 
+    // Where the dragged window would land: right below it.
+    const auto outline = [&] {
+        if (!landing || locked_ || blank_ || cursor_pipeline_ == VK_NULL_HANDLE) return;
+        const PixelRect r = outlineRect(*landing, scale);
+        if (partial && !r.intersects(rect)) return;
+        const float pc[10] = {static_cast<float>(r.x0 + r.x1) * 0.5f, static_cast<float>(r.y0 + r.y1) * 0.5f,
+                              static_cast<float>(r.x1 - r.x0) * 0.5f - 12.0f * scale, static_cast<float>(r.y1 - r.y0) * 0.5f - 12.0f * scale,
+                              10.0f * scale, 1.0f, 0.0f, 0.28f, static_cast<float>(ot.width), static_cast<float>(ot.height)};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cursor_pipeline_);
+        vkCmdPushConstants(cmd, pipeline_layout_flat_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
+        vkCmdDraw(cmd, 4, 1, 0, 0);
+    };
     for (const auto& w : windows) {
+        if (landing && w.surface_id_ == landing->surface_id_) outline();
         if (w.surface_image_ == VK_NULL_HANDLE) continue;
         if (partial && !windowBounds(w, scale, w.is_shell_ ? 0.0f : ws.scene_offset_).intersects(rect)) continue;
         if (blank_ || (locked_ && w.surface_id_ != shared::kLockSurfaceId)) continue;
@@ -1323,7 +1344,7 @@ void VulkanCompositor::settleFrame() noexcept {
 }
 
 void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const std::vector<Window>& windows,
-                                  float scale, float scene_offset) noexcept {
+                                  float scale, float scene_offset, PixelRect outline) noexcept {
     const float magnify = output_idx == 0 ? magnify_ : 1.0f;
     const PerOutputTarget::Backdrop backdrop{wallpaper_image_, wallpaper_fit_, locked_, blank_, scale,
                                              high_contrast_, magnify};
@@ -1365,6 +1386,12 @@ void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const 
             it.content = pixelRect(it.x + w.damage_pos_.x_ * sx, it.y + w.damage_pos_.y_ * sy,
                                    w.damage_size_.width_ * sx, w.damage_size_.height_ * sy, scale);
         }
+        items.push_back(std::move(it));
+    }
+    if (!outline.empty() && !locked_ && !blank_) {
+        SceneItem it;
+        it.id = UINT32_MAX;           // (last in the list: what order it's drawn in is the window's)
+        it.bounds = outline;
         items.push_back(std::move(it));
     }
     ot.damage = ot.scene.update(std::move(items), static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height));
