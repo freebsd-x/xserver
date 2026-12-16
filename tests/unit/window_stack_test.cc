@@ -760,3 +760,14 @@ TEST(WindowStackPlace, DrawnOnWholePixelsWhenItIsStill) {
     EXPECT_FLOAT_EQ(648.0f, size.height_ * 1.5f);
     EXPECT_FLOAT_EQ(691.0f, ws.getWindows().front().size_.width_);
 }
+
+TEST(WindowStackMinimize, ComesBackWhenRaised) {
+    fbx::xserver::WindowStack ws;
+    for (uint32_t id : {1u, 2u}) ws.addWindow(id, VK_NULL_HANDLE, 800, 600);
+    ws.minimizeWindow(2);
+    ASSERT_TRUE(ws.getWindows().back().is_minimized_);
+    ws.raiseToFocus(2);
+    EXPECT_FALSE(ws.getWindows().back().is_minimized_);
+    EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_opacity_);
+    EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_scale_);
+}

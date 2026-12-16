@@ -1030,6 +1030,13 @@ public:
             Window win = std::move(*it);
             wins.erase(it);
             wins.push_back(std::move(win));
+            // Minimized, it and its dialogs come back.
+            for (auto& w : wins) {
+                if (!w.is_minimized_ || (w.surface_id_ != surface_id && w.toplevel_parent_id_ != surface_id)) continue;
+                w.is_minimized_   = false;
+                w.target_opacity_ = 1.0f;
+                w.target_scale_   = 1.0f;
+            }
         }
     }
 
