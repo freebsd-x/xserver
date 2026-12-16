@@ -40,6 +40,9 @@ public:
     static void noteApp(std::string_view app) noexcept;
     static void playFor(std::string_view app) noexcept;
 
+    // An alarm, once; also with System Sounds off, and never quite silent.
+    static void playAlarm() noexcept;
+
     // Replace the OSS player (tests). Receives 48 kHz mono s16 PCM.
     using Player = void (*)(std::vector<int16_t> pcm);
     static void setPlayer(Player p) noexcept;

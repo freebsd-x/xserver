@@ -1,25 +1,26 @@
 // weather_service.cc — com.freebsdx.Weather
 //
-// Fetches weather from wttr.in (free JSON API, no key) using the system
-// `fetch` utility every 30 minutes.  Parses temp/condition/wind/humidity
+// Fetches weather from wttr.in (free JSON API, no key) through
+// xfetch every 30 minutes.  Parses temp/condition/wind/humidity
 // and the 3-day forecast from the JSON response.
 
 #include "xserver/fetch_broker.h"
 #include "xserver/weather_service.h"
 #include "xserver/weather_parse.h"
-#include "xserver/async_shell.h"
-#include "xserver/url_encode.h"
+#include "xserver/weather_reports.h"
+#include "xserver/safe_store.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
 
+#include <atomic>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
 #include <ctime>
 #include <fstream>
 #include <iostream>
-#include <sstream>
+#include <sys/mman.h>
 #include <thread>
 #include <unistd.h>
 
@@ -35,15 +36,6 @@ std::string                         WeatherService::city_     = "auto";
 std::string                         WeatherService::config_path_;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-std::string WeatherService::sanitizeCity(const std::string& city) noexcept {
-    std::string out;
-    for (char c : city)
-        if (std::isalnum(static_cast<unsigned char>(c)) ||
-            c == ' ' || c == ',' || c == '-')
-            out += c;
-    return out.empty() ? "auto" : out;
-}
 
 const char* WeatherService::conditionIcon(const std::string& desc) noexcept {
     if (desc.find("Sunny")    != std::string::npos ||
@@ -87,6 +79,16 @@ static int jsonInt(const std::string& json, const std::string& key) noexcept {
     try { return std::stoi(v); } catch (...) { return 0; }
 }
 
+// Through xfetch (fetch_policy.h allows the compositor wttr.in): no network in the
+// compositor itself.
+static xserver::WeatherReports& reports() {
+    static xserver::WeatherReports r(xserver::safestore::folder() + "/weather", [](const std::string& url) {
+        auto f = xserver::FetchBroker::fetchBlocking(url, std::chrono::seconds(30));
+        return f.ok() ? std::move(f.body) : std::string{};
+    });
+    return r;
+}
+
 // ── Fetch and parse ───────────────────────────────────────────────────────────
 
 bool WeatherService::fetchAndStore() noexcept {
@@ -96,16 +98,10 @@ bool WeatherService::fetchAndStore() noexcept {
         city = city_;
     }
 
-    // Strictly URL-encoded: the URL goes into a shell command, so nothing from
-    // the (client-supplied) city may survive as a shell metacharacter — it
-    // used to be passed through verbatim (only spaces became '+').
-    std::string encoded = xserver::urlEncodeQuery(city);
-
-    // Through xfetch (fetch_policy.h allows the compositor wttr.in): no
-    // network or shell command in the compositor itself.
-    std::string url  = "https://wttr.in/" + encoded + "?format=j1";
-    auto fetched = xserver::FetchBroker::fetchBlocking(url, std::chrono::seconds(30));
-    std::string json = fetched.ok() ? std::move(fetched.body) : std::string();
+    // (From a few minutes ago, if the Weather app has just asked; from the disk, if
+    // there's no connection.)
+    const auto got = reports().get(city, std::time(nullptr), 10 * 60);
+    const std::string& json = got.json;
 
     if (json.empty() || json.find("current_condition") == std::string::npos) {
         std::cerr << "[WeatherService] empty or invalid response\n";
@@ -194,7 +190,7 @@ void WeatherService::init() noexcept {
     std::ifstream ifs(config_path_);
     if (ifs) {
         std::getline(ifs, city_);
-        city_ = sanitizeCity(city_);
+        city_ = xserver::WeatherReports::place(city_);
     }
     if (city_.empty()) city_ = "auto";
 
@@ -244,11 +240,45 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         return;
     }
 
+    if (op == WeatherOpcode::Report) {
+        WeatherReportRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.city_[sizeof(req.city_) - 1] = '\0';
+        std::string city = req.city_;
+        if (city.empty()) { std::lock_guard<std::mutex> lk(mutex_); city = city_; }
+        static std::atomic<int> waiting{0};
+        if (waiting >= 24) return;                       // (each holds a thread)
+        ++waiting;
+        try {
+            std::thread([client, city = xserver::WeatherReports::place(city), tid = msg.transaction_id_, fresh = req.fresh_ != 0] {
+                xserver::UniqueFd fd;
+                WeatherReportReply r{};
+                try {
+                    const auto got = reports().get(city, std::time(nullptr), fresh ? 60 : 30 * 60);
+                    if (!got.json.empty()) {
+                        fd = xserver::UniqueFd(::memfd_create("weather", MFD_CLOEXEC));
+                        if (fd.isValid() && ::pwrite(fd.get(), got.json.data(), got.json.size(), 0) == static_cast<ssize_t>(got.json.size())) r.when_ = got.when;
+                    }
+                    r.old_ = got.tried ? 1 : 0;
+                } catch (...) {}
+                std::memcpy(r.city_, city.data(), std::min(city.size(), sizeof(r.city_) - 1));
+                XBusMessage out{};
+                out.transaction_id_ = tid;
+                out.opcode_ = static_cast<uint32_t>(WeatherOpcode::Report);
+                std::strncpy(out.service_name_, "com.freebsdx.Weather", sizeof(out.service_name_) - 1);
+                std::memcpy(out.payload_, &r, sizeof(r));
+                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)}, r.when_ ? fd.get() : -1);
+                --waiting;
+            }).detach();
+        } catch (...) { --waiting; }
+        return;
+    }
+
     if (op == WeatherOpcode::SetLocation) {
         const auto* req = reinterpret_cast<const WeatherSetLocationRequest*>(msg.payload_);
         std::string new_city(req->city_,
             strnlen(req->city_, sizeof(req->city_)));
-        new_city = sanitizeCity(new_city);
+        new_city = xserver::WeatherReports::place(new_city);
         if (new_city.empty()) return;
 
         {
@@ -257,8 +287,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         }
 
         // Persist
-        std::ofstream ofs(config_path_);
-        if (ofs) ofs << new_city << "\n";
+        xserver::safestore::write(config_path_, new_city + "\n");
 
         // Acknowledge
         WeatherStatusResponse resp{};
@@ -273,7 +302,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
 
         // Re-fetch in background
-        std::thread([]() { WeatherService::fetchAndStore(); }).detach();
+        std::thread([]() { try { WeatherService::fetchAndStore(); } catch (...) {} }).detach();
         return;
     }
 }

@@ -31,6 +31,7 @@
 #include "xserver/remote_desktop_service.h"
 #include "xserver/bookmark_service.h"
 #include "xserver/calendar_service.h"
+#include "xserver/clock_service.h"
 #include "xserver/config_service.h"
 #include "xserver/clipboard_service.h"
 #include "xserver/notification_service.h"
@@ -129,7 +130,6 @@
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/notes_service.h"
-#include "xserver/archive_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
@@ -244,11 +244,22 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     // the path, that app could read or write without any sandbox. So each of these
     // is for the one built-in app it belongs to; others use the file picker.
     if (svc == "com.freebsdx.Files")           // moves, copies and deletes
-        return from({"files"});
+        return from({"files"}) ||
+               ((is(FilesOpcode::ArchiveList) || is(FilesOpcode::Answer) || is(FilesOpcode::Cancel) ||
+                 (is(FilesOpcode::Start) && [&] {
+                     FilesJob j{};
+                     std::memcpy(&j, m.payload_, sizeof(j));
+                     return j.verb_ == FilesVerb::Pack || j.verb_ == FilesVerb::Unpack || j.verb_ == FilesVerb::Undo;
+                 }())) && from({"archive"}));
     if (svc == "com.freebsdx.Portal")          // folders by name, ZFS snapshots and rollback
         return from({"files"});
-    if (svc == "com.freebsdx.Archive")         // packs, unpacks and lists any path
-        return from({"archive"});
+    if (svc == "com.freebsdx.Weather")         // (a place asked for goes out to wttr.in)
+        return is(WeatherOpcode::GetCurrent) || is(WeatherOpcode::GetForecast) || from({"weather"});
+    if (svc == "com.freebsdx.Clock") {         // (the lock screen puts off what rings, or ends it)
+        ClockAct a{};
+        std::memcpy(&a, m.payload_, sizeof(a));
+        return from({"clock"}) || ((is(ClockOpcode::Ringing) || (is(ClockOpcode::Act) && (a.action_ == ClockAction::Snooze || a.action_ == ClockAction::Stop))) && from({"lockscreen"}));
+    }
     if (svc == "com.freebsdx.Calendar")
         return !(is(CalendarOpcode::ImportIcs) || is(CalendarOpcode::ExportIcs) || is(CalendarOpcode::EventsIn)) ||
                from({"calendar"});         // (EventsIn has people's birthdays in it)
@@ -833,6 +844,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Calendar") == 0) {
         CalendarService::ProcessMessage(client, *msg, fd_opt.get());
+        return {true};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Clock") == 0) {
+        ClockService::handleMessage(*msg, client);
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.RemoteDesktop") == 0) {
@@ -1666,10 +1681,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notes") == 0) {
         NotesService::handleMessage(*msg, client, fd_opt.get());
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Archive") == 0) {
-        ArchiveService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MediaPlayer") == 0) {

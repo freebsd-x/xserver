@@ -1,4 +1,5 @@
 #include "xserver/files_service.h"
+#include "xserver/archive_ops.h"
 #include "xserver/file_ops.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
@@ -142,6 +143,31 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         reply(client, msg, e, name);
         return;
     }
+    if (op == FilesOpcode::ArchiveList) {
+        if (text.size() != 2) { reply(client, msg, EINVAL); return; }
+        std::vector<archiveops::Entry> in;
+        if (const int e = archiveops::list(areas, text[0], text[1], in)) {
+            shared::FilesReply r{};
+            r.error_ = e;
+            putText(r.text_, archiveops::errorText(e));
+            send(client, msg.transaction_id_, msg.opcode_, &r);
+            return;
+        }
+        std::string out;
+        for (const auto& x : in) {
+            shared::FilesEntry rec{};
+            rec.size_ = x.size;
+            rec.mtime_ = x.mtime;
+            rec.kind_ = static_cast<uint8_t>(x.kind);
+            rec.link_ = x.link ? 1 : 0;
+            rec.locked_ = x.encrypted ? 1 : 0;
+            out.append(reinterpret_cast<const char*>(&rec), sizeof(rec));
+            out.append(x.path.c_str(), x.path.size() + 1);
+            out.append(2, '\0');
+        }
+        replyWith(client, msg, out, static_cast<uint32_t>(in.size()));
+        return;
+    }
     std::vector<fileops::Entry> entries;
     if (op == FilesOpcode::List && text.size() != 1) { reply(client, msg, EINVAL); return; }
     shared::FilesList want{};
@@ -175,7 +201,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         at = p;
         if (now - last < std::chrono::milliseconds(150)) return;
         last = now;
-        shared::FilesEvent ev{job->id, shared::FilesEventKind::Progress, p.bytes, p.total, p.item, p.items, 0, 0, {}};
+        shared::FilesEvent ev{job->id, shared::FilesEventKind::Progress, p.bytes, p.total, p.item, p.items, 0, 0, 0, {}};
         putText(ev.text_, p.name);
         tell(*job, ev, false);
     };
@@ -186,7 +212,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
             std::lock_guard lk(job->mu);
             job->answer.reset();
         }
-        shared::FilesEvent ev{job->id, shared::FilesEventKind::Question, at.bytes, at.total, at.item, at.items, folder ? 1u : 0u, 0, {}};
+        shared::FilesEvent ev{job->id, shared::FilesEventKind::Question, at.bytes, at.total, at.item, at.items, folder ? 1u : 0u, 0, 0, {}};
         putText(ev.text_, name);
         tell(*job, ev, true);
         std::unique_lock lk(job->mu);
@@ -203,6 +229,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         to = text.front();
         text.erase(text.begin());
     }
+    const bool archive = verb == FilesVerb::Pack || verb == FilesVerb::Unpack;
     std::vector<fileops::Change> changes;
     auto what = fileops::Change::What::Renamed;
     if (verb == FilesVerb::Undo) {
@@ -217,6 +244,8 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         case FilesVerb::Trash:   o = fileops::trash(areas, text, hooks); break;
         case FilesVerb::Restore: o = fileops::restore(areas, text, hooks); break;
         case FilesVerb::Empty:   o = fileops::emptyTrash(areas, hooks); break;
+        case FilesVerb::Pack:    o = archiveops::pack(areas, text.at(0), {text.begin() + 1, text.end()}, hooks); break;
+        case FilesVerb::Unpack:  o = archiveops::unpack(areas, text.at(0), text.at(1), text.at(2), {text.begin() + 3, text.end()}, hooks); break;
     }
     LOG_INFO("Files: job {} (verb {}): {} done, {} skipped, {} failed{}", job->id, static_cast<uint32_t>(verb), o.done, o.skipped, o.failed,
              o.stopped ? ", stopped" : "");
@@ -233,8 +262,8 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         g_jobs.erase(job->id);
         undoable = g_undo.contains(job->client);
     }
-    shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, undoable ? 1u : 0u, o.failed, {}};
-    putText(ev.text_, verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
+    shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, undoable ? 1u : 0u, o.failed, o.error, {}};
+    putText(ev.text_, archive ? archiveops::say(verb == FilesVerb::Pack, o) : verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
     tell(*job, ev, true);
 }
 
@@ -278,7 +307,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             return;
         }
         case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
-        case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: break;
+        case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList: break;
         default: refuse(EINVAL); return;
         }
 
@@ -296,7 +325,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         if (job_like) {
             const auto v = static_cast<uint32_t>(want.verb_);
             const bool places = want.verb_ == FilesVerb::Copy || want.verb_ == FilesVerb::Move;
-            if (v < 1 || v > 6 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start && places ? 2u : 1u))) {
+            const size_t least = want.verb_ == FilesVerb::Unpack ? 3 : places || want.verb_ == FilesVerb::Pack ? 2 : 1;
+            if (v < 1 || v > 8 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start ? least : 1u))) {
                 refuse(EINVAL);
                 return;
             }

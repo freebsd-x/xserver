@@ -4,7 +4,7 @@
 magic="SUBX"
 "com.freebsdx.Accessibility\x00"
 "com.freebsdx.AppManager\x00"
-"com.freebsdx.Archive\x00"
+"com.freebsdx.Clock\x00"
 "com.freebsdx.Audio\x00"
 "com.freebsdx.Automation\x00"
 "com.freebsdx.Backlight\x00"

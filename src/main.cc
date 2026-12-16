@@ -91,7 +91,6 @@
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/notes_service.h"
-#include "xserver/archive_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
@@ -100,6 +99,7 @@
 #include "xserver/remote_desktop_service.h"
 #include "xserver/remote_test.h"
 #include "xserver/calendar_service.h"
+#include "xserver/clock_service.h"
 #include "xserver/virtual_keyboard_service.h"
 #include "xserver/headless_service.h"
 #include "xserver/shm_frame.h"
@@ -833,9 +833,9 @@ int main(int argc, char** argv) {
     });
     ContactsService::init();
     CalendarService::init();
+    ClockService::init();
     KeychainService::init();
     NotesService::init();
-    ArchiveService::init();
     MediaPlayerService::init();
     WeatherService::init();
     DiskService::init();
@@ -1344,6 +1344,7 @@ int main(int argc, char** argv) {
         IdleService::tick();
         LockService::tick();
         tend_shell();
+        ClockService::tick();
         CalendarService::pollReminders();
         ScreenCaptureService::poll();   // delayed screenshots
         PrintService::poll();           // how printing went

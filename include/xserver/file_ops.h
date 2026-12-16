@@ -121,6 +121,19 @@ Outcome emptyTrash(const Areas& areas, const Hooks& hooks);
 // Undoes `changes`, the last first, and takes out of them those it has undone.
 Outcome undo(const Areas& areas, std::vector<Change>& changes, const Hooks& hooks);
 
+// Things being made, out of sight in the folder they're for: a hidden folder in it.
+struct Staging {
+    Dir         to;
+    std::string name;
+    UniqueFd    fd;
+};
+int stage(const Areas& areas, const std::string& folder, Staging& out);
+// What's in it takes its place, each by its name (or, `as` given, the folder itself by that
+// one); what has that name already is asked about. Undone like a copy.
+Outcome land(const Areas& areas, Staging& staging, const std::string& as, const Hooks& hooks);
+// Away with what's left of it.
+void drop(Staging& staging);
+
 // An errno, in words; and a whole outcome ("3 items copied", "1 couldn't be moved…").
 [[nodiscard]] std::string errorText(int error);
 enum class Verb : uint32_t { Copy = 1, Move = 2, Trash = 3, Restore = 4, Empty = 5, Undo = 6 };

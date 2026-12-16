@@ -1,3 +1,4 @@
+#include "xserver/clock_rules.h"
 #include "xserver/notif_services.h"
 #include "xserver/notif_parse.h"
 #include "xserver/dnd_service.h"
@@ -155,6 +156,10 @@ void NotifScheduleService::handleMessage(const shared::XBusMessage& msg,
 }
 
 // ── NotifSoundService ────────────────────────────────────────────────────────
+
+void NotifSoundService::playAlarm() noexcept try {
+    if (g_player) g_player(clockrules::ring(std::clamp(cfgU32("sound.volume_pct", 80), 40u, 100u)));
+} catch (...) {}
 
 void NotifSoundService::setPlayer(Player p) noexcept { g_player = p; }
 

@@ -1,5 +1,6 @@
 // com.freebsdx.Files as the Files app uses it, over a socket: lists, questions, a
 // stop, a window closed halfway. HOME is a folder made for it.
+#include "xserver/archive_ops.h"
 #include "xserver/files_service.h"
 #include "xserver/ipc_socket.h"
 #include <gtest/gtest.h>
@@ -239,6 +240,31 @@ TEST_F(FilesServiceTest, HiddenNamesWhenAsked) {
     EXPECT_EQ(2u, w.ask(FilesOpcode::List, FilesList{1}, {home}).first.count_);
 }
 
+TEST_F(FilesServiceTest, PacksListsAndUnpacks) {
+    if (!std::getenv("XARCHIVE")) GTEST_SKIP() << "XARCHIVE names the reader";
+    archiveops::setReader(std::getenv("XARCHIVE"));
+    Window w;
+    write("in/a", "one");
+    write("in/b", "two");
+    fs::create_directories(home + "/to");
+    EXPECT_EQ(0, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Pack}, {home + "/x.zip", home + "/in"}).first.error_);
+    EXPECT_STREQ("Packed.", w.event(FilesEventKind::Done).text_);
+    const auto [r, data] = w.ask(FilesOpcode::ArchiveList, 0u, {home + "/x.zip", ""});
+    EXPECT_EQ(0, r.error_);
+    EXPECT_EQ(3u, r.count_);
+    EXPECT_NE(std::string::npos, data.find("in/b"));
+    EXPECT_EQ(0, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Unpack}, {home + "/x.zip", home + "/to", "", "in/b"}).first.error_);
+    const FilesEvent e = w.event(FilesEventKind::Done);
+    EXPECT_STREQ("Extracted.", e.text_);
+    EXPECT_EQ(1u, e.folder_) << "can be undone";
+    EXPECT_EQ("two", read("to/b"));
+    write("not.zip", "a letter");
+    const auto bad = w.ask(FilesOpcode::ArchiveList, 0u, {home + "/not.zip", ""}).first;
+    EXPECT_EQ(EFTYPE, bad.error_);
+    EXPECT_STREQ("It isn't an archive that can be opened here.", bad.text_);
+    EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Unpack}, {home + "/x.zip", home + "/to"}).first.error_);
+}
+
 TEST_F(FilesServiceTest, NonsenseIsRefused) {
     Window w;
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::List, 0u).first.error_);                                // nothing came along
@@ -250,7 +276,7 @@ TEST_F(FilesServiceTest, NonsenseIsRefused) {
     EXPECT_TRUE(w.read().any);
     ::close(p[0]);
     ::close(p[1]);
-    for (const uint32_t v : {0u, 7u, 99u})
+    for (const uint32_t v : {0u, 9u, 99u})
         EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{static_cast<FilesVerb>(v)}, {home, home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Copy}, {home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Hold, FilesJob{FilesVerb::Empty}, {home}).first.error_);

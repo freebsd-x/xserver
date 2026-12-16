@@ -47,8 +47,8 @@ inline constexpr std::string_view kShellOnly[] = {
 // default was open: KernelModules, which unloads kernel modules through the
 // root broker, was callable by every app because nobody had listed it.)
 inline constexpr std::string_view kAppServices[] = {
-        "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "AppSettings", "Archive", "Audio", "Automation", "Backlight", "Bluetooth",
-        "Calendar", "Camera", "Clipboard", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
+        "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "AppSettings", "Audio", "Automation", "Backlight", "Bluetooth",
+        "Calendar", "Camera", "Clipboard", "Clock", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
         "FileChooser", "Files", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "Locale",
         "Lock", "MIME", "MediaFolder", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",

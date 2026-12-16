@@ -475,6 +475,27 @@ struct Job {
         if (hooks.progress) hooks.progress(progress);
     }
 
+    // One that was made in hiding, on the same file system, gets its name.
+    int reveal(int from, const std::string& name, const Dir& to, std::string as) {
+        struct stat st{}, old{};
+        if (!look(from, name, st)) return errno;
+        const bool folder = S_ISDIR(st.st_mode);
+        bool replace = false;
+        if (look(to.fd.get(), as, old)) {
+            switch (hooks.ask ? hooks.ask(as, S_ISDIR(old.st_mode)) : Choice::KeepBoth) {
+                case Choice::Replace:  replace = true; break;
+                case Choice::KeepBoth: as = freeName(to.fd.get(), as, folder); break;
+                case Choice::Skip:     return -1;
+                default:               return ECANCELED;
+            }
+        }
+        if (as.empty()) return EEXIST;
+        std::vector<Change> done;
+        const int e = land(from, name, to, as, folder, replace, done);
+        if (!e) note(&done, Change::What::Copied, {}, to.fd.get(), to.path, as);
+        return keep(done, e);
+    }
+
     // One thing, from `from`/`name` to `to`/`as`: 0, an errno, or ECANCELED. -1: skipped.
     int put(const Dir& from, const std::string& name, const Dir& to, std::string as, bool moving) {
         struct stat st{};
@@ -790,6 +811,45 @@ int makeFolder(const Areas& areas, const std::string& parent, std::string& name,
         name = numbered(wanted, n, true);
     }
     return EEXIST;
+}
+
+int stage(const Areas& areas, const std::string& folder, Staging& out) {
+    int e = 0;
+    out.to = areas.open(folder, true, e);
+    if (!out.to.fd.isValid()) return e ? e : ENOENT;
+    if (isTrash(areas, out.to.path)) return EPERM;
+    out.name = hiddenName();
+    if (::mkdirat(out.to.fd.get(), out.name.c_str(), 0700) != 0) { e = errno; out.name.clear(); return e; }
+    out.fd = UniqueFd(::openat(out.to.fd.get(), out.name.c_str(), kFolder));
+    return out.fd.isValid() ? 0 : errno;
+}
+
+Outcome land(const Areas& areas, Staging& s, const std::string& as, const Hooks& hooks) {
+    Job job{areas, hooks, {}, {}};
+    std::vector<std::string> in;
+    int e = names(s.fd.get(), in);
+    if (!e && !as.empty() && !goodName(as)) e = EINVAL;
+    if (e) { job.count(as, e); return job.out; }
+    std::sort(in.begin(), in.end());
+    if (!as.empty()) {
+        (void)::fchmod(s.fd.get(), 0755);
+        const int r = job.reveal(s.to.fd.get(), s.name, s.to, as);
+        if (r == -1) ++job.out.skipped; else job.count(as, r);
+        if (r == 0) s.name.clear();
+        return job.out;
+    }
+    for (const auto& n : in) {
+        if (job.stopped()) break;
+        const int r = job.reveal(s.fd.get(), n, s.to, n);
+        if (r == -1) ++job.out.skipped; else job.count(n, r);
+    }
+    return job.out;
+}
+
+void drop(Staging& s) {
+    if (!s.name.empty() && s.to.fd.isValid()) (void)removeTree(s.to.fd.get(), s.name, s.to.dev, nullptr, nullptr);
+    s.name.clear();
+    s.fd = UniqueFd{};
 }
 
 Outcome copy(const Areas& areas, const std::vector<std::string>& items, const std::string& folder, const Hooks& hooks) {

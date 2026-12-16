@@ -20,7 +20,6 @@ public:
 private:
     static bool          fetchAndStore() noexcept;
     static void          backgroundThread() noexcept;
-    static std::string   sanitizeCity(const std::string& city) noexcept;
     static const char*   conditionIcon(const std::string& desc) noexcept;
 
     static std::mutex                         mutex_;
