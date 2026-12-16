@@ -87,6 +87,8 @@ bool ArchiveService::extractArchive(const std::string& archive_path,
 
     struct archive_entry* entry;
     out_count = 0;
+    uint32_t failed = 0;
+    std::string why;
 
     while (archive_read_next_header(ar, &entry) == ARCHIVE_OK) {
         // Prepend dest_path to every entry
@@ -118,7 +120,9 @@ bool ArchiveService::extractArchive(const std::string& archive_path,
         full += orig;
         archive_entry_set_pathname(entry, full.c_str());
 
-        if (archive_write_header(aw, entry) != ARCHIVE_OK) {
+        // (A warning is, say, a time that couldn't be set: the file is there.)
+        if (archive_write_header(aw, entry) < ARCHIVE_WARN) {
+            if (failed++ == 0 && archive_error_string(aw)) why = archive_error_string(aw);
             archive_read_data_skip(ar);
             continue;
         }
@@ -137,8 +141,9 @@ bool ArchiveService::extractArchive(const std::string& archive_path,
 
     archive_read_free(ar);
     archive_write_free(aw);
-    out_message = "Extracted " + std::to_string(out_count) + " entries";
-    return true;
+    out_message = "Extracted " + std::to_string(out_count) + (out_count == 1 ? " entry" : " entries");
+    if (failed) out_message = (out_count ? out_message + ", but not " + std::to_string(failed) + " more: " : std::string("Nothing was extracted: ")) + why;
+    return failed == 0;
 }
 
 // ─── Create ───────────────────────────────────────────────────────────────────
@@ -192,32 +197,45 @@ bool ArchiveService::createArchive(const std::string& archive_path,
     }
 
     out_count = 0;
+    uint32_t left_out = 0;
+    const std::string parent = source_path.substr(0, source_path.rfind('/') + 1);   // "" when there is no '/'
     struct archive_entry* entry = archive_entry_new();
 
     for (;;) {
         r = archive_read_next_header2(disk, entry);
         if (r == ARCHIVE_EOF) break;
-        if (r != ARCHIVE_OK)  break;
+        if (r == ARCHIVE_FATAL) { ++left_out; break; }
+        if (r < ARCHIVE_WARN) { ++left_out; continue; }   // (a folder that can't be opened, say)
 
         archive_read_disk_descend(disk);
 
-        if (archive_write_header(a, entry) != ARCHIVE_OK) {
+        // Names start at what was picked, not at "/": an archive of absolute
+        // names says where it was made, and is refused when it is extracted.
+        const std::string full = archive_entry_pathname(entry) ? archive_entry_pathname(entry) : "";
+        archive_entry_copy_sourcepath(entry, full.c_str());
+        if (full.compare(0, parent.size(), parent) == 0)
+            archive_entry_copy_pathname(entry, full.c_str() + parent.size());
+
+        // Opened before its header is written: a file that can't be read is left out whole.
+        int fd = -1;
+        const bool has_data = archive_entry_filetype(entry) == AE_IFREG && archive_entry_size(entry) > 0;
+        if (has_data && (fd = ::open(full.c_str(), O_RDONLY | O_CLOEXEC)) < 0) {
+            ++left_out;
+            continue;
+        }
+        if (archive_write_header(a, entry) < ARCHIVE_WARN) {
+            if (fd >= 0) ::close(fd);
+            ++left_out;
             continue;
         }
 
         // Copy file content (non-directories only)
-        if (!S_ISDIR(archive_entry_filetype(entry)) && archive_entry_size(entry) > 0) {
-            const char* srcpath = archive_entry_sourcepath(entry);
-            if (srcpath) {
-                int fd = ::open(srcpath, O_RDONLY);
-                if (fd >= 0) {
-                    char buf[65536];
-                    ssize_t n;
-                    while ((n = ::read(fd, buf, sizeof(buf))) > 0)
-                        archive_write_data(a, buf, static_cast<size_t>(n));
-                    ::close(fd);
-                }
-            }
+        if (fd >= 0) {
+            char buf[65536];
+            ssize_t n;
+            while ((n = ::read(fd, buf, sizeof(buf))) > 0)
+                if (archive_write_data(a, buf, static_cast<size_t>(n)) < 0) break;   // disk full: told at close
+            ::close(fd);
         }
         archive_write_finish_entry(a);
         ++out_count;
@@ -226,11 +244,14 @@ bool ArchiveService::createArchive(const std::string& archive_path,
     archive_entry_free(entry);
     archive_read_close(disk);
     archive_read_free(disk);
-    archive_write_close(a);
+    const bool closed = archive_write_close(a) == ARCHIVE_OK;
+    if (!closed) out_message = std::string("Couldn't finish the archive: ") + (archive_error_string(a) ? archive_error_string(a) : "write error");
     archive_write_free(a);
+    if (!closed) return false;
 
-    out_message = "Created archive with " + std::to_string(out_count) + " entries";
-    return true;
+    out_message = "Created archive with " + std::to_string(out_count) + (out_count == 1 ? " entry" : " entries");
+    if (left_out) out_message += ", " + std::to_string(left_out) + " couldn't be read";
+    return left_out == 0;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -360,6 +381,10 @@ void ArchiveService::handleMessage(const shared::XBusMessage& msg,
             try {
                 uint32_t count = 0;
                 std::string msg;
+                if (::access(apath.c_str(), F_OK) == 0) {      // it would be replaced
+                    broadcastDone(false, 0, apath.substr(apath.rfind('/') + 1) + " exists already. Move or rename it first.");
+                    return;
+                }
                 bool ok = createArchive(apath, spath, count, msg);
                 broadcastDone(ok, count, msg);
             } catch (...) {
