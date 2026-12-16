@@ -838,8 +838,6 @@ int main(int argc, char** argv) {
     });
 
     if (drm) {
-        (void)loop->addFd(drm->fd(), [&]() { if(drm_ptr) drm_ptr->handleEvent(); });
-
         // Create per-output Vulkan render targets for outputs beyond the primary.
         // Output 0 is already created at 1920x1080 by VulkanCompositor::init();
         // re-create it now at the actual native resolution.
@@ -1131,6 +1129,8 @@ int main(int argc, char** argv) {
     CompositorContext ctx{.loop = loop, .comp = comp, .drm_ptr = drm_ptr, .seat = seat.get(),
                           .input = input.get(), .screen_w = screen_w, .screen_h = screen_h,
                           .headless = headless, .master_fd = master_fd.get()};
+    // Frames shown (compositor_frames.cc).
+    if (drm_ptr) (void)loop->addFd(drm_ptr->fd(), [&ctx]() { displayEvent(ctx); });
     // Clients connecting (compositor_clients.cc).
     (void)loop->addFd(master_fd.get(), [&ctx]() { acceptClient(ctx); });
 

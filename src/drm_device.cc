@@ -476,7 +476,10 @@ std::expected<void, std::error_code> DrmDevice::presentPixels(
                         static_cast<size_t>(r.x1 - r.x0) * 4);
     f.all_stale = false;
     f.stale.clear();
-    if (auto r = flipOutput(output_idx, f.fb_id, user_data); !r) return r;   // not shown: copied over next time
+    // What the buffer on the screen lacks is what the display has to fetch.
+    const DumbFrame& shown = t.frames[t.next ^ 1];
+    if (auto r = flipOutput(output_idx, f.fb_id, user_data, shown.all_stale ? nullptr : &shown.stale.rects());
+        !r) return r;   // not shown: copied over next time
     t.next ^= 1;
     return {};
 }
@@ -694,7 +697,8 @@ std::expected<void, std::error_code> DrmDevice::setColorMatrix(size_t output_idx
                    : std::unexpected(std::make_error_code(std::errc::io_error));
 }
 
-std::expected<void, std::error_code> DrmDevice::flipOutput(size_t output_idx, uint32_t fb_id, void* user_data) noexcept {
+std::expected<void, std::error_code> DrmDevice::flipOutput(size_t output_idx, uint32_t fb_id, void* user_data,
+                                                             const std::vector<PixelRect>* changed) noexcept {
     if (output_idx >= outputs_.size()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     const Output& out = outputs_[output_idx];
     if (!out.active) return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));
@@ -712,8 +716,22 @@ std::expected<void, std::error_code> DrmDevice::flipOutput(size_t output_idx, ui
     drmModeAtomicReqPtr req = allocateAtomicReq();
     if (!req) return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
     addPlaneProps(req, out, fb_id);
+    // (A driver that copies, as xdrm's do, then copies no more than that.)
+    uint32_t clips_blob = 0;
+    const uint32_t clips_prop = getPropertyId(planes_[out.plane_index], "FB_DAMAGE_CLIPS");
+    if (changed && !changed->empty() && clips_prop != 0) {
+        std::vector<drm_mode_rect> clips;
+        clips.reserve(changed->size());
+        for (const PixelRect& r : *changed) clips.push_back({r.x0, r.y0, r.x1, r.y1});
+        if (drmModeCreatePropertyBlob(fd_.get(), clips.data(), clips.size() * sizeof(clips[0]), &clips_blob) == 0)
+            drmModeAtomicAddProperty(req, out.plane_id, clips_prop, clips_blob);
+        else
+            clips_blob = 0;   // (all of it, then)
+    }
 
-    if (!commitAtomic(req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, ctx))
+    const bool flipped = commitAtomic(req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, ctx);
+    if (clips_blob) drmModeDestroyPropertyBlob(fd_.get(), clips_blob);   // (the commit keeps its own hold)
+    if (!flipped)
         return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));
     return {};
 }
