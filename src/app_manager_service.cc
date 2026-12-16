@@ -3,6 +3,7 @@
 #include "xserver/mini_json.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/app_manager_service.h"
+#include "xserver/app_settings.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
@@ -431,6 +432,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
                     broadcastProgress(target_id, 50, 0, "Removing " + meta.name + "…");
                     fs::remove_all(e.path());
+                    AppSettingsService::store().forget(target_id);
                     broadcastProgress(target_id, 100, 1,
                         meta.name + " uninstalled.");
                     found = true;

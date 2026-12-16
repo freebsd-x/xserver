@@ -51,6 +51,9 @@ public:
     void setSandboxEngine(std::string_view engine) noexcept { sandbox_engine_ = std::string(engine); }
     void setInstanceId(std::string_view id) noexcept { instance_id_ = std::string(id); }
     [[nodiscard]] const std::string& appId() const noexcept { return app_id_; }
+    // The installed app the peer runs, once found out (AppSettingsService::appOf).
+    void setSettingsApp(std::string id) noexcept { settings_app_ = std::move(id); }
+    [[nodiscard]] const std::string& settingsApp() const noexcept { return settings_app_; }
     [[nodiscard]] const std::string& sandboxEngine() const noexcept { return sandbox_engine_; }
     [[nodiscard]] const std::string& instanceId() const noexcept { return instance_id_; }
 
@@ -60,6 +63,7 @@ private:
     bool is_trusted_{false};
     mutable bool is_sandboxed_{false};   // cached once true (it can't become false)
     std::string app_id_;
+    std::string settings_app_;
     std::string sandbox_engine_;
     std::string instance_id_;
 };

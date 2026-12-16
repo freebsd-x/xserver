@@ -9,6 +9,7 @@
 #include "xserver/drm_device.h"
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
+#include "xserver/app_settings.h"
 #include "xserver/audio_service.h"
 #include "xserver/storage_service.h"
 #include "xserver/update_service.h"
@@ -227,6 +228,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.AppManager")
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
                from({"appmanager"});
+    if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
+        return !is(AppSettingsOpcode::ResetAll) || from({"settings"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
@@ -1366,6 +1369,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.KernelModules") == 0) {
         onWorker(&KmodService::handleMessage, *msg, client);
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.AppSettings") == 0) {
+        // Each app's own (which one goes by its executable); who may reset all: appMayCall.
+        AppSettingsService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (const ShellOnlyService* svc = shellOnlyService(msg->service_name_)) {

@@ -2,8 +2,10 @@
 
 #include "xkit/layout.h"
 #include "xserver/window_layout.h"
+#include "xserver/window_place.h"
 #include "shared/protocol.h"
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <vector>
 #include <optional>
@@ -96,6 +98,7 @@ struct Window {
 
     uint32_t output_idx_{0};  // which physical output this window lives on
     std::string title_{""};   // window title bar text (UTF-8)
+    std::string app_{};       // the installed app it belongs to, for its place (""  = none)
 
     // xdg_surface.set_window_geometry: content rect within the buffer.
     // geom_w_ == 0 means not set; buffer covers the full surface area.
@@ -625,8 +628,68 @@ public:
         }
     }
 
+    // Put a window just added where its app's last one was (`saved`, if anything's
+    // kept), in view, and not exactly over another. `resizes`: it takes any size it's
+    // told. The size it now has.
+    xkit::Size placeWindow(uint32_t surface_id, const std::string& app,
+                           const std::optional<place::Place>& saved, bool resizes) noexcept {
+        auto& ws = workspaces_[active_workspace_];
+        Window* win = nullptr;
+        std::vector<place::Place> taken;
+        for (auto& w : ws.windows_) {
+            if (w.surface_id_ == surface_id) win = &w;
+            else if (isAppWindow(w) && !w.is_minimized_ && !w.is_maximized_)
+                taken.push_back(placeOf(w, w.target_position_, w.target_size_));
+        }
+        if (!win) return {0.0f, 0.0f};
+        win->app_ = app;
+        if (ws.layout_mode_ != LayoutMode::Floating || outputs_.empty()) return win->target_size_;   // (laid out there)
+
+        place::Place p{win->target_position_.x_, win->target_position_.y_, win->target_size_.width_, win->target_size_.height_};
+        std::vector<place::Screen> screens;
+        for (const auto& o : outputs_) screens.push_back({o.x_offset_, o.width_, o.height_});
+        size_t on = std::min<size_t>(win->output_idx_, screens.size() - 1);
+        if (saved) {
+            const size_t was_on = place::screenOf(*saved, screens, screens.size());
+            place::Place q = *saved;
+            if (!resizes) { q.w = p.w; q.h = p.h; q.maximized = false; }
+            if (was_on < screens.size()) on = was_on;
+            p = place::fit(q, screens[on]);
+        }
+        if (!p.maximized) p = place::beside(p, taken, screens[on]);
+        win->output_idx_ = static_cast<uint32_t>(on);
+        win->restore_rect_ = {{p.x, p.y}, {p.w, p.h}};
+        win->is_maximized_ = p.maximized;
+        if (p.maximized) {
+            win->position_ = {outputs_[on].x_offset_, kTitleBarHeight};
+            win->size_     = {outputs_[on].width_, usableHeight(outputs_[on].height_) - kTitleBarHeight};
+        } else {
+            win->position_ = {p.x, p.y};
+            win->size_     = {p.w, p.h};
+        }
+        win->target_position_ = win->position_;
+        win->target_size_     = win->size_;
+        return win->size_;
+    }
+
+    // Told each app window's place as it goes; tellPlaces() tells those still open.
+    void setOnPlace(std::function<void(const std::string& app, const place::Place&)> cb) noexcept { on_place_ = std::move(cb); }
+    void tellPlaces() const noexcept {
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_) tellPlace(ws, w);
+    }
+
+    // Nothing more is told of the windows open now (what apps remember was reset).
+    void forgetApps() noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) w.app_.clear();
+    }
+
     void removeWindow(uint32_t surface_id) noexcept {
         std::cout << "[window_stack] Removing Window ID: " << surface_id << "\n";
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id) tellPlace(ws, w);
         for (auto& ws : workspaces_) {
             ws.windows_.erase(std::remove_if(ws.windows_.begin(), ws.windows_.end(),
                 [surface_id](const Window& w) { return w.surface_id_ == surface_id; }),
@@ -745,6 +808,10 @@ public:
                 w.target_position_.y_ -= above;
                 w.size_.height_ += above;
                 w.target_size_.height_ += above;
+                if (w.is_maximized_) {   // opened so: what it goes back to as well
+                    w.restore_rect_.position_.y_ -= above;
+                    w.restore_rect_.size_.height_ += above;
+                }
             }
     }
 
@@ -1165,6 +1232,23 @@ private:
     void updateLayout() noexcept {
         workspaces_[active_workspace_].applyTiling(outputs_);
     }
+
+    [[nodiscard]] static bool isAppWindow(const Window& w) noexcept {
+        return !w.is_shell_ && !w.is_subsurface_ && w.layer_ < 0 && w.toplevel_parent_id_ == 0;
+    }
+    // A place is the same whoever draws the title bar: what's below a bar of ours.
+    // (Kept as its content's, a window with its own bar opened higher each time.)
+    [[nodiscard]] static place::Place placeOf(const Window& w, const xkit::Offset& at, const xkit::Size& size) noexcept {
+        const float inside = kTitleBarHeight - w.barAbove();
+        return {at.x_, at.y_ + inside, size.width_, size.height_ - inside, w.is_maximized_};
+    }
+    // (Where tiling or the overview put it isn't where the user did.)
+    void tellPlace(const Workspace& ws, const Window& w) const noexcept {
+        if (!on_place_ || w.app_.empty() || !isAppWindow(w) || ws.layout_mode_ != LayoutMode::Floating) return;
+        on_place_(w.app_, w.is_maximized_ ? placeOf(w, w.restore_rect_.position_, w.restore_rect_.size_)
+                                          : placeOf(w, w.target_position_, w.target_size_));
+    }
+    std::function<void(const std::string&, const place::Place&)> on_place_;
 
     std::vector<Workspace> workspaces_;
     size_t active_workspace_{0};

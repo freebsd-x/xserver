@@ -632,3 +632,86 @@ TEST(WindowStackDamage, FramesAddUp) {
     ws.updateSurface(1, image, 120, 80, 0, 0, 1, 1);   // another size
     EXPECT_TRUE(ws.getWindows().front().damage_full_);
 }
+
+// ── Where an app's windows open ──────────────────────────────────────────────
+
+TEST(WindowStackPlace, OpensWhereTheLastOneWasAndTellsWhereItEnds) {
+    fbx::xserver::WindowStack ws;
+    namespace place = fbx::xserver::place;
+    std::vector<std::pair<std::string, place::Place>> told;
+    ws.setOnPlace([&](const std::string& app, const place::Place& p) { told.emplace_back(app, p); });
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    auto size = ws.placeWindow(1, "com.a", place::Place{200, 150, 700, 500}, true);
+    EXPECT_FLOAT_EQ(700, size.width_);
+    EXPECT_FLOAT_EQ(200, ws.getWindows().back().position_.x_);
+    EXPECT_FLOAT_EQ(150, ws.getWindows().back().target_position_.y_);
+    ws.addWindow(2, VK_NULL_HANDLE, 800, 600);               // a second one, beside it
+    (void)ws.placeWindow(2, "com.a", place::Place{200, 150, 700, 500}, true);
+    EXPECT_FLOAT_EQ(230, ws.getWindows().back().position_.x_);
+    ws.addWindow(3, VK_NULL_HANDLE, 800, 600);               // no app of ours: placed, not told
+    (void)ws.placeWindow(3, "", std::nullopt, true);
+    ws.removeWindow(3);
+    EXPECT_TRUE(told.empty());
+    ws.removeWindow(1);
+    ASSERT_EQ(1u, told.size());
+    EXPECT_EQ("com.a", told[0].first);
+    EXPECT_EQ((place::Place{200, 150, 700, 500}), told[0].second);
+    ws.tellPlaces();
+    EXPECT_EQ(2u, told.size());
+    ws.forgetApps();
+    ws.removeWindow(2);
+    EXPECT_EQ(2u, told.size());
+}
+
+TEST(WindowStackPlace, MaximizedComesBackMaximizedWithItsOldSizeUnderneath) {
+    fbx::xserver::WindowStack ws;
+    namespace place = fbx::xserver::place;
+    std::optional<place::Place> told;
+    ws.setOnPlace([&](const std::string&, const place::Place& p) { told = p; });
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    (void)ws.placeWindow(1, "com.a", place::Place{200, 150, 700, 500}, true);
+    ws.maximizeWindow(1);
+    ws.removeWindow(1);
+    EXPECT_EQ((place::Place{200, 150, 700, 500, true}), told);
+    ws.addWindow(2, VK_NULL_HANDLE, 800, 600);
+    EXPECT_FLOAT_EQ(1920, ws.placeWindow(2, "com.a", told, true).width_);
+    ws.maximizeWindow(2);                                     // back to what it was
+    EXPECT_FLOAT_EQ(700, ws.getWindows().back().target_size_.width_);
+    EXPECT_FLOAT_EQ(200, ws.getWindows().back().target_position_.x_);
+}
+
+TEST(WindowStackPlace, AClientThatDoesntResizeKeepsItsSize) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    const auto size = ws.placeWindow(1, "com.a", fbx::xserver::place::Place{200, 150, 700, 500, true}, false);
+    EXPECT_FLOAT_EQ(800, size.width_);
+    EXPECT_FLOAT_EQ(200, ws.getWindows().back().position_.x_);
+    EXPECT_FALSE(ws.getWindows().back().is_maximized_);
+}
+
+TEST(WindowStackPlace, AWindowWithItsOwnBarStaysWhereItWas) {
+    fbx::xserver::WindowStack ws;
+    namespace place = fbx::xserver::place;
+    std::optional<place::Place> told;
+    ws.setOnPlace([&](const std::string&, const place::Place& p) { told = p; });
+    const place::Place first{200, 150, 700, 500};
+    told = first;
+    for (uint32_t id = 1; id <= 3; ++id) {                    // opened and closed again and again
+        ws.addWindow(id, VK_NULL_HANDLE, 800, 600);
+        (void)ws.placeWindow(id, "com.a", told, true);
+        ws.setOwnBar(id, 40.0f);
+        EXPECT_FLOAT_EQ(122, ws.getWindows().back().target_position_.y_);
+        EXPECT_FLOAT_EQ(528, ws.getWindows().back().target_size_.height_);
+        ws.removeWindow(id);
+        EXPECT_EQ(first, told);
+    }
+    ws.addWindow(4, VK_NULL_HANDLE, 800, 600);                // and opened maximized
+    (void)ws.placeWindow(4, "com.a", place::Place{200, 150, 700, 500, true}, true);
+    ws.setOwnBar(4, 40.0f);
+    EXPECT_FLOAT_EQ(0, ws.getWindows().back().target_position_.y_);
+    ws.maximizeWindow(4);
+    EXPECT_FLOAT_EQ(122, ws.getWindows().back().target_position_.y_);
+    EXPECT_FLOAT_EQ(528, ws.getWindows().back().target_size_.height_);
+    ws.removeWindow(4);
+    EXPECT_EQ(first, told);
+}

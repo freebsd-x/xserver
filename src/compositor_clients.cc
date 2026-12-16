@@ -63,6 +63,7 @@
 #include "xserver/ime_service.h"
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
+#include "xserver/app_settings.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -356,7 +357,16 @@ void acceptClient(CompositorContext& c) {
                         win_h = std::min<uint32_t>(820u,  static_cast<uint32_t>(full_h * 0.80f));
                         window_stack.addWindow(r->surface_id_, VK_NULL_HANDLE,
                                                static_cast<float>(win_w), static_cast<float>(win_h));
-                        if (r->stride_ == shared::kResizes) window_stack.setResizes(r->surface_id_);
+                        const bool resizes = r->stride_ == shared::kResizes;
+                        if (resizes) window_stack.setResizes(r->surface_id_);
+                        // Where the app's last window was, and that size.
+                        const std::string app = AppSettingsService::appOf(c_sock);
+                        std::optional<place::Place> last;
+                        if (!app.empty())
+                            if (const auto kept = AppSettingsService::store().get(app, AppSettingsService::kWindow)) last = place::parse(*kept);
+                        const auto size = window_stack.placeWindow(r->surface_id_, app, last, resizes);
+                        win_w = static_cast<uint32_t>(size.width_);
+                        win_h = static_cast<uint32_t>(size.height_);
                     }
                     const bool scales = static_cast<uint32_t>(r->geom_x_) == shared::kScales;
                     if (scales) window_stack.setScales(r->surface_id_);

@@ -64,6 +64,7 @@
 #include "xserver/ime_service.h"
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
+#include "xserver/app_settings.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -1327,7 +1328,12 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "FreeBSD-X Master is up and running.\n" << std::flush;
+    window_stack.setOnPlace([](const std::string& app, const place::Place& p) {
+        (void)AppSettingsService::store().set(app, AppSettingsService::kWindow, place::format(p));
+    });
+    AppSettingsService::setOnReset([] { window_stack.forgetApps(); });
     loop->run();
+    window_stack.tellPlaces();   // (those open now were never closed)
     unlink(kSocketPath);
 
     // Bring the console keyboard back FIRST (before the GPU/seat teardown) so the
