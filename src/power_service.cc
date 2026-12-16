@@ -115,7 +115,7 @@ void PowerService::pollAndBroadcast() noexcept {
 void PowerService::leave(bool restart) noexcept {
     // A headless desktop is a test or a remote one beside the real desktop: the
     // computer isn't its to switch off.
-    if (HeadlessService::isHeadless()) {
+    if (HeadlessService::isHeadless() || HeadlessService::isRemoteTest()) {
         std::cout << "[PowerService] headless: not " << (restart ? "restarting" : "powering off") << "\n" << std::flush;
         return;
     }

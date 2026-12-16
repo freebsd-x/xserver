@@ -95,7 +95,7 @@ void PowerProfileService::applyProfile(shared::PowerProfileLevel level, bool cho
         const shared::PowerProfileState st = getState();   // as it is now, changed or not
         svc::broadcast("com.freebsdx.PowerProfile", static_cast<uint32_t>(shared::PowerProfileOpcode::ProfileChanged), &st);
     };
-    if (HeadlessService::isHeadless()) { finish(0); return; }   // the processor isn't a test's to set
+    if (HeadlessService::isHeadless() || HeadlessService::isRemoteTest()) { finish(0); return; }   // the processor isn't a test's to set
     try {
         std::thread([arg, finish]() { try { finish(runPrivilegedOp(privops::kPowerProfile, arg)); } catch (...) {} }).detach();
     } catch (...) {}
