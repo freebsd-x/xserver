@@ -97,7 +97,7 @@ MediaFolders& MediaFolderService::store() {
 }
 
 namespace {
-constexpr const char* kApps[] = {"musicplayer", "videoplayer"};
+constexpr const char* kApps[] = {"musicplayer", "videoplayer", "imageviewer"};
 
 std::string appOf(int fd) noexcept {
     for (const char* a : kApps)
@@ -196,7 +196,7 @@ void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shar
             return answer(*client, op, tid, ok ? S::None : S::Failed, ok ? "" : "That couldn't be saved.");
         }
         if (op != O::Choose) return answer(*client, op, tid, S::Failed, "Unknown request.");
-        const std::string title = app == "musicplayer" ? "Choose the folder your music is in" : "Choose the folder your videos are in";
+        const std::string title = app == "musicplayer" ? "Choose the folder your music is in" : app == "imageviewer" ? "Choose the folder your pictures are in" : "Choose the folder your videos are in";
         FileChooserService::askForFolder(title, store().get(app), client,
             [app, op, tid, held, weak = std::weak_ptr<IpcSocket>(client)](bool chosen, const std::string& path) {
                 const auto to = weak.lock();

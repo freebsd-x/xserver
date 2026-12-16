@@ -232,9 +232,9 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
                from({"appmanager"});
     if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
         return !is(AppSettingsOpcode::ResetAll) || from({"settings"});
-    if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players; whose: Settings
+    if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
         return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
-                                                                            : from({"musicplayer", "videoplayer"});
+                                                                            : from({"musicplayer", "videoplayer", "imageviewer"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
