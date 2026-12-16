@@ -49,7 +49,7 @@ inline constexpr std::string_view kShellOnly[] = {
 inline constexpr std::string_view kAppServices[] = {
         "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "AppSettings", "Archive", "Audio", "Automation", "Backlight", "Bluetooth",
         "Calendar", "Camera", "Clipboard", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
-        "FileChooser", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "Locale",
+        "FileChooser", "Files", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "Locale",
         "Lock", "MIME", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",
         "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Shell", "System", "Terminal",

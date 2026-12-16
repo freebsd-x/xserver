@@ -1,0 +1,348 @@
+#include "xserver/files_service.h"
+#include "xserver/file_ops.h"
+#include "xserver/ipc_socket.h"
+#include "shared/logger.h"
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <fcntl.h>
+#include <map>
+#include <mutex>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
+namespace fbx::xserver {
+
+namespace {
+
+using shared::FilesOpcode;
+using shared::FilesVerb;
+constexpr const char* kName = "com.freebsdx.Files";
+constexpr size_t kMostText = 8u << 20;       // of what's asked: some 100,000 names
+constexpr int kMostAtOnce = 8;               // lists and the like, of all windows
+
+struct Job {
+    uint32_t id = 0;
+    std::weak_ptr<IpcSocket> client;
+    std::atomic<bool> stop{false};
+    std::mutex mu;
+    std::condition_variable cv;
+    std::optional<fileops::Choice> answer;
+    bool for_all = false;
+};
+
+std::mutex g_mu;
+std::map<uint32_t, std::shared_ptr<Job>> g_jobs;
+uint32_t g_next = 1;
+int g_small = 0;                             // requests being answered
+FilesVerb g_held_verb{};
+std::vector<std::string> g_held;
+
+template <size_t N>
+void putText(char (&to)[N], const std::string& s) {
+    size_t n = std::min(s.size(), N - 1);
+    while (n < s.size() && n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // not inside a letter
+    std::memcpy(to, s.data(), n);
+}
+
+void send(const std::shared_ptr<IpcSocket>& to, uint32_t transaction, uint32_t opcode, const void* payload, int fd = -1, bool surely = true) {
+    shared::XBusMessage m{};
+    m.transaction_id_ = transaction;
+    m.opcode_ = opcode;
+    std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
+    std::memcpy(m.payload_, payload, sizeof(m.payload_));
+    // (Sending never waits; with its window busy there may be no room just now.)
+    for (int tries = 0; tries < 250; ++tries) {
+        const auto sent = to->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
+        if (sent || !surely || (sent.error().value() != EAGAIN && sent.error().value() != EWOULDBLOCK && sent.error().value() != ENOBUFS)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+void reply(const std::shared_ptr<IpcSocket>& to, const shared::XBusMessage& msg, int error, const std::string& text = {}, uint32_t count = 0,
+           uint32_t job = 0, int fd = -1, bool surely = true) {
+    shared::FilesReply r{};
+    r.error_ = error;
+    r.count_ = count;
+    r.job_ = job;
+    putText(r.text_, error ? fileops::errorText(error) : text);
+    send(to, msg.transaction_id_, msg.opcode_, &r, fd, surely);
+}
+
+// The pieces of text in the shared memory that came along. (pread: a pipe, which could
+// keep the desktop waiting, is refused.)
+std::optional<std::vector<std::string>> textOf(int fd) {
+    struct stat st{};
+    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || static_cast<size_t>(st.st_size) > kMostText) return std::nullopt;
+    std::string all(static_cast<size_t>(st.st_size), '\0');
+    for (size_t at = 0; at < all.size();) {
+        const ssize_t n = ::pread(fd, all.data() + at, all.size() - at, static_cast<off_t>(at));
+        if (n <= 0) return std::nullopt;
+        at += static_cast<size_t>(n);
+    }
+    std::vector<std::string> out;
+    for (size_t at = 0; at < all.size();) {
+        const size_t end = all.find('\0', at);
+        if (end == std::string::npos) return std::nullopt;       // cut short
+        out.push_back(all.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
+UniqueFd memory(const std::string& bytes) {
+    UniqueFd fd(::shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600));
+    if (!fd.isValid() || ::ftruncate(fd.get(), static_cast<off_t>(bytes.size())) != 0) return {};
+    for (size_t at = 0; at < bytes.size();) {
+        const ssize_t n = ::pwrite(fd.get(), bytes.data() + at, bytes.size() - at, static_cast<off_t>(at));
+        if (n <= 0) return {};
+        at += static_cast<size_t>(n);
+    }
+    return fd;
+}
+
+void replyWith(const std::shared_ptr<IpcSocket>& to, const shared::XBusMessage& msg, const std::string& bytes, uint32_t count, uint32_t job = 0) {
+    const UniqueFd fd = memory(bytes);
+    reply(to, msg, fd.isValid() ? 0 : ENOMEM, {}, count, job, fd.get());
+}
+
+// A request answered by itself: a list, a rename.
+void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, const std::vector<std::string>& text) {
+    const auto op = static_cast<FilesOpcode>(msg.opcode_);
+    if (op == FilesOpcode::Places) {
+        std::string out;
+        uint32_t n = 0;
+        for (const auto& d : fileops::drives()) {
+            for (const std::string& s : {d.name, d.path, std::string(d.writable ? "1" : "0")}) out.append(s.c_str(), s.size() + 1);
+            ++n;
+        }
+        replyWith(client, msg, out, n);
+        return;
+    }
+    const fileops::Areas areas = fileops::usersAreas();
+    if (op == FilesOpcode::Rename || op == FilesOpcode::NewFolder) {
+        if (text.size() != 2) { reply(client, msg, EINVAL); return; }
+        std::string name = text[1];
+        const int e = op == FilesOpcode::Rename ? fileops::rename(areas, text[0], name) : fileops::makeFolder(areas, text[0], name);
+        reply(client, msg, e, name);
+        return;
+    }
+    std::vector<fileops::Entry> entries;
+    if (op == FilesOpcode::List && text.size() != 1) { reply(client, msg, EINVAL); return; }
+    const int e = op == FilesOpcode::List ? fileops::list(areas, text[0], entries) : fileops::listTrash(areas, entries);
+    if (e) { reply(client, msg, e); return; }
+    std::string out;
+    for (const auto& x : entries) {
+        shared::FilesEntry rec{};
+        rec.size_ = x.size;
+        rec.mtime_ = x.mtime;
+        rec.kind_ = static_cast<uint8_t>(x.kind);
+        rec.link_ = x.link ? 1 : 0;
+        out.append(reinterpret_cast<const char*>(&rec), sizeof(rec));
+        for (const std::string* s : {&x.name, &x.path, &x.origin}) out.append(s->c_str(), s->size() + 1);
+    }
+    replyWith(client, msg, out, static_cast<uint32_t>(entries.size()));
+}
+
+void tell(const Job& job, const shared::FilesEvent& ev, bool surely) {
+    if (const auto client = job.client.lock()) send(client, 0, static_cast<uint32_t>(FilesOpcode::Event), &ev, -1, surely);
+}
+
+void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::string> text) {
+    fileops::Hooks hooks;
+    hooks.stop = &job->stop;
+    fileops::Progress at;
+    auto last = std::chrono::steady_clock::time_point{};
+    hooks.progress = [&](const fileops::Progress& p) {
+        const auto now = std::chrono::steady_clock::now();
+        at = p;
+        if (now - last < std::chrono::milliseconds(150)) return;
+        last = now;
+        shared::FilesEvent ev{job->id, shared::FilesEventKind::Progress, p.bytes, p.total, p.item, p.items, 0, 0, {}};
+        putText(ev.text_, p.name);
+        tell(*job, ev, false);
+    };
+    std::optional<fileops::Choice> always;
+    hooks.ask = [&](const std::string& name, bool folder) {
+        if (always) return *always;
+        {
+            std::lock_guard lk(job->mu);
+            job->answer.reset();
+        }
+        shared::FilesEvent ev{job->id, shared::FilesEventKind::Question, at.bytes, at.total, at.item, at.items, folder ? 1u : 0u, 0, {}};
+        putText(ev.text_, name);
+        tell(*job, ev, true);
+        std::unique_lock lk(job->mu);
+        job->cv.wait(lk, [&] { return job->answer.has_value() || job->stop.load(); });
+        const auto choice = job->stop.load() ? fileops::Choice::Stop : *job->answer;
+        if (job->for_all) always = choice;
+        return choice;
+    };
+
+    const fileops::Areas areas = fileops::usersAreas();
+    fileops::Outcome o;
+    std::string to;
+    if (verb == FilesVerb::Copy || verb == FilesVerb::Move) {
+        to = text.front();
+        text.erase(text.begin());
+    }
+    switch (verb) {
+        case FilesVerb::Copy:    o = fileops::copy(areas, text, to, hooks); break;
+        case FilesVerb::Move:    o = fileops::move(areas, text, to, hooks); break;
+        case FilesVerb::Trash:   o = fileops::trash(areas, text, hooks); break;
+        case FilesVerb::Restore: o = fileops::restore(areas, text, hooks); break;
+        case FilesVerb::Empty:   o = fileops::emptyTrash(areas, hooks); break;
+    }
+    LOG_INFO("Files: job {} (verb {}): {} done, {} skipped, {} failed{}", job->id, static_cast<uint32_t>(verb), o.done, o.skipped, o.failed,
+             o.stopped ? ", stopped" : "");
+    if (verb == FilesVerb::Move && o.done) {                     // what was cut isn't there to paste again
+        std::lock_guard lk(g_mu);
+        if (g_held_verb == FilesVerb::Move) { g_held.clear(); g_held_verb = {}; }
+    }
+    {
+        std::lock_guard lk(g_mu);                                // the next may start once it's heard
+        g_jobs.erase(job->id);
+    }
+    shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, 0, o.failed, {}};
+    putText(ev.text_, fileops::say(static_cast<fileops::Verb>(verb), o));
+    tell(*job, ev, true);
+}
+
+}  // namespace
+
+void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, int fd) noexcept {
+    if (!client) return;
+    try {
+        const auto op = static_cast<FilesOpcode>(msg.opcode_);
+        auto refuse = [&](int e) { reply(client, msg, e, {}, 0, 0, -1, false); };
+        switch (op) {
+        case FilesOpcode::Answer:
+        case FilesOpcode::Cancel: {
+            shared::FilesAnswer a{};
+            std::memcpy(&a, msg.payload_, sizeof(a));
+            std::shared_ptr<Job> job;
+            {
+                std::lock_guard lk(g_mu);
+                if (const auto it = g_jobs.find(a.job_); it != g_jobs.end() && it->second->client.lock() == client) job = it->second;
+            }
+            if (!job || (op == FilesOpcode::Answer && (a.choice_ < 1 || a.choice_ > 4))) { refuse(ENOENT); return; }
+            {
+                std::lock_guard lk(job->mu);
+                if (op == FilesOpcode::Cancel) job->stop = true;
+                else { job->answer = static_cast<fileops::Choice>(a.choice_); job->for_all = a.for_all_ != 0; }
+            }
+            job->cv.notify_all();
+            refuse(0);
+            return;
+        }
+        case FilesOpcode::Held: {
+            std::string out;
+            uint32_t n = 0, verb = 0;
+            {
+                std::lock_guard lk(g_mu);
+                for (const auto& s : g_held) out.append(s.c_str(), s.size() + 1);
+                n = static_cast<uint32_t>(g_held.size());
+                verb = static_cast<uint32_t>(g_held_verb);
+            }
+            replyWith(client, msg, out, n, verb);
+            return;
+        }
+        case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
+        case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: break;
+        default: refuse(EINVAL); return;
+        }
+
+        std::vector<std::string> text;
+        shared::FilesJob want{};
+        std::memcpy(&want, msg.payload_, sizeof(want));
+        const bool job_like = op == FilesOpcode::Start || op == FilesOpcode::Hold;
+        const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places || (op == FilesOpcode::Start && want.verb_ == FilesVerb::Empty);
+        if (!wordless) {
+            auto got = textOf(fd);
+            if (!got) { refuse(EINVAL); return; }
+            text = std::move(*got);
+        }
+        if (job_like) {
+            const auto v = static_cast<uint32_t>(want.verb_);
+            const bool places = want.verb_ == FilesVerb::Copy || want.verb_ == FilesVerb::Move;
+            if (v < 1 || v > 5 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start && places ? 2u : 1u))) {
+                refuse(EINVAL);
+                return;
+            }
+        }
+        if (op == FilesOpcode::Hold) {
+            {
+                std::lock_guard lk(g_mu);
+                g_held_verb = want.verb_;
+                g_held = std::move(text);
+            }
+            refuse(0);
+            return;
+        }
+        if (op == FilesOpcode::Start) {
+            auto job = std::make_shared<Job>();
+            job->client = client;
+            {
+                std::lock_guard lk(g_mu);
+                for (const auto& [id, j] : g_jobs)
+                    if (j->client.lock() == client) { job.reset(); break; }
+                if (job) g_jobs[job->id = g_next++] = job;
+            }
+            if (!job) { refuse(EBUSY); return; }
+            try {
+                std::thread([job, client, msg, verb = want.verb_, text = std::move(text)]() mutable {
+                    reply(client, msg, 0, {}, 0, job->id);       // (before anything it has to tell)
+                    client.reset();
+                    try { run(job, verb, std::move(text)); }
+                    catch (...) { std::lock_guard lk(g_mu); g_jobs.erase(job->id); }
+                }).detach();
+            } catch (...) {
+                std::lock_guard lk(g_mu);
+                g_jobs.erase(job->id);
+            }
+            return;
+        }
+        {
+            std::lock_guard lk(g_mu);
+            if (g_small >= kMostAtOnce) { refuse(EBUSY); return; }
+            ++g_small;
+        }
+        try {
+            std::thread([client, msg, text = std::move(text)] {
+                try { small(client, msg, text); } catch (...) {}
+                std::lock_guard lk(g_mu);
+                --g_small;
+            }).detach();
+        } catch (...) {
+            std::lock_guard lk(g_mu);
+            --g_small;
+        }
+    } catch (...) {}
+}
+
+void FilesService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
+    std::lock_guard lk(g_mu);
+    for (const auto& [id, job] : g_jobs) {
+        if (job->client.lock() != client) continue;
+        { std::lock_guard jl(job->mu); job->stop = true; }
+        job->cv.notify_all();
+    }
+}
+
+void FilesService::stopAll() noexcept {
+    for (int tries = 0; tries < 100; ++tries) {
+        {
+            std::lock_guard lk(g_mu);
+            if (g_jobs.empty()) return;
+            for (const auto& [id, job] : g_jobs) {
+                { std::lock_guard jl(job->mu); job->stop = true; }
+                job->cv.notify_all();
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+}  // namespace fbx::xserver

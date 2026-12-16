@@ -64,6 +64,7 @@
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
+#include "xserver/files_service.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -183,6 +184,7 @@ void acceptClient(CompositorContext& c) {
                 // Detach this client from any terminal sessions it held.
                 TerminalService::OnClientDisconnect(c_sock);
                 IdleService::onClientDisconnect(c_sock);
+                FilesService::onClientDisconnect(c_sock);
                 return;
             }
             // `slot` is RAII — released back to the pool at end of scope.

@@ -208,6 +208,8 @@ xbus_service_srcs = files(
   '../src/notif_services.cc',
   '../src/desktop_services.cc',
   '../src/app_settings.cc',
+  '../src/file_ops.cc',
+  '../src/files_service.cc',
   '../src/consent_broker.cc',
   '../src/extras_services.cc',
   '../src/battery_health_service.cc',

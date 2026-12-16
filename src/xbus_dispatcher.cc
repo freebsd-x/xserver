@@ -10,6 +10,7 @@
 #include "xserver/mime_service.h"
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
+#include "xserver/files_service.h"
 #include "xserver/audio_service.h"
 #include "xserver/storage_service.h"
 #include "xserver/update_service.h"
@@ -238,6 +239,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     // The compositor is outside every sandbox: what it opens because an app named
     // the path, that app could read or write without any sandbox. So each of these
     // is for the one built-in app it belongs to; others use the file picker.
+    if (svc == "com.freebsdx.Files")           // moves, copies and deletes
+        return from({"files"});
     if (svc == "com.freebsdx.Portal")          // folders by name, ZFS snapshots and rollback
         return from({"files"});
     if (svc == "com.freebsdx.Archive")         // packs, unpacks and lists any path
@@ -611,7 +614,8 @@ static shared::XBusMessage unasked(shared::XBusMessage msg) {
     return msg;
 }
 
-static void sendLaunchWithFile(const shared::XBusMessage& from_app) {
+// (`path_fd`: the path, in shared memory, where it doesn't fit in the message.)
+static void sendLaunchWithFile(const shared::XBusMessage& from_app, int path_fd) {
     const shared::XBusMessage msg = unasked(from_app);
     shared::ShellLaunchRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));
@@ -620,7 +624,7 @@ static void sendLaunchWithFile(const shared::XBusMessage& from_app) {
     for (const auto& weak : g_active_clients) {
         auto client = weak.lock();
         if (client && (client->isTrusted() || verifiedAppId(client->fd()) == req.app_id_))
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, path_fd);
     }
 }
 
@@ -891,6 +895,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notification") == 0) {
         NotificationService::ProcessMessage(client, *msg);
     }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Files") == 0) {
+        FilesService::handleMessage(*msg, client, fd_opt.get());
+    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Portal") == 0) {
         PortalService::ProcessMessage(client, *msg); // path validation is inside PortalService
     }
@@ -1083,7 +1090,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Shell") == 0) {
         if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::LaunchWithFile)) {
-            sendLaunchWithFile(*msg);
+            sendLaunchWithFile(*msg, fd_opt.get());
         }
         // The shell asks for the keyboard while a popup that takes typing is open.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::KeyboardGrab) && client->isTrusted()) {
