@@ -8,8 +8,14 @@ layout(location = 0) out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D texSampler;
 
+layout(binding = 1) uniform sampler2D texNearest;   // the same, not filtered
+
+// Each pixel of the picture is one of the screen: taken as it is. Drawn by a CPU,
+// filtering it only to get the same takes twice as long.
+layout(constant_id = 0) const bool kExact = false;
+
 void main() {
-    vec4 texColor = texture(texSampler, inTexCoord);
+    vec4 texColor = kExact ? texture(texNearest, inTexCoord) : texture(texSampler, inTexCoord);
 
     // Output RGB directly. Vulkan format (B8G8R8A8) and DRM format (XRGB8888)
     // will natively align the bytes correctly for the physical display.

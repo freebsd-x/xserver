@@ -3,6 +3,7 @@
 #include "xserver/frame_waiter.h"
 #include <atomic>
 #include "xserver/scene_damage.h"
+#include "xserver/surface_coverage.h"
 #include "xserver/unique_fd.h"
 #include "xserver/window_decorator.h"
 #include "xserver/gpu_profiler.h"
@@ -312,6 +313,7 @@ private:
     VkPipelineLayout pipeline_layout_{VK_NULL_HANDLE};
     VkPipelineLayout pipeline_layout_flat_{VK_NULL_HANDLE};
     VkPipeline graphics_pipeline_{VK_NULL_HANDLE};
+    VkPipeline exact_pipeline_{VK_NULL_HANDLE};   // graphics_pipeline_, pixel for pixel (software only)
     VkPipeline path_pipeline_{VK_NULL_HANDLE};
     VkPipeline solid_pipeline_{VK_NULL_HANDLE};
     VkPipeline rounded_pipeline_{VK_NULL_HANDLE};
@@ -321,13 +323,24 @@ private:
     VkPipeline blur_h_pipeline_{VK_NULL_HANDLE};
     VkPipeline blur_v_pipeline_{VK_NULL_HANDLE};
     VkSampler sampler_{VK_NULL_HANDLE};
+    VkSampler nearest_sampler_{VK_NULL_HANDLE};
     VkDescriptorPool descriptor_pool_{VK_NULL_HANDLE};
     struct SurfaceResource {
         VkDescriptorSet set_;
         VkImageView view_;
         VkDeviceMemory memory_;
+        bool readable_{false};   // made to be copied from
     };
     std::unordered_map<VkImage, SurfaceResource> descriptor_sets_;
+    // Where the shell's surfaces show anything (software only), by surface.
+    std::unordered_map<uint32_t, SurfaceCoverage> coverage_;
+    VkBuffer       coverage_buffer_{VK_NULL_HANDLE};   // their pixels, to look at
+    VkDeviceMemory coverage_memory_{VK_NULL_HANDLE};
+    void*          coverage_mapped_{nullptr};
+    VkDeviceSize   coverage_size_{0};
+    void lookAtShell(const WindowStack& ws) noexcept;
+    bool readSurface(VkImage image, const PixelRect& r) noexcept;   // into coverage_buffer_
+    void freeCoverageBuffer() noexcept;
 
     // Per-output render + scanout targets
     std::vector<PerOutputTarget> output_targets_;
@@ -393,6 +406,7 @@ private:
     // at init so the first window batch pays zero vkAllocateDescriptorSets cost.
     std::vector<VkDescriptorSet> ds_free_list_;
     VkDescriptorSet allocateDescriptorSet() noexcept;
+    VkDescriptorSet describeSurface(VkImageView view) noexcept;   // one, for drawing it
     void            freeDescriptorSet(VkDescriptorSet set) noexcept;
 
     // Per-output GPU timestamp profilers (indexed by output_idx)
