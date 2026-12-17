@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -36,6 +37,7 @@ struct Window {
         app = std::make_unique<IpcSocket>(UniqueFd(p[1]));
     }
     struct Got { XBusMessage m{}; std::string data; bool any = false; };
+    std::deque<Got> early;
     Got read(int ms = 5000) {
         Got g;
         pollfd f{app->fd(), POLLIN, 0};
@@ -68,7 +70,7 @@ struct Window {
         std::memcpy(m.payload_, &payload, sizeof(payload));
         FilesService::handleMessage(m, server, fd);
     }
-    // The answer, whatever events come before it.
+    // The answer, whatever events come before it: event() has those.
     template <typename T>
     std::pair<FilesReply, std::string> ask(FilesOpcode op, const T& payload, const std::vector<std::string>& with = {}) {
         const UniqueFd fd = with.empty() ? UniqueFd{} : memory(with);
@@ -76,7 +78,7 @@ struct Window {
         for (;;) {
             const Got g = read();
             EXPECT_TRUE(g.any) << "no answer";
-            if (g.any && g.m.transaction_id_ == 0) continue;
+            if (g.any && g.m.transaction_id_ == 0) { early.push_back(g); continue; }
             FilesReply r{};
             std::memcpy(&r, g.m.payload_, sizeof(r));
             return {r, g.data};
@@ -84,7 +86,9 @@ struct Window {
     }
     FilesEvent event(FilesEventKind kind) {
         for (;;) {
-            const Got g = read();
+            Got g;
+            if (early.empty()) g = read();
+            else { g = std::move(early.front()); early.pop_front(); }
             FilesEvent e{};
             EXPECT_TRUE(g.any) << "no event";
             if (!g.any) return e;
