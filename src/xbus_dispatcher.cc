@@ -1098,6 +1098,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&on, msg->payload_, sizeof(on));
             shellKeyboardGrab(on != 0);
         }
+        // A shell that starts, maybe after another crashed: what's there already.
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::GetState) && client->isTrusted() && stack) {
+            BroadcastWorkspaceChanged(static_cast<uint32_t>(stack->getActiveWorkspace()));
+            RebuildAndBroadcastWindowList(stack);
+        }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&
                  client->isTrusted()) {

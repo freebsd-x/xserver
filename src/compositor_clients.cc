@@ -181,6 +181,12 @@ void acceptClient(CompositorContext& c) {
                     g_subsurface_ids.erase(id);
                     g_layer_surface_ids.erase(id);
                 }
+                if (std::ranges::find(to_remove, 999u) != to_remove.end()) {
+                    // The shell: its popups are gone, and the keys go back to the window.
+                    shellregion::set({});
+                    shellKeyboardGrab(false);
+                }
+                if (!to_remove.empty()) g_scene_dirty = true;
                 // An app that ended without closing its window (a crash) left its taskbar button.
                 if (!to_remove.empty()) RebuildAndBroadcastWindowList(&window_stack);
                 // Detach this client from any terminal sessions it held.

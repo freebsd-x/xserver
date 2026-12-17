@@ -8,6 +8,7 @@
 #include "xserver/crash_handler.h"
 #include "xserver/drm_device.h"
 #include "xserver/event_loop.h"
+#include "xserver/shell_keeper.h"
 #include "xserver/seat_manager.h"
 #include "xserver/xsessiond_device.h"
 #include "xserver/input_manager.h"
@@ -134,6 +135,9 @@ using namespace fbx;
 namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xbus_dispatcher.cc
 
 static pid_t g_shell_pid = -1;
+static pid_t g_session_group = -1;   // the shell's and its apps': the first shell's pid
+static ShellKeeper g_shell_keeper;
+static std::optional<ShellKeeper::Clock::time_point> g_shell_due;   // when to start the shell again
 
 
 // For the dispatcher's Window gate: did this client register the surface?
@@ -205,25 +209,73 @@ static void releaseFbCache(DrmDevice* drm) noexcept {
               << freed << " freed, " << failed << " failed.\n";
 }
 
-void spawn_shell() {
+// The shell's output. (A test run's is its own, so the live desktop's isn't lost.)
+static std::string shellLog() {
+    const char* own = g_headless ? std::getenv("FBX_SHELL_LOG") : nullptr;
+    return own && *own ? own : "/tmp/xshell-boot.log";
+}
+
+static void start_shell(bool again) {
     std::cout << "[xserver] SPAWNING xshell...\n" << std::flush;
     // posix_spawn, not fork + setenv/open in the child (unsafe after fork in
     // this multi-threaded process — spawn_util.h). xshell leads its own process
     // group so it and every app it launches can be signalled as a unit on
-    // shutdown (kill(-g_shell_pid, ...)); its output goes to /tmp/xshell-boot.log.
+    // shutdown (kill(-g_session_group, ...)); its output goes to shellLog().
     // The shell next to this binary (the same build or install), the one the
     // trust check accepts; libraries come from its RUNPATH, not the cwd.
-    g_shell_pid = spawn::start(
-        spawn::firstExecutable({peer::ownDirectory() + "xshell", "/usr/local/bin/xshell"}), "xshell", {},
-        {.env = {{"XBUS_SOCKET", kSocketPath}},
-         .stdout_path = "/tmp/xshell-boot.log",
-         .new_group = true});
+    const std::string shell = spawn::firstExecutable({peer::ownDirectory() + "xshell", "/usr/local/bin/xshell"});
+    spawn::Options opt{.env = {{"XBUS_SOCKET", kSocketPath}}, .stdout_path = shellLog()};
+    g_shell_pid = -1;
+    if (again) {
+        opt.env.emplace_back("FBX_SHELL_AGAIN", "1");   // (the session goes on: nothing is opened anew)
+        // With the apps the last one started, still in its group, if there are any.
+        opt.group = g_session_group;
+        if (opt.group > 0) g_shell_pid = spawn::start(shell, "xshell", {}, opt);
+        opt.group = 0;
+    }
+    if (g_shell_pid < 0) {
+        opt.new_group = true;
+        g_shell_pid = g_session_group = spawn::start(shell, "xshell", {}, opt);
+    }
     if (g_shell_pid < 0)
         std::cerr << "[xserver] FATAL: couldn't start xshell (no binary found)\n";
 }
 
+void spawn_shell() {
+    g_shell_keeper.begin();
+    g_shell_due.reset();
+    start_shell(false);
+}
+
+// The shell ended while the session goes on: another is started. The windows are the
+// apps', and locking is ours and the lock screen's: both stay as they are meanwhile.
+static void tend_shell() {
+    const auto now = ShellKeeper::Clock::now();
+    if (g_shell_pid > 0) {
+        int status = 0;
+        const pid_t r = ::waitpid(g_shell_pid, &status, WNOHANG);
+        if (r == 0 || (r < 0 && ::kill(g_shell_pid, 0) == 0)) return;   // running
+        const std::string how = r < 0 ? "ended"
+            : WIFSIGNALED(status) ? std::string("crashed: ") + strsignal(WTERMSIG(status))
+                                  : "ended with status " + std::to_string(WEXITSTATUS(status));
+        // What it last said, kept from the next one's.
+        const std::string log = shellLog();
+        (void)::rename(log.c_str(), (log + ".crashed").c_str());
+        const auto wait = g_shell_keeper.ended(now);
+        LOG_ERROR("The shell (pid {}) {}; its log is {}.crashed. {}", g_shell_pid, how, log,
+                  wait ? "Starting another in " + std::to_string(wait->count()) + " s"
+                       : std::string("It keeps ending: no other is started"));
+        g_shell_pid = -1;
+        if (wait) g_shell_due = now + *wait;
+    }
+    if (g_shell_due && now >= *g_shell_due) {
+        g_shell_due.reset();
+        start_shell(true);
+    }
+}
+
 // Signal the desktop session (xshell + the apps it spawned) to exit. xshell
-// leads its own process group (see spawn_shell), so one signal to -g_shell_pid
+// leads its own process group (see start_shell), so one signal to -g_session_group
 // reaches every app it launched.
 //
 // This is strictly fire-and-forget: it must NEVER block. An earlier version
@@ -233,11 +285,11 @@ void spawn_shell() {
 // restored. Orphans are reparented to init, which reaps them; by the time we
 // return we have already handed the seat back, so a straggler is harmless.
 static void shutdown_children() noexcept {
-    if (g_shell_pid <= 0) return;
-    std::cout << "[xserver] Signalling desktop session (pgrp " << g_shell_pid << ")...\n";
-    kill(-g_shell_pid, SIGTERM);
+    if (g_session_group <= 0) return;
+    std::cout << "[xserver] Signalling desktop session (pgrp " << g_session_group << ")...\n";
+    kill(-g_session_group, SIGTERM);
     while (waitpid(-1, nullptr, WNOHANG) > 0) {}  // non-blocking reap of the already-dead
-    g_shell_pid = -1;
+    g_shell_pid = g_session_group = -1;
 }
 
 
@@ -313,6 +365,7 @@ int main(int argc, char** argv) {
     bool     enable_input = true;
     bool     virtual_boot = false;
     bool     headless     = false;
+    bool     with_shell   = false;
     // Dev/testing: boot straight to the desktop, skipping the login greeter.
     // Enabled by --no-greeter or FREEBSDX_SKIP_GREETER=1 (=0 disables).
     const char* sg_env = std::getenv("FREEBSDX_SKIP_GREETER");
@@ -325,6 +378,7 @@ int main(int argc, char** argv) {
         if (arg == "--no-input")  enable_input = false;
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
+        if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
         if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
             auto token = remote_test::takeToken(std::string(arg.substr(14)));
@@ -656,12 +710,13 @@ int main(int argc, char** argv) {
     // greeter. Reuses the same pgroup-signal teardown as shutdown (fire-and-
     // forget — never blocks; see shutdown_children).
     SessionService::init([]() {
-        if (g_shell_pid > 0) {
+        g_shell_due.reset();
+        if (g_session_group > 0) {
             std::cout << "[xserver] Logout: signalling desktop session (pgrp "
-                      << g_shell_pid << ")...\n";
-            kill(-g_shell_pid, SIGTERM);
+                      << g_session_group << ")...\n";
+            kill(-g_session_group, SIGTERM);
             while (waitpid(-1, nullptr, WNOHANG) > 0) {}  // reap the already-dead
-            g_shell_pid = -1;
+            g_shell_pid = g_session_group = -1;
         }
         LoginService::endSession();
         LoginService::spawnGreeter();
@@ -1177,6 +1232,7 @@ int main(int argc, char** argv) {
     (void)loop->addTimer(5, 1000, []() {
         IdleService::tick();
         LockService::tick();
+        tend_shell();
         CalendarService::pollReminders();
         ScreenCaptureService::poll();   // delayed screenshots
     });
@@ -1272,7 +1328,7 @@ int main(int argc, char** argv) {
 
     // In headless mode clients (tests, CI tools) connect directly;
     // no login greeter or shell should be spawned automatically.
-    if ((enable_input || virtual_boot) && !headless) {
+    if ((enable_input || virtual_boot) && (!headless || with_shell)) {
         LoginService::setShellSpawner(spawn_shell);
         if (skip_greeter) {
             // Dev/testing: bypass login and boot straight to the desktop.

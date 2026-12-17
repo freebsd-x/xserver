@@ -22,6 +22,7 @@ struct Options {
     std::string stdout_path;   // non-empty: stdout+stderr go here (truncated)
     int stdout_fd = -1;        // otherwise, 0 or more: stdout is this descriptor
     bool new_group = false;    // lead a new process group (signal it as a unit)
+    pid_t group = 0;           // or join this one (it fails if nobody's left in it)
 };
 
 // The first of `candidates` that is executable, or "".
@@ -64,9 +65,9 @@ inline pid_t start(const std::string& path, const std::string& argv0,
         posix_spawn_file_actions_adddup2(&fa, STDOUT_FILENO, STDERR_FILENO);
     }
     else if (opt.stdout_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.stdout_fd, STDOUT_FILENO);
-    if (opt.new_group) {
+    if (opt.new_group || opt.group > 0) {
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-        posix_spawnattr_setpgroup(&attr, 0);
+        posix_spawnattr_setpgroup(&attr, opt.group);
     }
     pid_t pid = -1;
     if (::posix_spawn(&pid, path.c_str(), &fa, &attr, argv.data(), envp.data()) != 0) pid = -1;
