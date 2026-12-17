@@ -216,24 +216,86 @@ TEST(FetchPolicyAppHosts, ANewHostIsntCovered) {
 
 TEST(ConnectPolicy, MailReachesItsPortsOnAnyServer) {
     for (uint16_t port : {25, 143, 465, 587, 993})
-        EXPECT_TRUE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", port)) << port;
-    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", 443));
-    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", 22));
+        EXPECT_TRUE(fp::mayConnect("com.freebsdx.mail", port)) << port;
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", 443));
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", 22));
 }
 
-TEST(ConnectPolicy, AssistantReachesOnlyTheClaudeApi) {
-    EXPECT_TRUE(fp::mayConnect("com.freebsdx.assistant", "api.anthropic.com", 443));
-    EXPECT_TRUE(fp::mayConnect("com.freebsdx.assistant", "API.Anthropic.COM", 443));
-    for (const char* no : {"api.anthropic.com.evil.example", "evil.example", "anthropic.com", "x.api.anthropic.com",
-                           "api.anthropic.com.", "api.anthropic.com:443", "", "api.anthropic.co"})
-        EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistant", no, 443)) << no;
-    for (uint16_t port : {80, 8443, 25, 993, 0})
-        EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistant", "api.anthropic.com", port)) << port;
+TEST(ConnectPolicy, NoAppIsGivenAServerByTheDesktop) {
+    for (const char* app : {"com.freebsdx.assistant", "com.freebsdx.weather", "com.freebsdx.maps", ""})
+        for (uint16_t port : {443, 11434, 993})
+            EXPECT_FALSE(fp::mayConnect(app, port)) << app << ":" << port;
 }
 
-TEST(ConnectPolicy, OtherAppsAndUnknownCallersAreRefused) {
-    EXPECT_FALSE(fp::mayConnect("com.freebsdx.weather", "api.anthropic.com", 443));
-    EXPECT_FALSE(fp::mayConnect("com.freebsdx.maps", "imap.example.org", 993));
-    EXPECT_FALSE(fp::mayConnect("", "api.anthropic.com", 443));
-    EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistantx", "api.anthropic.com", 443));
+TEST(UserServers, WhatAnEntryMayBe) {
+    EXPECT_EQ(fp::serverEntry("api.anthropic.com", 443), "api.anthropic.com:443");
+    EXPECT_EQ(fp::serverEntry("API.OpenAI.com", 443), "api.openai.com:443");
+    EXPECT_EQ(fp::serverEntry("localhost", 11434), "localhost:11434");     // a model on this machine
+    EXPECT_EQ(fp::serverEntry("192.168.1.20", 8080), "192.168.1.20:8080");  // or the next one
+    EXPECT_EQ(fp::serverEntry("gpu-box.lan", 1234), "gpu-box.lan:1234");
+    for (uint16_t port : {0, 22, 25, 80, 110, 143, 993, 1023})              // the system's services
+        EXPECT_EQ(fp::serverEntry("example.com", port), "") << port;
+    for (const char* no : {"", "a b.com", "evil.com:443", "user@evil.com", "x/y", "[::1]", ".com", "com.", "a..b",
+                           "-a.com", "a.com\nb.com",
+                           "a234567890123456789012345678901234567890123456789012345678901234.com"})
+        EXPECT_EQ(fp::serverEntry(no, 443), "") << no;
+}
+
+TEST(UserServers, TheListKeepsWhatWasAgreedTo) {
+    std::string list;
+    list = fp::addServer(list, "api.anthropic.com:443");
+    list = fp::addServer(list, "localhost:11434");
+    list = fp::addServer(list, "api.anthropic.com:443");   // again: moved last, not doubled
+    EXPECT_EQ(list, "localhost:11434 api.anthropic.com:443");
+    EXPECT_TRUE(fp::hasServer(list, "localhost:11434"));
+    EXPECT_TRUE(fp::hasServer(list, "api.anthropic.com:443"));
+    EXPECT_FALSE(fp::hasServer(list, "api.anthropic.com:8443"));
+    EXPECT_FALSE(fp::hasServer(list, "anthropic.com:443"));
+    EXPECT_FALSE(fp::hasServer(list, "localhost:1143"));
+    EXPECT_FALSE(fp::hasServer("", "localhost:11434"));
+    for (int i = 0; i < 12; ++i) list = fp::addServer(list, "s" + std::to_string(i) + ".example.com:443");
+    EXPECT_FALSE(fp::hasServer(list, "localhost:11434"));   // the oldest went
+    EXPECT_TRUE(fp::hasServer(list, "s11.example.com:443"));
+    size_t n = 1;
+    for (char c : list) n += c == ' ';
+    EXPECT_EQ(n, fp::kMaxUserServers);
+}
+
+TEST(UserServers, ACardForAServerIsntAnAppsHosts) {
+    EXPECT_TRUE(fp::isServerEntry("localhost:11434"));
+    EXPECT_FALSE(fp::isServerEntry("api.example.com"));
+    EXPECT_FALSE(fp::isServerEntry("api.example.com\nimg.example.com"));
+}
+
+TEST(UserServers, OnlyALocalNameMayLeadSomewhereLocal) {
+    // Named as local on purpose: a model on this machine or the local network.
+    for (const char* yes : {"localhost", "LocalHost", "gpu.lan", "nas.local", "box.home", "ai.internal", "x.localhost",
+                            "127.0.0.1", "10.0.0.5", "172.16.0.1", "172.31.255.254", "192.168.1.20"})
+        EXPECT_TRUE(fp::serverMayBePrivate(yes)) << yes;
+    // A public name or address: what it resolves to must be public too (no DNS rebinding).
+    for (const char* no : {"api.anthropic.com", "my-ai.example.com", "localhost.example.com", "lan", "evil.com.lan.example",
+                           "8.8.8.8", "172.32.0.1", "0.0.0.0", "224.0.0.1", "127.0.0.1.example.com", ""})
+        EXPECT_FALSE(fp::serverMayBePrivate(no)) << no;
+}
+
+TEST(UserServers, WhatAPublicNameMustNotLeadTo) {
+    // The addresses connectTo skips when the server was agreed to by a public name.
+    auto v4 = [](const char* text) {
+        struct sockaddr_in a{};
+        a.sin_family = AF_INET;
+        EXPECT_EQ(::inet_pton(AF_INET, text, &a.sin_addr), 1) << text;
+        return a;
+    };
+    for (const char* priv : {"127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1", "169.254.1.1", "0.0.0.0"}) {
+        auto a = v4(priv);
+        EXPECT_TRUE(fp::isPrivateAddress(reinterpret_cast<const struct sockaddr*>(&a))) << priv;
+    }
+    for (const char* pub : {"8.8.8.8", "160.79.104.10", "172.32.0.1"}) {
+        auto a = v4(pub);
+        EXPECT_FALSE(fp::isPrivateAddress(reinterpret_cast<const struct sockaddr*>(&a))) << pub;
+    }
+    struct sockaddr_in6 loop6{};
+    loop6.sin6_family = AF_INET6;
+    loop6.sin6_addr = in6addr_loopback;
+    EXPECT_TRUE(fp::isPrivateAddress(reinterpret_cast<const struct sockaddr*>(&loop6)));
 }

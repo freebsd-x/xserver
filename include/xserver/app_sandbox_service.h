@@ -25,6 +25,8 @@ public:
     static bool decided(const std::string& app, PermissionStore::Capability cap) noexcept;
     // The hosts the user agreed `app` may fetch from, one a line (kept in the settings).
     static std::string allowedHosts(const std::string& app) noexcept;
+    // The servers the user agreed `app` may connect to ("host:port", spaces between).
+    static std::string allowedServers(const std::string& app) noexcept;
 
     // Record a grant/revoke, persist it and broadcast PermsChanged (also used
     // by com.freebsdx.AppPerms).

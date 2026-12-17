@@ -1,6 +1,7 @@
 #include "xserver/app_sandbox_service.h"
 #include "xserver/config_service.h"
 #include "xserver/consent_broker.h"
+#include "xserver/fetch_policy.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -24,6 +25,11 @@ bool AppSandboxService::decided(const std::string& app, PermissionStore::Capabil
 }
 
 static std::string hostsKey(const std::string& app) { return "network.hosts." + app; }
+static std::string serversKey(const std::string& app) { return "network.servers." + app; }
+
+std::string AppSandboxService::allowedServers(const std::string& app) noexcept {
+    return ConfigService::get(serversKey(app), "");
+}
 
 // (A setting's value is one line, so spaces part them there.)
 std::string AppSandboxService::allowedHosts(const std::string& app) noexcept {
@@ -95,8 +101,13 @@ void AppSandboxService::handleMessage(const shared::XBusMessage& msg,
             // Agreed to what the card showed, not to what the manifest says by now.
             if (std::string hosts = consent::asked(req.identifier_, req.permission_);
                 req.permission_ == PermissionStore::Net && req.allowed_ != 0 && !hosts.empty()) {
-                for (char& c : hosts) if (c == '\n') c = ' ';
-                ConfigService::set(hostsKey(req.identifier_), hosts);
+                if (fetch_policy::isServerEntry(hosts)) {   // a server it chose, kept beside the others
+                    ConfigService::set(serversKey(req.identifier_),
+                                       fetch_policy::addServer(allowedServers(req.identifier_), hosts));
+                } else {
+                    for (char& c : hosts) if (c == '\n') c = ' ';
+                    ConfigService::set(hostsKey(req.identifier_), hosts);
+                }
             }
             setPermission(req.identifier_, static_cast<PermissionStore::Capability>(req.permission_),
                           req.allowed_ != 0);

@@ -148,7 +148,9 @@ bool testPortAllowed(uint16_t port) {
     return list.find("," + std::to_string(port) + ",") != std::string::npos;
 }
 
-UniqueFd connectTo(const std::string& host, uint16_t port, std::string& error) {
+// `public_only`: skip addresses on this machine or the local network (and say so
+// if those were all there were).
+UniqueFd connectTo(const std::string& host, uint16_t port, std::string& error, bool public_only = false) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -159,6 +161,10 @@ UniqueFd connectTo(const std::string& host, uint16_t port, std::string& error) {
     }
     UniqueFd result;
     for (addrinfo* a = found; a && !result; a = a->ai_next) {
+        if (public_only && fetch_policy::isPrivateAddress(a->ai_addr)) {
+            error = host + " leads to this computer or the local network, which the server agreed to doesn't cover";
+            continue;
+        }
         UniqueFd s(::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol));
         if (!s) { error = std::strerror(errno); continue; }
         int rc = ::connect(s.get(), a->ai_addr, a->ai_addrlen);
@@ -192,9 +198,32 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
     const std::string host = wireString(req.host_);
     const uint16_t port = req.port_;
     const std::string app = verifiedAppId(client->fd());
-    if (app.empty() || (!fetch_policy::mayConnect(app, host, port) && !(app == "com.freebsdx.mail" && testPortAllowed(port)))) {
+    bool permitted = !app.empty() && (fetch_policy::mayConnect(app, port) || (app == "com.freebsdx.mail" && testPortAllowed(port)));
+    bool public_only = false;   // Mail's server may be on the local network
+    const char* why = "that port isn't allowed";
+    if (!permitted && !app.empty()) {
+        // An app that connects where the user chose: to a server the user agreed to.
+        for (const auto& a : installedApps()) {
+            if (a.id != app || !a.user_servers) continue;
+            const std::string entry = fetch_policy::serverEntry(host, port);
+            if (entry.empty()) { why = "that server address or port isn't allowed"; break; }
+            const bool decided = AppSandboxService::decided(app, PermissionStore::Net);
+            if (decided && !AppSandboxService::isAllowed(app, PermissionStore::Net)) {
+                why = "network access for this app is turned off (Settings, Privacy)";
+                break;
+            }
+            if (!fetch_policy::hasServer(AppSandboxService::allowedServers(app), entry)) {
+                consent::hold(app, a.name, PermissionStore::Net, client, msg, entry);   // asked; the answer replays it
+                return;
+            }
+            permitted = true;
+            public_only = !fetch_policy::serverMayBePrivate(host);
+            break;
+        }
+    }
+    if (!permitted) {
         std::cerr << "[Fetch] DENIED: " << (app.empty() ? "unknown app" : app) << " connecting to " << host << ":" << port << "\n";
-        replyConnect(client, msg.transaction_id_, shared::FetchStatus::Denied, "that port isn't allowed");
+        replyConnect(client, msg.transaction_id_, shared::FetchStatus::Denied, why);
         return;
     }
     if (host.empty()) {
@@ -207,9 +236,9 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
         return;
     }
     // Name lookup and connecting can take seconds: not on the compositor's thread.
-    std::thread([weak = std::weak_ptr<IpcSocket>(client), txn = msg.transaction_id_, host, port] {
+    std::thread([weak = std::weak_ptr<IpcSocket>(client), txn = msg.transaction_id_, host, port, public_only] {
         std::string error;
-        UniqueFd s = connectTo(host, port, error);
+        UniqueFd s = connectTo(host, port, error, public_only);
         if (auto c = weak.lock()) {
             if (s) replyConnect(c, txn, shared::FetchStatus::Ok, {}, s.get());
             else replyConnect(c, txn, shared::FetchStatus::NetworkError, error);

@@ -137,6 +137,7 @@ std::vector<InstalledApp> installedApps() noexcept {
             if (!json) continue;
             InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}, system, {}};
             if (!system) a.hosts = fetch_policy::appHosts(mini_json::array(*json, "network"));
+            a.user_servers = desktop::jsonString(*json, "servers") == "user";
             std::string exe = desktop::jsonString(*json, "executable");
             if (!exe.empty()) a.exec = std::filesystem::absolute(de.path() / exe, ec).string();
             a.base = exe.empty() ? de.path().stem().string() : std::filesystem::path(exe).filename().string();

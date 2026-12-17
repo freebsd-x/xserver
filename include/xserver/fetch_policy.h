@@ -214,20 +214,87 @@ inline bool isPrivateAddress(const struct sockaddr* sa) {
 
 // Direct connections, for what HTTP relaying can't carry. Mail speaks IMAP and
 // SMTP to whichever server the user set up, so it's the port that's limited.
-// The Assistant posts JSON to the Claude API with its own key, which the relay
-// doesn't carry: it may reach that one host, over TLS, and nothing else.
-inline bool mayConnect(std::string_view app, std::string_view host, uint16_t port) {
-    if (app == "com.freebsdx.assistant") {
-        if (port != 443) return false;
-        std::string lower(host);
-        for (char& c : lower)
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        return lower == "api.anthropic.com";
-    }
+inline bool mayConnect(std::string_view app, uint16_t port) {
     if (app != "com.freebsdx.mail") return false;
     for (uint16_t p : {uint16_t{25}, uint16_t{143}, uint16_t{465}, uint16_t{587}, uint16_t{993}})
         if (port == p) return true;
     return false;
+}
+
+// ── Servers the user chose ────────────────────────────────────────────────────
+// An app whose manifest says "servers": "user" (the Assistant: which AI server it
+// talks to is the user's choice) may connect to a server once the user has agreed
+// to that one, on the same card as an app's hosts. The desktop names none itself.
+// Any name on the internet or the local network, or an IPv4 address (a model
+// running on this machine or the next one), on 443 or an unprivileged port:
+// not ssh's, mail's or the other system services'.
+inline constexpr size_t kMaxUserServers = 8;
+inline constexpr size_t kMaxServerEntry = 70;
+
+// "host:port" as the card shows it and the setting keeps it, lower case; empty if
+// it can't be one.
+inline std::string serverEntry(std::string_view host, uint16_t port) {
+    if (host.empty() || host.size() > 63 || (port != 443 && port < 1024)) return {};
+    std::string h;
+    for (char c : host) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return {};
+        h += c;
+    }
+    if (h.front() == '.' || h.back() == '.' || h.front() == '-' || h.find("..") != std::string::npos) return {};
+    return h + ":" + std::to_string(port);
+}
+
+// The setting's list (entries parted by spaces): has it `entry`?
+inline bool hasServer(std::string_view list, std::string_view entry) {
+    while (!list.empty()) {
+        const size_t sp = list.find(' ');
+        if (list.substr(0, sp) == entry) return true;
+        if (sp == std::string_view::npos) break;
+        list.remove_prefix(sp + 1);
+    }
+    return false;
+}
+
+// The list with `entry` added (last); the oldest go past kMaxUserServers.
+inline std::string addServer(std::string_view list, std::string_view entry) {
+    std::vector<std::string> kept;
+    while (!list.empty()) {
+        const size_t sp = list.find(' ');
+        std::string_view e = list.substr(0, sp);
+        if (!e.empty() && e != entry) kept.emplace_back(e);
+        if (sp == std::string_view::npos) break;
+        list.remove_prefix(sp + 1);
+    }
+    if (!entry.empty()) kept.emplace_back(entry);
+    while (kept.size() > kMaxUserServers) kept.erase(kept.begin());
+    std::string out;
+    for (const auto& e : kept) out += (out.empty() ? "" : " ") + e;
+    return out;
+}
+
+// May a server the user agreed to by this name reach this machine or the local
+// network? Only if they named it so: "localhost", a private IPv4 address, or a
+// local name (.lan, .local, .home, .internal). A public name must resolve to a
+// public address, or an approval for it would be only as good as its DNS (which
+// could later point it at a service here the user never agreed to).
+inline bool serverMayBePrivate(std::string_view host) {
+    std::string h(host);
+    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (h == "localhost") return true;
+    for (std::string_view suffix : {".localhost", ".local", ".lan", ".home", ".internal"})
+        if (h.size() > suffix.size() && h.ends_with(suffix)) return true;
+    struct sockaddr_in v4{};
+    v4.sin_family = AF_INET;
+    if (::inet_pton(AF_INET, h.c_str(), &v4.sin_addr) != 1) return false;
+    const uint32_t a = ntohl(v4.sin_addr.s_addr);
+    if ((a >> 24) == 0 || a >= 0xE0000000) return false;   // "nowhere", multicast: not a server
+    return isPrivateAddress(reinterpret_cast<const struct sockaddr*>(&v4));
+}
+
+// Does a card's detail name a server (not an app's fetch hosts, which have no port)?
+inline bool isServerEntry(std::string_view detail) {
+    return detail.find(':') != std::string_view::npos && detail.find('\n') == std::string_view::npos;
 }
 
 // Parse an absolute http(s) URL. Rejects anything with userinfo, an explicit
