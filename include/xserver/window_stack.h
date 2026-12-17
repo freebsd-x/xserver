@@ -594,7 +594,8 @@ public:
             bool on_bottom = (mouse_pos.y_ >  wy + wh - kRH * 0.5f &&
                               mouse_pos.y_ <= wy + wh + kRH);
 
-            if (!on_left && !on_right && !on_bottom) continue;
+            // Inside this window: the edges of those behind it are covered.
+            if (!on_left && !on_right && !on_bottom) return std::nullopt;
 
             uint32_t edges = 0;
             if (on_left)   edges |= 4;

@@ -36,7 +36,7 @@ inline constexpr std::string_view kShellOnly[] = {
         "Proxy", "ReduceMotion", "RefreshRate", "RotationLock", "SavedWifi",
         "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
         "SpatialAudio", "StageManager", "Stylus", "SysInfo", "SysLog", "SystemSounds",
-        "TextSize", "Thermal", "Timezone", "Touchpad", "Tray", "TrueTone",
+        "TextSize", "Thermal", "Touchpad", "Tray", "TrueTone",
         "TrustedDevices", "UpdateChannel", "Usb", "UsbDevice", "UsbDevices", "VirtualKeyboard",
         "WakeLock", "WakeOnLan",
 };
@@ -50,10 +50,17 @@ inline constexpr std::string_view kAppServices[] = {
         "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "AppSettings", "Audio", "Automation", "Backlight", "Bluetooth",
         "Calendar", "Camera", "Clipboard", "Clock", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
         "FileChooser", "Files", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "Locale",
-        "Lock", "MIME", "MediaFolder", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
+        "Lock", "MIME", "MediaFolder", "Sticks", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",
         "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Shell", "System", "Terminal",
-        "Theme", "Update", "VPN", "Wallpaper", "Weather", "Window", "XWayland",
+        "Theme", "Timezone", "Update", "VPN", "Wallpaper", "Weather", "Window", "XWayland",
+};
+
+// What the Settings app may call besides, and no other app: the settings the shell's panels
+// have too. (Who it is, is told by its executable: the dispatcher asks.)
+inline constexpr std::string_view kForSettings[] = {
+        "AppSandbox", "DefaultApps", "DoNotDisturb", "InputMethod", "KeyboardShortcuts", "Keymap", "LoginItems",
+        "MountedVolumes", "Pointer", "Privacy", "ScrollDir", "Touchpad",
 };
 
 inline std::string_view shortName(std::string_view service) noexcept {
@@ -74,6 +81,20 @@ inline bool appService(std::string_view service) noexcept {
 // wellFormed message.)
 inline bool appMayAddress(std::string_view service) noexcept {
     return appService(service) && !shellOnly(service);
+}
+
+// May Settings send this, where other apps may not? (Call only on a wellFormed message.)
+inline bool settingsMayCall(const shared::XBusMessage& m) noexcept {
+    const auto n = shortName(m.service_name_);
+    if (n.empty() || std::find(std::begin(kForSettings), std::end(kForSettings), n) == std::end(kForSettings)) return false;
+    if (n == "InputMethod")      // (a Hanja chosen from the list is the shell's to say)
+        return m.opcode_ != static_cast<uint32_t>(shared::ImOpcode::Choose);
+    if (n == "AppSandbox" && m.opcode_ == static_cast<uint32_t>(shared::AppSandboxOpcode::SetPermission)) {
+        shared::AppSandboxPermRequest r{};      // what it shows: the network, camera, microphone, screen
+        std::memcpy(&r, m.payload_, sizeof(r));
+        return r.permission_ <= 2 || r.permission_ == 5;
+    }
+    return true;
 }
 
 }  // namespace fbx::xserver::xbus_policy

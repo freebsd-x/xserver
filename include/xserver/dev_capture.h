@@ -26,7 +26,7 @@ enum class Answer { Capture, Off, Sandboxed, Secure };
 // What the command prints when it's refused.
 [[nodiscard]] constexpr std::string_view why(Answer a) noexcept {
     switch (a) {
-        case Answer::Off:       return "screen capture is off: turn on Settings > Developer access";
+        case Answer::Off:       return "screen capture is off: turn on Settings > App Permissions";
         case Answer::Sandboxed: return "not from a sandboxed process";
         case Answer::Secure:    return "the screen is locked (or at the login screen): nothing is captured";
         case Answer::Capture:   return "";

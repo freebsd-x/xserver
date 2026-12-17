@@ -250,6 +250,11 @@ void InputManager::setNaturalScroll(bool enabled) noexcept {
     std::cout << "[xserver] Natural scroll " << (enabled ? "on" : "off") << "\n";
 }
 
+bool InputManager::hasTouchpad() const noexcept {
+    for (libinput_device* d : devices_) if (isTouchpad(d)) return true;
+    return false;
+}
+
 void InputManager::setTouchpadEnabled(bool enabled) noexcept {
     touchpad_enabled_ = enabled;
     for (libinput_device* d : devices_)

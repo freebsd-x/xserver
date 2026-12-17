@@ -56,7 +56,8 @@ private:
 // The user's, as they are now: home, /tmp, what's mounted in /media, the snapshots.
 [[nodiscard]] Areas usersAreas();
 struct Drive { std::string name, path; bool writable = true; };
-[[nodiscard]] std::vector<Drive> drives();
+[[nodiscard]] std::vector<Drive> drives();   // (not one that was pulled out)
+void setTestDrives(std::vector<Drive> made_up);      // a headless test's, next to the real ones
 
 enum class Kind : uint8_t { File = 0, Folder = 1, Other = 2 };
 struct Entry {

@@ -71,6 +71,12 @@ shared::TimezoneState buildState() {
     shared::TimezoneState st{};
     std::string zone = currentZone();
     std::strncpy(st.tz_name_, zone.c_str(), sizeof(st.tz_name_) - 1);
+    st.hour12_ = ConfigService::get("clock.hour12", "1") == "0" ? 0u : 1u;
+    if (const std::string chosen = ConfigService::get("timezone", ""); zoneExists(chosen)) {
+        std::ifstream f("/usr/share/zoneinfo/" + chosen, std::ios::binary);
+        const std::string rules = TimezoneService::rulesOf({std::istreambuf_iterator<char>(f), {}});
+        if (rules.size() < sizeof(st.rules_)) std::memcpy(st.rules_, rules.data(), rules.size());
+    }
 
     std::time_t now = std::time(nullptr);
     std::tm lt{};
@@ -113,6 +119,15 @@ void broadcast(const shared::TimezoneState& st) {
 
 }  // namespace
 
+std::string TimezoneService::rulesOf(const std::string& file) {
+    if (!file.starts_with("TZif") || file.size() < 48 || file[4] < '2' || file.back() != '\n') return {};
+    const size_t from = file.rfind('\n', file.size() - 2);
+    if (from == std::string::npos) return {};
+    const std::string rules = file.substr(from + 1, file.size() - from - 2);
+    for (const char c : rules) if (c <= ' ' || static_cast<unsigned char>(c) > 0x7E) return {};
+    return rules;
+}
+
 shared::TimezoneState TimezoneService::currentState() noexcept {
     ensureApplied();
     return buildState();
@@ -140,6 +155,14 @@ void TimezoneService::handleMessage(const shared::XBusMessage& msg,
         // Always reply so the caller isn't left waiting; reflects the (possibly
         // unchanged) current state.
         reply(client, msg.transaction_id_, static_cast<uint32_t>(O::SetTZ), buildState());
+        break;
+    }
+    case O::SetHour12: {
+        uint32_t on = 0;
+        std::memcpy(&on, msg.payload_, sizeof(on));
+        ConfigService::set("clock.hour12", on ? "1" : "0");
+        broadcast(buildState());
+        reply(client, msg.transaction_id_, static_cast<uint32_t>(O::SetHour12), buildState());
         break;
     }
     default:

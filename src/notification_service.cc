@@ -13,6 +13,8 @@
 
 #include <cstring>
 #include <ctime>
+#include <iterator>
+#include <set>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -132,6 +134,7 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
     using Op = NotificationOpcode;
     const auto op = static_cast<Op>(msg.opcode_);
     const bool desktop = client->isTrusted();
+    const bool settings = peer::isOneOf(client->fd(), {"settings"});     // (who is muted, and no more)
     // Its own: sent by this very program.
     const auto own = [&](uint32_t id) {
         const Notice* n = g_book.find(id);
@@ -169,8 +172,23 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
     case Op::GetMutedApps:
         svc::sendReply(client, msg, mutedList());
         return true;
+    case Op::Senders: {
+        if (!desktop && !settings) break;
+        std::set<std::string> names(g_book.muted);
+        for (const Notice& n : g_book.all()) if (!n.app.empty()) names.insert(n.app);
+        NotificationSender s{};
+        std::memcpy(&s.index_, msg.payload_, sizeof(s.index_));
+        s.total_ = static_cast<uint32_t>(names.size());
+        if (s.index_ < names.size()) {
+            const std::string& name = *std::next(names.begin(), s.index_);
+            personal::put(s.app_name_, name);
+            s.muted_ = g_book.muted.contains(name) ? 1u : 0u;
+        }
+        svc::sendReply(client, msg, s);
+        return true;
+    }
     case Op::ListAll: case Op::Clear: case Op::Snooze: case Op::Seen: case Op::MuteApp: case Op::UnmuteApp:
-        if (!desktop) { LOG_WARN("Notifications: operation {} is the desktop's alone", msg.opcode_); break; }
+        if (!desktop && !(settings && (op == Op::MuteApp || op == Op::UnmuteApp))) { LOG_WARN("Notifications: operation {} is the desktop's alone", msg.opcode_); break; }
         if (op == Op::ListAll) {
             const std::string all = g_book.text(false);
             const UniqueFd fd(::memfd_create("notifications", MFD_CLOEXEC));

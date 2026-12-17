@@ -15,7 +15,8 @@ public:
     // Install the apply hook (wired to InputManager::setPointerConfig in main) and
     // push the persisted config to it immediately. args: speed(1-10), acceleration,
     // tap_to_click. Pass nullptr to detach.
-    static void init(std::function<void(uint32_t, bool, bool)> apply) noexcept;
+    // `touchpad`: does the computer have one?
+    static void init(std::function<void(uint32_t, bool, bool)> apply, std::function<bool()> touchpad = nullptr) noexcept;
 
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;

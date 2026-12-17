@@ -56,6 +56,28 @@ TEST(XBusPolicy, NameNeedsThePrefixAndAnExactMatch) {
     EXPECT_FALSE(xbus_policy::appMayAddress(""));
 }
 
+TEST(XBusPolicy, SettingsMayDoMoreThanOtherAppsButNotAll) {
+    for (auto n : xbus_policy::kForSettings) {
+        const std::string s = std::string(xbus_policy::kPrefix) + std::string(n);
+        EXPECT_LT(s.size(), sizeof(shared::XBusMessage::service_name_)) << s;
+        EXPECT_FALSE(xbus_policy::appMayAddress(s)) << s;             // no other app
+        EXPECT_TRUE(xbus_policy::settingsMayCall(named(s.c_str()))) << s;
+    }
+    for (const char* s : {"com.freebsdx.Firewall", "com.freebsdx.Keychain", "com.freebsdx.KernelModules", "com.freebsdx.Login", "Pointer", ""})
+        EXPECT_FALSE(xbus_policy::settingsMayCall(named(s))) << s;
+    auto m = named("com.freebsdx.InputMethod");
+    m.opcode_ = static_cast<uint32_t>(shared::ImOpcode::Choose);
+    EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    m = named("com.freebsdx.AppSandbox");
+    m.opcode_ = static_cast<uint32_t>(shared::AppSandboxOpcode::SetPermission);
+    for (uint32_t cap = 0; cap < 8; ++cap) {
+        shared::AppSandboxPermRequest r{};
+        r.permission_ = cap;
+        std::memcpy(m.payload_, &r, sizeof(r));
+        EXPECT_EQ(xbus_policy::settingsMayCall(m), cap <= 2 || cap == 5) << cap;
+    }
+}
+
 TEST(XBusPolicy, NoServiceIsBothAppAndShellOnly) {
     std::set<std::string_view> shell(std::begin(xbus_policy::kShellOnly), std::end(xbus_policy::kShellOnly));
     for (auto n : xbus_policy::kAppServices) EXPECT_FALSE(shell.count(n)) << n;

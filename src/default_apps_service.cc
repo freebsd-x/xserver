@@ -93,6 +93,40 @@ bool DefaultAppsService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(Op::DefaultsChanged), nullptr);
         break;
     }
+    case Op::ListChoices: {
+        shared::DefaultAppChoice r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        r.category_[sizeof(r.category_) - 1] = '\0';
+        r.total_ = r.chosen_ = 0;
+        std::memset(r.app_id_, 0, sizeof(r.app_id_));
+        std::memset(r.name_, 0, sizeof(r.name_));
+        for (const Category* c : available()) {
+            if (std::strcmp(c->name, r.category_) != 0) continue;
+            auto handlers = MimeService::allHandlers(c->mimes.front());
+            std::sort(handlers.begin(), handlers.end(), [](const std::string& a, const std::string& b) { return label(a) < label(b); });
+            r.total_ = static_cast<uint32_t>(handlers.size());
+            if (r.index_ >= handlers.size()) break;
+            std::strncpy(r.app_id_, handlers[r.index_].c_str(), sizeof(r.app_id_) - 1);
+            std::strncpy(r.name_, label(handlers[r.index_]).c_str(), sizeof(r.name_) - 1);
+            r.chosen_ = handlers[r.index_] == MimeService::defaultHandler(c->mimes.front()) ? 1u : 0u;
+        }
+        reply(msg, client, kName, msg.opcode_, &r);
+        break;
+    }
+    case Op::SetDefault: {
+        shared::DefaultAppChoice r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        r.category_[sizeof(r.category_) - 1] = r.app_id_[sizeof(r.app_id_) - 1] = '\0';
+        uint32_t ok = 0;
+        for (const Category* c : available())
+            if (std::strcmp(c->name, r.category_) == 0)
+                for (const auto& mime : c->mimes) ok |= MimeService::setDefault(mime, r.app_id_) ? 1u : 0u;
+        shared::DefaultAppChoice done{};
+        std::memcpy(&done, &ok, sizeof(ok));
+        reply(msg, client, kName, msg.opcode_, &done);
+        if (ok) broadcast<char>(kName, static_cast<uint32_t>(Op::DefaultsChanged), nullptr);
+        break;
+    }
     default: break;
     }
     return true;

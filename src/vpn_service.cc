@@ -124,7 +124,7 @@ static void broadcastVpnChanged(const shared::VpnStatus& st) noexcept {
 
 static const char* whyNot(int rc) noexcept {
     switch (rc) {
-    case -ENOENT:   return "Add a WireGuard configuration first, in Settings > VPN.";
+    case -ENOENT:   return "Add a WireGuard configuration first, in Settings > Network.";
     case -ENODEV:   return "It wasn't connected from here.";
     case -EALREADY: return "It is connected already.";
     case -EPERM:    return "Its configuration has commands in it (such as PostUp). FreeBSD-X doesn't run those.";

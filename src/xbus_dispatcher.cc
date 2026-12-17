@@ -13,6 +13,7 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
 #include "xserver/media_folder_service.h"
+#include "xserver/sticks_service.h"
 #include "xserver/files_service.h"
 #include "xserver/audio_service.h"
 #include "xserver/storage_service.h"
@@ -239,6 +240,12 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
         return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
                                                                             : from({"musicplayer", "videoplayer", "imageviewer"});
+    if (svc == "com.freebsdx.Timezone")        // (every app's clock follows it)
+        return is(TimezoneOpcode::GetTZ) || from({"settings"});
+    if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say
+        return !is(MimeOpcode::SetDefaultHandler) || from({"settings"});
+    if (svc == "com.freebsdx.Sticks")          // what's plugged in, and opening or ejecting it
+        return from({"files", "diskmanager"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
@@ -777,7 +784,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 shared::NotificationPayload n{};
                 n.timeout_ms_ = 3000;
                 std::strncpy(n.title_, "Screen captured", sizeof(n.title_) - 1);
-                std::strncpy(n.message_, "By fbx-screenshot (Settings > Developer access)", sizeof(n.message_) - 1);
+                std::strncpy(n.message_, "By fbx-screenshot (Settings > App Permissions)", sizeof(n.message_) - 1);
                 std::strncpy(n.app_name_, "fbx-screenshot", sizeof(n.app_name_) - 1);
                 NotificationService::post(n);
             }
@@ -792,7 +799,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return {true, std::nullopt};
     }
-    if (!trusted && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    // (Of the shell's services, those Settings has the controls of.)
+    const bool settings = !trusted && xbus_policy::settingsMayCall(*msg) && peer::isOneOf(client->fd(), {"settings"});
+    if (!trusted && !settings && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);
@@ -1472,6 +1481,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         MediaFolderService::handleMessage(*msg, client);   // (who may do what: appMayCall)
         return {true, std::nullopt};
     }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Sticks") == 0) {
+        SticksService::handleMessage(*msg, client);        // (who may: appMayCall)
+        return {true, std::nullopt};
+    }
     else if (const ShellOnlyService* svc = shellOnlyService(msg->service_name_)) {
         // Root actions via the broker (Services/Jails/ZfsPools/BootEnv/NTP/
         // RemoteLogin), the user's crontab, SSH keys, captures, env and
@@ -1481,7 +1494,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // app permissions, presentation mode, backups, game controllers, the
         // EQ, charging and the input method: shell panels only.
         // Apps get no reply, like the other trusted-only services.
-        if (!trusted)
+        if (!trusted && !settings)
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted "
                       << msg->service_name_ << "\n";
         else if (svc->slow)
@@ -1827,18 +1840,15 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.LoginItems") == 0) {
         // Shell-only: it decides what runs at login.
-        if (trusted) LoginItemsService::ProcessMessage(client, *msg);
-        else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted com.freebsdx.LoginItems\n";
+        LoginItemsService::ProcessMessage(client, *msg);   // (the shell's and Settings': xbus_policy.h)
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DefaultApps") == 0) {
         // Shell-only: which app opens your files.
-        if (trusted) DefaultAppsService::ProcessMessage(client, *msg);
-        else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted com.freebsdx.DefaultApps\n";
+        DefaultAppsService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.KeyboardShortcuts") == 0) {
         // Shell-only: an app could otherwise switch off Lock Screen.
-        if (trusted) KeyboardShortcutsService::ProcessMessage(client, *msg);
-        else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted com.freebsdx.KeyboardShortcuts\n";
+        KeyboardShortcutsService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Window") == 0) {
         // An app may retitle / raise only its own windows (the shell: any).

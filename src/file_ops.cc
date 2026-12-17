@@ -1,5 +1,6 @@
 #include "xserver/file_ops.h"
 #include "xserver/path_policy.h"
+#include <mutex>
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -697,14 +698,25 @@ Dir Areas::open(const std::string& path, bool write, int& error) const {
     return {std::move(fd), at, in->path, in->writable, st.st_dev};
 }
 
+static std::mutex g_test_mutex;
+static std::vector<Drive> g_test_drives;
+void setTestDrives(std::vector<Drive> made_up) {
+    std::lock_guard lock(g_test_mutex);
+    g_test_drives = std::move(made_up);
+}
+
 std::vector<Drive> drives() {
     std::vector<Drive> out;
+    { std::lock_guard lock(g_test_mutex); out = g_test_drives; }
     int n = ::getfsstat(nullptr, 0, MNT_NOWAIT);
     std::vector<struct statfs> all(static_cast<size_t>(std::max(0, n)) + 8);
     n = ::getfsstat(all.data(), static_cast<long>(all.size() * sizeof(struct statfs)), MNT_NOWAIT);
     for (int i = 0; i < n; ++i) {
         const auto& fs = all[static_cast<size_t>(i)];
         const std::string at = fs.f_mntonname;
+        // One that was pulled out stays mounted until the computer starts again, with nothing in it.
+        const std::string_view from = fs.f_mntfromname;
+        if (from.starts_with("/dev/") && ::access(fs.f_mntfromname, F_OK) != 0) continue;
         if (at.rfind("/media/", 0) == 0 && at.size() > 7) out.push_back({at.substr(7), at, (fs.f_flags & MNT_RDONLY) == 0});
     }
     return out;

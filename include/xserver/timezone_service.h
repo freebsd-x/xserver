@@ -17,6 +17,9 @@ public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 
+    // The rules at the end of a zone's file ("KST-9"), or "" if it isn't one.
+    [[nodiscard]] static std::string rulesOf(const std::string& file);
+
     // Current zone state (test/inspection seam).
     [[nodiscard]] static shared::TimezoneState currentState() noexcept;
 };

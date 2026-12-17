@@ -3,6 +3,8 @@
 #include "xserver/config_service.h"
 #include "shared/logger.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -13,10 +15,39 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 
 namespace {
 std::function<bool(const std::string&, const std::string&)> g_apply;
+std::function<void(uint32_t, uint32_t)> g_repeat;
+
+uint32_t number(const char* key, uint32_t otherwise) {
+    const std::string v = ConfigService::get(key, "");
+    return v.empty() ? otherwise : static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+}
+
+shared::KeyRepeatState repeatNow() { return KeymapService::repeatWithin(number("keyboard.repeat_delay", 500), number("keyboard.repeat_interval", 33)); }
+
+template <typename T>
+void answer(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& to, const T& what) {
+    if (!client) return;
+    shared::XBusMessage m{};
+    m.transaction_id_ = to.transaction_id_;
+    std::strncpy(m.service_name_, "com.freebsdx.Keymap", sizeof(m.service_name_) - 1);
+    m.opcode_ = to.opcode_;
+    static_assert(sizeof(what) == sizeof(m.payload_));
+    std::memcpy(m.payload_, &what, sizeof(what));
+    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
 }  // namespace
 
-void KeymapService::init(std::function<bool(const std::string&, const std::string&)> apply) noexcept {
+shared::KeyRepeatState KeymapService::repeatWithin(uint32_t delay_ms, uint32_t interval_ms) noexcept {
+    shared::KeyRepeatState r{};
+    r.delay_ms_ = std::clamp(delay_ms, 150u, 2000u);
+    r.interval_ms_ = std::clamp(interval_ms, 15u, 500u);
+    return r;
+}
+
+void KeymapService::init(std::function<bool(const std::string&, const std::string&)> apply, std::function<void(uint32_t, uint32_t)> repeat) noexcept {
     g_apply = std::move(apply);
+    g_repeat = std::move(repeat);
+    if (const auto r = repeatNow(); g_repeat) g_repeat(r.delay_ms_, r.interval_ms_);
     std::string layout  = ConfigService::get("keymap.layout", "us");
     std::string variant = ConfigService::get("keymap.variant", "");
     if (!keymap::isValidLayout(layout) || !keymap::isValidVariant(variant)) { layout = "us"; variant.clear(); }
@@ -25,9 +56,24 @@ void KeymapService::init(std::function<bool(const std::string&, const std::strin
 
 void KeymapService::handleMessage(const shared::XBusMessage& msg,
                                   std::shared_ptr<IpcSocket> client) noexcept {
-    (void)client;   // SetLayout has no direct reply — confirmation is the broadcast.
-    if (static_cast<shared::KeymapOpcode>(msg.opcode_) != shared::KeymapOpcode::SetLayout)
-        return;
+    using Op = shared::KeymapOpcode;
+    const auto op = static_cast<Op>(msg.opcode_);
+    if (op == Op::GetLayout) {
+        shared::KeymapRequest now{};
+        std::strncpy(now.layout_, ConfigService::get("keymap.layout", "us").c_str(), sizeof(now.layout_) - 1);
+        std::strncpy(now.variant_, ConfigService::get("keymap.variant", "").c_str(), sizeof(now.variant_) - 1);
+        return answer(client, msg, now);
+    }
+    if (op == Op::SetRepeat) {
+        shared::KeyRepeatState r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        r = repeatWithin(r.delay_ms_, r.interval_ms_);
+        ConfigService::set("keyboard.repeat_delay", std::to_string(r.delay_ms_));
+        ConfigService::set("keyboard.repeat_interval", std::to_string(r.interval_ms_));
+        if (g_repeat) g_repeat(r.delay_ms_, r.interval_ms_);
+    }
+    if (op == Op::GetRepeat || op == Op::SetRepeat) return answer(client, msg, repeatNow());
+    if (op != Op::SetLayout) return;   // (no direct reply: the confirmation is the broadcast)
 
     shared::KeymapRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));

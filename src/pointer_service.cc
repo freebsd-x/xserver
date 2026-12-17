@@ -14,6 +14,7 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 namespace {
 constexpr const char* kService = "com.freebsdx.Pointer";
 std::function<void(uint32_t, bool, bool)> g_apply;   // set via init()
+std::function<bool()> g_touchpad;
 
 uint32_t cfgU32(const char* key, uint32_t def) {
     std::string v = ConfigService::get(key, std::to_string(def));
@@ -26,6 +27,7 @@ shared::PointerConfig currentConfig() {
     c.natural_scroll_ = cfgU32("pointer.natural_scroll", 0) ? 1u : 0u;
     c.acceleration_   = cfgU32("pointer.acceleration", 1) ? 1u : 0u;
     c.tap_to_click_   = cfgU32("pointer.tap_to_click", 1) ? 1u : 0u;
+    c.touchpad_       = g_touchpad && g_touchpad() ? 1u : 0u;
     return c;
 }
 
@@ -49,8 +51,9 @@ void broadcast(const shared::PointerConfig& c) {
 }
 }  // namespace
 
-void PointerService::init(std::function<void(uint32_t, bool, bool)> apply) noexcept {
+void PointerService::init(std::function<void(uint32_t, bool, bool)> apply, std::function<bool()> touchpad) noexcept {
     g_apply = std::move(apply);
+    g_touchpad = std::move(touchpad);
     if (g_apply) {
         auto c = currentConfig();
         g_apply(c.speed_, c.acceleration_ != 0, c.tap_to_click_ != 0);
@@ -71,6 +74,7 @@ void PointerService::handleMessage(const shared::XBusMessage& msg,
         c.natural_scroll_ = c.natural_scroll_ ? 1u : 0u;
         c.acceleration_   = c.acceleration_ ? 1u : 0u;
         c.tap_to_click_   = c.tap_to_click_ ? 1u : 0u;
+        c.touchpad_       = g_touchpad && g_touchpad() ? 1u : 0u;
         ConfigService::set("pointer.speed",          std::to_string(c.speed_));
         ConfigService::set("pointer.natural_scroll", std::to_string(c.natural_scroll_));
         ConfigService::set("pointer.acceleration",   std::to_string(c.acceleration_));

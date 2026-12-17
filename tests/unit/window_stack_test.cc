@@ -191,6 +191,20 @@ TEST_F(WindowStackTest, ResizeHitTestCenterMisses) {
     EXPECT_FALSE(stack_.resizeHitTest({wx + 100.0f, wy + 100.0f}).has_value());
 }
 
+// The edge of a window behind another can't be pulled through the one in front.
+TEST_F(WindowStackTest, ResizeHitTestCoveredEdge) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addWindow(2, VK_NULL_HANDLE, 600.0f, 700.0f);   // narrower, and taller
+    const auto wins = stack_.getWindowsForOutput(0);
+    const auto& back = wins[0].surface_id_ == 1 ? wins[0] : wins[1];
+    const auto& front = wins[0].surface_id_ == 1 ? wins[1] : wins[0];
+    const float y = back.position_.y_ + 600.0f + 2.0f;
+    EXPECT_FALSE(stack_.resizeHitTest({front.position_.x_ + 100.0f, y}).has_value());
+    const auto bare = stack_.resizeHitTest({back.position_.x_ + 5.0f, y});
+    ASSERT_TRUE(bare.has_value());                          // where nothing covers it
+    EXPECT_EQ(bare->first, 1u);
+}
+
 TEST_F(WindowStackTest, ResizeHitTestBottomLeftCorner) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
     auto wins = stack_.getWindowsForOutput(0);

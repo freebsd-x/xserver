@@ -17,7 +17,7 @@ TEST(DevCaptureTest, OnlyWhenTurnedOnOutsideASandboxOfAnOrdinaryScreen) {
 
 TEST(DevCaptureTest, EachRefusalSaysWhy) {
     for (Answer a : {Answer::Off, Answer::Sandboxed, Answer::Secure}) EXPECT_FALSE(why(a).empty());
-    EXPECT_NE(why(Answer::Off).find("Developer access"), std::string_view::npos);
+    EXPECT_NE(why(Answer::Off).find("App Permissions"), std::string_view::npos);
     EXPECT_TRUE(why(Answer::Capture).empty());
 }
 

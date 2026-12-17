@@ -66,6 +66,16 @@ static constexpr std::pair<std::string_view, std::string_view> kExtMime[] = {
 
 // JSON scanning of manifests / the catalog: xserver/mini_json.h.
 
+static std::string_view preferred(std::string_view mime) {
+    if (mime == "text/html" || mime == "application/xhtml+xml") return "com.freebsdx.browser";
+    if (mime == "application/pdf") return "com.freebsdx.pdfviewer";
+    if (mime.starts_with("image/")) return "com.freebsdx.imageviewer";
+    if (mime.starts_with("audio/")) return "com.freebsdx.musicplayer";
+    if (mime.starts_with("video/")) return "com.freebsdx.videoplayer";
+    if (mime.starts_with("text/") || mime == "application/json") return "com.freebsdx.texteditor";
+    return {};
+}
+
 // ─── MimeService::loadFromAppsDir ────────────────────────────────────────────
 
 void MimeService::loadFromAppsDir(const std::string& apps_dir) noexcept {
@@ -102,6 +112,14 @@ void MimeService::loadFromAppsDir(const std::string& apps_dir) noexcept {
         }
     } catch (const std::exception& ex) {
         std::cerr << "[MimeService] loadFromAppsDir error: " << ex.what() << "\n";
+    }
+
+    // With nothing chosen by the user, the app made for the kind comes first: which one was
+    // first depended on the order of the folders on the disk.
+    for (auto& [mime, handlers] : registry_) {
+        const std::string_view first = preferred(mime);
+        const auto it = std::find_if(handlers.begin(), handlers.end(), [first](const AppEntry& e) { return e.app_id == first; });
+        if (it != handlers.end()) std::rotate(handlers.begin(), it, it + 1);
     }
 
     // Apply persisted user overrides: config key "mime.default.<mime>" = app_id

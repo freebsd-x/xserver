@@ -88,6 +88,7 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
 
     // Try wpa_cli first for SSID + signal
     std::string wlan = findWlanInterface();
+    status.wifi_ = wlan.empty() ? 0u : 1u;
     if (!wlan.empty()) {
         std::string wpa_out = runCmd({"wpa_cli", "-i", wlan, "status"});
         std::istringstream ss(wpa_out);

@@ -3,7 +3,7 @@
 //   fbx-screenshot [-o FILE.png] [-n OUTPUT]
 //
 // For developers (and coding agents) working in a terminal: it is off until the
-// user turns on Settings > Developer access, never captures the lock screen or
+// user turns on Settings > App Permissions, never captures the lock screen or
 // the login greeter, and each capture is announced on screen. See the
 // compositor's xserver/dev_capture.h.
 

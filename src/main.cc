@@ -94,6 +94,7 @@
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
+#include "xserver/sticks_service.h"
 #include "xserver/font_manager_service.h"
 #include "xserver/gamepad_manager.h"
 #include "xserver/remote_desktop_service.h"
@@ -719,7 +720,7 @@ int main(int argc, char** argv) {
     // Apply persisted pointer prefs (speed/accel/tap) to libinput, live on change.
     PointerService::init([in = input.get()](uint32_t speed, bool accel, bool tap) {
         if (in) in->setPointerConfig(speed, accel, tap);
-    });
+    }, [in = input.get(), test = headless && std::getenv("FBX_TEST_TOUCHPAD")] { return in ? in->hasTouchpad() : test; });
     AppPermsService::init([] { return AppManagerService::appsDir(); });
     // Per-app output routing (com.freebsdx.AudioRouting) → the audio mixer.
     AudioRoutingService::init({
@@ -732,8 +733,10 @@ int main(int argc, char** argv) {
         nullptr,
     });
     // Keyboard layout (com.freebsdx.Keymap) → XKB in the input path.
-    KeymapService::init([in = input.get()](const std::string& layout, const std::string& variant) {
-        return in ? in->setKeymap(layout, variant) : false;
+    KeymapService::init([in = input.get(), headless](const std::string& layout, const std::string& variant) {
+        return in ? in->setKeymap(layout, variant) : headless;
+    }, [](uint32_t delay_ms, uint32_t interval_ms) {
+        g_key_repeat.setConfig({std::chrono::milliseconds(delay_ms), std::chrono::milliseconds(interval_ms)});
     });
     // Saved shortcut on/off switches (com.freebsdx.KeyboardShortcuts).
     KeyboardShortcutsService::init();
@@ -1163,6 +1166,7 @@ int main(int argc, char** argv) {
         HeadlessService::setPointerQuery([]() { return std::pair{cursor_x, cursor_y}; });
         HeadlessService::setCursorShapeQuery([]() { return g_cursor_shape; });
     }
+    SticksService::init();   // (once it's known whether this is a headless desktop)
 
     // DRM hot-plug monitor: listens for connector add/remove events via udev.
     struct udev* udev_ctx = udev_new();

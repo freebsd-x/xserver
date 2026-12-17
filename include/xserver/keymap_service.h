@@ -16,7 +16,10 @@ namespace fbx::xserver {
 // layout (default "us").
 class KeymapService {
 public:
-    static void init(std::function<bool(const std::string& layout, const std::string& variant)> apply) noexcept;
+    static void init(std::function<bool(const std::string& layout, const std::string& variant)> apply,
+                     std::function<void(uint32_t delay_ms, uint32_t interval_ms)> repeat = nullptr) noexcept;
+    // How a held key repeats, within what makes sense.
+    [[nodiscard]] static shared::KeyRepeatState repeatWithin(uint32_t delay_ms, uint32_t interval_ms) noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

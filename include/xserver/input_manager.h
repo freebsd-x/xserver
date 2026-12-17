@@ -68,6 +68,7 @@ public:
     // touchpad — new devices at add time and existing ones immediately. Driven by
     // com.freebsdx.Touchpad.
     void setTouchpadEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool hasTouchpad() const noexcept;
 
     // Pointer preferences (com.freebsdx.Pointer): speed 1-10, adaptive vs flat
     // acceleration, tap-to-click. Applied live + re-applied to hot-plugged devices.

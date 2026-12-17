@@ -2,6 +2,7 @@
 #include "xserver/config_service.h"
 #include "xserver/consent_broker.h"
 #include "xserver/fetch_policy.h"
+#include "xserver/desktop_services.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -64,7 +65,11 @@ void AppSandboxService::sendPage(IpcSocket* client, uint32_t tid, uint32_t page)
         const auto& a = apps[page];
         pg.valid_ = 1u;
         std::strncpy(pg.identifier_,   a.app.c_str(), sizeof(pg.identifier_) - 1);
-        std::strncpy(pg.display_name_, a.app.c_str(), sizeof(pg.display_name_) - 1);
+        std::string name = a.app;
+        for (const auto& i : installedApps()) if (i.id == a.app) name = i.name;
+        std::strncpy(pg.display_name_, name.c_str(), sizeof(pg.display_name_) - 1);
+        for (uint32_t c = 0; c < PermissionStore::kNumCaps; ++c)
+            if (store().decided(a.app, static_cast<PermissionStore::Capability>(c))) pg.decided_ |= 1u << c;
         pg.net_allowed_ = a.allowed[PermissionStore::Net]        ? 1u : 0u;
         pg.cam_allowed_ = a.allowed[PermissionStore::Camera]     ? 1u : 0u;
         pg.mic_allowed_ = a.allowed[PermissionStore::Microphone] ? 1u : 0u;

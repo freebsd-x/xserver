@@ -23,6 +23,7 @@ namespace fbx::xserver {
 std::atomic<uint32_t> BacklightService::current_level_{0xFFu}; // uninitialised
 
 namespace {
+std::atomic<bool> g_none{false};     // no screen of ours can be made brighter
 std::atomic<bool> g_silent{false};   // setSilent(): a pretend backlight
 
 std::atomic<uint32_t> g_saved{0};    // the level idle began at; 0 while not idle
@@ -83,7 +84,7 @@ void BacklightService::setDevice(Device d) noexcept { g_device = d; }
 uint32_t BacklightService::getLevel() noexcept {
     if (g_silent) return current_level_;
     if (const int b = g_device.read(); b >= 0) current_level_ = static_cast<uint32_t>(b);
-    else if (current_level_ == 0xFFu) current_level_ = 80;   // no backlight: say 80%
+    else if (current_level_ == 0xFFu) { g_none = true; current_level_ = 80; }   // no backlight: say 80%
     return current_level_;
 }
 
@@ -206,6 +207,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             looked = now;
         }
         st.level_ = current_level_;
+        st.none_ = g_none ? 1u : 0u;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
