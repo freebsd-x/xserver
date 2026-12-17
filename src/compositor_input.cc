@@ -6,6 +6,7 @@
 #include <cstdio>
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
+#include "xserver/idle_policy.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
@@ -302,7 +303,20 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     [[maybe_unused]] const uint32_t screen_h = c.screen_h;
     // --- Any input: not idle ---
     static bool super_woke = false;   // Super did: its release isn't for the launcher
-    const bool woke = IdleService::noteInput();
+    // A dark screen: a mouse that only trembles doesn't wake it (idle::Tremor).
+    static fbx::xserver::idle::Tremor tremor;
+    if (msg.type_ == InputEventType::MouseMove && IdleService::phase() == idle::Phase::Off &&
+        tremor.ignore(msg.value_a_, msg.value_b_, fbx::xserver::idle::Tremor::Clock::now()))
+        return;
+    char why[64];
+    switch (msg.type_) {
+    case InputEventType::MouseMove: std::snprintf(why, sizeof why, "the pointer moving (%d,%d)", msg.value_a_, msg.value_b_); break;
+    case InputEventType::MouseButton: std::snprintf(why, sizeof why, "button %d", msg.value_a_); break;
+    case InputEventType::KeyPress: std::snprintf(why, sizeof why, "key %d (%s)", msg.value_a_, msg.value_b_ ? "down" : "up"); break;
+    case InputEventType::MouseWheel: std::snprintf(why, sizeof why, "the wheel (%d,%d)", msg.value_a_, msg.value_b_); break;
+    default: std::snprintf(why, sizeof why, "input of type %u (%d,%d)", static_cast<unsigned>(msg.type_), msg.value_a_, msg.value_b_); break;
+    }
+    const bool woke = IdleService::noteInput(why);
     if (msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0) super_woke = woke && SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_));
     if (woke) return;   // it woke a dark screen, no more
     if (msg.type_ == InputEventType::LauncherToggle && super_woke) return;

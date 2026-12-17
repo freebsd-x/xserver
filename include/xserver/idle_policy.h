@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 
 // What the screen should be doing after so long without input: the decisions only, so
 // they can be tested without a screen. IdleService acts on them.
@@ -71,5 +73,28 @@ inline Decision decide(const Settings& s, const Now& n) noexcept {
     if (!d.lock && (soon(lock) || soon(s.off_secs))) d.phase = Phase::Dim;
     return d;
 }
+
+// A dark screen isn't woken by a mouse that only trembles (an optical one on a shiny
+// desk moves a unit by itself now and then), as macOS and GNOME have it: the pointer
+// must move more than kWakeTravel within kWakeWindow. Any key, button or wheel wakes it.
+inline constexpr int kWakeTravel = 4;   // units (pixels, about)
+inline constexpr std::chrono::milliseconds kWakeWindow{1000};
+
+class Tremor {
+public:
+    using Clock = std::chrono::steady_clock;
+    // True: too small to wake it (so far).
+    bool ignore(int dx, int dy, Clock::time_point now) noexcept {
+        if (now - last_ > kWakeWindow) travel_ = 0;
+        last_ = now;
+        travel_ += std::abs(dx) + std::abs(dy);
+        if (travel_ <= kWakeTravel) return true;
+        travel_ = 0;
+        return false;
+    }
+private:
+    Clock::time_point last_{};
+    int travel_ = 0;
+};
 
 }  // namespace fbx::xserver::idle

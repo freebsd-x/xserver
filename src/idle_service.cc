@@ -65,13 +65,14 @@ void IdleService::init(Hooks hooks) noexcept { g_hooks = std::move(hooks); }
 
 idle::Phase IdleService::phase() noexcept { return g_phase; }
 
-bool IdleService::noteInput() noexcept {
+bool IdleService::noteInput(const char* why) noexcept {
     g_last_input = Clock::now();
     g_slept = false;
     // Lid closed (a key brushed as it shut, an external keyboard): it stays dark, and
     // the key goes nowhere.
     if (g_lid_closed) return true;
     const bool woke = g_phase == idle::Phase::Off;
+    if (woke) std::cout << "[Idle] Woken by " << why << "\n" << std::flush;
     setPhase(idle::Phase::Active);
     return woke;
 }

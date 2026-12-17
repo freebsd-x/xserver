@@ -23,7 +23,8 @@ public:
 
     // Any input. True if it only woke a dark screen: it goes no further (a key pressed
     // to wake it is no part of a password, nor for whatever has the focus).
-    [[nodiscard]] static bool noteInput() noexcept;
+    // Input: not idle. why: what it was, logged if it wakes a dark screen.
+    [[nodiscard]] static bool noteInput(const char* why) noexcept;
 
     static void tick() noexcept;   // once a second
 

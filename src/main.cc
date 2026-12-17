@@ -1327,7 +1327,7 @@ int main(int argc, char** argv) {
                 g_flip_pending = false;   // a flip in flight when master went never completes
                 // Coming back counts as activity: a dark display wakes (DPMS on)
                 // instead of showing what the console left on it.
-                (void)IdleService::noteInput();
+                (void)IdleService::noteInput("coming back to this VT");
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();
                     drm_ptr->showCursorAll();

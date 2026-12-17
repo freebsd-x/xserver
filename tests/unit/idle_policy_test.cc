@@ -115,3 +115,30 @@ TEST(Idle, SleepsOnceWhenAsked) {
     n.idle_secs = 1u << 30;
     EXPECT_FALSE(decide(s, n).sleep);                 // never
 }
+
+// A dark screen: a mouse that trembles a unit now and then doesn't wake it; one that's moved does.
+TEST(IdleTremor, AMouseThatOnlyTremblesDoesntWakeIt) {
+    using namespace std::chrono_literals;
+    Tremor t;
+    auto now = Tremor::Clock::now();
+    for (int i = 0; i < 100; ++i) {           // a unit every two minutes, all night
+        EXPECT_TRUE(t.ignore(1, 0, now));
+        now += 120s;
+    }
+    EXPECT_TRUE(t.ignore(0, 0, now));          // (and none at all)
+}
+
+TEST(IdleTremor, AMouseThatsMovedWakesIt) {
+    using namespace std::chrono_literals;
+    Tremor t;
+    auto now = Tremor::Clock::now();
+    EXPECT_FALSE(t.ignore(12, -3, now));       // a real move: at once
+    // A slow one: small steps close together add up.
+    EXPECT_TRUE(t.ignore(1, 1, now += 10ms));
+    EXPECT_TRUE(t.ignore(1, 1, now += 10ms));
+    EXPECT_FALSE(t.ignore(1, 0, now += 10ms));
+    // Spread out, they don't.
+    EXPECT_TRUE(t.ignore(2, 0, now += 2s));
+    EXPECT_TRUE(t.ignore(2, 0, now += 2s));
+    EXPECT_TRUE(t.ignore(2, 0, now += 2s));
+}
