@@ -230,6 +230,16 @@ void ImeService::commitPending() noexcept {
     }
 }
 
+// The focused field: from Latin to the default method (Korean when that's Latin), or back.
+void ImeService::toggleMethod() noexcept {
+    commitPending();
+    const uint32_t target = defaultLocale() ? defaultLocale() : kLocaleKo;
+    locale_ = locale_ ? 0 : target;
+    fields_[active_client_].locale = locale_;
+    std::cout << "[ime] Toggled, locale=" << locale_ << "\n";
+    broadcastMethodChanged();
+}
+
 void ImeService::broadcastMethodChanged() noexcept {
     svc::broadcast<char>("com.freebsdx.InputMethod", static_cast<uint32_t>(shared::ImOpcode::MethodChanged), nullptr);
 }
@@ -342,11 +352,19 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     // Only handle key-down events
     if (msg.value_b_ == 0) return false; // key release
 
+    uint32_t key = static_cast<uint32_t>(msg.value_a_);
+
+    // Ctrl+Space (Ctrl alone held): toggle, as 한/영 does (below). The only Ctrl key
+    // taken: a keyboard without 한/영 has it, as on other systems.
+    if (active_client_ && key == kKeySpace && (msg.modifiers_ & 0xFu) == 2u) {
+        closeChoices();
+        toggleMethod();
+        return true;
+    }
+
     // Never intercept modified keys (Ctrl, Alt, Super)
     query_ = 0;   // (typing on before the field answered: the caret has moved)
     if (msg.modifiers_ & 0xEu) { closeChoices(); return false; } // bits 1(Ctrl) 2(Alt) 3(Super)
-
-    uint32_t key = static_cast<uint32_t>(msg.value_a_);
 
     // The list of choices has the keyboard while it's open; a key it has no use for
     // puts it away and does what it always does.
@@ -366,15 +384,10 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
         return true;
     }
 
-    // 한/영 or Shift+Space: toggle this field between Latin and the default
-    // method (Korean when the default is Latin).
+    // 한/영 or Shift+Space (and Ctrl+Space, above): toggle this field between Latin
+    // and the default method (Korean when the default is Latin).
     if (active_client_ && (key == kKeyHangul || (key == kKeySpace && (msg.modifiers_ & 1u)))) {
-        commitPending();
-        uint32_t target = defaultLocale() ? defaultLocale() : kLocaleKo;
-        locale_ = locale_ ? 0 : target;
-        fields_[active_client_].locale = locale_;
-        std::cout << "[ime] Toggled, locale=" << locale_ << "\n";
-        broadcastMethodChanged();
+        toggleMethod();
         return true;
     }
 

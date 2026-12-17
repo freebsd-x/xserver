@@ -3495,6 +3495,31 @@ TEST_F(ServiceRoundtrip, KoreanImeComposesAndCommits) {
     EXPECT_EQ(drainCommits(p.peer), "아");
 }
 
+// Ctrl+Space toggles too (a keyboard without 한/영), finishing the syllable being typed;
+// Ctrl with anything else, or with Space and more, is still the app's.
+TEST_F(ServiceRoundtrip, CtrlSpaceTogglesTheLanguage) {
+    auto p = makePipe();
+    activate(p.svc, 0);
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(30, 'g')));          // Latin: the app's
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 2u)));       // Ctrl+Space: Korean
+    EXPECT_EQ(ImeService::currentLocale(), 3u);
+    for (char c : std::string("gks")) EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, c)));
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 2u)));       // and back
+    EXPECT_EQ(drainCommits(p.peer), "한");
+    EXPECT_EQ(ImeService::currentLocale(), 0u);
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(30, 'a')));
+    // Not taken: Ctrl+Shift+Space, Ctrl+Alt+Space, Ctrl+A.
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 3u)));
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 6u)));
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(30, 'a', 2u)));
+    EXPECT_EQ(ImeService::currentLocale(), 0u);
+    // A release isn't a press: nothing toggles.
+    InputMessage up = key(57, ' ', 2u);
+    up.value_b_ = 0;
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, up));
+    EXPECT_EQ(ImeService::currentLocale(), 0u);
+}
+
 TEST_F(ServiceRoundtrip, AnAppsFieldKeepsItsLanguage) {
     auto a = makePipe(), b = makePipe();
     activate(a.svc, 0);

@@ -30,8 +30,8 @@ class IpcSocket;
 //   locale 3 — Korean 2-beolsik (hangul.h)
 //
 // A field that asks for no particular locale (0) gets the system default
-// method (com.freebsdx.InputMethod, ConfigService "ime.default"). The 한/영 key
-// or Shift+Space toggles the focused field between Latin and that method.
+// method (com.freebsdx.InputMethod, ConfigService "ime.default"). The 한/영 key,
+// Shift+Space or Ctrl+Space toggles the focused field between Latin and that method.
 //
 // The 한자 key (F9 while typing Korean) turns the word before the caret into Hanja:
 // the field is asked what's there (ImeQuery), and the shell shows the choices.
@@ -83,6 +83,7 @@ private:
     static void commitPending() noexcept;
     static bool filterHangul(const shared::InputMessage& msg) noexcept;
     static void broadcastMethodChanged() noexcept;
+    static void toggleMethod() noexcept;
 
     // Try to match composition_ against the romaji table.
     // Returns true if the key was consumed (exact match committed, or prefix pending).
