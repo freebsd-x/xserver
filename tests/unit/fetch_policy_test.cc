@@ -213,3 +213,27 @@ TEST(FetchPolicyAppHosts, ANewHostIsntCovered) {
     EXPECT_FALSE(fp::hasHosts("", "a.com"));
     EXPECT_FALSE(fp::hasHosts("aa.com", "a.com"));
 }
+
+TEST(ConnectPolicy, MailReachesItsPortsOnAnyServer) {
+    for (uint16_t port : {25, 143, 465, 587, 993})
+        EXPECT_TRUE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", port)) << port;
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", 443));
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.mail", "imap.example.org", 22));
+}
+
+TEST(ConnectPolicy, AssistantReachesOnlyTheClaudeApi) {
+    EXPECT_TRUE(fp::mayConnect("com.freebsdx.assistant", "api.anthropic.com", 443));
+    EXPECT_TRUE(fp::mayConnect("com.freebsdx.assistant", "API.Anthropic.COM", 443));
+    for (const char* no : {"api.anthropic.com.evil.example", "evil.example", "anthropic.com", "x.api.anthropic.com",
+                           "api.anthropic.com.", "api.anthropic.com:443", "", "api.anthropic.co"})
+        EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistant", no, 443)) << no;
+    for (uint16_t port : {80, 8443, 25, 993, 0})
+        EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistant", "api.anthropic.com", port)) << port;
+}
+
+TEST(ConnectPolicy, OtherAppsAndUnknownCallersAreRefused) {
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.weather", "api.anthropic.com", 443));
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.maps", "imap.example.org", 993));
+    EXPECT_FALSE(fp::mayConnect("", "api.anthropic.com", 443));
+    EXPECT_FALSE(fp::mayConnect("com.freebsdx.assistantx", "api.anthropic.com", 443));
+}

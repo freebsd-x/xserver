@@ -214,7 +214,16 @@ inline bool isPrivateAddress(const struct sockaddr* sa) {
 
 // Direct connections, for what HTTP relaying can't carry. Mail speaks IMAP and
 // SMTP to whichever server the user set up, so it's the port that's limited.
-inline bool mayConnect(std::string_view app, uint16_t port) {
+// The Assistant posts JSON to the Claude API with its own key, which the relay
+// doesn't carry: it may reach that one host, over TLS, and nothing else.
+inline bool mayConnect(std::string_view app, std::string_view host, uint16_t port) {
+    if (app == "com.freebsdx.assistant") {
+        if (port != 443) return false;
+        std::string lower(host);
+        for (char& c : lower)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return lower == "api.anthropic.com";
+    }
     if (app != "com.freebsdx.mail") return false;
     for (uint16_t p : {uint16_t{25}, uint16_t{143}, uint16_t{465}, uint16_t{587}, uint16_t{993}})
         if (port == p) return true;

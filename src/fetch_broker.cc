@@ -192,7 +192,7 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
     const std::string host = wireString(req.host_);
     const uint16_t port = req.port_;
     const std::string app = verifiedAppId(client->fd());
-    if (app.empty() || (!fetch_policy::mayConnect(app, port) && !(app == "com.freebsdx.mail" && testPortAllowed(port)))) {
+    if (app.empty() || (!fetch_policy::mayConnect(app, host, port) && !(app == "com.freebsdx.mail" && testPortAllowed(port)))) {
         std::cerr << "[Fetch] DENIED: " << (app.empty() ? "unknown app" : app) << " connecting to " << host << ":" << port << "\n";
         replyConnect(client, msg.transaction_id_, shared::FetchStatus::Denied, "that port isn't allowed");
         return;
