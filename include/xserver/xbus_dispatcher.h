@@ -20,6 +20,10 @@ namespace fbx::xserver {
     // ShellOpcode::KeyboardGrab — defined by the compositor (main.cc), which
     // owns keyboard focus.
     void shellKeyboardGrab(bool on) noexcept;
+
+    // ShellOpcode::Alive — a trusted client answered (main.cc, which watches the shell: only
+    // the shell's answer counts).
+    void shellAnswered(const IpcSocket* from, uint32_t serial) noexcept;
 }
 
 namespace fbx::xserver {

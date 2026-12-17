@@ -9,6 +9,8 @@
 #include "xserver/drm_device.h"
 #include "xserver/event_loop.h"
 #include "xserver/shell_keeper.h"
+#include "xserver/shell_watch.h"
+#include <sys/user.h>
 #include "xserver/seat_manager.h"
 #include "xserver/xsessiond_device.h"
 #include "xserver/input_manager.h"
@@ -138,6 +140,8 @@ static pid_t g_shell_pid = -1;
 static pid_t g_session_group = -1;   // the shell's and its apps': the first shell's pid
 static ShellKeeper g_shell_keeper;
 static std::optional<ShellKeeper::Clock::time_point> g_shell_due;   // when to start the shell again
+static ShellWatch g_shell_watch;                                     // whether it still answers
+static std::optional<ShellKeeper::Clock::time_point> g_shell_frozen; // when it was stopped for it
 
 
 // For the dispatcher's Window gate: did this client register the surface?
@@ -239,6 +243,58 @@ static void start_shell(bool again) {
     }
     if (g_shell_pid < 0)
         std::cerr << "[xserver] FATAL: couldn't start xshell (no binary found)\n";
+    else
+        g_shell_watch.begin(ShellWatch::Clock::now());
+}
+
+void fbx::xserver::shellAnswered(const IpcSocket* from, uint32_t serial) noexcept {
+    const auto it = g_surface_clients.find(999u);
+    if (it != g_surface_clients.end() && it->second.get() == from)
+        g_shell_watch.answered(serial, ShellWatch::Clock::now());
+}
+
+// Stopped (a debugger, ^Z): not frozen.
+static bool shellStopped() noexcept {
+#ifdef __FreeBSD__
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, g_shell_pid};
+    struct kinfo_proc kp{};
+    size_t len = sizeof(kp);
+    return ::sysctl(mib, 4, &kp, &len, nullptr, 0) == 0 && len == sizeof(kp) && kp.ki_stat == SSTOP;
+#else
+    return false;
+#endif
+}
+
+// Is it still there to answer? Asked; or stopped, when it hasn't for long.
+static void watch_shell(ShellWatch::Clock::time_point now) {
+    if (g_shell_frozen) {   // stopped with SIGABRT (for a core, and its last words): or else
+        if (now - *g_shell_frozen >= std::chrono::seconds(3)) {
+            (void)::kill(g_shell_pid, SIGKILL);
+            g_shell_frozen = now;
+        }
+        return;
+    }
+    switch (g_shell_watch.tick(now, shellStopped())) {
+    case ShellWatch::Do::Nothing:
+        break;
+    case ShellWatch::Do::Ask: {
+        const auto it = g_surface_clients.find(999u);   // (not yet, while it starts)
+        if (it == g_surface_clients.end() || !it->second) break;
+        shared::XBusMessage msg{};
+        std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
+        msg.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::Alive);
+        const uint32_t serial = g_shell_watch.serial();
+        std::memcpy(msg.payload_, &serial, sizeof(serial));
+        (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+        break;
+    }
+    case ShellWatch::Do::Stop:
+        LOG_ERROR("The shell (pid {}) hasn't answered for {} s: it froze. Stopping it",
+                  g_shell_pid, (g_shell_watch.answeredOnce() ? ShellWatch::kFrozen : ShellWatch::kStarting).count());
+        (void)::kill(g_shell_pid, SIGABRT);
+        g_shell_frozen = now;
+        break;
+    }
 }
 
 void spawn_shell() {
@@ -254,8 +310,13 @@ static void tend_shell() {
     if (g_shell_pid > 0) {
         int status = 0;
         const pid_t r = ::waitpid(g_shell_pid, &status, WNOHANG);
-        if (r == 0 || (r < 0 && ::kill(g_shell_pid, 0) == 0)) return;   // running
-        const std::string how = r < 0 ? "ended"
+        if (r == 0 || (r < 0 && ::kill(g_shell_pid, 0) == 0)) {   // running
+            watch_shell(now);
+            return;
+        }
+        g_shell_watch.end();
+        const bool froze = std::exchange(g_shell_frozen, std::nullopt).has_value();
+        const std::string how = froze ? "froze, and was stopped" : r < 0 ? "ended"
             : WIFSIGNALED(status) ? std::string("crashed: ") + strsignal(WTERMSIG(status))
                                   : "ended with status " + std::to_string(WEXITSTATUS(status));
         // What it last said, kept from the next one's.
@@ -711,6 +772,8 @@ int main(int argc, char** argv) {
     // forget — never blocks; see shutdown_children).
     SessionService::init([]() {
         g_shell_due.reset();
+        g_shell_watch.end();
+        g_shell_frozen.reset();
         if (g_session_group > 0) {
             std::cout << "[xserver] Logout: signalling desktop session (pgrp "
                       << g_session_group << ")...\n";

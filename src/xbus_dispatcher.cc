@@ -1109,6 +1109,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             BroadcastWorkspaceChanged(static_cast<uint32_t>(stack->getActiveWorkspace()));
             RebuildAndBroadcastWindowList(stack);
         }
+        // The shell answers: it still runs. (Only the shell's own answer counts.)
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::Alive) && client->isTrusted()) {
+            uint32_t serial = 0;
+            std::memcpy(&serial, msg->payload_, sizeof(serial));
+            shellAnswered(client.get(), serial);
+        }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&
                  client->isTrusted()) {
