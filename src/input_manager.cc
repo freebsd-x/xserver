@@ -345,7 +345,7 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             auto* ptr = libinput_event_get_pointer_event(event);
             if (libinput_event_pointer_has_axis(ptr, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL)) {
                 double val = libinput_event_pointer_get_axis_value(ptr, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-                // libinput normalizes discrete scroll to ~3.0 per notch; pass as integer lines
+                // In libinput's degrees: 15 (shared::kWheelNotch) a notch of a mouse's wheel.
                 int32_t lines = static_cast<int32_t>(val);
                 if (lines == 0 && val != 0.0) lines = (val > 0.0) ? 1 : -1;
                 messages.push_back({

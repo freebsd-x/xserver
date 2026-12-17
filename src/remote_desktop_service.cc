@@ -614,13 +614,13 @@ void RemoteDesktopService::injectPointerEvent(uint8_t btn, uint16_t x, uint16_t 
         if ((btn & 0x08) && !(last_btn & 0x08)) {
             shared::InputMessage msg{};
             msg.type_    = shared::InputEventType::MouseWheel;
-            msg.value_b_ = -3; // scroll up = negative delta
+            msg.value_b_ = -shared::kWheelNotch; // a notch up
             pushInjectedInput(msg);
         }
         if ((btn & 0x10) && !(last_btn & 0x10)) {
             shared::InputMessage msg{};
             msg.type_    = shared::InputEventType::MouseWheel;
-            msg.value_b_ = 3; // scroll down = positive delta
+            msg.value_b_ = shared::kWheelNotch;  // a notch down
             pushInjectedInput(msg);
         }
 
