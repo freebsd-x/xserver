@@ -134,6 +134,7 @@ compositor_core_srcs = files(
   '../../../sdk/xrender/src/svg_engine.cc',
   # Wayland bridge
   '../../wayland-bridge/src/wayland_bridge.cc',
+  '../../wayland-bridge/src/clipboard.cc',
 )
 
 # ── All XBus services ──────────────────────────────────────────────────────────

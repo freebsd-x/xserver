@@ -135,6 +135,7 @@ namespace fbx::xserver {
 // What the shell alone is told (the input method's list of choices).
 std::vector<shared::XBusMessage> g_to_shell;
 bool SendToShell(const shared::XBusMessage& m) { g_to_shell.push_back(m); return true; }
+void tellClipboardChanged(const IpcSocket*, bool) {}
 }  // namespace fbx::xserver
 
 // Counts LockService::lock() calls (lock_service_stub.cc).
