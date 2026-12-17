@@ -275,6 +275,11 @@ const char* kSocketPath = [] {
 float cursor_x = 960.0f;
 float cursor_y = 540.0f;
 uint32_t focused_surface = 999;
+uint32_t g_focus_before_grab = 0;
+void focusShell() noexcept {
+    if (focused_surface != 999u) g_focus_before_grab = focused_surface;
+    focused_surface = 999u;
+}
 
 
 // Last cursor shape pushed to the DRM cursor plane (wp_cursor_shape enum; 1 =
@@ -309,6 +314,10 @@ uint32_t g_hover_surface = 999;
 // bare desktop).
 std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     if (shellregion::contains(p.x_, p.y_) && g_surface_clients.contains(999u)) return 999u;
+    // The taskbar is drawn over the windows that reach under it.
+    const auto& outs = window_stack.outputLayout();
+    if (!outs.empty() && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
+        g_surface_clients.contains(999u)) return 999u;
     return window_stack.bodyHitTest(p);
 }
 

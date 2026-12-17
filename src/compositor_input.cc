@@ -408,7 +408,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             // A click on one of the shell's popups goes to the shell,
             // even over an app window (no window chrome, no raise).
             const bool on_shell_popup = pointerTarget(mpos) == std::optional<uint32_t>(999u);
-            if (on_shell_popup) focused_surface = 999;
+            if (on_shell_popup) focusShell();
             // Check for resize zone first (takes priority over drag/focus)
             const TitleButton button = titleButtonAt(mpos).second;
             auto resize_hit = on_shell_popup || button != TitleButton::None ? decltype(window_stack.resizeHitTest(mpos)){}
@@ -445,6 +445,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 } else if (button == TitleButton::Minimize) {
                     window_stack.minimizeWindow(win_id);
                     focused_surface = 999;
+                    g_focus_before_grab = 0;   // (no popup gives it back to a window that's out of sight)
                 } else if (button == TitleButton::Maximize) {
                     window_stack.maximizeWindow(win_id);
                 } else if (isDoubleClick(win_id, mpos)) {
@@ -459,6 +460,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 if (body_hit) {
                     focused_surface = *body_hit;
                     window_stack.raiseToFocus(*body_hit);
+                } else if (!on_shell_popup && g_surface_clients.contains(999u)) {
+                    focusShell();   // the desktop or the taskbar, with no window there: the press is the shell's
                 }
             }
             } // end else (not resize_hit)
@@ -504,7 +507,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         };
         auto title_hit = window_stack.hitTest(tpos);
         if (pointerTarget(tpos) == std::optional<uint32_t>(999u)) {
-            focused_surface = 999;   // a tap on one of the shell's popups
+            focusShell();            // a tap on one of the shell's popups
         } else if (title_hit) {
             focused_surface = *title_hit;
             window_stack.raiseToFocus(*title_hit);
@@ -513,6 +516,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             if (body_hit) {
                 focused_surface = *body_hit;
                 window_stack.raiseToFocus(*body_hit);
+            } else if (g_surface_clients.contains(999u)) {
+                focusShell();
             }
         }
     }

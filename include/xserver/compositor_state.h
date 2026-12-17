@@ -83,6 +83,8 @@ extern KeyRepeat g_key_repeat;
 extern float cursor_x;
 extern float cursor_y;
 extern uint32_t focused_surface;
+extern uint32_t g_focus_before_grab;   // the window that had it before the shell; it gets it back when a popup closes
+void focusShell() noexcept;
 extern uint32_t g_cursor_shape;
 extern float g_cursor_size_factor;
 // Reduce motion (an accessibility setting): windows open, close, move and

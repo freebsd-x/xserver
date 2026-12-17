@@ -244,11 +244,9 @@ static void shutdown_children() noexcept {
 // (search, launcher, quick note…), keys go to the shell; then back to the
 // window that had them. (Super+Space opened search, but typing still went to
 // the app underneath.)
-static uint32_t g_focus_before_grab = 0;
 void fbx::xserver::shellKeyboardGrab(bool on) noexcept {
     if (on) {
-        if (focused_surface != 999u) g_focus_before_grab = focused_surface;
-        focused_surface = 999u;
+        focusShell();
     } else if (focused_surface == 999u) {
         if (g_focus_before_grab && g_surface_clients.contains(g_focus_before_grab))
             focused_surface = g_focus_before_grab;
