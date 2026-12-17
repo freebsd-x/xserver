@@ -142,7 +142,8 @@ TEST(Hci, InquiryResultsAllThreeKinds) {
     std::vector<uint8_t> p{1};
     p.insert(p.end(), kA.b.begin(), kA.b.end());
     p.insert(p.end(), {1, 0, 0, 0x40, 0x25, 0x00, 0x11, 0x22});
-    auto e = hci::parseEvent(event(hci::ev::InquiryResult, p));
+    const auto packet = event(hci::ev::InquiryResult, p);   // (the event only points into it)
+    auto e = hci::parseEvent(packet);
     auto hits = hci::parseInquiryResults(*e);
     ASSERT_EQ(hits.size(), 1u);
     EXPECT_EQ(hits[0].addr, kA);
