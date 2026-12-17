@@ -7,7 +7,10 @@
 #include <string_view>
 #include <vector>
 #include <cstdint>
+#include <atomic>
+#include <memory>
 #include <expected>
+#include <mutex>
 #include <system_error>
 
 namespace fbx::xserver {
@@ -34,6 +37,14 @@ public:
     // Legacy API — allocates a std::vector<uint8_t>. Kept for callers outside the
     // main dispatch loop (e.g., tests, SDK client library).
     std::expected<std::pair<std::vector<uint8_t>, UniqueFd>, std::error_code> receiveMessage() const noexcept;
+
+    // The kernel may take only the first part of a message when the peer's buffer is
+    // nearly full (FreeBSD's SEQPACKET, non-blocking): the rest is kept and goes first,
+    // as soon as there's room, so the message arrives whole. Meanwhile others are refused
+    // (EAGAIN), as when the buffer is full. flushUnsent(): sends what it can of that rest,
+    // without waiting; true once none is left. hasUnsent(): whether some is.
+    bool flushUnsent() const noexcept;
+    [[nodiscard]] bool hasUnsent() const noexcept { return parts_ && parts_->has_unsent.load(std::memory_order_relaxed); }
 
     static constexpr uint32_t kSendLogInterval = 10'000; // log every N sendmsg calls
 
@@ -63,6 +74,21 @@ public:
 
 private:
     UniqueFd fd_;
+    bool flushLocked() const noexcept;
+    std::expected<size_t, std::error_code> receiveWhole(uint8_t* buf, size_t cap, UniqueFd& out_fd) const noexcept;
+    // (Behind a pointer, so that the socket can still be moved.)
+    struct Parts {
+        std::mutex send_mu;                    // (threads send on one socket: messages mustn't mix)
+        std::vector<uint8_t> unsent;           // the rest of a message the kernel took part of
+        std::atomic<bool> has_unsent{false};
+        std::mutex recv_mu;
+        std::vector<uint8_t> part;             // the first part of a message whose rest hasn't come
+        UniqueFd part_fd;                      // (and the descriptor that came with it)
+        bool peer_marks = false;               // the peer marks its messages' ends (MSG_EOR): one
+                                               // without the mark is then a part (a peer that doesn't, a
+                                               // datagram socket's, never marks one)
+    };
+    std::unique_ptr<Parts> parts_ = std::make_unique<Parts>();
     std::string socket_path_;
     bool is_trusted_{false};
     bool is_tester_{false};

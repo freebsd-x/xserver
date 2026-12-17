@@ -53,6 +53,9 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
 UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept;
 
 void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client);
+// The rest of a message the kernel took only part of (IpcSocket::flushUnsent), for each
+// client there's room for now.
+void FlushUnsentToClients() noexcept;
 void InjectInputAction(const shared::InputMessage& input_msg);
 void BroadcastNotification(const shared::NotificationPayload& payload);
 void BroadcastNotificationDismiss(uint32_t id);

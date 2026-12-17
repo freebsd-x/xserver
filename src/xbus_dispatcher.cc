@@ -494,6 +494,12 @@ void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client) {
     if (is_bridge) g_present_feedback_client = client;
 }
 
+void FlushUnsentToClients() noexcept {
+    std::lock_guard<std::mutex> lock(g_clients_mutex);
+    for (const auto& weak : g_active_clients)
+        if (auto client = weak.lock(); client && client->hasUnsent()) (void)client->flushUnsent();
+}
+
 void BroadcastThemeChanged() {
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     shared::InputMessage theme_msg{

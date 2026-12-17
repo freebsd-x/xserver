@@ -151,6 +151,7 @@ void acceptClient(CompositorContext& c) {
         auto c_sock = std::make_shared<IpcSocket>(UniqueFd(c_fd));
         RegisterClientForBroadcast(c_sock);
         (void)loop->addFd(c_fd, [c_sock, c_fd, comp, screen_w, screen_h, drm_ptr]() {
+            (void)c_sock->flushUnsent();   // (it reads: maybe there's room for the rest of one now)
             // Zero-alloc receive: data lands in a pool slot, no heap allocation.
             UniqueFd f;
             auto slot_res = c_sock->receiveIntoSlot(XBusMessagePool::global(), f);

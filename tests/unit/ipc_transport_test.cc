@@ -20,6 +20,12 @@
 #include <fcntl.h>
 #include <cstring>
 #include <vector>
+#include <cerrno>
+#include <chrono>
+#include <atomic>
+#include <map>
+#include <poll.h>
+#include <thread>
 
 using fbx::xserver::IpcSocket;
 using fbx::xserver::UniqueFd;
@@ -113,4 +119,97 @@ TEST(IpcTransportTest, FileDescriptorTravelsWithMessage) {
     auto r = p.b.receiveMessage();
     ASSERT_TRUE(r.has_value());
     EXPECT_GE(r->second.get(), 0);  // a valid fd was received
+}
+
+// A reader that falls behind: the kernel may take only the first part of a message, and
+// the next was then joined to it (one wrong message instead of two). Each message that
+// was taken must arrive whole, alone and in order; one that wasn't is refused (EAGAIN).
+// The reader may find a message's first part before its rest was sent: it waits for it.
+static void slowReader(size_t size) {
+    SeqPair p;
+    constexpr uint32_t kCount = 20000;
+    std::vector<uint32_t> taken, got;
+    std::map<size_t, int> sizes;
+    std::thread reader([&] {
+        for (int n = 0;; ++n) {
+            if (n % 50 == 0) std::this_thread::sleep_for(std::chrono::microseconds(300));
+            pollfd f{p.sv[1], POLLIN, 0};
+            if (::poll(&f, 1, 1000) <= 0) break;
+            auto got_one = p.b.receiveMessage();   // (as the desktop and apps read)
+            if (!got_one) {
+                if (got_one.error() == std::errc::resource_unavailable_try_again) continue;   // only a part yet
+                break;
+            }
+            const auto& buf = got_one->first;
+            const size_t r = buf.size();
+            ++sizes[r];
+            if (r != size) continue;
+            uint32_t id = 0, last = 0;
+            std::memcpy(&id, buf.data(), 4);
+            std::memcpy(&last, buf.data() + size - 4, 4);
+            if (id == last) got.push_back(id);
+        }
+    });
+    std::vector<uint8_t> m(size);
+    for (uint32_t i = 0; i < kCount; ++i) {
+        std::memcpy(m.data(), &i, 4);
+        std::memcpy(m.data() + size - 4, &i, 4);
+        const auto r = p.a.sendMessage(m);
+        if (r) { taken.push_back(i); continue; }
+        ASSERT_EQ(r.error().value(), EAGAIN) << r.error().message();   // refused, as when it's full
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    for (int i = 0; i < 100 && !p.a.flushUnsent(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    reader.join();
+    EXPECT_EQ(sizes.size(), 1u) << "messages of " << sizes.rbegin()->first << " bytes among those of " << size;
+    EXPECT_EQ(got, taken);
+    EXPECT_LT(taken.size(), kCount);   // (the reader did fall behind)
+}
+
+TEST(IpcTransportTest, ASlowReaderGetsWholeInputMessages) { slowReader(sizeof(fbx::shared::InputMessage)); }
+TEST(IpcTransportTest, ASlowReaderGetsWholeRenderMessages) { slowReader(sizeof(fbx::shared::RenderMessage)); }
+TEST(IpcTransportTest, ASlowReaderGetsWholeXBusMessages) { slowReader(sizeof(XBusMessage)); }
+TEST(IpcTransportTest, ASlowReaderGetsWholeMessagesOf340Bytes) { slowReader(340); }
+
+// Threads that send on one socket at once (the desktop sends from several), to a slow reader:
+// no message is mixed with another, even when the kernel takes only part of one.
+TEST(IpcTransportTest, ThreadsSendingTogetherDontMix) {
+    int sv[2]; ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv));
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    fcntl(sv[1], F_SETFL, O_NONBLOCK);
+    IpcSocket a{UniqueFd(sv[0])};
+    IpcSocket rx{UniqueFd(sv[1])};
+    constexpr size_t kSize = 300; constexpr int kThreads = 4, kEach = 5000;
+    std::atomic<int> taken{0};
+    int got = 0, bad = 0;
+    std::thread reader([&] {
+        std::vector<uint8_t> b(4096);
+        for (int n = 0;; ++n) {
+            if (n % 40 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            pollfd f{sv[1], POLLIN, 0};
+            if (::poll(&f, 1, 1000) <= 0) break;
+            auto g = rx.receiveMessage();
+            if (!g) { if (g.error() == std::errc::resource_unavailable_try_again) continue; break; }
+            b = g->first;
+            const ssize_t r = static_cast<ssize_t>(b.size());
+            bool same = static_cast<size_t>(r) == kSize;
+            for (size_t i = 1; same && i < kSize; ++i) same = b[i] == b[0];
+            if (same) ++got; else ++bad;
+        }
+    });
+    std::vector<std::thread> senders;
+    for (int t = 0; t < kThreads; ++t)
+        senders.emplace_back([&, t] {
+            std::vector<uint8_t> m(kSize, static_cast<uint8_t>(t + 1));
+            for (int i = 0; i < kEach; ++i) {
+                if (a.sendMessage(m)) ++taken;
+                else std::this_thread::sleep_for(std::chrono::microseconds(100));
+                if (i % 7 == 0) (void)a.flushUnsent();
+            }
+        });
+    for (auto& s : senders) s.join();
+    for (int i = 0; i < 200 && !a.flushUnsent(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    reader.join();
+    EXPECT_EQ(bad, 0);
+    EXPECT_EQ(got, taken.load());
 }

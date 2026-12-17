@@ -1257,7 +1257,10 @@ int main(int argc, char** argv) {
 
     // The frame loop (compositor_frames.cc), every 16 ms: composites and shows a
     // frame when something changed, and feeds in injected input.
-    (void)loop->addTimer(1, 16, [&ctx]() { renderTick(ctx); });
+    (void)loop->addTimer(1, 16, [&ctx]() {
+        FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
+        renderTick(ctx);
+    });
 
     if (input) {
         (void)loop->addFd(input->getFd(), [&]() {

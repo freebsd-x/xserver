@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stddef.h>
 #include <time.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 
@@ -112,6 +113,9 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
         std::memcpy(CMSG_DATA(cmsg), &fd_to_send, sizeof(int));
     }
 
+    std::lock_guard lock(parts_->send_mu);
+    if (!flushLocked()) return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
+
     // Time the sendmsg(2) syscall with CLOCK_MONOTONIC.
     // Atomic counters avoid any lock on the hot path; we only log periodically.
     static std::atomic<uint64_t> g_total_ns{0};
@@ -131,6 +135,15 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
     if (sent < 0) {
         return std::unexpected(std::error_code(errno, std::generic_category()));
     }
+    // Only its first part: the rest goes before anything else, or the next message would
+    // be joined to it. (A descriptor went with the first part.)
+    const size_t whole = iov[0].iov_len;
+    if (static_cast<size_t>(sent) < whole) {
+        const auto* from = static_cast<const uint8_t*>(iov[0].iov_base);
+        parts_->unsent.assign(from + sent, from + whole);
+        parts_->has_unsent.store(true, std::memory_order_relaxed);
+        (void)flushLocked();
+    }
 
     uint64_t elapsed_ns = static_cast<uint64_t>(t1.tv_sec  - t0.tv_sec)  * 1'000'000'000ULL
                         + static_cast<uint64_t>(t1.tv_nsec - t0.tv_nsec);
@@ -147,51 +160,93 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
     return {};
 }
 
+bool IpcSocket::flushLocked() const noexcept {
+    while (!parts_->unsent.empty()) {
+        const ssize_t n = ::send(fd_.get(), parts_->unsent.data(), parts_->unsent.size(), MSG_EOR | MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) return false;
+            parts_->unsent.clear();   // (gone: what's sent next says so)
+            break;
+        }
+        parts_->unsent.erase(parts_->unsent.begin(), parts_->unsent.begin() + n);
+    }
+    parts_->has_unsent.store(false, std::memory_order_relaxed);
+    return true;
+}
+
+bool IpcSocket::flushUnsent() const noexcept {
+    if (!hasUnsent()) return true;
+    std::lock_guard lock(parts_->send_mu);
+    return flushLocked();
+}
+
+// One whole message into buf: a part read before the rest was sent (FreeBSD marks the last
+// part with MSG_EOR, when the sender asks: ours do) is kept until the rest comes, meanwhile
+// EAGAIN. Its length, or an
+// error as recvmsg's.
+std::expected<size_t, std::error_code> IpcSocket::receiveWhole(uint8_t* buf, size_t cap, UniqueFd& out_fd) const noexcept {
+    std::lock_guard lock(parts_->recv_mu);
+    size_t len = std::min(parts_->part.size(), cap);
+    std::memcpy(buf, parts_->part.data(), len);
+    for (;;) {
+        char control[CMSG_SPACE(sizeof(int))];
+        struct iovec iov{buf + len, cap - len};
+        struct msghdr mhdr{};
+        mhdr.msg_iov        = &iov;
+        mhdr.msg_iovlen     = 1;
+        mhdr.msg_control    = control;
+        mhdr.msg_controllen = sizeof(control);
+        const ssize_t n = recvmsg(fd_.get(), &mhdr, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
+            return std::unexpected(std::error_code(errno, std::generic_category()));
+        }
+        if (n == 0)
+            return std::unexpected(std::make_error_code(std::errc::connection_aborted));
+        // A truncated datagram means a message exceeded the buffer (guarded against at
+        // compile time above, so this is defence-in-depth). Log rather than error: the
+        // caller treats any non-EAGAIN error as a client disconnect, and dropping the
+        // connection over one oversized frame would be worse.
+        if (mhdr.msg_flags & MSG_TRUNC)
+            std::cerr << "[IpcSocket] WARNING: datagram truncated to " << len + n
+                      << " bytes (exceeds the buffer); tail discarded by kernel\n";
+        if (mhdr.msg_flags & MSG_CTRUNC)
+            std::cerr << "[IpcSocket] WARNING: ancillary data (SCM_RIGHTS fd) truncated on recvmsg\n";
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&mhdr);
+        if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+            int fd;
+            std::memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
+            parts_->part_fd = UniqueFd(fd);
+        }
+        len += static_cast<size_t>(n);
+#ifdef __FreeBSD__
+        if (mhdr.msg_flags & MSG_EOR) parts_->peer_marks = true;
+        const bool last = !parts_->peer_marks || (mhdr.msg_flags & (MSG_EOR | MSG_TRUNC)) || len >= cap;
+#else
+        const bool last = true;   // (elsewhere a record is read whole)
+#endif
+        if (last) {
+            parts_->part.clear();
+            out_fd = std::move(parts_->part_fd);
+            return len;
+        }
+        parts_->part.assign(buf, buf + len);   // the rest comes after
+    }
+}
+
 std::expected<XBusMessagePool::PooledSlot, std::error_code>
 IpcSocket::receiveIntoSlot(XBusMessagePool& pool, UniqueFd& out_fd) const noexcept {
     if (!fd_.isValid())
         return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
-
     auto owned = pool.acquireOwned();  // never null (thread_local fallback)
     XBusMessagePool::Slot* slot = owned.get();
     slot->byte_count_ = 0;
-
-    char control[CMSG_SPACE(sizeof(int))];
-    struct iovec iov{ slot->buf_, sizeof(slot->buf_) };
-    struct msghdr mhdr{};
-    mhdr.msg_iov        = &iov;
-    mhdr.msg_iovlen     = 1;
-    mhdr.msg_control    = control;
-    mhdr.msg_controllen = sizeof(control);
-
-    ssize_t n = recvmsg(fd_.get(), &mhdr, 0);
-    if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
-        return std::unexpected(std::error_code(errno, std::generic_category()));
-    }
-    if (n == 0)
-        return std::unexpected(std::make_error_code(std::errc::connection_aborted));
-
-    // A truncated datagram means a message exceeded the slot buffer (guarded
-    // against at compile time above, so this is defence-in-depth). Log rather
-    // than error: the caller treats any non-EAGAIN error as a client disconnect,
-    // and dropping the connection over one oversized frame would be worse.
-    if (mhdr.msg_flags & MSG_TRUNC)
-        std::cerr << "[IpcSocket] WARNING: datagram truncated to " << n
-                  << " bytes (exceeds slot buffer); tail discarded by kernel\n";
-    if (mhdr.msg_flags & MSG_CTRUNC)
-        std::cerr << "[IpcSocket] WARNING: ancillary data (SCM_RIGHTS fd) truncated on recvmsg\n";
-
-    slot->byte_count_ = n;
-
-    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&mhdr);
-    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-        int fd;
-        std::memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
-        out_fd = UniqueFd(fd);
-    }
-
+    const auto n = receiveWhole(reinterpret_cast<uint8_t*>(slot->buf_), sizeof(slot->buf_), out_fd);
+    if (!n) return std::unexpected(n.error());
+    slot->byte_count_ = *n;
     return owned;
 }
 
@@ -199,51 +254,11 @@ std::expected<std::pair<std::vector<uint8_t>, UniqueFd>, std::error_code> IpcSoc
     if (!fd_.isValid()) {
         return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
     }
-
-    char buf[4096];
-    char control[CMSG_SPACE(sizeof(int))];
-
-    struct iovec iov[1];
-    iov[0].iov_base = buf;
-    iov[0].iov_len = sizeof(buf);
-
-    struct msghdr msg;
-    std::memset(&msg, 0, sizeof(msg));
-    msg.msg_iov = iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control;
-    msg.msg_controllen = sizeof(control);
-
-    ssize_t bytes_read = recvmsg(fd_.get(), &msg, 0);
-    
-    if (bytes_read < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
-        return std::unexpected(std::error_code(errno, std::generic_category()));
-    } else if (bytes_read == 0) {
-        return std::unexpected(std::make_error_code(std::errc::connection_aborted));
-    }
-
-    // Oversized datagram (see receiveIntoSlot): the tail is already discarded by
-    // the kernel. Log rather than error — this caller path also treats non-EAGAIN
-    // errors as a fatal disconnect. Compile-time static_asserts keep this
-    // unreachable for the current message set.
-    if (msg.msg_flags & MSG_TRUNC)
-        std::cerr << "[IpcSocket] WARNING: datagram truncated to " << bytes_read
-                  << " bytes (exceeds 4 KiB buffer); tail discarded by kernel\n";
-    if (msg.msg_flags & MSG_CTRUNC)
-        std::cerr << "[IpcSocket] WARNING: ancillary data (SCM_RIGHTS fd) truncated on recvmsg\n";
-
-    std::vector<uint8_t> received_data(buf, buf + bytes_read);
+    uint8_t buf[4096];
     UniqueFd received_fd;
-
-    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
-    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-        int fd;
-        std::memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
-        received_fd = UniqueFd(fd);
-    }
-
-    return std::make_pair(received_data, std::move(received_fd));
+    const auto n = receiveWhole(buf, sizeof(buf), received_fd);
+    if (!n) return std::unexpected(n.error());
+    return std::make_pair(std::vector<uint8_t>(buf, buf + *n), std::move(received_fd));
 }
 
 } // namespace fbx::xserver
