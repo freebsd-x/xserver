@@ -73,7 +73,9 @@ shared::PowerState PowerService::getPowerState() noexcept {
         else
             st.battery_state_ = 0; // discharging
     } else {
-        st.battery_state_ = 2; // assume full on desktop
+        // No hw.acpi.battery at all: a desktop (this iMac), with no battery to show.
+        // (It said "full", and the taskbar showed a battery at 100%.)
+        st.battery_state_ = 3; // absent
     }
 
     // hw.acpi.battery.time: minutes remaining; -1 if unknown/charging
