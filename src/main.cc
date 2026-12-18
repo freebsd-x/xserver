@@ -59,6 +59,7 @@
 #include "xserver/notif_services.h"
 #include "xserver/lock_service.h"
 #include "xserver/idle_service.h"
+#include "xserver/update_service.h"
 #include "xserver/terminal_service.h"
 #include "xserver/login_service.h"
 #include "xserver/session_service.h"
@@ -440,7 +441,7 @@ int main(int argc, char** argv) {
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
         if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
-        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); }
+        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
             auto token = remote_test::takeToken(std::string(arg.substr(14)));
             if (token.empty()) {

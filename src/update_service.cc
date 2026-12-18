@@ -24,7 +24,15 @@ static std::atomic<bool>     g_update_check_inflight{false};
 
 // Runs `pkg version -l '<'` and returns the number of outdated packages.
 // Returns 0 on any error (pkg not installed, etc.). Blocking — background only.
+static std::atomic<bool> g_without_pkg{false};
+
+void UpdateService::withoutPkg() noexcept { g_without_pkg = true; }
+
 static uint32_t queryPendingUpdatesBlocking() noexcept {
+    if (g_without_pkg) {
+        const char* n = std::getenv("FBX_PKG_UPDATES");
+        return n ? static_cast<uint32_t>(std::strtoul(n, nullptr, 10)) : 0;
+    }
     // posix_spawn, not popen (see async_shell.h — popen deadlocks the forked child on
     // a libc stdio lock in the multithreaded compositor).
     // One line per outdated package (counted here rather than by `| wc -l`).
