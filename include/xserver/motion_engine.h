@@ -6,7 +6,7 @@ namespace fbx::xserver {
 
 class MotionEngine {
 public:
-    // reduce_motion: positions, sizes and scale jump to their targets; fades still ease.
+    // reduce_motion: positions, sizes, scale and fades jump to their targets.
     static void step(float dt, WindowStack& window_stack, bool reduce_motion = false) noexcept;
 };
 

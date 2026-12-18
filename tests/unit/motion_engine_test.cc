@@ -35,7 +35,7 @@ TEST_F(MotionEngineTest, WindowConvergesToTargetPosition) {
     EXPECT_NEAR(wins[0].position_.y_, 100.0f, 0.5f);
 }
 
-TEST_F(MotionEngineTest, ReducedMotionJumpsButStillFades) {
+TEST_F(MotionEngineTest, ReducedMotionJumpsAndDoesNotFade) {
     ws_.addWindow(1, VK_NULL_HANDLE, 800, 600);
     auto& wins = ws_.getWindowsMutable();
     wins[0].position_        = {0.0f, 0.0f};
@@ -50,8 +50,7 @@ TEST_F(MotionEngineTest, ReducedMotionJumpsButStillFades) {
     EXPECT_FLOAT_EQ(wins[0].position_.y_, 100.0f);
     EXPECT_FLOAT_EQ(wins[0].scale_, 1.0f);
     EXPECT_FLOAT_EQ(ws_.scene_offset_, -1920.0f);
-    EXPECT_GT(wins[0].opacity_, 0.0f);                 // the fade has begun…
-    EXPECT_LT(wins[0].opacity_, 1.0f);                 // …and isn't over
+    EXPECT_FLOAT_EQ(wins[0].opacity_, 1.0f);          // no fade either (#36)
 }
 
 TEST_F(MotionEngineTest, WindowAlreadyAtTargetRemainsStable) {
@@ -173,4 +172,79 @@ TEST_F(MotionEngineTest, ZeroDtDoesNotCrash) {
     EXPECT_NO_FATAL_FAILURE(MotionEngine::step(0.0f, ws_));
 }
 
-} // namespace fbx::xserver::testing
+// ── #36: opening, closing, minimizing ─────────────────────────────────────────
+
+static VkImage fakeImage() { return reinterpret_cast<VkImage>(uintptr_t{0x1000}); }
+
+TEST_F(MotionEngineTest, OpensSmallerAndGrows) {
+    ws_.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    auto& w = ws_.getWindowsMutable()[0];
+    EXPECT_FLOAT_EQ(w.scale_, WindowStack::kOpeningScale);
+    EXPECT_FLOAT_EQ(w.opacity_, 0.0f);
+    stepN(ws_, 60);
+    EXPECT_FLOAT_EQ(w.scale_, 1.0f);
+    EXPECT_FLOAT_EQ(w.opacity_, 1.0f);
+}
+
+TEST_F(MotionEngineTest, DrawnShrunkAboutItsMiddle) {
+    ws_.setScreenSize(1920, 1080);
+    ws_.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    auto& w = ws_.getWindowsMutable()[0];
+    w.position_ = w.target_position_ = {100, 100};
+    w.scale_ = w.target_scale_ = 0.5f;
+    const auto drawn = ws_.getWindowsForOutput(0);
+    ASSERT_EQ(drawn.size(), 1u);
+    EXPECT_FLOAT_EQ(drawn[0].size_.width_, 400.0f);
+    EXPECT_FLOAT_EQ(drawn[0].position_.x_ + drawn[0].size_.width_ * 0.5f, 500.0f);   // the same middle
+    EXPECT_FLOAT_EQ(drawn[0].position_.y_ + drawn[0].size_.height_ * 0.5f, 400.0f);
+    EXPECT_FLOAT_EQ(w.size_.width_, 800.0f);                                          // (where it is, for input)
+}
+
+TEST_F(MotionEngineTest, ClosedFadesOutThenGoes) {
+    ws_.setScreenSize(1920, 1080);
+    ws_.addWindow(1, fakeImage(), 800, 600);
+    stepN(ws_, 60);
+    ws_.removeWindow(1);
+    EXPECT_TRUE(ws_.getWindows().empty());                 // gone for everything else
+    ASSERT_EQ(ws_.fading().size(), 1u);
+    ASSERT_EQ(ws_.getWindowsForOutput(0).size(), 1u);       // still drawn
+    stepN(ws_, 4);
+    ASSERT_EQ(ws_.fading().size(), 1u);
+    EXPECT_LT(ws_.fading()[0].opacity_, 1.0f);
+    EXPECT_LT(ws_.fading()[0].scale_, 1.0f);
+    stepN(ws_, 60);
+    EXPECT_TRUE(ws_.fading().empty());
+    EXPECT_TRUE(ws_.getWindowsForOutput(0).empty());
+}
+
+TEST_F(MotionEngineTest, ClosedWithReduceMotionGoesAtOnce) {
+    ws_.addWindow(1, fakeImage(), 800, 600);
+    MotionEngine::step(1.0f / 60.0f, ws_, /*reduce_motion=*/true);
+    ws_.removeWindow(1);
+    EXPECT_TRUE(ws_.fading().empty());
+}
+
+TEST_F(MotionEngineTest, MinimizesIntoItsTaskbarButton) {
+    ws_.setScreenSize(1920, 1080);
+    ws_.addWindow(1, fakeImage(), 800, 600);
+    stepN(ws_, 60);
+    ws_.setTaskbarSpot(1, {500, 1050});
+    ws_.minimizeWindow(1);
+    stepN(ws_, 90);
+    const auto& w = ws_.getWindows()[0];
+    EXPECT_EQ(w.scale_about_, Window::About::Point);
+    EXPECT_FLOAT_EQ(w.scale_, WindowStack::kMinimizedScale);
+    const auto drawn = ws_.getWindowsForOutput(0);
+    ASSERT_EQ(drawn.size(), 1u);
+    const float cx = drawn[0].position_.x_ + drawn[0].size_.width_ * 0.5f, cy = drawn[0].position_.y_ + drawn[0].size_.height_ * 0.5f;
+    EXPECT_NEAR(cx, 500.0f, 80.0f);                        // shrunk toward the button
+    EXPECT_GT(cy, 900.0f);
+    EXPECT_LT(drawn[0].size_.width_, 800.0f * 0.2f);
+
+    ws_.raiseToFocus(1);                                   // back out of it
+    stepN(ws_, 90);
+    EXPECT_FLOAT_EQ(ws_.getWindows()[0].scale_, 1.0f);
+    EXPECT_EQ(ws_.getWindows()[0].scale_about_, Window::About::Middle);
+}
+
+}  // namespace fbx::xserver::testing

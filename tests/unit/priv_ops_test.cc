@@ -312,3 +312,72 @@ TEST(PrivOps, ProfileVpnAndSnapshot) {
     EXPECT_TRUE(validateOp(kZfsSnapshot, "1"));
     for (const char* a : {"", "zroot", "zroot/home@x"}) EXPECT_FALSE(validateOp(kZfsSnapshot, a)) << a;
 }
+
+// ── Accounts (#37) ──
+namespace acc = fbx::xserver::accounts;
+
+TEST(PrivOps, AccountActionsTakeOnlyWhatTheySay) {
+    EXPECT_TRUE(validateOp(kAccountPicture, "1"));
+    EXPECT_TRUE(validateOp(kAccountPicture, "0"));
+    for (const char* a : {"", "2", "/etc/passwd", "1 "}) EXPECT_FALSE(validateOp(kAccountPicture, a)) << a;
+    EXPECT_TRUE(validateOp(kAccountName, "Sam Lee"));
+    EXPECT_TRUE(validateOp(kAccountName, "Jos\xc3\xa9 \xea\xb9\x80"));   // (accents, Hangul)
+    for (const char* a : {"", "Sam:Lee", "Sam,Room 4", "Sam\nroot::0:0", " Sam", "Sam\t"})
+        EXPECT_FALSE(validateOp(kAccountName, a)) << a;
+    EXPECT_FALSE(validateOp(kAccountName, std::string(65, 'a')));
+    EXPECT_TRUE(validateOp(kAccountPassword, "old one\nnew one"));
+    for (const char* a : {"", "no line end", "\nnew", "old\n", "old\nnew\nmore", "old\nn\x01"})
+        EXPECT_FALSE(validateOp(kAccountPassword, a)) << a;
+    EXPECT_TRUE(validateOp(kAccountAdd, "alex:0:Alex Kim\nsecret"));
+    EXPECT_TRUE(validateOp(kAccountAdd, "jo_2:1:Jo\nsecret"));
+    for (const char* a : {"alex:0:Alex Kim", "alex:2:Alex\nx", "Alex:0:Alex\nx", "-alex:0:A\nx", "root:1:Root\nx",
+                          "al/ex:0:A\nx", "alex:0:\nx", "alex:0:A:b\nx", "alex::A\nx", "alex:0:A\n", "abcdefghijklmnopq:0:A\nx"})
+        EXPECT_FALSE(validateOp(kAccountAdd, a)) << a;
+    EXPECT_TRUE(validateOp(kAccountRemove, "alex:0"));
+    EXPECT_TRUE(validateOp(kAccountRemove, "alex:1"));
+    for (const char* a : {"alex", "alex:2", ":1", "root:0", "../x:1", "alex:1:1"}) EXPECT_FALSE(validateOp(kAccountRemove, a)) << a;
+    EXPECT_TRUE(carriesPassword(kAccountPassword));
+    EXPECT_TRUE(carriesPassword(kAccountAdd));
+    EXPECT_FALSE(carriesPassword(kAccountName));
+}
+
+TEST(PrivOps, AccountPicturesArePngOrJpegOnly) {
+    const uint8_t png[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0};
+    const uint8_t jpg[] = {0xff, 0xd8, 0xff, 0xe0};
+    const uint8_t svg[] = {'<', 's', 'v', 'g', '>', 0, 0, 0};
+    EXPECT_TRUE(acc::pictureKind(png, sizeof(png)));
+    EXPECT_TRUE(acc::pictureKind(jpg, sizeof(jpg)));
+    EXPECT_FALSE(acc::pictureKind(svg, sizeof(svg)));
+    EXPECT_FALSE(acc::pictureKind(png, 4));
+}
+
+TEST(PrivOps, WhoMayRemoveWhom) {
+    const auto all = acc::readPasswd(
+        "root:*:0:0:Charlie &:/root:/bin/sh\n"
+        "daemon:*:1:1:Owner of many system processes:/root:/usr/sbin/nologin\n"
+        "sam:*:1001:1001:Sam Lee,Room 4:/home/sam:/bin/sh\n"
+        "alex:*:1002:1002:Alex Kim:/home/alex:/bin/sh\n"
+        "jo:*:1003:1003:Jo:/home/jo:/usr/sbin/nologin\n");
+    ASSERT_EQ(all.size(), 5u);
+    EXPECT_EQ(acc::byLogin(all, "sam")->full_name, "Sam Lee");
+    EXPECT_FALSE(acc::isPerson(*acc::byLogin(all, "daemon")));
+    EXPECT_FALSE(acc::isPerson(*acc::byLogin(all, "jo")));
+    const auto admins = acc::admins("wheel:*:0:root,sam\nstaff:*:20:alex\n", all);
+    const auto& sam = *acc::byLogin(all, "sam");
+    const auto& alex = *acc::byLogin(all, "alex");
+    EXPECT_EQ(acc::mayRemove(sam, "alex", all, admins), acc::Refusal::None);
+    EXPECT_EQ(acc::mayRemove(sam, "sam", all, admins), acc::Refusal::Self);
+    EXPECT_EQ(acc::mayRemove(sam, "daemon", all, admins), acc::Refusal::NoSuchPerson);
+    EXPECT_EQ(acc::mayRemove(sam, "jo", all, admins), acc::Refusal::NoSuchPerson);
+    EXPECT_EQ(acc::mayRemove(alex, "sam", all, admins), acc::Refusal::NotAdmin);
+}
+
+TEST(PrivOps, AccountCommandLinesAreFixed) {
+    const acc::NewPerson p{"alex", true, "Alex Kim", "secret"};
+    const auto a = acc::addArgv({}, p);
+    EXPECT_EQ(a, (std::vector<std::string>{"pw", "useradd", "-n", "alex", "-m", "-c", "Alex Kim", "-s", "sh", "-G", "wheel", "-h", "0"}));
+    for (const auto& s : a) EXPECT_EQ(s.find("secret"), std::string::npos);   // (the password goes on standard input)
+    EXPECT_EQ(acc::removeArgv({"/t/etc", "/t/home"}, "alex", true),
+              (std::vector<std::string>{"pw", "-V", "/t/etc", "userdel", "-n", "alex", "-r"}));
+    EXPECT_EQ(acc::nameArgv({}, "sam", "Sam Q"), (std::vector<std::string>{"pw", "usermod", "-n", "sam", "-c", "Sam Q"}));
+}

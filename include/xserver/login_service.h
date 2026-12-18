@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 #include "xserver/ipc_socket.h"
 #include "shared/protocol.h"
 #include <atomic>

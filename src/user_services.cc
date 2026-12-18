@@ -7,6 +7,10 @@
 #include "shared/user_env.h"
 #include "shared/autostart.h"
 #include "shared/logger.h"
+#include "xserver/account_ops.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
+#include "xserver/compositor_state.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -687,6 +691,149 @@ void TransferService::handleMessage(const shared::XBusMessage& msg,
         LOG_WARN("TransferService: can't cancel — the download belongs to another program");
         ack(msg, client, kName);
         break;
+    default: break;
+    }
+}
+
+// ── AccountsService (#37) ────────────────────────────────────────────────────
+
+namespace {
+
+constexpr const char* kAccountsName = "com.freebsdx.Accounts";
+
+bool g_accounts_headless = false;
+
+// Where the accounts are: /etc, or (headless tests only) a made-up folder's.
+std::string accountsEtc() {
+    if (g_accounts_headless)
+        if (const char* p = std::getenv("FBX_ACCOUNTS_ETC"); p && p[0] == '/') return p;
+    return "/etc";
+}
+std::string facesDir() {
+    if (g_accounts_headless)
+        if (const char* p = std::getenv("FBX_FACES_DIR"); p && p[0] == '/') return p;
+    return std::string(accounts::kFacesDir);
+}
+
+void fillPerson(shared::AccountPerson& e, const accounts::Person& p, const std::vector<std::string>& admins) {
+    std::strncpy(e.login_, p.login.c_str(), sizeof(e.login_) - 1);
+    std::strncpy(e.full_name_, p.full_name.c_str(), sizeof(e.full_name_) - 1);
+    e.admin_ = accounts::isAdmin(p.login, admins) ? 1 : 0;
+    struct stat st{};
+    e.has_picture_ = ::stat((facesDir() + "/" + p.login).c_str(), &st) == 0 ? 1 : 0;
+    e.me_ = p.uid == ::getuid() ? 1 : 0;
+}
+
+int32_t broker(std::string_view verb, std::string& arg) {
+    const int r = runPrivilegedOp(verb, arg);
+    ::explicit_bzero(arg.data(), arg.size());
+    return r == kBrokerUnreachable ? -ENOTCONN : r;
+}
+
+// The chosen picture, copied where the broker takes it from (a file of the caller's).
+int32_t choosePicture(const std::string& from) {
+    const std::string to = homeDir() + "/" + std::string(accounts::kPictureIn);
+    if (from.empty()) {
+        std::string arg = "0";
+        const int32_t r = broker(privops::kAccountPicture, arg);
+        if (r == 0) ::unlink(to.c_str());
+        return r;
+    }
+    const int fd = ::open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -ENOENT;
+    struct stat st{};
+    std::string bytes;
+    bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 8 &&
+              static_cast<size_t>(st.st_size) <= accounts::kPictureMax;
+    if (ok) {
+        bytes.resize(static_cast<size_t>(st.st_size));
+        size_t got = 0;
+        while (got < bytes.size()) {
+            const ssize_t n = ::read(fd, bytes.data() + got, bytes.size() - got);
+            if (n <= 0) break;
+            got += static_cast<size_t>(n);
+        }
+        ok = got == bytes.size();
+    }
+    ::close(fd);
+    if (!ok) return -EINVAL;
+    if (!accounts::pictureKind(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) return -EFTYPE;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(to).parent_path(), ec);
+    ::unlink(to.c_str());                         // (a link put there isn't written through)
+    if (!writeFileAtomic(to, bytes, 0600)) return -EIO;
+    std::string arg = "1";
+    return broker(privops::kAccountPicture, arg);
+}
+
+template <size_t N> std::string field(const char (&a)[N]) { return std::string(a, strnlen(a, N)); }
+
+}  // namespace
+
+void AccountsService::init(bool headless) noexcept { g_accounts_headless = headless; }
+
+void AccountsService::handleMessage(const shared::XBusMessage& msg,
+                                    std::shared_ptr<IpcSocket> client) noexcept {
+    using O = shared::AccountsOpcode;
+    const auto all = accounts::readPasswd(readFile(accountsEtc() + "/passwd").value_or(""));
+    const auto admins = accounts::admins(readFile(accountsEtc() + "/group").value_or(""), all);
+    const auto answer = [&](int32_t r) {
+        shared::AccountResult res{};
+        res.result_ = r;
+        reply(msg, client, kAccountsName, msg.opcode_, &res);
+        if (r == 0) broadcast<char>(kAccountsName, static_cast<uint32_t>(O::Changed), nullptr);
+    };
+    switch (static_cast<O>(msg.opcode_)) {
+    case O::Me: {
+        shared::AccountPerson me{};
+        if (const auto* p = accounts::byUid(all, ::getuid())) fillPerson(me, *p, admins);
+        reply(msg, client, kAccountsName, msg.opcode_, &me);
+        break;
+    }
+    case O::People: {
+        std::vector<accounts::Person> people;
+        for (const auto& p : all) if (accounts::isPerson(p)) people.push_back(p);
+        auto pg = makePage<shared::AccountPage>(readPage(msg), people,
+            [&](shared::AccountPerson& e, const accounts::Person& p) { fillPerson(e, p, admins); });
+        reply(msg, client, kAccountsName, msg.opcode_, &pg);
+        break;
+    }
+    case O::SetPicture: {
+        shared::AccountPictureRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        answer(choosePicture(field(r.path_)));
+        break;
+    }
+    case O::SetName: {
+        shared::AccountNameRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.full_name_);
+        answer(accounts::validFullName(arg) ? broker(privops::kAccountName, arg) : -EINVAL);
+        break;
+    }
+    case O::SetPassword: {
+        shared::AccountPasswordRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.current_) + "\n" + field(r.next_);
+        ::explicit_bzero(&r, sizeof(r));
+        answer(broker(privops::kAccountPassword, arg));
+        break;
+    }
+    case O::AddPerson: {
+        shared::AccountAddRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.login_) + ":" + (r.admin_ ? "1" : "0") + ":" + field(r.full_name_) + "\n" + field(r.password_);
+        ::explicit_bzero(&r, sizeof(r));
+        answer(broker(privops::kAccountAdd, arg));
+        break;
+    }
+    case O::RemovePerson: {
+        shared::AccountRemoveRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.login_) + ":" + (r.delete_files_ ? "1" : "0");
+        answer(broker(privops::kAccountRemove, arg));
+        break;
+    }
     default: break;
     }
 }

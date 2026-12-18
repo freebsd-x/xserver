@@ -4,6 +4,7 @@
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
 #include "xserver/vpn_conf.h"
+#include "xserver/account_ops.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -46,6 +47,12 @@ inline constexpr const char* kVpnImport        = "vpn.import";         // arg = 
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
 inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
+// Accounts (#37; account_ops.h says what each takes).
+inline constexpr const char* kAccountPicture   = "account.picture";    // arg = "1" (the caller's chosen picture) / "0" (none)
+inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
+inline constexpr const char* kAccountPassword  = "account.password";   // arg = current + "\n" + new: the caller's own
+inline constexpr const char* kAccountAdd       = "account.add";        // arg = "login:0|1:full name" + "\n" + password
+inline constexpr const char* kAccountRemove    = "account.remove";     // arg = "login:0|1" (1: their files go too)
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite || v == kAudioDefaultUnit ||
@@ -59,7 +66,14 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kPowerOff        || v == kPowerRestart ||
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
-           v == kZfsSnapshot;
+           v == kZfsSnapshot     ||
+           v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
+           v == kAccountAdd      || v == kAccountRemove;
+}
+
+// What carries a password: scrubbed once done, and never written anywhere.
+inline bool carriesPassword(std::string_view v) noexcept {
+    return v == kAccountPassword || v == kAccountAdd;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -120,6 +134,11 @@ inline bool protectedModule(std::string_view name) noexcept {
 // True only when `verb` is known AND `arg` is safe for it. This is the gate the
 // daemon honours before doing anything as root.
 inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
+    if (verb == kAccountPicture)  return accounts::validPictureArg(arg);
+    if (verb == kAccountName)     return accounts::validFullName(arg);
+    if (verb == kAccountPassword) return accounts::parsePasswordChange(arg).has_value();
+    if (verb == kAccountAdd)      return accounts::parseAdd(arg).has_value();
+    if (verb == kAccountRemove)   return accounts::parseRemove(arg).has_value();
     if (verb == kResolvConfWrite) {
         // The entire resolv.conf body. Every line must be blank, a '#' comment,
         // or "nameserver <field>" with an injection-safe field — nothing else,

@@ -15,6 +15,7 @@ enum Id : uint32_t {
     kSearch, kDashboard, kClipboard, kColorPicker, kQuickNote, kHelp, kScreenshot,
     kLock, kClose, kTerminal, kSwitchWindows, kWorkspaces, kSnap, kTiling, kDebugOverlay,
     kLauncher,   // (new ones last: which are off is kept as bits)
+    kEmoji, kSnapLayouts, kWidgets,
     kCount
 };
 
@@ -41,6 +42,9 @@ inline constexpr Def kAll[kCount] = {
     {kTiling,        "Tiling (layout, resize, focus)", "Super+A/[/]/M"},
     {kDebugOverlay,  "GPU frame-time overlay",         "Super+F3"},
     {kLauncher,      "App launcher",                   "Super"},
+    {kEmoji,         "Emoji and symbols",              "Super+."},
+    {kSnapLayouts,   "Snap layouts",                   "Super+Z"},
+    {kWidgets,       "Widgets",                        "Super+W"},
 };
 
 // Bit i set = shortcut i disabled. Written by KeyboardShortcutsService, read

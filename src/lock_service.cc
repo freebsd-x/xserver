@@ -190,6 +190,10 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             st.locked_ = 0;
         } else {
             st.locked_ = locked_.load() ? 1u : 0u;
+            // How long the screen should say to wait (the next try is refused till then).
+            const auto next = gate.allowed ? throttle.check(req.username_, now) : gate;
+            st.retry_after_s_ = next.allowed ? 0u : next.retry_after_s;
+            st.locked_out_ = next.locked_out ? 1u : 0u;
             std::cerr << "[LockService] Authentication failed.\n";
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));

@@ -627,6 +627,33 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
         reply(msg, client, kName, msg.opcode_, &pg);
         break;
     }
+    case O::ListUsage: {
+        std::vector<std::pair<std::string, uint32_t>> rows;
+        {
+            std::lock_guard lk(g_limit_mu);
+            syncDay(applimit::dayKey(std::time(nullptr)));
+            rows.assign(g_usage.begin(), g_usage.end());
+        }
+        std::ranges::stable_sort(rows, [](const auto& a, const auto& b) { return a.second > b.second; });
+        auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
+        const uint32_t page = readPage(msg);
+        shared::AppTimeLimitPage pg{};
+        pg.page_  = page;
+        pg.total_ = static_cast<uint32_t>(rows.size());
+        if (page < rows.size()) {
+            const auto& [id, secs] = rows[page];
+            const auto apps = installedApps();
+            const InstalledApp* a = findApp(apps, id);
+            const std::string name = a ? a->name : id;
+            pg.valid_    = 1;
+            pg.has_more_ = page + 1 < rows.size() ? 1u : 0u;
+            std::strncpy(pg.app_name_, name.c_str(), sizeof(pg.app_name_) - 1);
+            pg.limit_minutes_      = limits.contains(id) ? limits[id] : 0;
+            pg.used_minutes_today_ = secs / 60;
+        }
+        reply(msg, client, kName, msg.opcode_, &pg);
+        break;
+    }
     case O::SetLimit:
     case O::RemoveLimit: {
         bool set = static_cast<O>(msg.opcode_) == O::SetLimit;

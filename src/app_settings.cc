@@ -157,7 +157,17 @@ void AppSettingsService::handleMessage(const shared::XBusMessage& msg, std::shar
         std::memcpy(&req, msg.payload_, sizeof(req));
         const std::string app = appOf(client), name = text(req.name_), value = text(req.value_);
         std::memcpy(rep.name_, name.data(), std::min(name.size(), sizeof(rep.name_) - 1));
-        if (!app.empty() && AppSettingsStore::goodName(name)) {   // ('@' ones are no app's)
+        if (static_cast<O>(msg.opcode_) == O::Shown) {        // the shell's widgets board (#40)
+            const bool listed = std::any_of(std::begin(shared::kShownToShell), std::end(shared::kShownToShell),
+                                            [&](const char* s) { return name == s; });
+            if (client->isTrusted() && listed) {
+                const size_t slash = name.find('/');
+                if (const auto found = store().get(name.substr(0, slash), name.substr(slash + 1))) {
+                    rep.found_ = 1;
+                    std::memcpy(rep.value_, found->data(), std::min(found->size(), sizeof(rep.value_) - 1));
+                }
+            }
+        } else if (!app.empty() && AppSettingsStore::goodName(name)) {   // ('@' ones are no app's)
             if (static_cast<O>(msg.opcode_) == O::Set) {
                 rep.found_ = store().set(app, name, value) ? 1 : 0;
             } else if (static_cast<O>(msg.opcode_) == O::Get) {

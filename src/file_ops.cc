@@ -825,6 +825,46 @@ int makeFolder(const Areas& areas, const std::string& parent, std::string& name,
     return EEXIST;
 }
 
+int makeFile(const Areas& areas, const std::string& parent, std::string& name) {
+    if (!goodName(name)) return name.size() > 255 ? ENAMETOOLONG : EINVAL;
+    int e = 0;
+    const Dir d = areas.open(parent, true, e);
+    if (!d.fd.isValid()) return e;
+    if (isTrash(areas, d.path)) return EPERM;
+    const std::string wanted = name;
+    for (unsigned n = 2; n < 10000; ++n) {
+        const UniqueFd fd(::openat(d.fd.get(), name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644));
+        if (fd.isValid()) return 0;
+        if (errno != EEXIST) return errno;
+        name = numbered(wanted, n, false);
+    }
+    return EEXIST;
+}
+
+int readPicture(const Areas& areas, const std::string& path, std::string& bytes) {
+    const auto [folder, name] = split(path);
+    if (!goodName(name)) return EINVAL;
+    int e = 0;
+    const Dir d = areas.open(folder, false, e);
+    if (!d.fd.isValid()) return e;
+    const UniqueFd fd(::openat(d.fd.get(), name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (!fd.isValid()) return errno;
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0) return errno;
+    if (!S_ISREG(st.st_mode)) return EFTYPE;
+    if (st.st_size < 8 || st.st_size > kMostPicture) return EFBIG;
+    bytes.resize(static_cast<size_t>(st.st_size));
+    for (size_t at = 0; at < bytes.size();) {
+        const ssize_t n = ::pread(fd.get(), bytes.data() + at, bytes.size() - at, static_cast<off_t>(at));
+        if (n <= 0) { bytes.clear(); return n < 0 ? errno : EIO; }
+        at += static_cast<size_t>(n);
+    }
+    const auto u = [&](size_t i) { return static_cast<unsigned char>(bytes[i]); };
+    const bool png = u(0) == 0x89 && bytes.compare(1, 3, "PNG") == 0, jpeg = u(0) == 0xFF && u(1) == 0xD8 && u(2) == 0xFF;
+    if (!png && !jpeg) { bytes.clear(); return EFTYPE; }
+    return 0;
+}
+
 int stage(const Areas& areas, const std::string& folder, Staging& out) {
     int e = 0;
     out.to = areas.open(folder, true, e);

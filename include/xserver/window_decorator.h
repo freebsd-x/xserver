@@ -97,6 +97,7 @@ private:
     [[maybe_unused]] VkRenderPass     render_pass_;
     VkPipeline       solid_pipeline_;
     VkPipelineLayout solid_layout_;
+    float            fade_{1.0f};      // the window's opacity, for all decorate() draws
     float            screen_w_{0.0f};
     float            screen_h_{0.0f};
 

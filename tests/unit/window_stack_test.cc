@@ -1,7 +1,9 @@
 // Tests for WindowStack — pure logic, no Vulkan calls, no hardware required.
 // VkImage is used as an opaque handle (uint64_t on 64-bit); VK_NULL_HANDLE = 0.
 
+#include "xserver/motion_engine.h"
 #include "xserver/window_buttons.h"
+#include <stdexcept>
 #include "xserver/window_stack.h"
 #include "xserver/window_switcher.h"
 #include <gtest/gtest.h>
@@ -44,8 +46,11 @@ TEST_F(WindowStackTest, AddWindowAppearsInOutput) {
     auto wins = stack_.getWindowsForOutput(0);
     ASSERT_EQ(wins.size(), 1u);
     EXPECT_EQ(wins[0].surface_id_, 1u);
-    EXPECT_FLOAT_EQ(wins[0].size_.width_,  800.0f);
-    EXPECT_FLOAT_EQ(wins[0].size_.height_, 600.0f);
+    // Drawn a little smaller while it opens (#36); where it is, for input, is its whole size.
+    EXPECT_FLOAT_EQ(wins[0].size_.width_,  800.0f * WindowStack::kOpeningScale);
+    EXPECT_FLOAT_EQ(wins[0].size_.height_, 600.0f * WindowStack::kOpeningScale);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].size_.width_,  800.0f);
+    EXPECT_FLOAT_EQ(stack_.getWindows()[0].size_.height_, 600.0f);
 }
 
 TEST_F(WindowStackTest, RemoveWindowDisappearsFromOutput) {
@@ -73,14 +78,14 @@ TEST_F(WindowStackTest, MinimizeWindow) {
     const auto& w = stack_.getWindows()[0];
     EXPECT_TRUE(w.is_minimized_);
     EXPECT_FLOAT_EQ(w.target_opacity_, 0.0f);
-    EXPECT_FLOAT_EQ(w.target_scale_,   0.5f);
+    EXPECT_FLOAT_EQ(w.target_scale_,   WindowStack::kMinimizedScale);   // (into its taskbar button)
 }
 
 // ── Hit testing ───────────────────────────────────────────────────────────────
 
 TEST_F(WindowStackTest, HitTestInsideTitleBar) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -92,7 +97,7 @@ TEST_F(WindowStackTest, HitTestInsideTitleBar) {
 
 TEST_F(WindowStackTest, HitTestMissesContentArea) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -102,7 +107,7 @@ TEST_F(WindowStackTest, HitTestMissesContentArea) {
 
 TEST_F(WindowStackTest, HitTestMissesAboveTitleBar) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -112,7 +117,7 @@ TEST_F(WindowStackTest, HitTestMissesAboveTitleBar) {
 
 TEST_F(WindowStackTest, BodyHitTestCoversFullArea) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -122,7 +127,7 @@ TEST_F(WindowStackTest, BodyHitTestCoversFullArea) {
 
 TEST_F(WindowStackTest, BodyHitTestMissesOutside) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -135,7 +140,7 @@ TEST_F(WindowStackTest, TopWindowWinsBodyHitTest) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
     stack_.addWindow(2, VK_NULL_HANDLE, 800.0f, 600.0f);
     // Both windows share the default spawn position; window 2 is on top.
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -148,7 +153,7 @@ TEST_F(WindowStackTest, TopWindowWinsBodyHitTest) {
 
 TEST_F(WindowStackTest, ResizeHitTestLeftEdge) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -160,7 +165,7 @@ TEST_F(WindowStackTest, ResizeHitTestLeftEdge) {
 
 TEST_F(WindowStackTest, ResizeHitTestRightEdge) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float ww = wins[0].size_.width_;
     float wy = wins[0].position_.y_;
@@ -172,7 +177,7 @@ TEST_F(WindowStackTest, ResizeHitTestRightEdge) {
 
 TEST_F(WindowStackTest, ResizeHitTestBottomEdge) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
     float wh = wins[0].size_.height_;
@@ -184,7 +189,7 @@ TEST_F(WindowStackTest, ResizeHitTestBottomEdge) {
 
 TEST_F(WindowStackTest, ResizeHitTestCenterMisses) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -193,6 +198,7 @@ TEST_F(WindowStackTest, ResizeHitTestCenterMisses) {
 
 // The edge of a window behind another can't be pulled through the one in front.
 TEST_F(WindowStackTest, ResizeHitTestCoveredEdge) {
+    stack_.setReduceMotion(true);                           // (drawn where they are: not growing in)
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
     stack_.addWindow(2, VK_NULL_HANDLE, 600.0f, 700.0f);   // narrower, and taller
     const auto wins = stack_.getWindowsForOutput(0);
@@ -207,7 +213,7 @@ TEST_F(WindowStackTest, ResizeHitTestCoveredEdge) {
 
 TEST_F(WindowStackTest, ResizeHitTestBottomLeftCorner) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
     float wh = wins[0].size_.height_;
@@ -632,7 +638,7 @@ TEST_F(WindowStackTest, ModalBlocksHitTestOnOtherWindows) {
     stack_.setModal(2, true);
 
     // With modal present, non-modal window 1 should not be hit-testable
-    auto wins = stack_.getWindowsForOutput(0);
+    const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
@@ -762,6 +768,7 @@ TEST(WindowStackPlace, AWindowWithItsOwnBarStaysWhereItWas) {
 
 TEST(WindowStackPlace, DrawnOnWholePixelsWhenItIsStill) {
     fbx::xserver::WindowStack ws;
+    ws.setReduceMotion(true);                                 // (still from the start: not growing in)
     ws.addWindow(1, VK_NULL_HANDLE, 691, 432);                // centred: it starts on a half
     const auto at = [&] { return ws.getWindowsForOutput(0).front().position_; };
     ASSERT_FLOAT_EQ(614.5f, ws.getWindows().front().position_.x_);
@@ -780,8 +787,11 @@ TEST(WindowStackMinimize, ComesBackWhenRaised) {
     fbx::xserver::WindowStack ws;
     for (uint32_t id : {1u, 2u}) ws.addWindow(id, VK_NULL_HANDLE, 800, 600);
     ws.minimizeWindow(2);
-    ASSERT_TRUE(ws.getWindows().back().is_minimized_);
+    // (Minimized, it goes below the others: the one used last isn't it any more.)
+    ASSERT_TRUE(std::find_if(ws.getWindows().begin(), ws.getWindows().end(), [](const auto& w) { return w.surface_id_ == 2u; })->is_minimized_);
+    EXPECT_EQ(1u, ws.getWindows().back().surface_id_);
     ws.raiseToFocus(2);
+    ASSERT_EQ(2u, ws.getWindows().back().surface_id_);
     EXPECT_FALSE(ws.getWindows().back().is_minimized_);
     EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_opacity_);
     EXPECT_FLOAT_EQ(1.0f, ws.getWindows().back().target_scale_);
@@ -954,4 +964,275 @@ TEST(WindowSnap, EdgesAndCorners) {
     EXPECT_EQ(To::BottomRight, at(1919, 1079, 1920, 1080));
     const Frame f = frame(To::BottomRight, 1920, 1001);
     EXPECT_FLOAT_EQ(500, f.y); EXPECT_FLOAT_EQ(960, f.x); EXPECT_FLOAT_EQ(500, f.h);
+}
+
+// ── Snap layouts, snap assist, snap groups (#38) ─────────────────────────────
+
+namespace fbx::xserver::snap_tests {
+
+namespace sl = fbx::shared::snaps;
+
+TEST(SnapLayouts, ZonesFillTheScreenWithoutGapsOrOverlaps) {
+    const sl::Rect area{0, 0, 1921, 1007};             // (odd sizes: thirds don't divide them)
+    for (const auto& l : sl::kAll) {
+        float covered = 0;
+        for (uint8_t z = 0; z < l.count; ++z) {
+            const auto r = sl::place(l.zones[z], area);
+            covered += r.w * r.h;
+            for (uint8_t o = 0; o < l.count; ++o) {
+                if (o == z) continue;
+                const auto q = sl::place(l.zones[o], area);
+                const bool apart = r.x + r.w <= q.x || q.x + q.w <= r.x || r.y + r.h <= q.y || q.y + q.h <= r.y;
+                EXPECT_TRUE(apart) << l.name;
+            }
+        }
+        EXPECT_FLOAT_EQ(covered, area.w * area.h) << l.name;
+    }
+}
+
+TEST(SnapLayouts, NarrowScreensGetFewer) {
+    const auto all = sl::fitting(2560), wide = sl::fitting(1920), narrow = sl::fitting(1280);
+    EXPECT_TRUE(all & (1u << sl::kMiddle));
+    EXPECT_FALSE(wide & (1u << sl::kMiddle));
+    EXPECT_TRUE(wide & (1u << sl::kThirds));
+    EXPECT_FALSE(narrow & (1u << sl::kThirds));
+    for (const uint8_t always : {sl::kHalves, sl::kTwoThirds, sl::kBigLeft, sl::kQuarters}) EXPECT_TRUE(narrow & (1u << always));
+}
+
+TEST(SnapLayouts, PanelStaysOnScreenAndFindsItsZones) {
+    const sl::Rect screen{0, 0, 1920, 1008};
+    const uint32_t bits = sl::fitting(1920);
+    const auto n = sl::shown(bits).size();
+    const auto p = sl::panelAt(1900, 28, screen, n);   // under a maximize button at the right edge
+    EXPECT_LE(p.x + p.w, 1920.0f - 8.0f);
+    EXPECT_GE(p.y, 28.0f);
+    const auto low = sl::panelAt(900, 1000, screen, n); // no room below: above it
+    EXPECT_LE(low.y + low.h, 1000.0f);
+    sl::Spot s{};
+    const auto first = sl::tileAt(p, 0);                // "two halves"
+    ASSERT_TRUE(sl::spotAt(p, bits, first.x + 5, first.y + 5, s));
+    EXPECT_EQ(s.layout, sl::kHalves);
+    EXPECT_EQ(s.zone, 0);
+    ASSERT_TRUE(sl::spotAt(p, bits, first.x + first.w - 5, first.y + 5, s));
+    EXPECT_EQ(s.zone, 1);
+    EXPECT_FALSE(sl::spotAt(p, bits, p.x + 2, p.y + 2, s));   // the panel's edge
+    EXPECT_EQ(sl::left(sl::kBigLeft, 0b001), (std::vector<uint8_t>{1, 2}));
+}
+
+class SnapGroups : public ::testing::Test {
+protected:
+    WindowStack stack_;
+    void open(uint32_t id) {
+        stack_.addWindow(id, VK_NULL_HANDLE, 600.0f, 400.0f);
+        stack_.setResizes(id);
+        stack_.updateSurface(id, VK_NULL_HANDLE, 600, 400);
+    }
+    void settle() { for (int i = 0; i < 3; ++i) MotionEngine::step(0.016f, stack_, true); }
+    const Window& of(uint32_t id) {
+        for (const auto& w : stack_.getWindows()) if (w.surface_id_ == id) return w;
+        throw std::runtime_error("no such window");
+    }
+};
+
+TEST_F(SnapGroups, ATileThenSnapAssistFillTheLayout) {
+    for (uint32_t id : {1u, 2u, 3u, 4u}) open(id);
+    const uint32_t g = stack_.snapIntoZone(1, sl::kBigLeft, 0, 0);
+    ASSERT_NE(g, 0u);
+    settle();
+    EXPECT_FLOAT_EQ(of(1).position_.x_, 0.0f);
+    EXPECT_FLOAT_EQ(of(1).size_.width_, 960.0f);
+    EXPECT_FLOAT_EQ(of(1).position_.y_ + of(1).size_.height_, 1008.0f);   // down to the taskbar
+    auto a = stack_.assistFor(g);
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->zone_, 1);
+    EXPECT_FLOAT_EQ(a->frame_.x, 960.0f);
+    EXPECT_FLOAT_EQ(a->frame_.h, 504.0f);
+    EXPECT_EQ(a->ids_.size(), 3u);                      // the others, not itself
+    EXPECT_EQ(std::count(a->ids_.begin(), a->ids_.end(), 1u), 0);
+    EXPECT_EQ(stack_.snapIntoZone(4, a->layout_, a->zone_, g), g);
+    a = stack_.assistFor(g);
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->zone_, 2);
+    EXPECT_EQ(stack_.snapIntoZone(2, a->layout_, a->zone_, g), g);
+    EXPECT_FALSE(stack_.assistFor(g));                  // full
+    EXPECT_EQ(stack_.groupSize(g), 3u);
+    EXPECT_EQ(stack_.groupOf(3), 0u);
+}
+
+TEST_F(SnapGroups, OnlyWindowsThatTakeTheirSizeAreSnapped) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 600.0f, 400.0f);   // (drawn at its own size: stretched)
+    EXPECT_EQ(stack_.snapIntoZone(1, sl::kHalves, 0, 0), 0u);
+    open(2);
+    EXPECT_EQ(stack_.snapIntoZone(2, sl::kHalves, 7, 0), 0u);    // no such zone
+    EXPECT_EQ(stack_.snapIntoZone(2, 99, 0, 0), 0u);
+    const uint32_t g = stack_.snapIntoZone(2, sl::kHalves, 0, 0);
+    EXPECT_NE(g, 0u);
+    EXPECT_FALSE(stack_.assistFor(g));                  // nothing could go beside it
+}
+
+TEST_F(SnapGroups, MovingMaximizingOrRestoringLeavesTheGroup) {
+    for (uint32_t id : {1u, 2u, 3u}) open(id);
+    const uint32_t g = stack_.snapIntoZone(1, sl::kQuarters, 0, 0);
+    stack_.snapIntoZone(2, sl::kQuarters, 1, g);
+    stack_.snapIntoZone(3, sl::kQuarters, 2, g);
+    settle();
+    stack_.maximizeWindow(3);
+    EXPECT_EQ(stack_.groupOf(3), 0u);
+    stack_.restoreWindow(2);
+    EXPECT_EQ(stack_.groupOf(2), 0u);
+    stack_.startDrag(1, {100, 10});
+    stack_.updateDrag({300, 200});
+    stack_.endDrag();
+    EXPECT_EQ(stack_.groupOf(1), 0u);
+}
+
+TEST_F(SnapGroups, DraggedToAnEdgeStartsAGroupAndOffersTheRest) {
+    for (uint32_t id : {1u, 2u}) open(id);
+    stack_.setDragSnaps(true);
+    settle();
+    const auto& w = of(1);
+    stack_.startDrag(1, {w.position_.x_ + 100, w.position_.y_ - 10});
+    stack_.updateDrag({300, 300});
+    stack_.updateDrag({0, 500});                        // the left edge
+    stack_.endDrag();
+    EXPECT_EQ(stack_.takeLastSnapped(), 1u);
+    EXPECT_EQ(stack_.takeLastSnapped(), 0u);            // once
+    const auto a = stack_.assistFor(stack_.groupOf(1));
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->layout_, sl::kHalves);
+    EXPECT_EQ(a->zone_, 1);
+    EXPECT_EQ(a->ids_, std::vector<uint32_t>{2u});
+}
+
+TEST_F(SnapGroups, DragSnappingCanBeSwitchedOff) {
+    open(1);
+    stack_.setDragSnaps(false);
+    settle();
+    const auto& w = of(1);
+    stack_.startDrag(1, {w.position_.x_ + 100, w.position_.y_ - 10});
+    stack_.updateDrag({300, 300});
+    stack_.updateDrag({0, 500});
+    EXPECT_FALSE(stack_.landing());
+    stack_.endDrag();
+    EXPECT_EQ(stack_.takeLastSnapped(), 0u);
+}
+
+TEST_F(SnapGroups, TheLineBetweenThemMovesForBoth) {
+    for (uint32_t id : {1u, 2u, 3u}) open(id);
+    const uint32_t g = stack_.snapIntoZone(1, sl::kBigLeft, 0, 0);
+    stack_.snapIntoZone(2, sl::kBigLeft, 1, g);
+    stack_.snapIntoZone(3, sl::kBigLeft, 2, g);
+    settle();
+    stack_.startResize(1, {960, 500}, 8);               // its right edge
+    (void)stack_.updateResize({1160, 500});
+    stack_.endResize();
+    settle();
+    EXPECT_FLOAT_EQ(of(1).size_.width_, 1160.0f);
+    for (uint32_t id : {2u, 3u}) {
+        EXPECT_FLOAT_EQ(of(id).position_.x_, 1160.0f);
+        EXPECT_FLOAT_EQ(of(id).size_.width_, 760.0f);
+    }
+    // The line between the two on the right: the lower one's top follows.
+    const float line = of(2).position_.y_ + of(2).size_.height_;
+    stack_.startResize(2, {1500, line}, 2);
+    (void)stack_.updateResize({1500, line - 100});
+    stack_.endResize();
+    settle();
+    EXPECT_FLOAT_EQ(of(3).position_.y_ - of(3).barAbove(), line - 100);
+    EXPECT_FLOAT_EQ(of(3).position_.y_ + of(3).size_.height_, 1008.0f);
+    // Not past what the other can shrink to.
+    stack_.startResize(1, {1160, 500}, 8);
+    (void)stack_.updateResize({1900, 500});
+    stack_.endResize();
+    settle();
+    EXPECT_FLOAT_EQ(of(2).size_.width_, 320.0f);
+    EXPECT_FLOAT_EQ(of(1).size_.width_, 1920.0f - 320.0f);
+}
+
+TEST_F(SnapGroups, ResizingAloneWhenSwitchedOff) {
+    for (uint32_t id : {1u, 2u}) open(id);
+    stack_.setResizeTogether(false);
+    const uint32_t g = stack_.snapIntoZone(1, sl::kHalves, 0, 0);
+    stack_.snapIntoZone(2, sl::kHalves, 1, g);
+    settle();
+    stack_.startResize(1, {960, 500}, 8);
+    (void)stack_.updateResize({860, 500});
+    stack_.endResize();
+    settle();
+    EXPECT_FLOAT_EQ(of(1).size_.width_, 860.0f);
+    EXPECT_FLOAT_EQ(of(2).position_.x_, 960.0f);
+}
+
+TEST_F(SnapGroups, RaisingTheGroupBringsAllBack) {
+    for (uint32_t id : {1u, 2u, 3u}) open(id);
+    const uint32_t g = stack_.snapIntoZone(1, sl::kHalves, 0, 0);
+    stack_.snapIntoZone(2, sl::kHalves, 1, g);
+    stack_.minimizeWindow(1);
+    stack_.raiseToFocus(3);
+    stack_.raiseGroup(2);
+    const auto& wins = stack_.getWindows();
+    ASSERT_EQ(wins.size(), 3u);
+    EXPECT_EQ(wins[2].surface_id_, 2u);                 // the one clicked in front,
+    EXPECT_EQ(wins[1].surface_id_, 1u);                 // the other just behind,
+    EXPECT_FALSE(wins[1].is_minimized_);                // back from the taskbar
+    EXPECT_EQ(wins[0].surface_id_, 3u);
+}
+
+}  // namespace fbx::xserver::snap_tests
+
+// #39: the desktop's icons (997) are under every window and the shell, over the wallpaper,
+// and no window's hit test or list counts them.
+TEST(WindowStackDesktop, UnderTheWindowsAndTheShell) {
+    fbx::xserver::WindowStack ws;
+    ws.setReduceMotion(true);
+    ws.addShellWindow(999, VK_NULL_HANDLE, 1920, 1080);
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.addShellWindow(997, VK_NULL_HANDLE, 1920, 1080);
+    ws.addWindow(2, VK_NULL_HANDLE, 800, 600);
+    std::vector<uint32_t> ids;
+    for (const auto& w : ws.getWindowsForOutput(0)) ids.push_back(w.surface_id_);
+    ASSERT_EQ(4u, ids.size());
+    EXPECT_EQ(997u, ids.front());
+    EXPECT_EQ(999u, ids.back());
+    EXPECT_FALSE(ws.bodyHitTest({5, 5}).has_value() && *ws.bodyHitTest({5, 5}) == 997u);
+    ws.minimizeWindow(997);
+    for (const auto& w : ws.getWindowsForOutput(0))
+        if (w.surface_id_ == 997u) EXPECT_FALSE(w.is_minimized_);
+}
+
+// #39: the desktop's popups are drawn again over the windows (and under the shell and the
+// lock screen), only where they are, kept inside the desktop, and gone with the desktop.
+TEST(WindowStackDesktop, PopupsAreLiftedOverTheWindows) {
+    fbx::xserver::WindowStack ws;
+    ws.setReduceMotion(true);
+    ws.addShellWindow(999, VK_NULL_HANDLE, 1920, 1080);
+    ws.addShellWindow(998, VK_NULL_HANDLE, 1920, 1080);
+    ws.addShellWindow(997, VK_NULL_HANDLE, 1920, 1080);
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.setLifts({{700, 420, 180, 600}, {1900, 1000, 100, 200}, {5000, 5000, 10, 10}});
+    ASSERT_EQ(2u, ws.lifts().size());                          // (the one off it is dropped)
+    EXPECT_FLOAT_EQ(20, ws.lifts()[1].w_);                     // kept inside the desktop
+    EXPECT_FLOAT_EQ(80, ws.lifts()[1].h_);
+    EXPECT_TRUE(ws.lifted({750, 500}));
+    EXPECT_FALSE(ws.lifted({650, 500}));
+    std::vector<uint32_t> ids;
+    std::vector<float> clips;
+    for (const auto& w : ws.getWindowsForOutput(0)) { ids.push_back(w.surface_id_); clips.push_back(w.clip_w_); }
+    ASSERT_EQ(6u, ids.size());
+    EXPECT_EQ(997u, ids[0]);
+    EXPECT_EQ(0.0f, clips[0]);                                 // the desktop itself, all of it
+    EXPECT_EQ(1u, ids[1]);                                     // the window
+    EXPECT_NE(997u, ids[2]);                                   // then the two lifted parts
+    EXPECT_FLOAT_EQ(180, clips[2]);
+    EXPECT_FLOAT_EQ(20, clips[3]);
+    EXPECT_EQ(999u, ids[4]);                                   // under the shell
+    EXPECT_EQ(998u, ids[5]);                                   // and the lock screen
+    ws.setLifts({});
+    EXPECT_FALSE(ws.lifted({750, 500}));
+    ws.setLifts({{700, 420, 180, 600}});
+    ws.removeWindow(997);                                      // the desktop went: so did they
+    EXPECT_TRUE(ws.lifts().empty());
+    fbx::xserver::WindowStack none;                            // no desktop: nothing to lift
+    none.setLifts({{0, 0, 10, 10}});
+    EXPECT_TRUE(none.lifts().empty());
 }

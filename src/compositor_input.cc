@@ -136,7 +136,7 @@ namespace fbx::xserver::compositor {
 static std::pair<uint32_t, TitleButton> titleButtonAt(fbx::xkit::Offset at) noexcept {
     constexpr std::pair<uint32_t, TitleButton> kNone{0u, TitleButton::None};
     const auto id = window_stack.hitTest(at);
-    if (!id || window_stack.bodyHitTest(at) != id || pointerTarget(at) == std::optional<uint32_t>(999u)) return kNone;
+    if (!id || window_stack.bodyHitTest(at) != id || pointerTarget(at) != id) return kNone;
     const auto& wins = window_stack.getWindows();
     const auto w = std::find_if(wins.begin(), wins.end(), [&](const Window& o) { return o.surface_id_ == *id; });
     if (w == wins.end() || w->is_subsurface_) return kNone;
@@ -185,6 +185,10 @@ void processPointerMotion(CompositorContext& c) noexcept {
         if (dnd.active) {
             fbx::xkit::Offset dpos{cursor_x, cursor_y};
             uint32_t new_target = window_stack.bodyHitTest(dpos).value_or(UINT32_MAX);
+            // Over no window: the desktop's icons, if they're there (#39).
+            if (new_target == UINT32_MAX && g_surface_clients.contains(shared::kDesktopSurfaceId) &&
+                !(shellregion::contains(dpos.x_, dpos.y_)))
+                new_target = shared::kDesktopSurfaceId;
             if (new_target == dnd.source_surface && !dnd.from_files)
                 new_target = UINT32_MAX;  // ignore drops back on the source (Files has places in its window)
             if (new_target != dnd.current_target) {
@@ -295,7 +299,7 @@ static bool askedToClose(uint32_t id) {
 
 // As its title bar's close button: its app is asked, or it's told and the window goes.
 void closeWindow(uint32_t id) {
-    if (id == 0 || id == 999 || id == 998 || !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
+    if (id == 0 || id == 999 || id == 998 || id == shared::kDesktopSurfaceId || !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
     RenderMessage close_msg{};
     close_msg.surface_id_ = id;
     close_msg.status_ = RenderMessageStatus::SurfaceClosed;
@@ -461,10 +465,15 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             // A click on one of the shell's popups goes to the shell,
             // even over an app window (no window chrome, no raise).
             const bool on_shell_popup = pointerTarget(mpos) == std::optional<uint32_t>(999u);
+            // (Or on one of the desktop's, lifted over the windows: #39.)
+            const bool on_popup = on_shell_popup || (window_stack.lifted(mpos) &&
+                                                     pointerTarget(mpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId));
             if (on_shell_popup) focusShell();
+            else snapPressedElsewhere();                // (snap layouts and snap assist go, #38)
+            if (pointerTarget(mpos) != std::optional<uint32_t>(shared::kDesktopSurfaceId)) dropDesktopLifts();
             // Check for resize zone first (takes priority over drag/focus)
             const TitleButton button = titleButtonAt(mpos).second;
-            auto resize_hit = on_shell_popup || button != TitleButton::None ? decltype(window_stack.resizeHitTest(mpos)){}
+            auto resize_hit = on_popup || button != TitleButton::None ? decltype(window_stack.resizeHitTest(mpos)){}
                                              : window_stack.resizeHitTest(mpos);
             if (is_left && resize_hit) {
                 auto [rsid, redges] = *resize_hit;
@@ -472,7 +481,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 window_stack.raiseToFocus(rsid);
                 window_stack.startResize(rsid, mpos, redges);
             } else {
-            auto title_hit = on_shell_popup ? decltype(window_stack.hitTest(mpos)){}
+            auto title_hit = on_popup ? decltype(window_stack.hitTest(mpos)){}
                                             : window_stack.hitTest(mpos);
             // (A title bar under another window isn't what was clicked.)
             if (title_hit && window_stack.bodyHitTest(mpos) != title_hit) title_hit.reset();
@@ -494,11 +503,13 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 }
             } else {
                 // Click in window body — focus without drag
-                auto body_hit = on_shell_popup ? std::optional<uint32_t>{}
-                                               : window_stack.bodyHitTest(mpos);
+                auto body_hit = on_popup ? std::optional<uint32_t>{}
+                                         : window_stack.bodyHitTest(mpos);
                 if (body_hit) {
                     focused_surface = *body_hit;
                     window_stack.raiseToFocus(*body_hit);
+                } else if (!on_shell_popup && pointerTarget(mpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId)) {
+                    focused_surface = shared::kDesktopSurfaceId;   // the desktop's icons (#39)
                 } else if (!on_shell_popup && g_surface_clients.contains(999u)) {
                     focusShell();   // the desktop or the taskbar, with no window there: the press is the shell's
                 }
@@ -545,8 +556,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             static_cast<float>(msg.value_b_)
         };
         auto title_hit = window_stack.hitTest(tpos);
+        if (pointerTarget(tpos) != std::optional<uint32_t>(shared::kDesktopSurfaceId)) dropDesktopLifts();   // (#39)
         if (pointerTarget(tpos) == std::optional<uint32_t>(999u)) {
             focusShell();            // a tap on one of the shell's popups
+        } else if (window_stack.lifted(tpos) && pointerTarget(tpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId)) {
+            focused_surface = shared::kDesktopSurfaceId;   // on one of the desktop's (#39)
         } else if (title_hit) {
             focused_surface = *title_hit;
             window_stack.raiseToFocus(*title_hit);
@@ -555,6 +569,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             if (body_hit) {
                 focused_surface = *body_hit;
                 window_stack.raiseToFocus(*body_hit);
+            } else if (pointerTarget(tpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId)) {
+                focused_surface = shared::kDesktopSurfaceId;
             } else if (g_surface_clients.contains(999u)) {
                 focusShell();
             }
@@ -597,7 +613,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         if (msg.value_a_ == -1) {
             // Super+Left/Right: snap focused window if one is active,
             // otherwise slide the workspace.
-            if (focused_surface != 999u) {
+            if (focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
                 window_stack.snapWindow(focused_surface, msg.value_b_);
             } else {
                 window_stack.slideWorkspace(msg.value_b_);
@@ -631,7 +647,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
 
     // --- Move focused window to adjacent output: Super+Shift+Left/Right ---
     if (msg.type_ == InputEventType::MoveWindowToOutput
-            && focused_surface != 999u) {
+            && focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
         const auto& layout = window_stack.outputLayout();
         uint32_t cur_oi = window_stack.getWindowOutput(focused_surface);
         uint32_t new_oi = cur_oi;
@@ -689,8 +705,14 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         return;
     }
 
+    // --- Snap layouts (#38): Super+Z, for the window in use ---
+    if (msg.type_ == InputEventType::SnapLayoutsToggle) {
+        snapLayoutsByKeys();
+        return;
+    }
+
     // --- Snap: maximize / half / quarter / restore ---
-    if (msg.type_ == InputEventType::SnapWindow && focused_surface != 999u) {
+    if (msg.type_ == InputEventType::SnapWindow && focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
         switch (msg.value_a_) {
         case 0: window_stack.maximizeWindow(focused_surface);          break;
         case 1: window_stack.snapWindow(focused_surface, -1);          break; // left half
@@ -713,6 +735,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::ClipboardHistoryToggle ||
         msg.type_ == InputEventType::ColorPickerToggle ||
         msg.type_ == InputEventType::QuickNoteToggle ||
+        msg.type_ == InputEventType::EmojiToggle ||
+        msg.type_ == InputEventType::WidgetsToggle ||
         msg.type_ == InputEventType::ShortcutHelpToggle) {
         if (g_surface_clients.contains(999u)) {
             (void)g_surface_clients[999u]->sendMessage(

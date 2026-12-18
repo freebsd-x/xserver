@@ -955,6 +955,10 @@ static PixelRect windowBounds(const Window& w, float scale, float offset) noexce
     PixelRect r = pixelRect(x - (has_geom ? static_cast<float>(w.geom_x_) : 0.0f),
                             y - (has_geom ? static_cast<float>(w.geom_y_) : 0.0f),
                             w.size_.width_, w.size_.height_, scale);
+    if (w.clip_w_ > 0.0f) {   // (only that part of it is drawn)
+        const PixelRect c = pixelRect(w.clip_x_, w.clip_y_, w.clip_w_, w.clip_h_, scale);
+        return {std::max(r.x0, c.x0), std::max(r.y0, c.y0), std::min(r.x1, c.x1), std::min(r.y1, c.y1)};
+    }
     if (w.is_shell_ || w.is_fullscreen_ || w.is_subsurface_ || w.layer_ >= 0) return r;
     // (The frame doesn't move with the scene. A narrow window's title sticks out of it.)
     const float cw = has_geom ? static_cast<float>(w.geom_w_) : w.size_.width_;
@@ -1169,6 +1173,20 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                 w.size_.height_ * scale == static_cast<float>(w.frame_h_);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, exact ? exact_pipeline_ : graphics_pipeline_);
             vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
+            if (w.clip_w_ > 0.0f) {
+                // Only a part of it (the desktop's popups, lifted over the windows): the
+                // scissor, narrowed to that part, then back.
+                const PixelRect c = pixelRect(w.clip_x_, w.clip_y_, w.clip_w_, w.clip_h_, scale);
+                const int32_t x0 = std::max({rect.x0, c.x0 + 1, 0}), y0 = std::max({rect.y0, c.y0 + 1, 0});
+                const int32_t x1 = std::min(rect.x1, c.x1 - 1), y1 = std::min(rect.y1, c.y1 - 1);
+                if (x1 > x0 && y1 > y0) {
+                    const VkRect2D part = {{x0, y0}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
+                    vkCmdSetScissor(cmd, 0, 1, &part);
+                    vkCmdDraw(cmd, 4, 1, 0, 0);
+                    vkCmdSetScissor(cmd, 0, 1, &scissor);
+                }
+                continue;
+            }
             const auto covered = exact && w.is_shell_ ? coverage_.find(w.surface_id_) : coverage_.end();
             if (covered != coverage_.end() && covered->second.width() == static_cast<int32_t>(w.frame_w_) &&
                 covered->second.height() == static_cast<int32_t>(w.frame_h_)) {
@@ -1866,7 +1884,23 @@ void VulkanCompositor::trimOutputs(size_t count) noexcept {
     std::cout << "[xserver] Compositor trimmed to " << count << " output target(s).\n";
 }
 
+void VulkanCompositor::hold(const std::vector<VkImage>& images) noexcept {
+    held_ = images;
+    // Those that were waiting for a window to finish fading, and aren't held now.
+    std::vector<VkImage> now;
+    std::erase_if(waiting_, [&](VkImage img) {
+        if (std::ranges::find(held_, img) != held_.end()) return false;
+        now.push_back(img);
+        return true;
+    });
+    for (VkImage img : now) releaseImage(img);
+}
+
 void VulkanCompositor::releaseImage(VkImage image) noexcept {
+    if (std::ranges::find(held_, image) != held_.end()) {   // (a closed window still fading shows it)
+        if (std::ranges::find(waiting_, image) == waiting_.end()) waiting_.push_back(image);
+        return;
+    }
     if (descriptor_sets_.contains(image)) {
         settleFrame();
         auto& res = descriptor_sets_[image];

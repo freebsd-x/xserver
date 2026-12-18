@@ -31,7 +31,9 @@
 #include "xserver/usb_eject.h"
 #include "xserver/vpn_conf.h"
 #include "xserver/wifi_saved.h"
+#include "xserver/account_ops.h"
 
+#include <filesystem>
 #include <security/pam_appl.h>
 #include <sys/consio.h>
 #include <sys/ioccom.h>
@@ -58,6 +60,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <fstream>
+#include <mutex>
+#include <iterator>
 #include <fcntl.h>
 #include <functional>
 #include <map>
@@ -836,6 +841,149 @@ int32_t snapshotHome(uid_t caller_uid) {
     return runFixed("/sbin/zfs", {"zfs", "snapshot", spec.c_str()}) == 0 ? 0 : -EIO;
 }
 
+// ── account.* (#37) ──
+// The caller's own picture, name and password; people added or removed by an
+// administrator. pw(8) with a fixed command line does the changing. Tests
+// (XSESSIOND_ACCOUNTS=<folder>) work on <folder>/etc, a made-up one: pw -V, homes in
+// <folder>/home, pictures in <folder>/faces, the current password checked by crypt(3)
+// there (PAM only knows the real accounts).
+std::string g_accounts_test;
+std::mutex  g_accounts_mu;          // (one pw at a time)
+
+namespace acc = fbx::xserver::accounts;
+
+std::string slurp(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+std::string etcDir()   { return g_accounts_test.empty() ? "/etc" : g_accounts_test + "/etc"; }
+std::string facesDir() { return g_accounts_test.empty() ? std::string(acc::kFacesDir) : g_accounts_test + "/faces"; }
+acc::Where where() {
+    if (g_accounts_test.empty()) return {};
+    return {g_accounts_test + "/etc", g_accounts_test + "/home"};
+}
+std::vector<acc::Person> everyone() { return acc::readPasswd(slurp(etcDir() + "/passwd")); }
+
+int runPw(const std::vector<std::string>& args, const std::string* input = nullptr) {
+    std::vector<const char*> argv;
+    for (const auto& a : args) argv.push_back(a.c_str());
+    std::string line;
+    if (input) line = *input + "\n";
+    const int rc = runFixed("/usr/sbin/pw", argv, input ? line.c_str() : nullptr);
+    if (!line.empty()) ::explicit_bzero(line.data(), line.size());
+    return rc;
+}
+
+// Is this the caller's password? PAM, or crypt(3) on the made-up accounts.
+bool passwordRight(const std::string& login, std::string_view password) {
+    std::string pw(password);
+    bool ok = false;
+    if (g_accounts_test.empty()) {
+        Session s;
+        ok = session_authenticate(s, login, pw);
+        if (s.pamh) { pam_end(s.pamh, PAM_SUCCESS); s.pamh = nullptr; }
+    } else {
+        std::istringstream in(slurp(etcDir() + "/master.passwd"));
+        for (std::string l; std::getline(in, l);) {
+            const auto f = acc::fields(l, ':');
+            if (f.size() < 2 || f[0] != login || f[1].empty() || f[1] == "*") continue;
+            const std::string hash(f[1]);
+            const char* c = ::crypt(pw.c_str(), hash.c_str());
+            ok = c && hash == c;
+        }
+    }
+    ::explicit_bzero(pw.data(), pw.size());
+    if (!ok) ::sleep(2);                  // (a wrong one costs time: no quick guessing)
+    return ok;
+}
+
+int32_t setPicture(const std::string& arg, uid_t caller) {
+    const auto all = everyone();
+    const acc::Person* me = acc::byUid(all, caller);
+    if (!me || !acc::isPerson(*me)) return -EPERM;
+    const std::string dir = facesDir(), to = dir + "/" + me->login;
+    if (arg == "0") return ::unlink(to.c_str()) == 0 || errno == ENOENT ? 0 : -errno;
+    const std::string from = me->home + "/" + std::string(acc::kPictureIn);
+    const int fd = ::open(from.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -ENOENT;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+    struct stat st{};
+    // Theirs, a plain file, not a second name for someone else's, not too big.
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != caller || st.st_nlink != 1 ||
+        st.st_size < 8 || static_cast<size_t>(st.st_size) > acc::kPictureMax)
+        return -EPERM;
+    std::vector<uint8_t> bytes(static_cast<size_t>(st.st_size));
+    size_t got = 0;
+    while (got < bytes.size()) {
+        const ssize_t n = ::read(fd, bytes.data() + got, bytes.size() - got);
+        if (n <= 0) return -EIO;
+        got += static_cast<size_t>(n);
+    }
+    if (!acc::pictureKind(bytes.data(), bytes.size())) return -EFTYPE;
+    if (g_accounts_test.empty()) (void)::mkdir("/var/db/freebsd-x", 0755);
+    (void)::mkdir(dir.c_str(), 0755);
+    const std::string tmp = to + ".new";
+    const int out = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (out < 0) return -errno;
+    const bool written = ::write(out, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size());
+    ::fchmod(out, 0644);
+    ::close(out);
+    if (!written || ::rename(tmp.c_str(), to.c_str()) != 0) { ::unlink(tmp.c_str()); return -EIO; }
+    return 0;
+}
+
+int32_t accountOp(const std::string& verb, const std::string& arg, uid_t caller) {
+    using namespace fbx::xserver::privops;
+    if (caller == 0 || caller == static_cast<uid_t>(-1)) return -EPERM;
+    std::lock_guard lock(g_accounts_mu);
+    if (verb == kAccountPicture) return setPicture(arg, caller);
+    const auto all = everyone();
+    const acc::Person* me = acc::byUid(all, caller);
+    if (!me || !acc::isPerson(*me)) return -EPERM;
+    const auto admins = acc::admins(slurp(etcDir() + "/group"), all);
+    if (verb == kAccountName)
+        return runPw(acc::nameArgv(where(), me->login, arg)) == 0 ? 0 : -EIO;
+    if (verb == kAccountPassword) {
+        const auto c = acc::parsePasswordChange(arg);
+        if (!c) return -EINVAL;
+        if (!passwordRight(me->login, c->current)) return -EACCES;
+        const std::string next(c->next);
+        const int rc = runPw(acc::passwordArgv(where(), me->login), &next);
+        return rc == 0 ? 0 : -EIO;
+    }
+    if (verb == kAccountAdd) {
+        const auto p = acc::parseAdd(arg);
+        if (!p) return -EINVAL;
+        if (!acc::isAdmin(me->login, admins)) return -EPERM;
+        if (acc::byLogin(all, p->login)) return -EEXIST;
+        if (!g_accounts_test.empty()) (void)::mkdir((g_accounts_test + "/home").c_str(), 0755);
+        const std::string password(p->password);
+        if (runPw(acc::addArgv(where(), *p), &password) != 0) return -EIO;
+        // (Made up accounts: pw -V makes no home, as root -m does; so it's made here.)
+        if (!g_accounts_test.empty()) (void)::mkdir((g_accounts_test + "/home/" + std::string(p->login)).c_str(), 0700);
+        return 0;
+    }
+    if (verb == kAccountRemove) {
+        const auto r = acc::parseRemove(arg);
+        if (!r) return -EINVAL;
+        switch (acc::mayRemove(*me, r->login, all, admins)) {
+        case acc::Refusal::NotAdmin:     return -EPERM;
+        case acc::Refusal::Self:         return -EBUSY;
+        case acc::Refusal::NoSuchPerson: return -ENOENT;
+        case acc::Refusal::LastAdmin:    return -EMLINK;
+        case acc::Refusal::None:         break;
+        }
+        if (runPw(acc::removeArgv(where(), r->login, r->delete_files)) != 0) return -EIO;
+        if (!g_accounts_test.empty() && r->delete_files) {      // (nor does it take one away)
+            std::error_code ec;
+            std::filesystem::remove_all(g_accounts_test + "/home/" + std::string(r->login), ec);
+        }
+        (void)::unlink((facesDir() + "/" + std::string(r->login)).c_str());
+        return 0;
+    }
+    return -EINVAL;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
     if (verb == kAdBlockApply) {
@@ -1540,6 +1688,11 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         }
         {   // What may take long: a disk, a name to look up, a snapshot of a busy pool.
             using namespace fbx::xserver::privops;
+            if (verb.starts_with("account.")) {   // pw, PAM, a wrong password's wait
+                runBeside(fd, hdr.serial, [&] { return accountOp(verb, arg, peer_uid); });
+                ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
+                break;
+            }
             if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
                 break;
@@ -1595,7 +1748,8 @@ int main() {
     }
     if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
-    if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;   // (tests: never the real one)
+    if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;
+    if (const char* p = ::getenv("XSESSIOND_ACCOUNTS"); p && p[0] == '/') g_accounts_test = p;   // (tests: made-up accounts)   // (tests: never the real one)
     load_allowed_compositors();
     scrub_environment();
 

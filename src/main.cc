@@ -700,6 +700,7 @@ int main(int argc, char** argv) {
     PowerProfileService::init();
     SeatService::init();
     CameraService::init(headless);
+    AccountsService::init(headless);
     TrayService::init();
     ClipboardHistoryService::init();
     SecurityEventsService::init();
@@ -1425,6 +1426,11 @@ int main(int argc, char** argv) {
         static uint32_t typed_into = 0;   // the window the list was opened for
         ImeService::setRefocus([] {
             if (focused_surface == 999u && g_surface_clients.contains(typed_into)) focused_surface = typed_into;
+        });
+        ImeService::setTarget([]() -> std::shared_ptr<IpcSocket> {
+            const uint32_t id = focused_surface == 999u ? g_focus_before_grab : focused_surface;
+            const auto f = id ? g_surface_clients.find(id) : g_surface_clients.end();
+            return f == g_surface_clients.end() || id == 999u ? nullptr : f->second;
         });
         ImeService::setOrigin([](const IpcSocket* c) {
             uint32_t id = focused_surface;

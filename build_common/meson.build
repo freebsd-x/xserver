@@ -137,6 +137,15 @@ compositor_core_srcs = files(
   '../../wayland-bridge/src/clipboard.cc',
 )
 
+# The icon font font_manager.cc has in it (sdk/xrender/icons): the root build makes it once, here.
+icon_font = executable('icon_font', files('../../../sdk/xrender/icons/icon_font.cc'), native : true)
+xrender_icons = custom_target('icon_font.inc',
+  input   : files('../../../sdk/xrender/icons/icons.txt'),
+  output  : 'icon_font.inc',
+  command : [icon_font, '@INPUT@', '@OUTPUT@'],
+)
+compositor_core_srcs += xrender_icons
+
 # ── All XBus services ──────────────────────────────────────────────────────────
 xbus_service_srcs = files(
   '../src/xbus_dispatcher.cc',

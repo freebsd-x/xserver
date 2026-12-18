@@ -236,14 +236,14 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
                from({"appmanager"});
     if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
-        return !is(AppSettingsOpcode::ResetAll) || from({"settings"});
+        return is(AppSettingsOpcode::Shown) ? false : !is(AppSettingsOpcode::ResetAll) || from({"settings"});
     if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
         return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
                                                                             : from({"musicplayer", "videoplayer", "imageviewer"});
     if (svc == "com.freebsdx.Timezone")        // (every app's clock follows it)
         return is(TimezoneOpcode::GetTZ) || from({"settings"});
-    if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say
-        return !is(MimeOpcode::SetDefaultHandler) || from({"settings"});
+    if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say: in Settings,
+        return !is(MimeOpcode::SetDefaultHandler) || from({"settings", "files"});   // or Open with's "Always" (#39)
     if (svc == "com.freebsdx.Sticks")          // what's plugged in, and opening or ejecting it
         return from({"files", "diskmanager"});
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
@@ -387,6 +387,8 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.NTP",      &NtpService::handleMessage, true},
         {"com.freebsdx.CronJobs", &CronJobsService::handleMessage, true},
         {"com.freebsdx.SshKeys",  &SshKeysService::handleMessage},
+        // The root broker's account.* (a wrong password waits 2 s there): off the loop.
+        {"com.freebsdx.Accounts", &AccountsService::handleMessage, true},
         {"com.freebsdx.Captures", &CapturesService::handleMessage},
         {"com.freebsdx.EnvVars",  &EnvVarsService::handleMessage},
         {"com.freebsdx.RemoteLogin",  &RemoteLoginService::handleMessage, true},
@@ -575,6 +577,9 @@ void BroadcastWorkspaceChanged(uint32_t index) noexcept {
 }
 
 bool SendToShell(const shared::XBusMessage& to_shell);
+// Where a window snapped by the shell goes (#38): the compositor's (compositor_snap.cc),
+// so the services can be built without it (tests, fuzzing).
+void (*g_snap_placed)(const shared::SnapPlace&) = nullptr;
 static void tellShell(shared::ShellOpcode op, const void* with, size_t size) {
     shared::XBusMessage msg{};
     std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
@@ -592,6 +597,7 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
     static std::vector<shared::WindowRow> told;
     static uint32_t list = 0;
     std::vector<shared::WindowRow> rows;
+    const bool groups_on = ConfigService::get("snap.groups", "1") != "0";
     for (const Window* w : stack->openWindows()) {
         shared::WindowRow r{};
         r.index_ = static_cast<uint32_t>(rows.size());
@@ -605,6 +611,12 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
         size_t n = std::min(w->title_.size(), sizeof(r.title_) - 1);     // (not through a letter)
         while (n && n < w->title_.size() && (static_cast<unsigned char>(w->title_[n]) & 0xC0) == 0x80) --n;
         std::memcpy(r.title_, w->title_.data(), n);
+        // Snapped with others (#38): the taskbar shows them as one, unless that's off.
+        if (w->snap_group_ && stack->groupSize(w->snap_group_) > 1 && groups_on) {
+            r.snap_group_ = w->snap_group_;
+            r.snap_layout_ = w->snap_layout_;
+            r.snap_zone_ = w->snap_zone_;
+        }
         rows.push_back(r);
     }
     for (auto& r : rows) r.count_ = static_cast<uint32_t>(rows.size());
@@ -801,7 +813,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     // (Of the shell's services, those Settings has the controls of.)
     const bool settings = !trusted && xbus_policy::settingsMayCall(*msg) && peer::isOneOf(client->fd(), {"settings"});
-    if (!trusted && !settings && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    // (And of those, the few the Welcome app's pages set, #41.)
+    const bool welcome = !trusted && !settings && xbus_policy::welcomeMayCall(*msg) && peer::isOneOf(client->fd(), {"welcome"});
+    if (!trusted && !settings && !welcome && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);
@@ -892,10 +906,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_write =
             msg->opcode_ >= static_cast<uint32_t>(shared::RemoteDesktopOpcode::Enable) &&
             msg->opcode_ <= static_cast<uint32_t>(shared::RemoteDesktopOpcode::SetPassword);
-        // Turning remote control on or setting its password is for the shell
-        // only (sandboxing is opt-in, so checking it alone let any app enable
-        // remote desktop).
-        if (!trusted && is_write) {
+        // Turning remote control on or setting its password is for the shell and
+        // Settings only (sandboxing is opt-in, so checking it alone let any app
+        // enable remote desktop).
+        if (!trusted && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted RemoteDesktop write\n";
         } else {
             RemoteDesktopService::ProcessMessage(client, *msg);
@@ -903,6 +917,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.XWayland") == 0) {
+        // (Off, all the X11 programs end: the user's to do.)
+        if (!trusted && (msg->opcode_ == static_cast<uint32_t>(shared::XWaylandOpcode::Enable) || msg->opcode_ == static_cast<uint32_t>(shared::XWaylandOpcode::Disable)) &&
+            !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app asked to start or stop X11 support\n";
+            return {true};
+        }
         XWaylandService::ProcessMessage(client, *msg);
         return {true};
     }
@@ -1192,6 +1212,39 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (stack) stack->setPictures({});
             RebuildAndBroadcastWindowList(stack, true);
         }
+        // Where the taskbar's buttons are (minimizing goes there): the shell's to say.
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::TaskbarSpots) && client->isTrusted()) {
+            shared::TaskbarSpots s{};
+            std::memcpy(&s, msg->payload_, sizeof(s));
+            if (stack) {
+                stack->clearTaskbarSpots();
+                for (uint32_t i = 0; i < std::min<uint32_t>(s.count_, std::size(s.spots_)); ++i)
+                    stack->setTaskbarSpot(s.spots_[i].surface_id_, {static_cast<float>(s.spots_[i].x_), static_cast<float>(s.spots_[i].y_)});
+            }
+        }
+        // A window into a snap layout's zone (#38): the shell's tiles and snap assist.
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SnapPlace) && client->isTrusted()) {
+            shared::SnapPlace p{};
+            std::memcpy(&p, msg->payload_, sizeof(p));
+            if (g_snap_placed) g_snap_placed(p);
+            if (redraw_cb_) redraw_cb_();
+        }
+        // Where the desktop's popups are (#39), lifted over the windows: only from the
+        // client whose surface the desktop is now (one that went, its lifts with it).
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::DesktopLift)) {
+            const auto owner = compositor::g_surface_clients.find(shared::kDesktopSurfaceId);
+            if (stack && owner != compositor::g_surface_clients.end() && owner->second == client) {
+                shared::ShellInputRegion r{};
+                std::memcpy(&r, msg->payload_, sizeof(r));
+                std::vector<WindowStack::Lift> lifts;
+                for (uint32_t i = 0; i < std::min<uint32_t>(r.count_, std::size(r.rects_)); ++i)
+                    if (r.rects_[i].w_ > 0 && r.rects_[i].h_ > 0)
+                        lifts.push_back({static_cast<float>(r.rects_[i].x_), static_cast<float>(r.rects_[i].y_),
+                                         static_cast<float>(r.rects_[i].w_), static_cast<float>(r.rects_[i].h_)});
+                stack->setLifts(std::move(lifts));
+                if (redraw_cb_) redraw_cb_();
+            }
+        }
         // Only the shell itself may say where its popups are.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::SetInputRegion) &&
                  client->isTrusted()) {
@@ -1251,8 +1304,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ThemeOpcode::SetTheme)) {
-            // System-wide theme changes are denied for sandboxed apps.
-            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"settings"})) {
+            // System-wide theme changes are denied for sandboxed apps (but Settings, and the
+            // Welcome's "Light or dark", #41).
+            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"settings", "welcome"})) {
                 std::cerr << "[XBusDispatcher] DENIED: an app attempted Theme write\n";
             } else {
                 shared::ThemeSetRequest req{};
@@ -1494,7 +1548,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // app permissions, presentation mode, backups, game controllers, the
         // EQ, charging and the input method: shell panels only.
         // Apps get no reply, like the other trusted-only services.
-        if (!trusted && !settings)
+        if (!trusted && !settings && !welcome)
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted "
                       << msg->service_name_ << "\n";
         else if (svc->slow)
@@ -1875,6 +1929,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (raise_cb_) raise_cb_(sid);
             RebuildAndBroadcastWindowList(stack);
             std::cout << "[WM] Raise surface " << sid << "\n";
+        }
+        // A snap group's picture in the taskbar (#38): all of it comes back.
+        else if (trusted && stack && msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::RaiseGroup)) {
+            stack->raiseGroup(target);
+            if (raise_cb_) raise_cb_(target);
+            RebuildAndBroadcastWindowList(stack);
         }
         else if (trusted && stack && msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Pictures)) {
             shared::WindowPictures req{};

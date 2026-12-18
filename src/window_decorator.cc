@@ -15,7 +15,7 @@ void WindowDecorator::drawRect(VkCommandBuffer cmd,
                                float r, float g, float b, float a) noexcept {
     // Solid push-constant layout (40 bytes used, pipeline_layout_flat_ supports 48):
     //   vec2 pos, vec2 size, vec2 screen_size, vec4 color
-    float pc[10] = { x, y, w, h, screen_w_, screen_h_, r, g, b, a };
+    float pc[10] = { x, y, w, h, screen_w_, screen_h_, r, g, b, a * fade_ };
     vkCmdPushConstants(cmd, solid_layout_,
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
         0, 40, pc);
@@ -37,7 +37,7 @@ void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
     float pc[12] = { x, y, w, h,
                      screen_w_, screen_h_,
                      radius, mark,
-                     r, g, b, a };
+                     r, g, b, a * fade_ };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rounded_pipeline_);
     vkCmdPushConstants(cmd, solid_layout_,
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -82,8 +82,12 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     bool is_focused,
     TitleButton hovered) noexcept {
 
-    if (window.is_shell_ || window.is_fullscreen_ || window.is_minimized_ || window.is_subsurface_ || window.layer_ >= 0)
+    // (Minimizing, it's drawn till it has faded into its taskbar button.)
+    if (window.is_shell_ || window.is_fullscreen_ || (window.is_minimized_ && window.opacity_ < 0.02f) || window.is_subsurface_ ||
+        window.layer_ >= 0)
         return {};
+    fade_ = std::clamp(window.opacity_, 0.0f, 1.0f);   // (the frame fades with what's in it)
+    struct Back { float& f; ~Back() { f = 1.0f; } } back{fade_};   // (nothing else drawn faded)
 
     const float x    = window.position_.x_;
     const float y    = window.position_.y_;
@@ -184,7 +188,7 @@ void WindowDecorator::drawLine(VkCommandBuffer cmd, const std::vector<xrender::S
         }
         // ui_text.vert's order: the colour first.
         const float pc[14] = {
-            r, g, b, a,
+            r, g, b, a * fade_,
             at + (m->bearing_x_ + glyph.x_offset_) * scale,
             baseline - (m->bearing_y_ + glyph.y_offset_) * scale,
             m->width_ * scale, m->height_ * scale,

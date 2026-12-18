@@ -130,7 +130,8 @@ protected:
         win.size_            = {w, h};
         win.target_position_ = {x, y};
         win.target_size_     = {w, h};
-        win.opacity_         = 1.0f;   // skip the default fade-in animation
+        win.opacity_         = 1.0f;   // skip the opening: the fade-in…
+        win.scale_ = win.target_scale_ = 1.0f;   // …and the growing (#36)
         win.is_shell_        = true;   // no title-bar decoration
     }
 

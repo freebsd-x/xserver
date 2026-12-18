@@ -568,3 +568,45 @@ TEST(FileOpsNames, Says) {
               say(Verb::Copy, {.done = 3, .failed = 2, .failed_name = "a", .error = EACCES}));
     EXPECT_EQ("Stopped.", say(Verb::Copy, {.stopped = true}));
 }
+
+// #39: the desktop's "New Text Document", and the small pictures of photos on it.
+TEST_F(FileOps, AnEmptyFileIsMadeWithAFreeName) {
+    for (const char* want : {"New Text Document.txt", "New Text Document (2).txt", "New Text Document (3).txt"}) {
+        std::string n = "New Text Document.txt";
+        EXPECT_EQ(0, makeFile(*areas, home, n));
+        EXPECT_EQ(want, n);
+        EXPECT_EQ("", read(home + "/" + n));
+    }
+    for (const char* bad : {"", ".", "..", "a/b"}) {
+        std::string n = bad;
+        EXPECT_NE(0, makeFile(*areas, home, n)) << bad;
+    }
+    std::string n = "x.txt";
+    EXPECT_NE(0, makeFile(*areas, outside, n));                     // not outside the areas
+    EXPECT_FALSE(fs::exists(outside + "/x.txt"));
+    ::symlink(outside.c_str(), (home + "/out").c_str());
+    EXPECT_NE(0, makeFile(*areas, home + "/out", n));               // nor through a link
+}
+
+TEST_F(FileOps, APictureIsReadOnlyIfItIsOne) {
+    std::string png = "\x89PNG\r\n\x1a\n";
+    png += std::string(32, 'x');
+    write(home + "/a.png", png);
+    std::string got;
+    EXPECT_EQ(0, readPicture(*areas, home + "/a.png", got));
+    EXPECT_EQ(png, got);
+    write(home + "/b.jpg", std::string("\xff\xd8\xff") + std::string(20, 'y'));
+    EXPECT_EQ(0, readPicture(*areas, home + "/b.jpg", got));
+    write(home + "/not.png", "just some text, called a picture");
+    EXPECT_EQ(EFTYPE, readPicture(*areas, home + "/not.png", got));
+    EXPECT_TRUE(got.empty());
+    write(home + "/tiny.png", "\x89PNG");
+    EXPECT_NE(0, readPicture(*areas, home + "/tiny.png", got));
+    fs::create_directories(home + "/folder.png");
+    EXPECT_NE(0, readPicture(*areas, home + "/folder.png", got));
+    write(outside + "/c.png", png);
+    EXPECT_NE(0, readPicture(*areas, outside + "/c.png", got));     // not outside the areas
+    ::symlink((outside + "/c.png").c_str(), (home + "/link.png").c_str());
+    EXPECT_NE(0, readPicture(*areas, home + "/link.png", got));     // nor a link out
+    fs::remove(outside + "/c.png");
+}

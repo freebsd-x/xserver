@@ -9,6 +9,9 @@
 
 #include <cstring>
 #include <string>
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 
 namespace fbx::xserver {
 
@@ -17,12 +20,23 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 namespace {
 constexpr const char* kSvc = "com.freebsdx.Firewall";
 
+// When the computer started: pf is as /etc/rc.conf has it after that.
+std::string startedAt() {
+    timeval t{};
+    size_t n = sizeof(t);
+    return ::sysctlbyname("kern.boottime", &t, &n, nullptr, 0) == 0 ? std::to_string(t.tv_sec) : "?";
+}
+
 shared::FirewallStatus build() {
     shared::FirewallStatus st{};
     // Reads need root; unprivileged → empty output → disabled/0 (honest).
     std::string info  = spawnArgvCapture({"pfctl", "-s", "info"});
     std::string rules = spawnArgvCapture({"pfctl", "-s", "rules"});
     st.enabled_    = firewall::parseEnabled(info) ? 1u : 0u;
+    if (info.empty()) {      // only root is told: what was set here, since the computer started
+        st.unknown_ = 1;
+        st.enabled_ = ConfigService::get("firewall.on", "") == startedAt() ? 1u : 0u;
+    }
     st.rule_count_ = firewall::countRules(rules);
     uint32_t ba = 0;
     try { ba = std::stoul(ConfigService::get("firewall.block_all", "0")) ? 1u : 0u; } catch (...) {}
@@ -67,6 +81,7 @@ void FirewallService::handleMessage(const shared::XBusMessage& msg,
             // Enabling reloads /etc/pf.conf and disabling turns pf off: either
             // way the emergency block-all ruleset is gone.
             ConfigService::set("firewall.block_all", "0");
+            ConfigService::set("firewall.on", req.enabled_ ? startedAt() : "");
             LOG_INFO("FirewallService: pf {} via broker", req.enabled_ ? "enabled" : "disabled");
         } else {
             if (r != kBrokerUnreachable)
@@ -88,6 +103,7 @@ void FirewallService::handleMessage(const shared::XBusMessage& msg,
         int r = runPrivilegedOp(privops::kFirewallBlockIn, "1");
         if (r == 0) {
             ConfigService::set("firewall.block_all", "1");
+            ConfigService::set("firewall.on", startedAt());
             LOG_INFO("FirewallService: all inbound traffic blocked via broker");
         } else {
             LOG_WARN("FirewallService: can't block inbound ({})",

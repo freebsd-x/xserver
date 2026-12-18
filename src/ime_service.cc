@@ -516,6 +516,7 @@ namespace {
 std::string g_dictionary_path;
 std::function<std::pair<float, float>(const IpcSocket*)> g_origin;
 std::function<void()> g_refocus;
+std::function<std::shared_ptr<IpcSocket>()> g_target;
 
 // Mapped, not read: only the pages a search touches come into memory.
 std::string_view dictionary() noexcept {
@@ -622,6 +623,17 @@ void ImeService::choose(uint32_t row) noexcept {
     if (g_refocus) g_refocus();
 }
 
+void ImeService::setTarget(std::function<std::shared_ptr<IpcSocket>()> target) noexcept { g_target = std::move(target); }
+
+bool ImeService::typeInto(const std::string& utf8) noexcept {
+    const auto to = g_target ? g_target() : nullptr;
+    const auto f = to ? fields_.find(to) : fields_.end();
+    if (utf8.empty() || f == fields_.end() || !f->second.on) return false;
+    if (active_client_ == to) { closeChoices(); commitPending(); }   // what was being composed, first
+    sendText(*to, shared::InputEventType::ImeCommit, utf8);
+    return true;
+}
+
 // ─── InputMethodService ───────────────────────────────────────────────────────
 
 namespace {
@@ -660,6 +672,13 @@ void InputMethodService::handleMessage(const shared::XBusMessage& msg,
         if (!ok) std::cerr << "[ime] Unknown input method '" << req.name_ << "'\n";
         svc::ack(msg, client, kName);
         if (ok) svc::broadcast<char>(kName, static_cast<uint32_t>(O::MethodChanged), nullptr);
+        break;
+    }
+    case O::Type: {
+        shared::ImType t{};
+        std::memcpy(&t, msg.payload_, sizeof(t));
+        const uint32_t typed = ImeService::typeInto(std::string(t.text_, strnlen(t.text_, sizeof(t.text_))));
+        svc::reply(msg, client, kName, msg.opcode_, &typed);
         break;
     }
     case O::Choose: {   // (the service is the shell's alone)

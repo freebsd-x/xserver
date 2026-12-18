@@ -89,7 +89,7 @@ void ClockService::tick() noexcept try {
         NotificationService::post(p, "com.freebsdx.clock", h.item.timer ? "timers" : "alarms");
     }
     if (g_clock.ringing()) {
-        (void)IdleService::noteInput();                  // the screen lights up, and stays so
+        (void)IdleService::noteInput("an alarm rings");   // the screen lights up, and stays so
         NotifSoundService::playAlarm();
     }
     if (!happened.empty()) changed();

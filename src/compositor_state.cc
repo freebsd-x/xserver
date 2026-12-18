@@ -192,9 +192,18 @@ bool g_strict_shell_trust = false;
 // pid, LOCAL_PEERCRED) — a sandboxed app can't exec one. Headless allows any
 // client: whoever runs a headless compositor can already reach the broker.
 
-bool mayRegisterShellSurface(int fd) {
+bool mayRegisterShellSurface(int fd, uint32_t id) {
     if (g_headless && !g_strict_shell_trust) return true;
+    // The desktop's icons are Files' (and only that id is: it isn't trusted).
+    if (id == shared::kDesktopSurfaceId) return peer::isOneOf(fd, {"files"});
     return peer::isOneOf(fd, {"xshell", "lockscreen", "xlogin"});
+}
+bool shellPopupOpen() noexcept {
+    const auto& outs = window_stack.outputLayout();
+    return shellregion::any(outs.empty() ? 1e9f : outs[0].height_ - kDockHeight);
+}
+bool desktopTakesPresses() noexcept {
+    return g_surface_clients.contains(shared::kDesktopSurfaceId) && !shellPopupOpen();
 }
 bool g_flip_pending = false; // single-threaded event loop — no race
 // The displays are powered down (DPMS off) for the idle dark phase: set once its black
@@ -317,7 +326,13 @@ std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     const auto& outs = window_stack.outputLayout();
     if (!window_stack.cover() && !outs.empty() && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
         g_surface_clients.contains(999u)) return 999u;
-    return window_stack.bodyHitTest(p);
+    // The desktop's popups, lifted over the windows (#39).
+    if (window_stack.lifted(p) && g_surface_clients.contains(shared::kDesktopSurfaceId)) return shared::kDesktopSurfaceId;
+    if (auto hit = window_stack.bodyHitTest(p)) return hit;
+    // The bare desktop: its icons' (#39), unless one of the shell's popups is open, which a
+    // press there closes.
+    if (desktopTakesPresses()) return shared::kDesktopSurfaceId;
+    return std::nullopt;
 }
 
 // Modifier bitmask (Shift=1, Ctrl=2, Alt=4, Super=8) from the most recent

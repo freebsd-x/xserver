@@ -11,6 +11,8 @@
 #include <string>
 #include <thread>
 
+namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage&) {} }   // (the configuration tells the shell)
+
 using fbx::xserver::BacklightService;
 using fbx::xserver::ConfigService;
 

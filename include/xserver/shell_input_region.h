@@ -31,10 +31,11 @@ inline void set(const shared::ShellInputRegion& r) {
     g_rects = std::move(rects);
 }
 
-// Has it any popup open?
-inline bool any() {
+// Has it any popup open? The taskbar is in the region too (in its band from `dock_top`
+// down): that isn't one.
+inline bool any(float dock_top) {
     std::lock_guard lk(g_mu);
-    return !g_rects.empty();
+    return std::any_of(g_rects.begin(), g_rects.end(), [&](const Rect& r) { return r.y < dock_top; });
 }
 
 inline bool contains(float x, float y) {

@@ -60,6 +60,11 @@ public:
     static void setOrigin(std::function<std::pair<float, float>(const IpcSocket*)> origin) noexcept;
     // Gives that window the keyboard back: a click on the list took it to the shell.
     static void setRefocus(std::function<void()> refocus) noexcept;
+    // Types `utf8` into the field of the app used before the shell (it has the keyboard:
+    // its emoji window is open). False if none there takes text, or it's a password's.
+    static bool typeInto(const std::string& utf8) noexcept;
+    // Which app that is.
+    static void setTarget(std::function<std::shared_ptr<IpcSocket>()> target) noexcept;
     // A row of the list was clicked in the shell.
     static void choose(uint32_t row) noexcept;
 

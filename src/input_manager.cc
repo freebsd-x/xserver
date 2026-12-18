@@ -828,6 +828,18 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
         });
     }
 
+    // EMOJI AND SYMBOLS: Super + . (Keycode 52)
+    if (shortcuts::enabled(shortcuts::kEmoji) && key == 52 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8))
+        messages.push_back({.type_ = shared::InputEventType::EmojiToggle, .value_a_ = 0, .value_b_ = 0, .modifiers_ = modifiers_});
+
+    // WIDGETS: Super + W (Keycode 17), the widgets board (#40)
+    if (shortcuts::enabled(shortcuts::kWidgets) && key == 17 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8))
+        messages.push_back({.type_ = shared::InputEventType::WidgetsToggle, .value_a_ = 0, .value_b_ = 0, .modifiers_ = modifiers_});
+
+    // SNAP LAYOUTS: Super + Z (Keycode 44), for the window in use (#38)
+    if (shortcuts::enabled(shortcuts::kSnapLayouts) && key == 44 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8))
+        messages.push_back({.type_ = shared::InputEventType::SnapLayoutsToggle, .value_a_ = 0, .value_b_ = 0, .modifiers_ = modifiers_});
+
     // QUICK NOTE TOGGLE: Super + N (Keycode 49)
     if (shortcuts::enabled(shortcuts::kQuickNote) && key == 49 && state == LIBINPUT_KEY_STATE_PRESSED && (modifiers_ & 8)) {
         std::cout << "[input_manager] QUICK NOTE TOGGLE (Super+N).\n";

@@ -56,7 +56,10 @@ inline constexpr uint32_t kMaxSurfaces = 64; // hard cap — prevents Vulkan des
 // How it runs.
 extern bool g_headless;
 extern bool g_strict_shell_trust;
-bool mayRegisterShellSurface(int fd);
+bool mayRegisterShellSurface(int fd, uint32_t id);
+// The desktop's icons (#39) are there, and nothing of the shell's is open over them.
+bool shellPopupOpen() noexcept;      // one of the shell's popups (not its taskbar) is open
+bool desktopTakesPresses() noexcept;
 extern int g_exit_code;
 // What it exits with for a GPU that has stopped: fbx-startx starts the desktop
 // again, rendering in software.

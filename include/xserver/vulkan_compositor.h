@@ -123,6 +123,9 @@ public:
     [[nodiscard]] std::expected<VkImage, VulkanError>
         createImageFromPixels(const uint8_t* rgba, uint32_t w, uint32_t h) noexcept;
     void releaseImage(VkImage image) noexcept;
+    // Images a closed window still fading out shows (WindowStack::fading): releasing one
+    // waits till it isn't held. Called each frame with those there are then.
+    void hold(const std::vector<VkImage>& images) noexcept;
 
     // Desktop wallpaper: decode the image at `path` (PNG/SVG) and upload it as the
     // background texture drawn below every window. Empty path clears it (falls back
@@ -245,6 +248,8 @@ public:
         return true;
     }
 
+    [[nodiscard]] std::pair<uint32_t, TitleButton> hoveredButton() const noexcept { return {hovered_surface_id_, hovered_button_}; }
+
     // GPU cursor mode (iOS-style blob) — disabled by default.
     // Enable for touchpad/tablet mode; disable to use DRM hardware cursor.
     void setGpuCursorEnabled(bool enabled) noexcept;
@@ -357,6 +362,7 @@ private:
         VkDeviceMemory memory_;
         bool readable_{false};   // made to be copied from
     };
+    std::vector<VkImage> held_, waiting_;   // (hold())
     std::unordered_map<VkImage, SurfaceResource> descriptor_sets_;
     // Where the shell's surfaces show anything (software only), by surface.
     std::unordered_map<uint32_t, SurfaceCoverage> coverage_;

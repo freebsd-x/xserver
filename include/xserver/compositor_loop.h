@@ -57,5 +57,12 @@ void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new);
 void gpuStopped();
 void renderTick(CompositorContext& c);
 void displayEvent(CompositorContext& c);
+// compositor_snap.cc: snap layouts, snap assist and snap groups (#38).
+bool snapSetting(const char* name);                     // Settings > Multitasking: on unless off
+void snapTick(CompositorContext& c);                    // before each frame
+void snapLayoutsByKeys();                               // Super+Z, for the window in use
+void snapPlaced(const shared::SnapPlace& p);            // the shell: a tile, or a window in snap assist
+void snapPressedElsewhere();                            // a press off the shell's popups: they go
+void dropDesktopLifts();                                // a press or the keyboard elsewhere: the desktop's popups go (#39)
 
 }  // namespace fbx::xserver::compositor

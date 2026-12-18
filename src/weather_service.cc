@@ -9,6 +9,7 @@
 #include "xserver/weather_parse.h"
 #include "xserver/weather_reports.h"
 #include "xserver/safe_store.h"
+#include "shared/icons.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
@@ -39,21 +40,21 @@ std::string                         WeatherService::config_path_;
 
 const char* WeatherService::conditionIcon(const std::string& desc) noexcept {
     if (desc.find("Sunny")    != std::string::npos ||
-        desc.find("Clear")    != std::string::npos)  return "☀";
-    if (desc.find("Partly")   != std::string::npos)  return "⛅";
+        desc.find("Clear")    != std::string::npos)  return ICON_SUN;
+    if (desc.find("Partly")   != std::string::npos)  return ICON_PARTLY_CLOUDY;
     if (desc.find("Overcast") != std::string::npos ||
-        desc.find("Cloudy")   != std::string::npos)  return "☁";
-    if (desc.find("Drizzle")  != std::string::npos)  return "🌦";
-    if (desc.find("Rain")     != std::string::npos)  return "🌧";
+        desc.find("Cloudy")   != std::string::npos)  return ICON_CLOUD;
+    if (desc.find("Drizzle")  != std::string::npos)  return ICON_SHOWERS;
+    if (desc.find("Rain")     != std::string::npos)  return ICON_RAIN;
     if (desc.find("Thunder")  != std::string::npos ||
-        desc.find("Storm")    != std::string::npos)  return "⛈";
+        desc.find("Storm")    != std::string::npos)  return ICON_STORM;
     if (desc.find("Blizzard") != std::string::npos ||
-        desc.find("Snow")     != std::string::npos)  return "❄";
+        desc.find("Snow")     != std::string::npos)  return ICON_SNOWFLAKE;
     if (desc.find("Sleet")    != std::string::npos ||
-        desc.find("Ice")      != std::string::npos)  return "🌨";
+        desc.find("Ice")      != std::string::npos)  return ICON_SNOW;
     if (desc.find("Fog")      != std::string::npos ||
-        desc.find("Mist")     != std::string::npos)  return "🌫";
-    return "🌡";
+        desc.find("Mist")     != std::string::npos)  return ICON_FOG;
+    return ICON_THERMOMETER;
 }
 
 // ── JSON field extraction ─────────────────────────────────────────────────────

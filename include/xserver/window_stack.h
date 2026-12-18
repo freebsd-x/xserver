@@ -70,9 +70,18 @@ struct Window {
     float target_opacity_{1.0f};
     float opacity_velocity_{0.0f};
 
+    // What scale_ shrinks it toward, as drawn (input goes by where it is): its middle, its
+    // top left (the overview's grid), or a point on the screen (its taskbar button).
+    enum class About : uint8_t { Middle, TopLeft, Point };
+    About scale_about_{About::Middle};
+    xkit::Offset scale_point_{0, 0};
+
     int8_t layer_{-1};           // -1 = not a layer surface; 0-3 = zwlr_layer_shell layer
     bool is_modal_{false};       // xdg_dialog_v1: blocks input to all other windows
     bool is_shell_{false};
+    // Only this part of it is drawn (clip_w_ 0: all of it), in screen coordinates: the
+    // desktop's popups lifted over the windows (#39).
+    float clip_x_{0.0f}, clip_y_{0.0f}, clip_w_{0.0f}, clip_h_{0.0f};
     bool is_subsurface_{false};  // wl_subsurface: no decorations, position tracks parent
     uint32_t parent_id_{0};      // parent surface_id (valid when is_subsurface_)
     float    sub_x_{0.0f};       // offset from parent's top-left corner
@@ -85,6 +94,10 @@ struct Window {
     bool tab_hidden_{false};
     bool is_maximized_{false};
     bool is_snapped_{false};     // in a half or a quarter of the screen
+    // Snapped with others (#38): its group (0: none), and the layout and zone it's in
+    // (shared/snap_layouts.h).
+    uint32_t snap_group_{0};
+    uint8_t  snap_layout_{0}, snap_zone_{0};
     // Covers its output, without a frame; what it goes back to.
     bool is_fullscreen_{false};
     struct {
@@ -209,12 +222,13 @@ public:
                     float y = (idx / cols) * cell_h + padding;
                     bucket[idx]->target_position_ = {x, y};
                     bucket[idx]->target_scale_    = 0.8f / static_cast<float>(cols);
+                    bucket[idx]->scale_about_     = Window::About::TopLeft;
                 }
             }
         } else {
-            // Floating: restore scale
+            // Floating: restore scale (not a minimized one's: it's in the taskbar)
             for (auto& w : windows_) {
-                if (!w.is_shell_) w.target_scale_ = 1.0f;
+                if (!w.is_shell_ && !w.is_minimized_) w.target_scale_ = 1.0f;
             }
         }
     }
@@ -317,6 +331,33 @@ public:
 
     // Returns windows that belong to output_idx (or are shell windows),
     // with positions adjusted to output-local coordinates.
+    // How small a window starts as it opens, and ends as it closes.
+    static constexpr float kOpeningScale = 0.94f;
+    static constexpr float kMinimizedScale = 0.15f;
+
+    // Drawn `s` times its size, toward `about` (its frame and the margins of its buffer too).
+    static void scaleAbout(Window& a, xkit::Offset about, float s) noexcept {
+        a.position_ = {about.x_ + (a.position_.x_ - about.x_) * s, about.y_ + (a.position_.y_ - about.y_) * s};
+        a.size_ = {a.size_.width_ * s, a.size_.height_ * s};
+        const auto by = [s](int32_t v) { return static_cast<int32_t>(std::lround(static_cast<float>(v) * s)); };
+        a.geom_x_ = by(a.geom_x_);
+        a.geom_y_ = by(a.geom_y_);
+        a.geom_w_ = a.geom_w_ > 0 ? std::max(1, by(a.geom_w_)) : 0;   // (0: not set)
+        a.geom_h_ = a.geom_w_ > 0 ? std::max(1, by(a.geom_h_)) : a.geom_h_;
+    }
+
+    // Reduce Motion (accessibility): nothing grows, shrinks or fades.
+    void setReduceMotion(bool on) noexcept { reduce_motion_ = on; }
+    [[nodiscard]] bool reduceMotion() const noexcept { return reduce_motion_; }
+
+    // Where each window's taskbar button is (the shell says): minimizing goes there.
+    void setTaskbarSpot(uint32_t surface_id, xkit::Offset at) noexcept { taskbar_spots_[surface_id] = at; }
+    void clearTaskbarSpots() noexcept { taskbar_spots_.clear(); }
+
+    // Closed windows still fading out: drawn, but not there for anything else.
+    [[nodiscard]] std::vector<Window>& fading() noexcept { return fading_; }
+    [[nodiscard]] const std::vector<Window>& fading() const noexcept { return fading_; }
+
     [[nodiscard]] std::vector<Window> getWindowsForOutput(size_t output_idx) const noexcept {
         const auto& ws = workspaces_[active_workspace_];
         float x_off = (output_idx < outputs_.size()) ? outputs_[output_idx].x_offset_ : 0.0f;
@@ -349,8 +390,23 @@ public:
                 parent_pos[w.surface_id_] = whole(w);
         }
 
+        // A window's scale, as it's drawn: about its middle (opening, closing), its top
+        // left, or a point (minimizing into its taskbar button). Its menus go with it.
+        struct Shrink { xkit::Offset about; float scale, opacity; };
+        std::unordered_map<uint32_t, Shrink> shrunk;
+        const auto shrink = [&shrunk, x_off](Window& a, const Window& w) {
+            if (std::abs(w.scale_ - 1.0f) < 0.0005f || w.is_shell_) return;
+            const float cw = w.geom_w_ > 0 ? static_cast<float>(w.geom_w_) : a.size_.width_;
+            const float ch = w.geom_w_ > 0 ? static_cast<float>(w.geom_h_) : a.size_.height_;
+            const xkit::Offset about = w.scale_about_ == Window::About::Point ? xkit::Offset{w.scale_point_.x_ - x_off, w.scale_point_.y_}
+                                     : w.scale_about_ == Window::About::TopLeft ? a.position_
+                                     : xkit::Offset{a.position_.x_ + cw * 0.5f, a.position_.y_ + ch * 0.5f};
+            shrunk[w.surface_id_] = {about, w.scale_, w.opacity_};
+            scaleAbout(a, about, w.scale_);
+        };
+
         std::vector<Window> result;
-        result.reserve(ws.windows_.size());
+        result.reserve(ws.windows_.size() + fading_.size());
         for (const auto& w : ws.windows_) {
             if (w.is_subsurface_) {
                 auto pit = parent_pos.find(w.parent_id_);
@@ -369,6 +425,23 @@ public:
             adjusted.position_            = whole(w);
             adjusted.target_position_.x_ -= x_off;
             exact(adjusted);
+            shrink(adjusted, w);
+            result.push_back(std::move(adjusted));
+        }
+        for (auto& sub : result) {
+            if (!sub.is_subsurface_) continue;
+            if (auto it = shrunk.find(sub.parent_id_); it != shrunk.end()) {
+                scaleAbout(sub, it->second.about, it->second.scale);
+                sub.opacity_ *= it->second.opacity;
+            }
+        }
+        // Closed, still fading (their pictures are kept till then: VulkanCompositor::hold).
+        for (const auto& w : fading_) {
+            if (w.output_idx_ != output_idx) continue;
+            Window adjusted = w;
+            adjusted.position_.x_ -= x_off;
+            adjusted.target_position_.x_ -= x_off;
+            shrink(adjusted, w);
             result.push_back(std::move(adjusted));
         }
         // Sort by z-order: background(0) → bottom(1) → normal(-1) → top(2) → shell → overlay(3)
@@ -381,13 +454,15 @@ public:
                 if (w.layer_ == 2) return 30;
                 // 998 = kLockSurfaceId: the lock screen sits above everything
                 // (desktop shell, apps, overlays) while locked.
-                if (w.is_shell_)   return (w.surface_id_ == 998) ? 60 : 40;
+                // 997 = kDesktopSurfaceId: the desktop's icons, under every window (#39).
+                if (w.is_shell_)   return (w.surface_id_ == 998) ? 60 : w.surface_id_ == 997 ? 5 : 40;
                 if (w.layer_ == 3) return 50;
                 if (w.toplevel_parent_id_ != 0) return 21; // children above normal windows
                 return 20; // normal app window
             };
             return z(a) < z(b);
         });
+        if (output_idx == 0 && !lifts_.empty()) addLifts(result);
         if (output_idx == 0 && !pictures_.empty()) addPictures(result);
         return result;
     }
@@ -466,7 +541,8 @@ public:
             .size_            = {w, h},
             .target_position_ = {init_x, init_y},
             .target_size_     = {w, h},
-            .opacity_         = 0.0f,
+            .scale_           = reduce_motion_ ? 1.0f : kOpeningScale,
+            .opacity_         = reduce_motion_ ? 1.0f : 0.0f,
             .target_opacity_  = 1.0f,
             .restore_rect_    = {{init_x, init_y}, {w, h}},
             .output_idx_      = oi
@@ -616,7 +692,57 @@ public:
                 w.resize_cursor_start_  = cursor;
                 w.resize_pos_start_     = w.position_;
                 w.resize_size_start_    = w.size_;
+                findPartners(ws, w);
                 return;
+            }
+        }
+    }
+
+    // Those snapped with it whose edges are on a line it's moving (#38): the line between
+    // them moves for all, as in Windows 11.
+    void findPartners(const Workspace& ws, const Window& w) {
+        partners_.clear();
+        if (!resize_together_ || !w.snap_group_) return;
+        constexpr float kNear = 2.0f;
+        const float l = w.position_.x_, r = l + w.size_.width_, b = w.position_.y_ + w.size_.height_;
+        const auto near = [](float a, float c) { return std::abs(a - c) <= kNear; };
+        for (const auto& p : ws.windows_) {
+            if (p.surface_id_ == w.surface_id_ || p.snap_group_ != w.snap_group_ || p.is_minimized_ || !p.resizes_) continue;
+            const float pl = p.position_.x_, pr = pl + p.size_.width_;
+            const float pt = p.position_.y_ - p.barAbove(), pb = p.position_.y_ + p.size_.height_;
+            const Partner at{p.surface_id_, 0, 0, pl, pt, pr - pl, pb - pt};
+            const auto add = [&](char by, uint8_t moves) { Partner q = at; q.by = by; q.moves = moves; partners_.push_back(q); };
+            if (w.resize_edges_ & 8) { if (near(pl, r)) add('r', 4); else if (near(pr, r)) add('r', 8); }
+            if (w.resize_edges_ & 4) { if (near(pr, l)) add('l', 8); else if (near(pl, l)) add('l', 4); }
+            if (w.resize_edges_ & 2) { if (near(pt, b)) add('b', 1); else if (near(pb, b)) add('b', 2); }
+        }
+    }
+
+    // How far a line may move (d) and leave every partner on it at least this big.
+    void movePartners(float& d_r, float& d_l, float& d_b) noexcept {
+        constexpr float kMinW = 320.0f, kMinH = 200.0f;
+        for (const auto& p : partners_) {
+            float& d = p.by == 'r' ? d_r : p.by == 'l' ? d_l : d_b;
+            switch (p.moves) {
+                case 4: d = std::min(d, p.w - kMinW); break;
+                case 8: d = std::max(d, kMinW - p.w); break;
+                case 1: d = std::min(d, p.h - kMinH); break;
+                case 2: d = std::max(d, kMinH - p.h); break;
+                default: break;
+            }
+        }
+        auto& wins = workspaces_[active_workspace_].windows_;
+        for (const auto& p : partners_) {
+            const float d = p.by == 'r' ? d_r : p.by == 'l' ? d_l : d_b;
+            for (auto& o : wins) {
+                if (o.surface_id_ != p.id) continue;
+                switch (p.moves) {
+                    case 4: o.placeFrame(p.x + d, p.y, p.w - d, p.h); break;
+                    case 8: o.placeFrame(p.x, p.y, p.w + d, p.h); break;
+                    case 1: o.placeFrame(p.x, p.y + d, p.w, p.h - d); break;
+                    case 2: o.placeFrame(p.x, p.y, p.w, p.h + d); break;
+                    default: break;
+                }
             }
         }
     }
@@ -647,6 +773,15 @@ public:
             if (w.resize_edges_ & 2) {          // bottom edge
                 new_h = std::max(w.resize_size_start_.height_ + dy, min_h);
             }
+            if (!partners_.empty()) {           // those snapped with it go along (#38)
+                float d_r = (new_x + new_w) - (w.resize_pos_start_.x_ + w.resize_size_start_.width_);
+                float d_l = new_x - w.resize_pos_start_.x_;
+                float d_b = new_h - w.resize_size_start_.height_;
+                movePartners(d_r, d_l, d_b);
+                if (w.resize_edges_ & 8) new_w = w.resize_size_start_.width_ + d_r;
+                if (w.resize_edges_ & 4) { new_x = w.resize_pos_start_.x_ + d_l; new_w = w.resize_size_start_.width_ - d_l; }
+                if (w.resize_edges_ & 2) new_h = w.resize_size_start_.height_ + d_b;
+            }
 
             w.target_position_ = {new_x, w.resize_pos_start_.y_};
             w.target_size_     = {new_w, new_h};
@@ -664,6 +799,7 @@ public:
                 w.is_resizing_ = false;
             }
         }
+        partners_.clear();
     }
 
     // Set or clear the xdg_toplevel parent relationship.
@@ -763,9 +899,24 @@ public:
 
     void removeWindow(uint32_t surface_id) noexcept {
         std::cout << "[window_stack] Removing Window ID: " << surface_id << "\n";
+        if (surface_id == kDesktopId) lifts_.clear();           // (a new desktop starts with none)
         for (const auto& ws : workspaces_)
             for (const auto& w : ws.windows_)
-                if (w.surface_id_ == surface_id) tellPlace(ws, w);
+                if (w.surface_id_ == surface_id) {
+                    tellPlace(ws, w);
+                    // On screen: it fades, a little smaller, its picture kept till then.
+                    if (&ws == &workspaces_[active_workspace_] && !reduce_motion_ && !w.is_shell_ && !w.is_subsurface_ &&
+                        w.layer_ < 0 && !w.is_minimized_ && !w.is_fullscreen_ && w.opacity_ > 0.5f && w.surface_image_ != VK_NULL_HANDLE &&
+                        std::ranges::none_of(fading_, [surface_id](const Window& f) { return f.surface_id_ == surface_id; })) {
+                        Window f = w;
+                        f.target_opacity_ = 0.0f;
+                        f.target_scale_ = kOpeningScale;
+                        f.scale_about_ = Window::About::Middle;
+                        f.is_dragging_ = false;
+                        fading_.push_back(std::move(f));
+                    }
+                }
+        taskbar_spots_.erase(surface_id);
         for (auto& ws : workspaces_) {
             ws.windows_.erase(std::remove_if(ws.windows_.begin(), ws.windows_.end(),
                 [surface_id](const Window& w) { return w.surface_id_ == surface_id; }),
@@ -999,6 +1150,7 @@ public:
             if (!w.is_dragging_) continue;
             // (A click by a hand that isn't quite still pulls nothing out, and puts nothing in.)
             if (!drag_far_) drag_far_ = std::abs(mouse_pos.x_ - w.drag_from_.x_) >= 8.0f || std::abs(mouse_pos.y_ - w.drag_from_.y_) >= 8.0f;
+            if (drag_far_) w.snap_group_ = 0;           // (moved away from those it was snapped with)
             if (w.is_maximized_ || w.is_snapped_) {
                 // Pulled out of its place: its own size again, held at the same part of
                 // its title bar.
@@ -1026,7 +1178,7 @@ public:
             // it's told: another would be stretched.)
             landing_ = snap::To::Nowhere;
             landing_on_ = outputForX(mouse_pos.x_);
-            if (drag_far_ && w.resizes_ && w.toplevel_parent_id_ == 0 && ws.layout_mode_ == LayoutMode::Floating && landing_on_ < outputs_.size()) {
+            if (drag_snaps_ && drag_far_ && w.resizes_ && w.toplevel_parent_id_ == 0 && ws.layout_mode_ == LayoutMode::Floating && landing_on_ < outputs_.size()) {
                 const auto& o = outputs_[landing_on_];
                 landing_ = snap::at(mouse_pos.x_ - o.x_offset_, mouse_pos.y_, o.width_, o.height_);
             }
@@ -1043,6 +1195,8 @@ public:
                 w.placeFrame(land->frame_.x, land->frame_.y, land->frame_.w, land->frame_.h);
                 w.is_maximized_ = landing_ == snap::To::Whole;
                 w.is_snapped_   = !w.is_maximized_;
+                joinNewGroup(w, landing_);
+                last_snapped_ = w.is_snapped_ ? w.surface_id_ : 0;
             }
         }
         landing_ = snap::To::Nowhere;
@@ -1126,7 +1280,8 @@ public:
                 if (!w.is_minimized_ || w.tab_hidden_ || (w.surface_id_ != surface_id && w.toplevel_parent_id_ != surface_id)) continue;
                 w.is_minimized_   = false;
                 w.target_opacity_ = 1.0f;
-                w.target_scale_   = 1.0f;
+                w.target_scale_   = 1.0f;   // (out of the button it went into: scale_about_ stays)
+                if (reduce_motion_) { w.scale_ = 1.0f; w.opacity_ = 1.0f; }
             }
         }
     }
@@ -1173,7 +1328,13 @@ public:
                     && !w.is_shell_ && w.layer_ < 0) {
                 w.is_minimized_   = true;
                 w.target_opacity_ = 0.0f;
-                w.target_scale_   = 0.5f;
+                w.target_scale_   = kMinimizedScale;
+                // Into its taskbar button (its dialogs into its); else the taskbar below it.
+                const auto spot = taskbar_spots_.find(w.toplevel_parent_id_ ? w.toplevel_parent_id_ : w.surface_id_);
+                w.scale_about_ = Window::About::Point;
+                w.scale_point_ = spot != taskbar_spots_.end() ? spot->second
+                                 : xkit::Offset{w.position_.x_ + w.size_.width_ * 0.5f, screen_h_ - 24.0f};
+                if (reduce_motion_) { w.scale_ = w.target_scale_; w.opacity_ = 0.0f; }
             }
         }
         // Below all the others: not the one used last.
@@ -1185,6 +1346,7 @@ public:
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ == surface_id && !w.is_shell_ && w.layer_ < 0) {
                 if (w.is_fullscreen_) { leaveFullscreen(w); return; }
+                w.snap_group_ = 0;
                 if (w.is_maximized_) {
                     w.target_position_ = w.restore_rect_.position_;
                     w.target_size_     = w.restore_rect_.size_;
@@ -1231,9 +1393,105 @@ public:
             w.placeFrame(f.x, f.y, f.w, f.h);
             w.is_maximized_ = to == snap::To::Whole;
             w.is_snapped_   = to != snap::To::Whole;
+            joinNewGroup(w, to);
+            last_snapped_ = w.is_snapped_ ? w.surface_id_ : 0;
             return;
         }
     }
+
+    // ── Snap layouts and groups (#38; shared/snap_layouts.h) ──
+
+    // Into a zone of a layout. `group`: one it joins (its screen and layout), 0: it starts
+    // one. The group it's in after; 0: it can't be (a dialog, or one that isn't told its size).
+    uint32_t snapIntoZone(uint32_t surface_id, uint8_t layout, uint8_t zone, uint32_t group) noexcept {
+        if (!shared::snaps::known(layout, zone)) return 0;
+        auto& wins = workspaces_[active_workspace_].windows_;
+        const auto it = std::find_if(wins.begin(), wins.end(), [&](const Window& w) { return w.surface_id_ == surface_id; });
+        if (it == wins.end() || !isAppWindow(*it) || !it->resizes_ || it->toplevel_parent_id_ != 0) return 0;
+        uint32_t on = it->output_idx_;
+        if (group) {
+            const auto mate = std::find_if(wins.begin(), wins.end(), [&](const Window& w) {
+                return w.snap_group_ == group && w.surface_id_ != surface_id && isAppWindow(w) && !w.is_minimized_;
+            });
+            if (mate == wins.end() || mate->snap_layout_ != layout) group = 0;
+            else on = mate->output_idx_;
+        }
+        Window& w = *it;
+        if (w.is_fullscreen_) leaveFullscreen(w);
+        if (!w.is_maximized_ && !w.is_snapped_) w.restore_rect_ = {w.position_, w.size_};
+        const snap::Frame f = zoneFrame(layout, zone, on);
+        w.output_idx_ = on;
+        w.placeFrame(f.x, f.y, f.w, f.h);
+        w.is_maximized_ = false;
+        w.is_snapped_   = true;
+        w.snap_group_   = group ? group : ++last_group_;
+        w.snap_layout_  = layout;
+        w.snap_zone_    = zone;
+        return w.snap_group_;
+    }
+
+    // What could fill the first zone a group has left: none where it's full, or where
+    // there's no other window that could.
+    struct Assist { uint32_t group_; uint8_t layout_, zone_; snap::Frame frame_; std::vector<uint32_t> ids_; };
+    [[nodiscard]] std::optional<Assist> assistFor(uint32_t group) const {
+        if (!group) return std::nullopt;
+        uint32_t taken = 0, on = 0;
+        int layout = -1;
+        for (const auto& w : workspaces_[active_workspace_].windows_)
+            if (w.snap_group_ == group && isAppWindow(w) && !w.is_minimized_) {
+                taken |= 1u << w.snap_zone_;
+                layout = w.snap_layout_;
+                on = w.output_idx_;
+            }
+        if (layout < 0) return std::nullopt;
+        const auto rest = shared::snaps::left(static_cast<uint8_t>(layout), taken);
+        if (rest.empty()) return std::nullopt;
+        Assist a{group, static_cast<uint8_t>(layout), rest.front(), zoneFrame(static_cast<uint8_t>(layout), rest.front(), on), {}};
+        for (const Window* w : openWindows())
+            if (w->snap_group_ != group && w->resizes_ && w->toplevel_parent_id_ == 0 && !w->is_fullscreen_) a.ids_.push_back(w->surface_id_);
+        if (a.ids_.empty()) return std::nullopt;
+        return a;
+    }
+
+    // Its group, and how many are in it (not minimized ones too: they come back with it).
+    [[nodiscard]] uint32_t groupOf(uint32_t surface_id) const noexcept {
+        for (const auto& w : workspaces_[active_workspace_].windows_) if (w.surface_id_ == surface_id) return w.snap_group_;
+        return 0;
+    }
+    [[nodiscard]] size_t groupSize(uint32_t group) const noexcept {
+        if (!group) return 0;
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        return static_cast<size_t>(std::count_if(wins.begin(), wins.end(), [&](const Window& w) { return w.snap_group_ == group && isAppWindow(w); }));
+    }
+
+    // It and those snapped with it come to the front, minimized ones back, it in front.
+    void raiseGroup(uint32_t surface_id) noexcept {
+        const uint32_t group = groupOf(surface_id);
+        std::vector<uint32_t> mates;
+        if (group)
+            for (const auto& w : workspaces_[active_workspace_].windows_)
+                if (w.snap_group_ == group && w.surface_id_ != surface_id && isAppWindow(w)) mates.push_back(w.surface_id_);
+        for (const uint32_t id : mates) raiseToFocus(id);
+        raiseToFocus(surface_id);
+    }
+
+    // The screen a window is on, without the taskbar.
+    [[nodiscard]] shared::snaps::Rect areaOf(uint32_t surface_id) const noexcept {
+        uint32_t on = 0;
+        for (const auto& w : workspaces_[active_workspace_].windows_) if (w.surface_id_ == surface_id) on = w.output_idx_;
+        const bool known = on < outputs_.size();
+        return {known ? outputs_[on].x_offset_ : 0.0f, 0.0f, known ? outputs_[on].width_ : screen_w_,
+                usableHeight(known ? outputs_[on].height_ : screen_h_)};
+    }
+
+    // The one last snapped by dragging or with the keyboard (snap assist follows); once.
+    [[nodiscard]] uint32_t takeLastSnapped() noexcept { return std::exchange(last_snapped_, 0u); }
+
+    // Snapped windows resized together (Settings > Multitasking): a line between them moves
+    // for all of them.
+    void setResizeTogether(bool on) noexcept { resize_together_ = on; }
+    // Dragged to an edge of the screen, a window snaps there (an outline shows where).
+    void setDragSnaps(bool on) noexcept { drag_snaps_ = on; }
 
     // Where the window being dragged would go if it were let go now (an outline shows it).
     struct Landing { uint32_t surface_id_; uint32_t output_idx_; snap::Frame frame_; };
@@ -1261,6 +1519,29 @@ public:
     // Small pictures of windows, drawn over the shell where it says.
     struct Picture { uint32_t surface_id_; float x_, y_, w_, h_; };
     void setPictures(std::vector<Picture> pictures) noexcept { pictures_ = std::move(pictures); }
+
+    // The desktop's popups (its menus, its rename and "Open with" cards), lifted over the
+    // windows (#39): those parts of the desktop's surface are drawn again above them, and
+    // the pointer there is the desktop's. Kept inside its surface; cleared when it goes.
+    struct Lift { float x_, y_, w_, h_; };
+    void setLifts(std::vector<Lift> lifts) noexcept {
+        lifts_.clear();
+        const Window* d = nullptr;
+        for (const auto& w : workspaces_[active_workspace_].windows_)
+            if (w.surface_id_ == kDesktopId) d = &w;
+        if (!d) return;
+        const float x0 = d->position_.x_, y0 = d->position_.y_, x1 = x0 + d->size_.width_, y1 = y0 + d->size_.height_;
+        for (const Lift& l : lifts) {           // (in its surface's coordinates)
+            const float ax = std::max(x0 + l.x_, x0), ay = std::max(y0 + l.y_, y0);
+            const float bx = std::min(x0 + l.x_ + l.w_, x1), by = std::min(y0 + l.y_ + l.h_, y1);
+            if (bx > ax && by > ay && lifts_.size() < kMaxLifts) lifts_.push_back({ax, ay, bx - ax, by - ay});
+        }
+    }
+    [[nodiscard]] bool lifted(xkit::Offset p) const noexcept {
+        return std::any_of(lifts_.begin(), lifts_.end(), [&](const Lift& l) {
+            return p.x_ >= l.x_ && p.y_ >= l.y_ && p.x_ < l.x_ + l.w_ && p.y_ < l.y_ + l.h_; });
+    }
+    [[nodiscard]] const std::vector<Lift>& lifts() const noexcept { return lifts_; }
     [[nodiscard]] const std::vector<Picture>& pictures() const noexcept { return pictures_; }
 
     // Restore a window from maximised or snapped state to its pre-snap size.
@@ -1274,6 +1555,7 @@ public:
             }
             w.is_maximized_ = false;
             w.is_snapped_   = false;
+            w.snap_group_   = 0;
             return;
         }
     }
@@ -1416,8 +1698,32 @@ private:
         }
         drawn.insert(above + 1, std::make_move_iterator(small.begin()), std::make_move_iterator(small.end()));
     }
+    // Over the app windows and their own popups, under the shell and the lock screen.
+    void addLifts(std::vector<Window>& drawn) const {
+        const auto d = std::find_if(drawn.begin(), drawn.end(), [](const Window& w) { return w.surface_id_ == kDesktopId && w.is_shell_; });
+        if (d == drawn.end()) return;
+        const Window desk = *d;
+        const auto above = std::find_if(drawn.begin(), drawn.end(), [&](const Window& w) {
+            return (w.is_shell_ && w.surface_id_ != kDesktopId) || w.layer_ == 3 || (w.is_fullscreen_ && w.surface_id_ == cover_); });
+        std::vector<Window> up;
+        uint32_t id = kLiftIds;
+        for (const Lift& l : lifts_) {
+            Window s = desk;
+            s.surface_id_ = id++;
+            s.clip_x_ = l.x_; s.clip_y_ = l.y_; s.clip_w_ = l.w_; s.clip_h_ = l.h_;
+            up.push_back(std::move(s));
+        }
+        drawn.insert(above, std::make_move_iterator(up.begin()), std::make_move_iterator(up.end()));
+    }
+    static constexpr uint32_t kDesktopId = 997;                 // shared::kDesktopSurfaceId
+    static constexpr uint32_t kLiftIds = 0xFFE00000u;           // (no client's surface has one)
+    static constexpr size_t kMaxLifts = 8;
+    std::vector<Lift> lifts_;
     static constexpr uint32_t kPictureIds = 0xFFF00000u;        // (no client's surface has one)
     std::vector<Picture> pictures_;
+    std::vector<Window> fading_;
+    std::unordered_map<uint32_t, xkit::Offset> taskbar_spots_;
+    bool reduce_motion_{false};
 
     [[nodiscard]] snap::Frame snapFrame(snap::To to, uint32_t output_idx) const noexcept {
         const bool known = output_idx < outputs_.size();
@@ -1425,6 +1731,30 @@ private:
         if (known) f.x += outputs_[output_idx].x_offset_;
         return f;
     }
+    // A zone of a layout on an output, title bar included.
+    [[nodiscard]] snap::Frame zoneFrame(uint8_t layout, uint8_t zone, uint32_t output_idx) const noexcept {
+        const bool known = output_idx < outputs_.size();
+        const float x = known ? outputs_[output_idx].x_offset_ : 0.0f;
+        const float wide = known ? outputs_[output_idx].width_ : screen_w_;
+        const float high = usableHeight(known ? outputs_[output_idx].height_ : screen_h_);
+        const auto r = shared::snaps::place(shared::snaps::kAll[layout].zones[zone], {x, 0, wide, high});
+        return {r.x, r.y, r.w, r.h};
+    }
+    // Snapped by dragging or with the keyboard: a group of its own, or none (maximized).
+    void joinNewGroup(Window& w, snap::To to) noexcept {
+        uint8_t layout = 0, zone = 0;
+        if (!w.is_snapped_ || !snap::zoneOf(to, layout, zone)) { w.snap_group_ = 0; return; }
+        w.snap_group_ = ++last_group_;
+        w.snap_layout_ = layout;
+        w.snap_zone_ = zone;
+    }
+    uint32_t last_group_{0}, last_snapped_{0};
+    bool resize_together_{true}, drag_snaps_{true};
+    // Those whose edges move with the one being resized: which of its edges each follows
+    // ('r', 'l', 'b'), which of their own moves (4 left, 8 right, 1 top, 2 bottom), and
+    // their frame as it began.
+    struct Partner { uint32_t id; char by; uint8_t moves; float x, y, w, h; };
+    std::vector<Partner> partners_;
     snap::To landing_{snap::To::Nowhere};
     uint32_t landing_on_{0};
     bool drag_far_{false};

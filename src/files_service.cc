@@ -40,6 +40,10 @@ uint32_t g_next = 1;
 int g_small = 0;                             // requests being answered
 FilesVerb g_held_verb{};
 std::vector<std::string> g_held;
+// What's being dragged, of any Files window or the desktop: the one it's dropped on asks.
+std::vector<std::string> g_drag;
+bool g_drag_changeable = false;
+std::chrono::steady_clock::time_point g_drag_since{};
 
 // The last thing each window did, for it to undo. Gone with its connection.
 std::map<std::weak_ptr<IpcSocket>, std::vector<fileops::Change>, std::owner_less<>> g_undo;
@@ -134,6 +138,19 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         return;
     }
     const fileops::Areas areas = fileops::usersAreas();
+    if (op == FilesOpcode::NewFile) {
+        if (text.size() != 2) { reply(client, msg, EINVAL); return; }
+        std::string name = text[1];
+        reply(client, msg, fileops::makeFile(areas, text[0], name), name);
+        return;
+    }
+    if (op == FilesOpcode::Picture) {
+        if (text.size() != 1) { reply(client, msg, EINVAL); return; }
+        std::string bytes;
+        if (const int e = fileops::readPicture(areas, text[0], bytes)) { reply(client, msg, e); return; }
+        replyWith(client, msg, bytes, static_cast<uint32_t>(bytes.size()));
+        return;
+    }
     if (op == FilesOpcode::Rename || op == FilesOpcode::NewFolder) {
         if (text.size() != 2) { reply(client, msg, EINVAL); return; }
         std::string name = text[1];
@@ -294,6 +311,36 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             refuse(0);
             return;
         }
+        case FilesOpcode::Drag: {
+            auto got = textOf(fd);
+            shared::FilesDrag d{};
+            std::memcpy(&d, msg.payload_, sizeof(d));
+            {
+                std::lock_guard lk(g_mu);
+                g_drag = got ? std::move(*got) : std::vector<std::string>{};
+                g_drag_changeable = d.changeable_ != 0;
+                g_drag_since = std::chrono::steady_clock::now();
+            }
+            refuse(got ? 0 : EINVAL);
+            return;
+        }
+        case FilesOpcode::Dragged: {
+            const auto got = textOf(fd);
+            std::string out;
+            uint32_t n = 0, move = 0;
+            {
+                std::lock_guard lk(g_mu);
+                if (got && got->size() == 1 && !g_drag.empty() && g_drag[0] == (*got)[0] &&
+                    std::chrono::steady_clock::now() - g_drag_since < std::chrono::minutes(1)) {
+                    for (const auto& s : g_drag) out.append(s.c_str(), s.size() + 1);
+                    n = static_cast<uint32_t>(g_drag.size());
+                    move = g_drag_changeable ? 1 : 0;
+                    g_drag.clear();                 // (one drop)
+                }
+            }
+            replyWith(client, msg, out, n, move);
+            return;
+        }
         case FilesOpcode::Held: {
             std::string out;
             uint32_t n = 0, verb = 0;
@@ -307,7 +354,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             return;
         }
         case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
-        case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList: break;
+        case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
+        case FilesOpcode::NewFile: case FilesOpcode::Picture: break;
         default: refuse(EINVAL); return;
         }
 

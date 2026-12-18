@@ -61,6 +61,13 @@ inline constexpr std::string_view kAppServices[] = {
 inline constexpr std::string_view kForSettings[] = {
         "AppSandbox", "DefaultApps", "DoNotDisturb", "InputMethod", "KeyboardShortcuts", "Keymap", "LoginItems",
         "MountedVolumes", "Pointer", "Privacy", "ScrollDir", "Touchpad",
+        // The Advanced page, and what moved from Quick Settings and the notifications panel.
+        "Accounts",       // (#37: the caller's own account; adding and removing people, an administrator)
+        "AdBlock", "AppTimeLimit", "AudioEq", "Backup", "BatteryHealth", "BootEnv", "ColorFilter", "ColorProfile", "CrashReporter", "CronJobs",
+        "DnsConfig", "Energy", "EnvVars", "FileSync", "Firewall", "FocusMode", "GameController", "Gesture", "InputDevice", "Jails", "KeyboardBacklight",
+        "KernelModules", "Keychain", "LocationServices", "MonoAudio", "NTP", "NetConns", "NetworkShare", "NotifSchedule", "NotifSound", "OptStorage",
+        "PkgUpdates", "Proxy", "RemoteLogin", "SavedWifi", "Security", "SecurityKey", "Services", "Sessions", "Smart", "SshKeys",
+        "SysLog", "SystemSounds", "TextReplacement", "Thermal", "Totp", "UsbDevice", "WakeOnLan",
 };
 
 inline std::string_view shortName(std::string_view service) noexcept {
@@ -87,14 +94,46 @@ inline bool appMayAddress(std::string_view service) noexcept {
 inline bool settingsMayCall(const shared::XBusMessage& m) noexcept {
     const auto n = shortName(m.service_name_);
     if (n.empty() || std::find(std::begin(kForSettings), std::end(kForSettings), n) == std::end(kForSettings)) return false;
-    if (n == "InputMethod")      // (a Hanja chosen from the list is the shell's to say)
-        return m.opcode_ != static_cast<uint32_t>(shared::ImOpcode::Choose);
+    if (n == "InputMethod")      // (a Hanja or an emoji chosen is the shell's to type)
+        return m.opcode_ != static_cast<uint32_t>(shared::ImOpcode::Choose) && m.opcode_ != static_cast<uint32_t>(shared::ImOpcode::Type);
+    if (n == "Keychain")         // (what's saved and for whom, never a password itself)
+        return m.opcode_ != static_cast<uint32_t>(shared::KeychainOpcode::Retrieve) && m.opcode_ != static_cast<uint32_t>(shared::KeychainOpcode::Store);
     if (n == "AppSandbox" && m.opcode_ == static_cast<uint32_t>(shared::AppSandboxOpcode::SetPermission)) {
         shared::AppSandboxPermRequest r{};      // what it shows: the network, camera, microphone, screen
         std::memcpy(&r, m.payload_, sizeof(r));
         return r.permission_ <= 2 || r.permission_ == 5;
     }
     return true;
+}
+
+// What the Welcome app (#41) may send besides, and no other app: what its pages set, the
+// way Settings does, and nothing more. Its own account only (never adding, removing or a
+// password); of the settings, the ones it shows. (Who it is: its executable, asked by the
+// dispatcher.)
+inline constexpr std::string_view kWelcomeSettings[] = {
+        "welcome.done", "taskbar.weather", "shell.pinned", "shell.pinned.1", "shell.pinned.2", "shell.pinned.3",
+        "shell.pinned.4", "shell.tiles",
+};
+inline bool welcomeMayCall(const shared::XBusMessage& m) noexcept {
+    using namespace shared;
+    const auto n = shortName(m.service_name_);
+    const uint32_t op = m.opcode_;
+    auto is = [op](auto o) { return op == static_cast<uint32_t>(o); };
+    if (n == "Accounts")         return is(AccountsOpcode::Me) || is(AccountsOpcode::SetName) || is(AccountsOpcode::SetPicture);
+    if (n == "Keymap")           return is(KeymapOpcode::GetLayout) || is(KeymapOpcode::SetLayout);
+    if (n == "LocationServices") return is(LocationOpcode::GetState) || is(LocationOpcode::SetEnabled);
+    if (n == "Privacy")          return is(PrivacyOpcode::GetStatus) || is(PrivacyOpcode::SetCameraBlocked) || is(PrivacyOpcode::SetMicBlocked);
+    if (n == "Network")          return is(NetworkOpcode::GetStatus) || is(NetworkOpcode::Scan) || is(NetworkOpcode::Connect);
+    if (n == "Wallpaper")        return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::SetWallpaper);
+    if (n == "Configuration") {
+        if (op == 0x01) return true;                                    // GetValue
+        if (op != 0x02) return false;                                   // SetValue: its own few
+        ConfigValue kv{};
+        std::memcpy(&kv, m.payload_, sizeof(kv));
+        const std::string_view key(kv.key_, ::strnlen(kv.key_, sizeof(kv.key_)));
+        return std::find(std::begin(kWelcomeSettings), std::end(kWelcomeSettings), key) != std::end(kWelcomeSettings);
+    }
+    return false;
 }
 
 }  // namespace fbx::xserver::xbus_policy

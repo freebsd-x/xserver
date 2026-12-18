@@ -92,6 +92,13 @@ struct Change {
 int rename(const Areas& areas, const std::string& item, const std::string& name, std::vector<Change>* done = nullptr);
 // `name` comes back as the one it got ("New Folder (2)").
 int makeFolder(const Areas& areas, const std::string& parent, std::string& name, std::vector<Change>* done = nullptr);
+// An empty file (the desktop's "New Text Document"): `name` comes back as the one it got
+// ("New Text Document (2).txt"). Not undone.
+int makeFile(const Areas& areas, const std::string& parent, std::string& name);
+// What's in a PNG or JPEG in an area, to show a small picture of it: at most kMostPicture
+// bytes, a file of its own (not a link), with a picture's first bytes. 0 or an errno.
+constexpr off_t kMostPicture = 16 << 20;
+int readPicture(const Areas& areas, const std::string& path, std::string& bytes);
 
 struct Progress {
     uint64_t    bytes = 0, total = 0;

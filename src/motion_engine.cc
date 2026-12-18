@@ -20,12 +20,13 @@ void MotionEngine::step(float dt, WindowStack& window_stack, bool reduce_motion)
         }
     };
 
-    // Reduce motion (accessibility): things are where they're going at once.
-    // Fades stay: they don't move anything, and a closing window ends with one.
+    // Reduce motion (accessibility): things are where they're going at once, and are
+    // there or not (no fades either).
     auto move = [&](float& current, float target, float& velocity) {
         if (reduce_motion) { current = target; velocity = 0.0f; }
         else step_spring(current, target, velocity);
     };
+    window_stack.setReduceMotion(reduce_motion);
 
     // Animate Global Scene Offset (Workspaces)
     move(window_stack.scene_offset_, window_stack.target_scene_offset_, window_stack.scene_velocity_);
@@ -38,8 +39,18 @@ void MotionEngine::step(float dt, WindowStack& window_stack, bool reduce_motion)
         move(w.size_.height_, w.target_size_.height_, w.size_velocity_.height_);
 
         move(w.scale_, w.target_scale_, w.scale_velocity_);
-        step_spring(w.opacity_, w.target_opacity_, w.opacity_velocity_);
+        move(w.opacity_, w.target_opacity_, w.opacity_velocity_);
+        // Back to its size: shrunk about its middle again (it came out of its button).
+        if (w.scale_ == 1.0f && w.target_scale_ == 1.0f) w.scale_about_ = Window::About::Middle;
     }
+
+    // Closed ones fade, a little smaller, and are gone when they can't be seen.
+    auto& fading = window_stack.fading();
+    for (auto& w : fading) {
+        move(w.scale_, w.target_scale_, w.scale_velocity_);
+        move(w.opacity_, w.target_opacity_, w.opacity_velocity_);
+    }
+    std::erase_if(fading, [](const Window& w) { return w.opacity_ <= 0.02f; });
 }
 
 } // namespace fbx::xserver

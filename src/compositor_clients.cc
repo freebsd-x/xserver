@@ -251,7 +251,7 @@ void acceptClient(CompositorContext& c) {
                 }
                 // 998/999 are the lock screen's and the shell's: only an
                 // approved shell surface may take them.
-                const bool shell_id = r->surface_id_ == 998u || r->surface_id_ == 999u;
+                const bool shell_id = r->surface_id_ == 998u || r->surface_id_ == 999u || r->surface_id_ == shared::kDesktopSurfaceId;
                 const bool creating = r->status_ == RenderMessageStatus::SurfaceCreated ||
                                       r->status_ == RenderMessageStatus::SubsurfaceCreated ||
                                       r->status_ == RenderMessageStatus::LayerSurfaceCreated;
@@ -337,7 +337,7 @@ void acceptClient(CompositorContext& c) {
                         return;
                     }
                     bool is_s = (r->status_ == RenderMessageStatus::ShellSurfaceCreated);
-                    if (is_s && !mayRegisterShellSurface(c_sock->fd())) {
+                    if (is_s && !mayRegisterShellSurface(c_sock->fd(), r->surface_id_)) {
                         std::cerr << "[xserver] DENIED: shell surface " << r->surface_id_
                                   << " from a process that isn't a shell binary\n";
                         RenderMessage rej{};   // zero size: the client unblocks and gives up
@@ -353,7 +353,7 @@ void acceptClient(CompositorContext& c) {
                     uint32_t win_w, win_h;
                     if (is_s) {
                         std::cout << "[xserver] Shell Surface CREATED (ID: " << r->surface_id_ << ")\n";
-                        c_sock->setTrusted(true);
+                        if (r->surface_id_ != shared::kDesktopSurfaceId) c_sock->setTrusted(true);   // (the desktop's icons aren't)
                         win_w = full_w; win_h = full_h;
                         // (Logical, as every window's size is: the physical one was 2× too big
                         // at 200%.)

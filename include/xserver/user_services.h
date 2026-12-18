@@ -29,6 +29,16 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
 
+// com.freebsdx.Accounts (#37) — Settings' Accounts page: the caller's account and the
+// people who can sign in, changed through the root broker's account.* actions.
+class AccountsService {
+public:
+    static void handleMessage(const shared::XBusMessage& msg,
+                              std::shared_ptr<IpcSocket> client) noexcept;
+    // Headless (main, at start): then a test's made-up folders may stand in for /etc.
+    static void init(bool headless) noexcept;
+};
+
 // com.freebsdx.Captures — ~/Pictures/Screenshots (screenshots) and
 // ~/Videos/Captures (recordings), newest first. TakeScreenshot goes through
 // the hook main() installs (ScreenshotService); DeleteCapture only takes plain

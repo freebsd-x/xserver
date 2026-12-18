@@ -4,6 +4,7 @@
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
 #include <cstdio>
+#include <cstdlib>
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
 #include "xserver/fetch_broker.h"
@@ -213,10 +214,32 @@ void displayEvent(CompositorContext& c) {
 // (a question, the volume, the search) or another window is used; its app is told when
 // it's full screen and when not (Super+Down ends it too); and a pointer left alone over it
 // goes out of the way.
+// The desktop's popups (#39) go when something else is pressed or takes the keyboard:
+// drawn over the windows, one left open would stay over the window now used. Its lifts
+// end now, and the desktop is told (an empty DesktopLift), to close them.
+void dropDesktopLifts() {
+    if (window_stack.lifts().empty()) return;
+    window_stack.setLifts({});
+    g_scene_dirty = true;
+    const auto client = g_surface_clients.find(shared::kDesktopSurfaceId);
+    if (client == g_surface_clients.end()) return;
+    shared::XBusMessage m{};
+    m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::DesktopLift);
+    std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
+    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
+static void followDesktopFocus() {
+    static uint32_t last = 0;
+    if (std::exchange(last, focused_surface) != focused_surface && focused_surface != shared::kDesktopSurfaceId)
+        dropDesktopLifts();
+}
+
 static void followFullscreen(DrmDevice* drm) {
     using clock = std::chrono::steady_clock;
-    const bool shell_shows = shellregion::any();
-    if (window_stack.setCover(shell_shows || LockService::isLocked() ? 0u : focused_surface)) g_scene_dirty = true;
+    const bool shell_shows = shellPopupOpen();
+    // (Only an app's window covers: not the shell's surfaces, nor the desktop's icons.)
+    const bool app = focused_surface != 999u && focused_surface != 998u && focused_surface != shared::kDesktopSurfaceId;
+    if (window_stack.setCover(shell_shows || LockService::isLocked() || !app ? 0u : focused_surface)) g_scene_dirty = true;
 
     static std::set<uint32_t> told;
     std::set<uint32_t> now;
@@ -315,6 +338,8 @@ void renderTick(CompositorContext& c) {
     }
 
     followFullscreen(drm_ptr);
+    followDesktopFocus();
+    snapTick(c);                                    // snap layouts and snap assist (#38)
     // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
     for (const auto& told : window_stack.takeSizesToTell(std::chrono::steady_clock::now())) {
         const auto client = g_surface_clients.find(told.surface_id);
@@ -326,7 +351,19 @@ void renderTick(CompositorContext& c) {
         cfg.height_ = told.height;
         (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     }
-    MotionEngine::step(0.016f, window_stack, g_reduce_motion);
+    {   // FBX_MOTION_SLOW=N (headless only): N times slower, so a picture can be taken mid-way.
+        static const float slow = [] {
+            const char* v = std::getenv("FBX_MOTION_SLOW");
+            const float n = compositor::g_headless && v ? std::strtof(v, nullptr) : 1.0f;
+            return n >= 1.0f && n <= 100.0f ? n : 1.0f;
+        }();
+        MotionEngine::step(0.016f / slow, window_stack, g_reduce_motion);
+    }
+    {   // Closed windows still fading: their pictures stay till then.
+        std::vector<VkImage> fading;
+        for (const auto& w : window_stack.fading()) fading.push_back(w.surface_image_);
+        comp->hold(fading);
+    }
     for (const auto& w : window_stack.getWindows()) {
         if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||
             std::abs(w.position_.y_ - w.target_position_.y_) > 0.1f) {
@@ -347,7 +384,7 @@ void renderTick(CompositorContext& c) {
     // idle_skip forces a redraw at least every ~0.5s so a missed dirty
     // signal can never wedge the screen.
     bool animating = std::abs(window_stack.scene_offset_ -
-                              window_stack.target_scene_offset_) > 0.1f;
+                              window_stack.target_scene_offset_) > 0.1f || !window_stack.fading().empty();
     if (!animating) {
         for (const auto& w : window_stack.getWindows()) {
             if (std::abs(w.position_.x_ - w.target_position_.x_) > 0.1f ||

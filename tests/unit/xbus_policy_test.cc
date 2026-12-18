@@ -63,11 +63,18 @@ TEST(XBusPolicy, SettingsMayDoMoreThanOtherAppsButNotAll) {
         EXPECT_FALSE(xbus_policy::appMayAddress(s)) << s;             // no other app
         EXPECT_TRUE(xbus_policy::settingsMayCall(named(s.c_str()))) << s;
     }
-    for (const char* s : {"com.freebsdx.Firewall", "com.freebsdx.Keychain", "com.freebsdx.KernelModules", "com.freebsdx.Login", "Pointer", ""})
+    for (const char* s : {"com.freebsdx.VirtualMachines", "com.freebsdx.Screenshot", "com.freebsdx.ClipboardHistory", "com.freebsdx.Login", "Pointer", ""})
         EXPECT_FALSE(xbus_policy::settingsMayCall(named(s))) << s;
     auto m = named("com.freebsdx.InputMethod");
     m.opcode_ = static_cast<uint32_t>(shared::ImOpcode::Choose);
     EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    m.opcode_ = static_cast<uint32_t>(shared::ImOpcode::Type);
+    EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    m = named("com.freebsdx.Keychain");                            // never a password
+    for (auto op : {shared::KeychainOpcode::Retrieve, shared::KeychainOpcode::Store}) {
+        m.opcode_ = static_cast<uint32_t>(op);
+        EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    }
     m = named("com.freebsdx.AppSandbox");
     m.opcode_ = static_cast<uint32_t>(shared::AppSandboxOpcode::SetPermission);
     for (uint32_t cap = 0; cap < 8; ++cap) {

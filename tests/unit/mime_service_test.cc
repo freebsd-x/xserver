@@ -5,6 +5,8 @@
 #include "xserver/mime_service.h"
 #include <gtest/gtest.h>
 
+namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage&) {} }   // (the configuration tells the shell)
+
 namespace fbx::xserver::testing {
 
 // ── mimeFromExtension ─────────────────────────────────────────────────────────

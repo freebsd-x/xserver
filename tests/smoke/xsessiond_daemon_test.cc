@@ -171,6 +171,28 @@ int main(int argc, char** argv) {
     { std::ofstream f(down); f << "#!/bin/sh\necho \"$@\" >> " << g_devdir << "down\n"; }
     ::chmod(down.c_str(), 0700);
     ::setenv("XSESSIOND_SHUTDOWN", down.c_str(), 1);
+    // Made-up accounts (#37): sam (this test's uid, an administrator) and nobody else.
+    const std::string accts = g_devdir + "accounts", sam_home = accts + "/sam";
+    ::mkdir(accts.c_str(), 0700);
+    ::mkdir((accts + "/etc").c_str(), 0700);
+    ::mkdir(sam_home.c_str(), 0700);
+    ::mkdir((sam_home + "/.config").c_str(), 0700);
+    ::mkdir((sam_home + "/.config/freebsd-x").c_str(), 0700);
+    const std::string sam_uid = std::to_string(::getuid());
+    {
+        const char* hash = ::crypt("old-secret", "$6$madeupsalt$");
+        std::ofstream m(accts + "/etc/master.passwd");
+        m << "root:*:0:0::0:0:Charlie &:/root:/bin/sh\n"
+          << "sam:" << (hash ? hash : "*") << ":" << sam_uid << ":" << sam_uid << "::0:0:Sam Lee:" << sam_home << ":/bin/sh\n";
+        std::ofstream g(accts + "/etc/group");
+        g << "wheel:*:0:root,sam\nsam:*:" << sam_uid << ":\n";
+    }
+    ::chmod((accts + "/etc/master.passwd").c_str(), 0600);
+    {
+        const std::string mk = "/usr/sbin/pwd_mkdb -d " + accts + "/etc -p " + accts + "/etc/master.passwd";
+        check("made-up accounts made", std::system(mk.c_str()) == 0);
+    }
+    ::setenv("XSESSIOND_ACCOUNTS", accts.c_str(), 1);
     // Native seat in test mode: VT actions are logged, the console untouched.
     g_vtlog = std::string("/tmp/fbxsessiond_vt_") + std::to_string(getpid()) + ".log";
     ::unlink(g_vtlog.c_str());
@@ -291,6 +313,66 @@ int main(int argc, char** argv) {
         std::ifstream f(g_devdir + "down");
         std::stringstream got; got << f.rdbuf();
         check("each asked for what it says", got.str() == "-r now\n-p now\n");
+    }
+
+    // --- Accounts (#37), on the made-up ones ---------------------------------------
+    // (Only where this runs as a person would: root, or a system uid, is no "sam".)
+    if (::getuid() >= 1000 && ::getuid() <= 65533) {
+        auto file = [&](const std::string& p) { std::ifstream f(p); std::stringstream s; s << f.rdbuf(); return s.str(); };
+        auto line = [&](const std::string& login) {
+            std::istringstream in(file(accts + "/etc/master.passwd"));
+            for (std::string l; std::getline(in, l);) if (l.rfind(login + ":", 0) == 0) return l;
+            return std::string{};
+        };
+        auto hashOf = [&](const std::string& login) {
+            const std::string l = line(login);
+            const auto a = l.find(':'), b = l.find(':', a + 1);
+            return a == std::string::npos || b == std::string::npos ? std::string{} : l.substr(a + 1, b - a - 1);
+        };
+        auto passwordIs = [&](const std::string& login, const char* pw) {
+            const std::string h = hashOf(login);
+            const char* c = h.empty() ? nullptr : ::crypt(pw, h.c_str());
+            return c && h == c;
+        };
+        struct stat st{};
+        check("a wrong current password (-EACCES)", runPrivilegedOp("account.password", "wrong\nnew-secret") == -EACCES);
+        check("...and nothing changed", passwordIs("sam", "old-secret"));
+        check("account.password", runPrivilegedOp("account.password", "old-secret\nnew-secret") == 0);
+        check("...it's the new one now", passwordIs("sam", "new-secret") && !passwordIs("sam", "old-secret"));
+        // (After the passwords: run as a person, not root, pw(8) reads the files without their
+        // hashes, and so writes "*" for one when it changes the name. As root it keeps it.)
+        check("account.name", runPrivilegedOp("account.name", "Sam Q Lee") == 0);
+        check("...is kept", line("sam").find(":Sam Q Lee:") != std::string::npos);
+        check("a name with ':' refused", runPrivilegedOp("account.name", "Sam:x") == -EINVAL);
+        check("account.add", runPrivilegedOp("account.add", "alex:0:Alex Kim\nalex-secret") == 0);
+        check("...with their password and name", passwordIs("alex", "alex-secret") && line("alex").find(":Alex Kim:") != std::string::npos);
+        check("...and a home folder", ::stat((accts + "/home/alex").c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+        check("...not an administrator", file(accts + "/etc/group").find("wheel:*:0:root,sam\n") != std::string::npos);
+        check("one already there (-EEXIST)", runPrivilegedOp("account.add", "alex:0:Alex\nx") == -EEXIST);
+        check("a system name refused", runPrivilegedOp("account.add", "root:1:Root\nx") == -EINVAL);
+        check("an administrator added", runPrivilegedOp("account.add", "jo:1:Jo\njo-secret") == 0);
+        check("...is one", file(accts + "/etc/group").find("wheel:*:0:root,sam,jo") != std::string::npos);
+        const std::string pic = sam_home + "/.config/freebsd-x/account-picture";
+        check("account.picture with none chosen (-ENOENT)", runPrivilegedOp("account.picture", "1") == -ENOENT);
+        { std::ofstream f(pic); f << "not a picture at all"; }
+        check("not a picture (-EFTYPE)", runPrivilegedOp("account.picture", "1") == -EFTYPE);
+        ::unlink(pic.c_str());
+        ::symlink((accts + "/etc/master.passwd").c_str(), pic.c_str());
+        check("a link to another file refused", runPrivilegedOp("account.picture", "1") == -ENOENT);
+        ::unlink(pic.c_str());
+        { std::ofstream f(pic, std::ios::binary); f << "\x89PNG\r\n\x1a\n and the rest"; }
+        check("account.picture", runPrivilegedOp("account.picture", "1") == 0);
+        check("...where the sign-in screen reads it", ::stat((accts + "/faces/sam").c_str(), &st) == 0 && (st.st_mode & 0777) == 0644);
+        check("account.picture none", runPrivilegedOp("account.picture", "0") == 0 && ::stat((accts + "/faces/sam").c_str(), &st) != 0);
+        check("removing oneself refused (-EBUSY)", runPrivilegedOp("account.remove", "sam:1") == -EBUSY);
+        check("removing no one (-ENOENT)", runPrivilegedOp("account.remove", "nobody9:0") == -ENOENT);
+        check("account.remove, their files too", runPrivilegedOp("account.remove", "alex:1") == 0);
+        check("...gone, and their home", line("alex").empty() && ::stat((accts + "/home/alex").c_str(), &st) != 0);
+        check("account.remove, their files kept", runPrivilegedOp("account.remove", "jo:0") == 0);
+        check("...gone, their home kept", line("jo").empty() && ::stat((accts + "/home/jo").c_str(), &st) == 0);
+        { std::ofstream g(accts + "/etc/group"); g << "wheel:*:0:root\nsam:*:" << sam_uid << ":\n"; }
+        check("not an administrator: adding refused (-EPERM)", runPrivilegedOp("account.add", "kim:0:Kim\nx") == -EPERM);
+        check("...nor anyone added", line("kim").empty());
     }
 
     // --- Saved Wi-Fi networks and USB drives -------------------------------------

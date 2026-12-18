@@ -4,6 +4,8 @@
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
 #include "xserver/auth_throttle.h"
+#include "xserver/login_people.h"
+#include "xserver/compositor_state.h"
 #include "xserver/security_events_service.h"
 #include "xserver/xsessiond_session.h"
 #include "xserver/ipc_socket.h"
@@ -19,6 +21,8 @@
 #include <string>
 #include <strings.h>
 #include <vector>
+#include <algorithm>
+#include <string_view>
 #include <thread>
 #include <chrono>
 
@@ -90,29 +94,22 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
     struct Entry { std::string username; std::string display; };
     std::vector<Entry> users;
 
-    FILE* fp = fopen("/etc/passwd", "r");
+    // (Headless tests list made-up people, never this computer's: FBX_TEST_PASSWD.)
+    const char* test_passwd = compositor::g_headless ? std::getenv("FBX_TEST_PASSWD") : nullptr;
+    FILE* fp = fopen(test_passwd ? test_passwd : "/etc/passwd", "r");
     if (fp) {
         char line[512];
         while (fgets(line, sizeof(line), fp)) {
-            // username:x:uid:gid:gecos:home:shell
-            char* saveptr = nullptr;
-            char* uname = strtok_r(line,  ":", &saveptr);
-            if (!uname) continue;
-            strtok_r(nullptr, ":", &saveptr); // password field
-            char* uid_s  = strtok_r(nullptr, ":", &saveptr);
-            if (!uid_s) continue;
-            int uid = atoi(uid_s);
-            if (uid < 1000) continue;          // skip system accounts
-            strtok_r(nullptr, ":", &saveptr);  // gid
-            char* gecos = strtok_r(nullptr, ":", &saveptr);
-            std::string display = uname;
-            if (gecos && *gecos) {
-                // Trim after first comma (GECOS format)
-                char* comma = strchr(gecos, ',');
-                if (comma) *comma = '\0';
-                if (*gecos) display = gecos;
-            }
-            users.push_back({uname, display});
+            // username:x:uid:gid:gecos:home:shell (strtok would skip an empty field)
+            std::vector<std::string> f;
+            std::string_view rest(line);
+            while (!rest.empty() && (rest.back() == '\n' || rest.back() == '\r')) rest.remove_suffix(1);
+            for (size_t at; (at = rest.find(':')) != std::string_view::npos; rest.remove_prefix(at + 1)) f.emplace_back(rest.substr(0, at));
+            f.emplace_back(rest);
+            if (f.size() < 7 || f[0].empty() || f[0][0] == '#') continue;
+            if (!signsIn(f[2], f[6])) continue;
+            std::string display = f[4].substr(0, f[4].find(','));   // (GECOS: the name, then more)
+            users.push_back({f[0], display.empty() ? f[0] : display});
         }
         fclose(fp);
     }
@@ -289,9 +286,10 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         LoginAuthResult result{};
         result.success_ = ok ? 1u : 0u;
         if (ok) std::strncpy(result.username_, saved_user, sizeof(result.username_) - 1);
-        if (!gate.allowed) {
-            result.locked_out_    = gate.locked_out ? 1u : 0u;
-            result.retry_after_s_ = gate.retry_after_s;
+        // Refused: how long till the next try is taken (also after a wrong password).
+        if (const auto next = gate.allowed && !ok ? throttle.check(saved_user, now) : gate; !ok && !next.allowed) {
+            result.locked_out_    = next.locked_out ? 1u : 0u;
+            result.retry_after_s_ = next.retry_after_s;
         }
 
         std::memset(resp.payload_, 0, sizeof(resp.payload_));

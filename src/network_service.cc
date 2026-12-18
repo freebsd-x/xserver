@@ -205,12 +205,15 @@ void NetworkService::scanBackground() noexcept {
     { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_ = std::move(networks); n = scan_cache_.size(); }
     LOG_INFO("Scan complete: {} networks", n);
 
-    // Broadcast NetworkChanged so Settings refreshes its list
+    // Broadcast NetworkChanged so Settings refreshes its list. It carries the
+    // status: the shell and Settings read it, and an empty one says "not connected".
     shared::XBusMessage bcast{};
     bcast.magic_ = shared::XBUS_MAGIC;
     std::strncpy(bcast.service_name_, "com.freebsdx.Network",
                  sizeof(bcast.service_name_) - 1);
     bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
+    shared::NetworkStatus st = getStatus();
+    std::memcpy(bcast.payload_, &st, sizeof(st));
     BroadcastXBusMessage(bcast);
 }
 

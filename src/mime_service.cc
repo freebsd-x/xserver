@@ -220,6 +220,32 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         break;
     }
 
+    case MimeOpcode::HandlerAt: {
+        MimeHandlerAt req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        const std::string what(req.path_, strnlen(req.path_, sizeof(req.path_)));
+        const std::string mime = req.is_path_ ? mimeFromExtension(std::filesystem::path(what).extension().string()) : what;
+        MimeHandlerList page{};
+        const auto it = registry_.find(mime);
+        if (it != registry_.end() && req.index_ < it->second.size()) {
+            const auto& handlers = it->second;
+            page.count_ = 1;
+            page.total_ = static_cast<uint32_t>(handlers.size());
+            page.page_ = req.index_;
+            page.has_more_ = req.index_ + 1 < handlers.size() ? 1 : 0;
+            std::strncpy(page.handler_.app_id_, handlers[req.index_].app_id.c_str(), sizeof(page.handler_.app_id_) - 1);
+            std::strncpy(page.handler_.app_name_, handlers[req.index_].app_name.c_str(), sizeof(page.handler_.app_name_) - 1);
+            std::strncpy(page.handler_.mime_type_, mime.c_str(), sizeof(page.handler_.mime_type_) - 1);
+            page.handler_.is_default_ = req.index_ == 0 ? 1 : 0;
+        } else if (it != registry_.end()) {
+            page.total_ = static_cast<uint32_t>(it->second.size());
+        }
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &page, sizeof(page));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        break;
+    }
+
     case MimeOpcode::ListHandlers: {
         MimeQueryRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));

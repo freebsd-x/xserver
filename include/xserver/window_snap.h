@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "shared/snap_layouts.h"
+
 namespace fbx::xserver::snap {
 
 enum class To : uint8_t { Nowhere, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight, Whole };
@@ -37,6 +39,22 @@ struct Frame { float x, y, w, h; };
         case To::Whole:       break;
     }
     return {0, 0, width, height};
+}
+
+// The layout and zone (shared/snap_layouts.h) of a place dragged to: halves or quarters.
+[[nodiscard]] inline bool zoneOf(To to, uint8_t& layout, uint8_t& zone) noexcept {
+    namespace s = fbx::shared::snaps;
+    switch (to) {
+        case To::Left:        layout = s::kHalves;   zone = 0; return true;
+        case To::Right:       layout = s::kHalves;   zone = 1; return true;
+        case To::TopLeft:     layout = s::kQuarters; zone = 0; return true;
+        case To::TopRight:    layout = s::kQuarters; zone = 1; return true;
+        case To::BottomLeft:  layout = s::kQuarters; zone = 2; return true;
+        case To::BottomRight: layout = s::kQuarters; zone = 3; return true;
+        case To::Nowhere:
+        case To::Whole:       break;
+    }
+    return false;
 }
 
 }  // namespace fbx::xserver::snap
