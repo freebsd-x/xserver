@@ -1001,15 +1001,7 @@ int main(int argc, char** argv) {
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
     if (!HeadlessService::isHeadless()) BacklightService::setIdle(BacklightService::Idle::Active);
-    // Started with the lid closed: dark from the start (libinput reports changes only).
-    // Not a headless run's business: the lid isn't its screen. (g_headless, from the
-    // command line: HeadlessService isn't up yet here.)
-    if (!g_headless) {
-        int lid = 1;
-        size_t len = sizeof(lid);
-        if (sysctlbyname("dev.acpi_lid.0.state", &lid, &len, nullptr, 0) == 0 && lid == 0)
-            IdleService::setLid(true);
-    }
+    // (A lid shut at start is read once the login screen is up: see below.)
     ColorFilterService::init([apply_color_pipeline](const std::array<double, 9>& m) {
         g_colorfilter_mat = m;
         apply_color_pipeline();
@@ -1477,6 +1469,17 @@ int main(int argc, char** argv) {
         } else {
             LoginService::spawnGreeter();
         }
+    }
+    // Started with the lid closed: dark from the start (libinput reports changes only).
+    // Read only now, with the login screen up: read before it, nobody was "at the login
+    // screen" yet, so a lid shut (or misread) as the desktop started locked the screen,
+    // and the lock screen sat over the login screen, taking the password typed there.
+    // Not a headless run's business: the lid isn't its screen.
+    if (!g_headless) {
+        int lid = 1;
+        size_t len = sizeof(lid);
+        if (sysctlbyname("dev.acpi_lid.0.state", &lid, &len, nullptr, 0) == 0 && lid == 0)
+            IdleService::setLid(true);
     }
 
     // ── Gamepad / controller support ──────────────────────────────────────
