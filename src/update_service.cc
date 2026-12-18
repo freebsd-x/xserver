@@ -1,6 +1,7 @@
 #include "xserver/update_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/async_shell.h"
+#include "xserver/pkg_parse.h"
 #include <iostream>
 #include <cstring>
 #include <cstdio>
@@ -8,7 +9,10 @@
 #include <string>
 #include <span>
 #include <thread>
+#include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <vector>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 
@@ -21,6 +25,9 @@ namespace fbx::xserver {
 // is refreshed on a detached background thread; handlers read this cache.
 static std::atomic<uint32_t> g_pending_updates{0};
 static std::atomic<bool>     g_update_check_inflight{false};
+// Whether pkg has been asked yet: until then the cached 0 isn't "up to date", so it
+// isn't announced (the shell forgets which updates it told of when it hears 0).
+static std::atomic<bool>     g_checked{false};
 
 // Runs `pkg version -l '<'` and returns the number of outdated packages.
 // Returns 0 on any error (pkg not installed, etc.). Blocking — background only.
@@ -28,16 +35,36 @@ static std::atomic<bool> g_without_pkg{false};
 
 void UpdateService::withoutPkg() noexcept { g_without_pkg = true; }
 
-static uint32_t queryPendingUpdatesBlocking() noexcept {
+// What's out of date, and its lines for UpdateAvailableState::names_ (guarded).
+static std::mutex  g_names_mutex;
+static std::string g_pending_names;
+
+static std::string pendingNames() noexcept {
+    std::lock_guard<std::mutex> lk(g_names_mutex);
+    return g_pending_names;
+}
+
+static shared::UpdateAvailableState stateOf(uint32_t count, const std::string& names) noexcept {
+    shared::UpdateAvailableState st{};
+    st.count_ = count;
+    std::memcpy(st.names_, names.data(), std::min(names.size(), sizeof(st.names_) - 1));
+    return st;
+}
+
+// `pkg version -vl '<'`: a line per outdated package, with the version it can go to.
+// Nothing (pkg not installed, any error) is none. Blocking — background only.
+static std::vector<pkg::Upgrade> queryPendingUpdatesBlocking() noexcept {
     if (g_without_pkg) {
+        // Headless: what pkg would have said, if the test says; else N made up.
+        if (const char* said = std::getenv("FBX_PKG_VERSION_OUTPUT")) return pkg::parseOutdated(said);
         const char* n = std::getenv("FBX_PKG_UPDATES");
-        return n ? static_cast<uint32_t>(std::strtoul(n, nullptr, 10)) : 0;
+        std::vector<pkg::Upgrade> made(n ? std::strtoul(n, nullptr, 10) : 0);
+        for (size_t i = 0; i < made.size(); ++i) made[i] = {"pkg" + std::to_string(i + 1), "1.0", "1.1"};
+        return made;
     }
     // posix_spawn, not popen (see async_shell.h — popen deadlocks the forked child on
     // a libc stdio lock in the multithreaded compositor).
-    // One line per outdated package (counted here rather than by `| wc -l`).
-    std::string out = spawnArgvCapture({"pkg", "version", "-l", "<"}, {.timeout_sec = 120});
-    return static_cast<uint32_t>(std::count(out.begin(), out.end(), '\n'));
+    return pkg::parseOutdated(spawnArgvCapture({"pkg", "version", "-vl", "<"}, {.timeout_sec = 120}));
 }
 
 static void broadcastAvailable(uint32_t count) noexcept;
@@ -51,10 +78,17 @@ static void refreshPendingUpdatesAsync() noexcept {
     bool expected = false;
     if (!g_update_check_inflight.compare_exchange_strong(expected, true)) return;
     std::thread([] {
-        static std::atomic<bool> told{false};   // (statics: the thread may outlive main)
-        const uint32_t count = queryPendingUpdatesBlocking();
+        const auto ups = queryPendingUpdatesBlocking();
+        const auto count = static_cast<uint32_t>(ups.size());
+        std::string names = pkg::describe(ups, sizeof(shared::UpdateAvailableState::names_) - 1);
+        bool changed;
+        {
+            std::lock_guard<std::mutex> lk(g_names_mutex);
+            changed = names != g_pending_names;
+            g_pending_names = names;
+        }
         const uint32_t before = g_pending_updates.exchange(count, std::memory_order_relaxed);
-        if (!told.exchange(true) || count != before) broadcastAvailable(count);
+        if (!g_checked.exchange(true) || count != before || changed) broadcastAvailable(count);
         g_update_check_inflight.store(false, std::memory_order_relaxed);
     }).detach();
 }
@@ -65,8 +99,7 @@ static void broadcastAvailable(uint32_t count) noexcept {
     std::strncpy(bcast.service_name_, "com.freebsdx.Update",
                  sizeof(bcast.service_name_) - 1);
     bcast.opcode_ = static_cast<uint32_t>(shared::UpdateOpcode::UpdatesAvailable);
-    shared::UpdateAvailableState st{};
-    st.count_ = count;
+    const auto st = stateOf(count, pendingNames());
     std::memcpy(bcast.payload_, &st, sizeof(st));
     BroadcastXBusMessage(bcast);
 }
@@ -87,14 +120,14 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // check could announce the new count before these and be undone by the old one.)
         uint32_t count = g_pending_updates.load(std::memory_order_relaxed);
         std::cout << "[UpdateService] " << count << " package(s) with updates available (cached).\n";
-        shared::UpdateAvailableState st{};
-        st.count_ = count;
+        const auto st = stateOf(count, pendingNames());
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         // Also broadcast so all connected clients learn about pending updates
-        broadcastAvailable(count);
+        // (once there's been a check: the 0 cached before it means "don't know yet").
+        if (g_checked.load()) broadcastAvailable(count);
         refreshPendingUpdatesAsync();
         break;
     }

@@ -48,3 +48,38 @@ TEST(PkgParse, ParsesFullOutputBlock) {
 TEST(PkgParse, UpToDateYieldsNothing) {
     EXPECT_TRUE(parseUpgrades("Your packages are up to date.\n").empty());
 }
+
+TEST(PkgOutdated, ReadsPkgVersionLines) {
+    const char* out =
+        "tailscale-1.106.4_1                <   needs updating (remote has 1.106.6)\n"
+        "py311-pip-23.3.2                   <   needs updating (remote has 24.0)\n";
+    auto ups = parseOutdated(out);
+    ASSERT_EQ(ups.size(), 2u);
+    EXPECT_EQ(ups[0].name, "tailscale");
+    EXPECT_EQ(ups[0].old_ver, "1.106.4_1");
+    EXPECT_EQ(ups[0].new_ver, "1.106.6");
+    EXPECT_EQ(ups[1].name, "py311-pip");           // the name may have dashes
+    EXPECT_EQ(ups[1].old_ver, "23.3.2");
+    EXPECT_EQ(ups[1].new_ver, "24.0");
+}
+
+TEST(PkgOutdated, WithoutTheNewVersion) {
+    auto ups = parseOutdated("tailscale-1.106.4_1                <\n");
+    ASSERT_EQ(ups.size(), 1u);
+    EXPECT_EQ(ups[0].name, "tailscale");
+    EXPECT_EQ(ups[0].new_ver, "");
+}
+
+TEST(PkgOutdated, OtherLinesAndNewerOnesSkipped) {
+    EXPECT_TRUE(parseOutdated("").empty());
+    EXPECT_TRUE(parseOutdated("pkg: No package database installed.\n").empty());
+    EXPECT_TRUE(parseOutdated("curl-8.2.0   >   succeeds index (index has 8.1.0)\n").empty());
+    EXPECT_TRUE(parseOutdated("curl-8.2.0   =   up-to-date with index\n").empty());
+}
+
+TEST(PkgOutdated, DescribedWholeLinesOnly) {
+    std::vector<Upgrade> ups{{"tailscale", "1.106.4_1", "1.106.6"}, {"git", "2.40.0", ""}};
+    EXPECT_EQ(describe(ups, 200), "tailscale 1.106.4_1 \u2192 1.106.6\ngit 2.40.0");
+    EXPECT_EQ(describe(ups, 33), "tailscale 1.106.4_1 \u2192 1.106.6");   // git's line doesn't fit
+    EXPECT_EQ(describe(ups, 5), "");
+}

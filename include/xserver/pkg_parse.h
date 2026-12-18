@@ -59,4 +59,50 @@ inline std::vector<Upgrade> parseUpgrades(std::string_view text) noexcept {
     return out;
 }
 
+// `pkg version -vl '<'`, which needs no root and no network, says what's out of
+// date a line each: "tailscale-1.106.4_1   <   needs updating (remote has 1.106.6)".
+// The new version is there only when pkg's catalogue knows it (else it's "").
+inline bool parseOutdatedLine(std::string_view line, Upgrade& out) noexcept {
+    line = detail::trim(line);
+    const size_t sp = line.find_first_of(" \t");
+    if (sp == std::string_view::npos) return false;
+    if (detail::trim(line.substr(sp)).substr(0, 1) != "<") return false;
+    const std::string_view pkgver = line.substr(0, sp);
+    const size_t dash = pkgver.rfind('-');
+    if (dash == std::string_view::npos || dash == 0 || dash + 1 == pkgver.size()) return false;
+    std::string_view newv;
+    if (size_t r = line.find("remote has "); r != std::string_view::npos) {
+        newv = line.substr(r + 11);
+        newv = newv.substr(0, newv.find(')'));
+    }
+    out = {std::string(pkgver.substr(0, dash)), std::string(pkgver.substr(dash + 1)), std::string(detail::trim(newv))};
+    return true;
+}
+
+inline std::vector<Upgrade> parseOutdated(std::string_view text) noexcept {
+    std::vector<Upgrade> out;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string_view::npos) nl = text.size();
+        Upgrade u;
+        if (parseOutdatedLine(text.substr(pos, nl - pos), u)) out.push_back(std::move(u));
+        pos = nl + 1;
+    }
+    return out;
+}
+
+// What's out of date, a line each ("tailscale 1.106.4_1 → 1.106.6"), as many whole
+// lines as fit in `room` bytes.
+inline std::string describe(const std::vector<Upgrade>& ups, size_t room) {
+    std::string text;
+    for (const auto& u : ups) {
+        std::string line = u.name + " " + u.old_ver + (u.new_ver.empty() ? "" : " \u2192 " + u.new_ver);
+        if (text.size() + (text.empty() ? 0 : 1) + line.size() > room) break;
+        if (!text.empty()) text += '\n';
+        text += line;
+    }
+    return text;
+}
+
 }  // namespace fbx::xserver::pkg
