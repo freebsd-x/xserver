@@ -82,8 +82,9 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case Op::CheckForUpdates: {
         // Reply with the cached count immediately and kick a background refresh —
-        // never block the event loop on pkg.
-        refreshPendingUpdatesAsync();
+        // never block the event loop on pkg. (The refresh starts after the reply and its
+        // broadcast are sent, so what it finds is always told last: started first, a quick
+        // check could announce the new count before these and be undone by the old one.)
         uint32_t count = g_pending_updates.load(std::memory_order_relaxed);
         std::cout << "[UpdateService] " << count << " package(s) with updates available (cached).\n";
         shared::UpdateAvailableState st{};
@@ -94,6 +95,7 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         // Also broadcast so all connected clients learn about pending updates
         broadcastAvailable(count);
+        refreshPendingUpdatesAsync();
         break;
     }
 
