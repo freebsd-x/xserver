@@ -66,7 +66,7 @@ private:
     static void doDestroy(uint32_t id) noexcept;
 
     // Broadcast SessionChanged to all clients.
-    static void broadcastChanged() noexcept;
+    static void broadcastChanged(uint32_t ended = 0) noexcept;
 
     // Per-session PTY reader loop — run in std::thread.
     static void readerLoop(uint32_t session_id,

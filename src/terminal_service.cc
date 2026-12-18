@@ -32,13 +32,19 @@ std::atomic<uint32_t>                  TerminalService::next_id_{1};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-void TerminalService::broadcastChanged() noexcept {
+// `ended`: the session whose shell has just ended, said in the payload's first
+// four bytes (a TerminalSessionIdRequest), for the Terminal to close its tab;
+// 0 for any other change. (Older apps read no payload: only the list.)
+void TerminalService::broadcastChanged(uint32_t ended) noexcept {
     XBusMessage msg{};
     msg.magic_ = XBUS_MAGIC;
     std::strncpy(msg.service_name_, "com.freebsdx.Terminal",
                  sizeof(msg.service_name_) - 1);
     msg.opcode_         = static_cast<uint32_t>(TerminalOpcode::SessionChanged);
     msg.transaction_id_ = 0;
+    TerminalSessionIdRequest req{};
+    req.session_id_ = ended;
+    std::memcpy(msg.payload_, &req, sizeof(req));
     BroadcastXBusMessage(msg);
 }
 
@@ -76,13 +82,22 @@ void TerminalService::readerLoop(uint32_t session_id, int master_fd,
                 {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
         }
     }
-    // Reader exited — PTY process probably died
-    std::lock_guard<std::mutex> lock(sessions_mutex_);
-    auto it = sessions_.find(session_id);
-    if (it != sessions_.end()) {
+    // The PTY's other side is closed: its shell has ended (`exit`, Ctrl+D) — unless
+    // the session was destroyed, which closed the master itself and took it away.
+    // The session goes, the shell is reaped, and it is said, so that the Terminal
+    // closes its tab (it used to stay, showing the `exit`, taking keys to no one).
+    pid_t pid = -1;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        auto it = sessions_.find(session_id);
+        if (it == sessions_.end() || !running->load()) return;
         ::close(it->second.master_fd);
-        it->second.master_fd = -1;
+        pid = it->second.pid;
+        sessions_.erase(it);
     }
+    if (pid > 0) (void)::waitpid(pid, nullptr, 0);
+    std::cout << "[TerminalService] Session " << session_id << " ended\n";
+    broadcastChanged(session_id);
 }
 
 uint32_t TerminalService::doCreate(const std::string& name,
