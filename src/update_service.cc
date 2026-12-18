@@ -40,13 +40,21 @@ static uint32_t queryPendingUpdatesBlocking() noexcept {
     return static_cast<uint32_t>(std::count(out.begin(), out.end(), '\n'));
 }
 
+static void broadcastAvailable(uint32_t count) noexcept;
+
 // Kick a background refresh of the cached count if one isn't already running.
-// Returns immediately; the compositor never blocks on pkg.
+// Returns immediately; the compositor never blocks on pkg. When the count it finds
+// is new, everyone is told: the asker got the cached count, so the shell's first
+// question at login got 0 and its badge waited for the next, an hour later.
+// (Broadcasting from this thread is safe: the client list and each send are locked.)
 static void refreshPendingUpdatesAsync() noexcept {
     bool expected = false;
     if (!g_update_check_inflight.compare_exchange_strong(expected, true)) return;
     std::thread([] {
-        g_pending_updates.store(queryPendingUpdatesBlocking(), std::memory_order_relaxed);
+        static std::atomic<bool> told{false};   // (statics: the thread may outlive main)
+        const uint32_t count = queryPendingUpdatesBlocking();
+        const uint32_t before = g_pending_updates.exchange(count, std::memory_order_relaxed);
+        if (!told.exchange(true) || count != before) broadcastAvailable(count);
         g_update_check_inflight.store(false, std::memory_order_relaxed);
     }).detach();
 }
