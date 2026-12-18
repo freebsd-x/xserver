@@ -91,13 +91,16 @@ int RingSlashBand(int x, int y, float cx, float cy, float R) noexcept {
 }
 
 // The default pointer arrow as a filled polygon in its own (unscaled) pixel
-// space: tip at (0,0), out to (10,14), a diagonal notch to (4,16), a 4px shaft
-// down to (4,27), then back to (0,27). Unlike the block glyphs this is rendered
-// anti-aliased at a floating-point scale, so it is described by point-in-polygon
-// and distance-to-edge tests rather than a grid predicate.
-constexpr int   kANV  = 5;
-constexpr float kAVX[] = { 0.f, 10.f,  4.f,  4.f, 0.f };
-constexpr float kAVY[] = { 0.f, 14.f, 16.f, 27.f, 27.f };
+// space: the tip at (0,0), the left edge straight down to (0,20), in to the
+// notch at (5,15.5), the tail down and to the right to (8.5,23)-(11.5,21.6), back
+// up to (8,14.5), out to the head's corner at (14,14.5) and up its right edge to
+// the tip. (It was once half of this: a straight shaft down the left edge.)
+// Unlike the block glyphs this is rendered anti-aliased at a floating-point
+// scale, so it is described by point-in-polygon and distance-to-edge tests
+// rather than a grid predicate.
+constexpr int   kANV  = 7;
+constexpr float kAVX[] = { 0.f,  0.f,  5.f,  8.5f, 11.5f,  8.f, 14.f };
+constexpr float kAVY[] = { 0.f, 20.f, 15.5f, 23.f, 21.6f, 14.5f, 14.5f };
 
 bool ArrowContains(float px, float py) noexcept {
     bool inside = false;
@@ -577,7 +580,8 @@ void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
     // Anti-aliased pointer arrow with a soft drop shadow, rendered at a
     // floating-point scale. Each output pixel is mapped back into arrow space,
     // 4x4 supersampled for the fill, and composited shadow → outline → fill.
-    hot_x = static_cast<int>(std::round(scale));
+    // (The tip far enough in for the whole of its outline.)
+    hot_x = static_cast<int>(std::round(scale)) + 1;
     hot_y = hot_x;
     for (uint32_t py = 0; py < size; ++py) {
         for (uint32_t px = 0; px < size; ++px) {
@@ -587,8 +591,9 @@ void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
             int n = 0;
             for (int sy = 0; sy < 4; ++sy)
                 for (int sx = 0; sx < 4; ++sx)
-                    if (ArrowContains(ax + (sx + 0.5f) * 0.25f / scale,
-                                      ay + (sy + 0.5f) * 0.25f / scale))
+                    // (Across the pixel, about its centre: ax, ay.)
+                    if (ArrowContains(ax + ((sx + 0.5f) * 0.25f - 0.5f) / scale,
+                                      ay + ((sy + 0.5f) * 0.25f - 0.5f) / scale))
                         ++n;
             float fill = n / 16.f;
 
@@ -601,11 +606,12 @@ void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
                          : ArrowBoundaryDist(sax, say)) * scale;
             float shadow = std::exp(-s_d / 3.f) * 0.38f;
 
+            // The white fill on top of the dark outline and shadow (it used to go
+            // under them, so the shadow greyed all but a strip of it).
             float alpha_dark = 1.f - (1.f - shadow) * (1.f - outline);
-            float fill_over  = fill * (1.f - alpha_dark);
-            float A = alpha_dark + fill_over;
+            float A = fill + (1.f - fill) * alpha_dark;
             if (A < 0.004f) continue;
-            float R = fill_over / A;
+            float R = fill / A;
 
             auto u8 = [](float v) -> uint8_t {
                 return static_cast<uint8_t>(std::clamp(v * 255.f, 0.f, 255.f));
