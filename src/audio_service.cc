@@ -32,7 +32,8 @@ AudioService::~AudioService() noexcept {
 // ── /dev/mixer helpers ────────────────────────────────────────────────────────
 
 int AudioService::readMixerVolume() noexcept {
-    if (silent_) return master_vol_.load();
+    // Muted, the mixer reads 0: the level to come back to is the one kept.
+    if (silent_ || muted_.load()) return master_vol_.load();
     int fd = ::open("/dev/mixer", O_RDONLY);
     if (fd < 0) return master_vol_.load();
     int vol = 0;
@@ -482,12 +483,13 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case AudioOpcode::SetVolume: {
         AudioVolumeRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        if (req.volume_ != 0xFFFFFFFFu)
-            master_vol_.store(static_cast<int>(std::min(req.volume_, 100u)));
-        if (req.muted_ == 0xFFFFFFFFu)
-            toggleMute();
-        else
-            muted_.store(req.muted_ != 0);
+        // A level over 100 (0xFF, 0xFFFFFFFF: senders differ) leaves it as it is;
+        // so does a mute other than 0 or 1. (Toggling is AudioOpcode::Mute.)
+        if (req.volume_ <= 100u) {
+            master_vol_.store(static_cast<int>(req.volume_));
+            if (req.volume_ > 0) muted_.store(false);   // turned up: heard again
+        }
+        if (req.muted_ == 0u || req.muted_ == 1u) muted_.store(req.muted_ == 1u);
         writeMixerVolume(muted_ ? 0 : master_vol_.load());
         broadcastVolumeChanged();
         (void)client->sendMessage(
