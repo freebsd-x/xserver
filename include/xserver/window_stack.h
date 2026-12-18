@@ -77,6 +77,10 @@ struct Window {
     float    sub_y_{0.0f};
     bool is_dragging_{false};
     bool is_minimized_{false};
+    // Behind another tab of its group (the Browser's tabs, one process each): not drawn,
+    // in no list (the taskbar's, Alt+Tab's), and not brought back by a raise. The group
+    // shows as the one in front.
+    bool tab_hidden_{false};
     bool is_maximized_{false};
     uint32_t toplevel_parent_id_{0};     // xdg_toplevel parent surface id (0 = none)
     bool     is_resizing_{false};
@@ -1032,7 +1036,7 @@ public:
             wins.push_back(std::move(win));
             // Minimized, it and its dialogs come back.
             for (auto& w : wins) {
-                if (!w.is_minimized_ || (w.surface_id_ != surface_id && w.toplevel_parent_id_ != surface_id)) continue;
+                if (!w.is_minimized_ || w.tab_hidden_ || (w.surface_id_ != surface_id && w.toplevel_parent_id_ != surface_id)) continue;
                 w.is_minimized_   = false;
                 w.target_opacity_ = 1.0f;
                 w.target_scale_   = 1.0f;
@@ -1230,6 +1234,25 @@ public:
                 return w.target_size_;
             }
         return std::nullopt;
+    }
+
+    // Another tab of a group shown: `surface_id` at once where `old_id` is (its place, size
+    // and state), and `old_id` hidden behind it at once.
+    std::optional<xkit::Size> showTabInPlaceOf(uint32_t surface_id, uint32_t old_id) noexcept {
+        const auto size = takePlaceOf(surface_id, old_id);
+        if (!size) return size;
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ == surface_id) {
+                    w.is_minimized_ = w.tab_hidden_ = false;
+                    w.scale_ = w.target_scale_ = 1.0f;
+                }
+                if (w.surface_id_ == old_id) {
+                    w.is_minimized_ = w.tab_hidden_ = true;
+                    w.opacity_ = w.target_opacity_ = 0.0f;
+                }
+            }
+        return size;
     }
 
     // Apply committed xdg_surface.set_window_geometry. Called from xserver on FrameReady

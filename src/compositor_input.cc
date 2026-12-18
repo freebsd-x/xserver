@@ -655,7 +655,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         const auto& wins = window_stack.getWindows();
         std::vector<uint32_t> switchable;
         for (const auto& w : wins) {
-            if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_)
+            if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_ && !w.tab_hidden_)   // (a tab group: one)
                 switchable.push_back(w.surface_id_);
         }
         if (!switchable.empty()) {

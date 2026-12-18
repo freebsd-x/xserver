@@ -255,6 +255,8 @@ struct Handoff {
     std::weak_ptr<IpcSocket> from;
     uint32_t                 txn;     // answered once a new process has it
     std::chrono::steady_clock::time_point made;
+    bool                     tab = false;   // a new tab, the old one staying
+    bool                     behind = false;   // (and still in front: kTabBehind)
 };
 std::unordered_map<std::string, Handoff> g_handoffs;
 constexpr size_t kMaxHandoffs = 8;
@@ -262,6 +264,26 @@ constexpr auto kHandoffLife = std::chrono::seconds(30);
 constexpr size_t kMaxHandoffState = 256 * 1024;
 std::function<bool(const shared::XBusMessage&)> g_launcher;   // to the shell
 std::function<void(const IpcSocket*, const IpcSocket*)> g_placer;
+
+// Tabs, a process each. A group is the Browser windows shown in one place, one at
+// a time, in their order.
+std::vector<std::vector<std::weak_ptr<IpcSocket>>> g_groups;
+std::function<void(const IpcSocket*, const IpcSocket*, std::chrono::steady_clock::time_point)> g_shower;
+std::function<std::string(const IpcSocket*)> g_titler;
+
+std::vector<std::weak_ptr<IpcSocket>>* groupOfLocked(const IpcSocket* c) {
+    for (auto& g : g_groups) std::erase_if(g, [](const std::weak_ptr<IpcSocket>& w) { return w.expired(); });
+    std::erase_if(g_groups, [](const auto& g) { return g.empty(); });
+    for (auto& g : g_groups)
+        for (const auto& w : g)
+            if (w.lock().get() == c) return &g;
+    return nullptr;
+}
+size_t indexInGroup(const std::vector<std::weak_ptr<IpcSocket>>& g, const IpcSocket* c) {
+    for (size_t i = 0; i < g.size(); ++i)
+        if (g[i].lock().get() == c) return i;
+    return g.size();
+}
 
 void expireHandoffsLocked() {
     const auto now = std::chrono::steady_clock::now();
@@ -291,6 +313,13 @@ uint32_t nextIdLocked() {
 }  // namespace
 
 void FetchBroker::allowTestPorts() noexcept { g_test_ports_allowed = true; }
+
+void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, std::chrono::steady_clock::time_point)> shower,
+                         std::function<std::string(const IpcSocket*)> titler) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_shower = std::move(shower);
+    g_titler = std::move(titler);
+}
 
 void FetchBroker::onHandoff(std::function<bool(const shared::XBusMessage&)> launcher,
                             std::function<void(const IpcSocket* from, const IpcSocket* to)> placer) noexcept {
@@ -366,15 +395,17 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return;
     }
 
-    case O::Handoff: {
+    case O::Handoff:
+    case O::TabOpen: {
         if (!peer::isOneOf(client->fd(), {"xwebview", "browser"})) {
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
             return;
         }
         expireHandoffsLocked();
+        const bool tab = static_cast<O>(msg.opcode_) == O::TabOpen;
         WebClient& w = webClientLocked(client);
         std::string state;
-        if (w.handed_off || g_handoffs.size() >= kMaxHandoffs || !readLongUrl(fd.get(), state, kMaxHandoffState)) {
+        if ((w.handed_off && !tab) || g_handoffs.size() >= kMaxHandoffs || !readLongUrl(fd.get(), state, kMaxHandoffState)) {
             fail(client, msg.transaction_id_, w.handed_off ? shared::FetchStatus::Denied : shared::FetchStatus::Unavailable);
             return;
         }
@@ -391,8 +422,63 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
             return;
         }
-        w.handed_off = true;
-        g_handoffs[token] = {std::move(state), client, msg.transaction_id_, std::chrono::steady_clock::now()};
+        if (!tab) w.handed_off = true;
+        shared::FetchRequest asked{};
+        std::memcpy(&asked, msg.payload_, sizeof(asked));
+        g_handoffs[token] = {std::move(state), client, msg.transaction_id_, std::chrono::steady_clock::now(), tab,
+                             tab && (asked.flags_ & shared::kTabBehind) != 0};
+        return;
+    }
+
+    case O::TabShow: {
+        shared::FetchRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        auto* g = groupOfLocked(client.get());
+        std::shared_ptr<IpcSocket> to = g && req.flags_ < g->size() ? (*g)[req.flags_].lock() : nullptr;
+        if (!to) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+            return;
+        }
+        if (to != client && g_shower) g_shower(client.get(), to.get(), std::chrono::steady_clock::now());
+        fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
+        return;
+    }
+
+    case O::TabMove: {
+        shared::FetchRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        auto* g = groupOfLocked(client.get());
+        const size_t from = req.flags_ >> 16, to = req.flags_ & 0xffff;
+        if (!g || from >= g->size() || to >= g->size()) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+            return;
+        }
+        auto moved = (*g)[from];
+        g->erase(g->begin() + static_cast<std::ptrdiff_t>(from));
+        g->insert(g->begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
+        fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
+        return;
+    }
+
+    case O::TabList: {
+        auto* g = groupOfLocked(client.get());
+        std::string text;
+        if (!g) {
+            text = "0\n" + (g_titler ? g_titler(client.get()) : std::string{}) + "\n";
+        } else {
+            text = std::to_string(indexInGroup(*g, client.get())) + "\n";
+            for (const auto& w : *g)
+                if (auto s = w.lock()) {
+                    std::string title = g_titler ? g_titler(s.get()) : std::string{};
+                    std::replace(title.begin(), title.end(), '\n', ' ');
+                    text += title + "\n";
+                }
+        }
+        UniqueFd out = textFd(text);
+        shared::FetchReply r{};
+        r.status_ = static_cast<int32_t>(out ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+        r.size_ = text.size();
+        replyTo(client, msg.transaction_id_, r, out ? out.get() : -1);
         return;
     }
 
@@ -418,7 +504,21 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
         r.size_ = h.state.size();
         replyTo(client, msg.transaction_id_, r, state.get());
-        if (auto from = h.from.lock()) {
+        if (auto from = h.from.lock(); from && h.tab) {
+            // The new tab goes right after the one it was opened from.
+            auto* g = groupOfLocked(from.get());
+            if (!g) g = &g_groups.emplace_back(std::vector<std::weak_ptr<IpcSocket>>{from});
+            g->insert(g->begin() + static_cast<std::ptrdiff_t>(indexInGroup(*g, from.get()) + 1), client);
+            if (g_shower) {
+                g_shower(from.get(), client.get(), h.made);   // (in its place, the same size)
+                if (h.behind) g_shower(client.get(), from.get(), h.made);   // and the old one back in front
+            }
+            shared::FetchReply done{};
+            done.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+            replyTo(from, h.txn, done);
+        } else if (auto from = h.from.lock()) {
+            // A tab going on to another site stays the same tab.
+            if (auto* g = groupOfLocked(from.get())) (*g)[indexInGroup(*g, from.get())] = client;
             if (g_placer) g_placer(from.get(), client.get());
             shared::FetchReply done{};
             done.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);

@@ -528,6 +528,41 @@ int main(int argc, char** argv) {
         g_scene_dirty = true;
     });
 
+    // The Browser's tabs: another tab of a group shown where the one in front is; the
+    // taskbar then has the group's one button, with that tab's title.
+    FetchBroker::onTabs([](const IpcSocket* from, const IpcSocket* to, std::chrono::steady_clock::time_point) {
+        uint32_t old_id = 0, new_id = 0;
+        for (const auto& [id, sock] : g_surface_clients) {
+            if (g_subsurface_ids.contains(id) || g_layer_surface_ids.contains(id)) continue;
+            if (sock.get() == from && !old_id) old_id = id;
+            if (sock.get() == to && !new_id) new_id = id;
+        }
+        if (!old_id || !new_id) return;
+        const auto size = window_stack.showTabInPlaceOf(new_id, old_id);
+        if (!size) return;
+        focused_surface = new_id;
+        window_stack.raiseToFocus(new_id);
+        RenderMessage cfg{
+            .surface_id_ = new_id,
+            .status_     = RenderMessageStatus::ConfigureRequest,
+            .width_      = static_cast<uint32_t>(size->width_),
+            .height_     = static_cast<uint32_t>(size->height_)
+        };
+        (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        // Each told: the one in front draws, the one behind needn't (nor run its page fast).
+        for (const auto [id, shown] : {std::pair{old_id, 0u}, std::pair{new_id, 1u}}) {
+            RenderMessage vis{.surface_id_ = id, .status_ = RenderMessageStatus::Visibility, .width_ = shown};
+            if (const auto it = g_surface_clients.find(id); it != g_surface_clients.end() && it->second)
+                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&vis), sizeof(vis)});
+        }
+        RebuildAndBroadcastWindowList(&window_stack);
+        g_scene_dirty = true;
+    }, [](const IpcSocket* c) {
+        for (const auto& [id, sock] : g_surface_clients)
+            if (sock.get() == c && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return window_stack.windowTitle(id);
+        return std::string{};
+    });
+
     // HiDPI: a new scale goes to every window that draws at it (protocol.h's kScales),
     // with the logical size it's to draw at (the shell's: the screen's, which changed).
     DisplayService::setOnScaleApplied([](size_t idx, float scale) {

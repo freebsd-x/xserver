@@ -592,7 +592,7 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack) noexcept {
     if (!stack) return;
     shared::WindowListPayload payload{};
     for (const auto& w : stack->getWindows()) {
-        if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_ && payload.count_ < 7) {
+        if (!w.is_shell_ && w.layer_ < 0 && !w.is_subsurface_ && !w.tab_hidden_ && payload.count_ < 7) {   // (a tab group: one)
             auto& e = payload.entries_[payload.count_++];
             e.surface_id_ = w.surface_id_;
             const std::string& t = w.title_;

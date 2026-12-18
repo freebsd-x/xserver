@@ -23,6 +23,11 @@ public:
     static void onHandoff(std::function<bool(const shared::XBusMessage&)> launcher,
                           std::function<void(const IpcSocket* from, const IpcSocket* to)> placer) noexcept;
 
+    // The Browser's tabs: `shower` puts `to`'s window where `from`'s is and hides `from`'s
+    // (`since`: when it was asked for, for timing); `titler` gives a client's window title.
+    static void onTabs(std::function<void(const IpcSocket* from, const IpcSocket* to, std::chrono::steady_clock::time_point since)> shower,
+                       std::function<std::string(const IpcSocket*)> titler) noexcept;
+
     // Every com.freebsdx.Fetch message, from apps and from xfetch itself.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg, UniqueFd& fd) noexcept;
