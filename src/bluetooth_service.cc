@@ -112,6 +112,11 @@ std::mutex BluetoothService::devices_mutex_;
 
 // ── CLI helpers ───────────────────────────────────────────────────────────────
 
+// The first USB adapter's HCI node: ubt0 makes "ubt0hci" (as xblued's default,
+// XBLUED_NODE). It was "hci0", which FreeBSD never names one, so without xblued
+// every hccontrol here timed out.
+namespace { constexpr const char* kNode = "ubt0hci"; }
+
 std::string BluetoothService::runCmd(std::vector<std::string> args) noexcept {
     // Async + cached: hccontrol can hang on a wedged adapter, and this runs on
     // the compositor's single event-loop thread — never block it.
@@ -119,19 +124,19 @@ std::string BluetoothService::runCmd(std::vector<std::string> args) noexcept {
 }
 
 bool BluetoothService::adapterPresent() noexcept {
-    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_bd_addr"}, 4, std::chrono::seconds(10));   // cached exit status
+    return g_asyncShell.succeeded({"hccontrol", "-n", kNode, "read_bd_addr"}, 4, std::chrono::seconds(10));   // cached exit status
 }
 
 bool BluetoothService::adapterEnabled() noexcept {
-    return g_asyncShell.succeeded({"hccontrol", "-n", "hci0", "read_local_features"}, 4, std::chrono::seconds(10));
+    return g_asyncShell.succeeded({"hccontrol", "-n", kNode, "read_local_supported_features"}, 4, std::chrono::seconds(10));
 }
 
 void BluetoothService::setEnabled(bool on) noexcept {
     if (on) {
-        runDetached({"service", "bluetooth", "start", "hci0"});
+        runDetached({"service", "bluetooth", "start", "ubt0"});
         std::cout << "[BluetoothService] Adapter enabled\n";
     } else {
-        runDetached({"service", "bluetooth", "stop", "hci0"});
+        runDetached({"service", "bluetooth", "stop", "ubt0"});
         std::cout << "[BluetoothService] Adapter disabled\n";
     }
 }
@@ -144,7 +149,7 @@ shared::BluetoothState BluetoothService::getState() noexcept {
     return st;
 }
 
-// Parse `hccontrol -n hci0 read_stored_link_key` and `hccontrol inquiry` output.
+// Parse `hccontrol -n ubt0hci read_stored_link_key` and `hccontrol inquiry` output.
 // Each paired entry looks like:
 //   BD_ADDR: 00:11:22:33:44:55
 //   (name may follow in a subsequent line)
@@ -153,7 +158,7 @@ std::vector<shared::BluetoothDevice> BluetoothService::listDevices() noexcept {
     { std::lock_guard<std::mutex> lk(devices_mutex_); devs = known_devices_; }
 
     // Augment with paired keys from the host controller store
-    std::string keys_out = runCmd({"hccontrol", "-n", "hci0", "read_stored_link_key"});
+    std::string keys_out = runCmd({"hccontrol", "-n", kNode, "read_stored_link_key"});
     std::istringstream ss(keys_out);
     std::string line;
     std::regex addr_re(R"(BD_ADDR:\s*([0-9a-fA-F:]{17}))");
@@ -193,7 +198,7 @@ void BluetoothService::runScan() noexcept {
     //   Page Scan Rep. Mode: 0x01
     //   Class: ...
     //   Clock offset: 0x...
-    std::string out = runCmd({"hccontrol", "-n", "hci0", "inquiry"});
+    std::string out = runCmd({"hccontrol", "-n", kNode, "inquiry"});
 
     std::istringstream ss(out);
     std::string line;
@@ -207,7 +212,7 @@ void BluetoothService::runScan() noexcept {
         if (!have_dev) return;
         // Resolve name via hccontrol remote_name_request (best-effort, quick timeout)
         if (std::strncmp(cur.name_, cur.addr_.str_, 17) == 0) {
-            std::string nc = runCmd({"hccontrol", "-n", "hci0", "remote_name_request", cur.addr_.str_});
+            std::string nc = runCmd({"hccontrol", "-n", kNode, "remote_name_request", cur.addr_.str_});
             std::smatch nm;
             if (std::regex_search(nc, nm, name_re))
                 std::strncpy(cur.name_, nm[1].str().c_str(), sizeof(cur.name_) - 1);
@@ -459,7 +464,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             break;
         }
         // Initiate pairing: hccontrol create_connection + hcsecd handles key exchange
-        (void)spawnArgvRun({"hccontrol", "-n", "hci0", "create_connection", req.addr_.str_}, 10);
+        (void)spawnArgvRun({"hccontrol", "-n", kNode, "create_connection", req.addr_.str_}, 10);
         std::cout << "[BluetoothService] Pair: " << req.addr_.str_ << "\n";
         for (auto& d : known_devices_)
             if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0)
@@ -479,7 +484,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             break;
         }
         // Remove stored link key
-        (void)spawnArgvRun({"hccontrol", "-n", "hci0", "delete_stored_link_key", req.addr_.str_}, 10);
+        (void)spawnArgvRun({"hccontrol", "-n", kNode, "delete_stored_link_key", req.addr_.str_}, 10);
         std::cout << "[BluetoothService] Forget: " << req.addr_.str_ << "\n";
         known_devices_.erase(
             std::remove_if(known_devices_.begin(), known_devices_.end(),
