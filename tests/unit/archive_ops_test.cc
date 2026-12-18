@@ -23,6 +23,44 @@ namespace {
 
 struct In { std::string name, data; unsigned type = AE_IFREG; std::string link = {}; unsigned mode = 0644; };
 
+// Old ("traditional") zip encryption checks a password by one byte of its 12-byte
+// header, so 1 wrong password in 256 passes that check and is found out only by
+// the garbled data after it. This finds such a password for a zip's first entry.
+std::string aWrongPasswordThatLooksRight(const std::string& zip, const std::string& right) {
+    std::ifstream f(zip, std::ios::binary);
+    std::string z((std::istreambuf_iterator<char>(f)), {});
+    const auto u8 = [&](size_t i) { return static_cast<uint8_t>(z.at(i)); };
+    const auto u16 = [&](size_t i) { return static_cast<uint32_t>(u8(i) | u8(i + 1) << 8); };
+    const uint32_t flags = u16(6), time = u16(10), crc = u16(14) | u16(16) << 16;
+    const size_t header = 30 + u16(26) + u16(28);
+    // (With the length after the data, as libarchive writes it, the check is the time's high byte.)
+    const uint8_t check = (flags & 8) ? static_cast<uint8_t>(time >> 8) : static_cast<uint8_t>(crc >> 24);
+    const auto crcByte = [](uint32_t c, uint8_t b) {
+        c ^= b;
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+        return c;
+    };
+    for (int n = 0; n < 1000000; ++n) {
+        const std::string p = "wrong-" + std::to_string(n);
+        if (p == right) continue;
+        uint32_t k0 = 0x12345678, k1 = 0x23456789, k2 = 0x34567890;
+        const auto update = [&](uint8_t c) {
+            k0 = crcByte(k0, c);
+            k1 = (k1 + (k0 & 0xFF)) * 134775813u + 1;
+            k2 = crcByte(k2, static_cast<uint8_t>(k1 >> 24));
+        };
+        for (char c : p) update(static_cast<uint8_t>(c));
+        uint8_t last = 0;
+        for (size_t i = 0; i < 12; ++i) {
+            const uint16_t t = static_cast<uint16_t>(k2 | 2);
+            last = static_cast<uint8_t>(u8(header + i) ^ static_cast<uint8_t>((t * (t ^ 1)) >> 8));
+            update(last);
+        }
+        if (last == check) return p;
+    }
+    return {};
+}
+
 class ArchiveOps : public ::testing::Test {
 protected:
     std::string home, outside;
@@ -147,6 +185,15 @@ TEST_F(ArchiveOps, Passwords) {
     std::vector<Entry> v;
     ASSERT_EQ(0, list(*areas, a, "", v));
     EXPECT_TRUE(v.at(0).encrypted);
+}
+
+TEST_F(ArchiveOps, AWrongPasswordThatPassesTheZipsCheckIsStillWrong) {
+    const auto a = make("a.zip", {{"s", std::string(4000, 'h') + "hidden words"}}, "open sesame");
+    const std::string looks_right = aWrongPasswordThatLooksRight(a, "open sesame");
+    ASSERT_FALSE(looks_right.empty());
+    EXPECT_EQ(EAUTH, out(a, looks_right).error) << looks_right;   // not "damaged"
+    EXPECT_TRUE(in(home + "/to").empty());
+    EXPECT_EQ(1u, out(a, "open sesame").done);
 }
 
 TEST_F(ArchiveOps, NothingGetsOut) {

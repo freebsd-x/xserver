@@ -180,7 +180,11 @@ int main(int argc, char** argv) {
             if (got == ARCHIVE_EOF) break;
             if (got < ARCHIVE_WARN) {
                 // In the middle of a file's pieces: an impossible one says it's over.
-                const Piece end{UINT32_MAX, static_cast<uint32_t>(why(a, Trouble::Damaged)), 0};
+                // An encrypted file that comes out garbled was opened with the wrong
+                // password: old zip encryption checks one byte of it, so 1 wrong one
+                // in 256 gets this far.
+                const Trouble otherwise = rec.encrypted && !password.empty() ? Trouble::WrongPassword : Trouble::Damaged;
+                const Piece end{UINT32_MAX, static_cast<uint32_t>(why(a, otherwise)), 0};
                 put(&end, sizeof(end));
                 ::_exit(0);
             }
