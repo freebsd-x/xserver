@@ -3,6 +3,7 @@
 #include "shared/protocol.h"
 #include <memory>
 #include <vector>
+#include <atomic>
 #include <mutex>
 
 namespace fbx::xserver {
@@ -25,6 +26,8 @@ private:
     // Guards scan_cache_: written by the detached scanBackground() thread, read
     // by ListNetworks on the main event-loop thread.
     static std::mutex scan_mutex_;
+    // A scan is running: another asked for meanwhile waits for its results.
+    static std::atomic<bool> scanning_;
 };
 
 } // namespace fbx::xserver

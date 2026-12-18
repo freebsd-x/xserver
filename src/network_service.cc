@@ -35,6 +35,7 @@ namespace fbx::xserver {
 // ── Cached scan results (populated by scanBackground()) ──────────────────────
 std::vector<shared::WifiNetwork> NetworkService::scan_cache_;
 std::mutex NetworkService::scan_mutex_;
+std::atomic<bool> NetworkService::scanning_{false};
 
 // ── Interface helpers ─────────────────────────────────────────────────────────
 
@@ -350,9 +351,13 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         uint32_t page = req.page_;
 
-        // Kick off a fresh background scan on page 0 request
-        if (page == 0)
-            std::thread([]() { try { scanBackground(); } catch (...) {} }).detach();
+        // Page 0 starts a fresh background scan, unless it asks only for the last
+        // results or one is running (its NetworkChanged brings the new list).
+        if (page == 0 && !req.cached_only_ && !scanning_.exchange(true))
+            std::thread([]() {
+                try { scanBackground(); } catch (...) {}
+                scanning_ = false;
+            }).detach();
 
         WifiScanPage pg{};
         pg.page_  = page;
