@@ -103,6 +103,7 @@
 #include "xserver/clock_service.h"
 #include "xserver/virtual_keyboard_service.h"
 #include "xserver/headless_service.h"
+#include "xserver/socket_claim.h"
 #include "xserver/shm_frame.h"
 #include "shared/protocol.h"
 #include "shared/logger.h"
@@ -146,6 +147,7 @@ static ShellKeeper g_shell_keeper;
 static std::optional<ShellKeeper::Clock::time_point> g_shell_due;   // when to start the shell again
 static ShellWatch g_shell_watch;                                     // whether it still answers
 static std::optional<ShellKeeper::Clock::time_point> g_shell_frozen; // when it was stopped for it
+static fbx::xserver::socketclaim::Mine g_socket_mine;                // the socket made, to remove only it at the end
 
 
 // For the dispatcher's Window gate: did this client register the surface?
@@ -486,6 +488,28 @@ int main(int argc, char** argv) {
     // re-raise for a core. Installed before anything else can crash.
     installCrashHandler("freebsdx");
 
+    // The socket: never another desktop's (socket_claim.h). Checked before the seat, the
+    // screen or anything else is touched, so a second compositor leaves the first as it was.
+    {
+        const char* asked = std::getenv("XBUS_SOCKET");
+        if (headless && !(asked && *asked)) {
+            LOG_ERROR("A headless run needs a socket of its own: set XBUS_SOCKET (never {}, the desktop's).", kSocketPath);
+            return 1;
+        }
+        switch (socketclaim::stateOf(kSocketPath)) {
+        case socketclaim::State::Live:
+            LOG_ERROR("Another desktop is running on {}: not starting. A second one needs XBUS_SOCKET set to a socket of its own.", kSocketPath);
+            return 1;
+        case socketclaim::State::NotASocket:
+            LOG_ERROR("{} is there and isn't a socket: not starting (it's left as it is).", kSocketPath);
+            return 1;
+        case socketclaim::State::Stale:
+            LOG_INFO("Removing {}: nobody was listening on it", kSocketPath);
+            (void)::unlink(kSocketPath);
+            break;
+        case socketclaim::State::Absent: break;
+        }
+    }
     ::setenv("XBUS_SOCKET", kSocketPath, 1);
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
@@ -1265,12 +1289,13 @@ int main(int argc, char** argv) {
 
     struct sockaddr_un m_addr{}; m_addr.sun_family = AF_UNIX;
     strncpy(m_addr.sun_path, kSocketPath, sizeof(m_addr.sun_path)-1);
-    unlink(kSocketPath);
-    
+    // (Checked at the start: nothing was there, or a dead one, removed. One that's appeared
+    // since is another's: bind fails, and it's left alone.)
     if (bind(master_fd.get(), (struct sockaddr*)&m_addr, sizeof(m_addr)) != 0) {
         LOG_ERROR("Failed to bind IPC socket to {}: {}", kSocketPath, strerror(errno));
         return 1;
     }
+    g_socket_mine = socketclaim::identify(kSocketPath);
 
     if (listen(master_fd.get(), 5) != 0) {
         LOG_ERROR("Failed to listen on IPC socket: {}", strerror(errno));
@@ -1555,7 +1580,7 @@ int main(int argc, char** argv) {
     window_stack.tellPlaces();   // (those open now were never closed)
     FilesService::stopAll();     // no copy is left half done
     if (!safestore::flush(3000)) LOG_ERROR("Some changes to notes, events or contacts aren't saved");
-    unlink(kSocketPath);
+    if (socketclaim::stillMine(kSocketPath, g_socket_mine)) unlink(kSocketPath);   // (not another's made since)
 
     // Bring the console keyboard back FIRST (before the GPU/seat teardown) so the
     // text console is usable the instant we hand it back — even if later steps are
