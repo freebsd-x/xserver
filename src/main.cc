@@ -91,6 +91,7 @@
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/notes_service.h"
+#include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
@@ -884,6 +885,7 @@ int main(int argc, char** argv) {
     NotificationService::init();
     KeychainService::init();
     NotesService::init();
+    WebDataService::init();
     MediaPlayerService::init();
     WeatherService::init();
     DiskService::init();

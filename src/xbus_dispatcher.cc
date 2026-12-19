@@ -133,6 +133,7 @@
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/notes_service.h"
+#include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
@@ -202,6 +203,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     auto from = [fd](std::initializer_list<const char*> bins) { return peer::isOneOf(fd, bins); };
     if (svc == "com.freebsdx.FileChooser")  // a Respond is the user's choice: an app
         return !is(FileChooserOpcode::Respond);   // saying it would get any file it names
+    if (svc == "com.freebsdx.WebData")         // the Browser's bookmarks and history: its own
+        return from({"xwebview", "browser"});
     if (svc == "com.freebsdx.ScreenLock")      // (turning auto-lock off is the user's to do)
         return from({"settings"});
     if (svc == "com.freebsdx.ScreenTimeout")
@@ -1785,6 +1788,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notes") == 0) {
         NotesService::handleMessage(*msg, client, fd_opt.get());
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.WebData") == 0) {
+        WebDataService::handleMessage(*msg, client, fd_opt.get());
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MediaPlayer") == 0) {

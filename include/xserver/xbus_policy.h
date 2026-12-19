@@ -53,7 +53,7 @@ inline constexpr std::string_view kAppServices[] = {
         "Lock", "MIME", "MediaFolder", "Sticks", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",
         "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Shell", "System", "Terminal",
-        "Theme", "Timezone", "Update", "VPN", "Wallpaper", "Weather", "Window", "XWayland",
+        "Theme", "Timezone", "Update", "VPN", "Wallpaper", "Weather", "WebData", "Window", "XWayland",
 };
 
 // What the Settings app may call besides, and no other app: the settings the shell's panels
