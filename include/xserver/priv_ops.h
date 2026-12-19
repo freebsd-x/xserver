@@ -3,6 +3,7 @@
 #include "xserver/dns_resolver.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
+#include "xserver/usb_media.h"
 #include "xserver/vpn_conf.h"
 #include "xserver/account_ops.h"
 #include <string_view>
@@ -47,6 +48,8 @@ inline constexpr const char* kVpnImport        = "vpn.import";         // arg = 
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
 inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
+// Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
+inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
 // Accounts (#37; account_ops.h says what each takes).
 inline constexpr const char* kAccountPicture   = "account.picture";    // arg = "1" (the caller's chosen picture) / "0" (none)
 inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
@@ -67,6 +70,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
+           v == kMediaGrant      ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
            v == kAccountAdd      || v == kAccountRemove;
 }
@@ -249,6 +253,11 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
     if (verb == kDiskMount || verb == kDiskUnmount) return diskops::deviceName(arg);
     if (verb == kDiskFormat) { diskops::Format f; return diskops::parseFormat(arg, f); }
+    if (verb == kMediaGrant) {
+        // Numbers only: what the device is, the daemon finds out itself.
+        uint32_t bus = 0, addr = 0;
+        return usbmedia::parseAddress(arg, bus, addr);
+    }
     if (verb == kPowerProfile) return arg == "performance" || arg == "balanced" || arg == "saver";
     if (verb == kVpnUp || verb == kVpnDown) return arg.empty() || vpn::ifaceName(arg);
     if (verb == kVpnImport) { std::string name; vpn::Conf c; return vpn::parseImport(arg, name, c); }

@@ -1,6 +1,7 @@
 #include "xserver/files_service.h"
 #include "xserver/archive_ops.h"
 #include "xserver/file_ops.h"
+#include "xserver/media_ops.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
 #include <chrono>
@@ -137,6 +138,54 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         replyWith(client, msg, out, n);
         return;
     }
+    // A phone or camera (media_ops.h): not on disk.
+    if (op != FilesOpcode::ListTrash && !text.empty() && mediaops::owns(text[0])) {
+        switch (op) {
+        case FilesOpcode::List: {
+            shared::FilesList want{};
+            std::memcpy(&want, msg.payload_, sizeof(want));
+            std::vector<fileops::Entry> entries;
+            if (const int e = mediaops::list(text[0], entries, want.hidden_ != 0)) { reply(client, msg, e); return; }
+            std::string out;
+            for (const auto& x : entries) {
+                shared::FilesEntry rec{};
+                rec.size_ = x.size;
+                rec.mtime_ = x.mtime;
+                rec.kind_ = static_cast<uint8_t>(x.kind);
+                out.append(reinterpret_cast<const char*>(&rec), sizeof(rec));
+                for (const std::string* t : {&x.name, &x.path, &x.origin}) out.append(t->c_str(), t->size() + 1);
+            }
+            replyWith(client, msg, out, static_cast<uint32_t>(entries.size()));
+            return;
+        }
+        case FilesOpcode::NewFolder: {
+            if (text.size() != 2) { reply(client, msg, EINVAL); return; }
+            std::string name = text[1];
+            reply(client, msg, mediaops::makeFolder(text[0], name), name);
+            return;
+        }
+        case FilesOpcode::Picture: {
+            std::string bytes;
+            if (const int e = mediaops::readPicture(text[0], bytes)) { reply(client, msg, e); return; }
+            replyWith(client, msg, bytes, static_cast<uint32_t>(bytes.size()));
+            return;
+        }
+        case FilesOpcode::Fetch: {
+            std::string local;
+            if (const int e = mediaops::fetch(text[0], local)) { reply(client, msg, e); return; }
+            replyWith(client, msg, std::string(local.c_str(), local.size() + 1), 1);
+            return;
+        }
+        default: {                                               // (renamed, a new file, an archive: not on one)
+            shared::FilesReply r{};
+            r.error_ = ENOTSUP;
+            putText(r.text_, "That can't be done on a phone or camera. Copy it here, and do it here.");
+            send(client, msg.transaction_id_, msg.opcode_, &r);
+            return;
+        }
+        }
+    }
+    if (op == FilesOpcode::Fetch) { reply(client, msg, ENOENT); return; }
     const fileops::Areas areas = fileops::usersAreas();
     if (op == FilesOpcode::NewFile) {
         if (text.size() != 2) { reply(client, msg, EINVAL); return; }
@@ -254,7 +303,13 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         if (const auto it = g_undo.find(job->client); it != g_undo.end()) changes = std::move(it->second);
         if (!changes.empty()) what = changes.back().what;
     }
-    switch (verb) {
+    // On a phone or camera, or to one (media_ops.h).
+    const bool media = verb != FilesVerb::Undo && verb != FilesVerb::Empty && (mediaops::anyOwned(text) || (!to.empty() && mediaops::owns(to)));
+    if (media) {
+        if (verb == FilesVerb::Copy || verb == FilesVerb::Move) o = mediaops::copy(areas, text, to, hooks, verb == FilesVerb::Move);
+        else if (verb == FilesVerb::Trash) o = mediaops::remove(text, hooks);
+        else { o.failed = static_cast<uint32_t>(text.size()); o.error = ENOTSUP; o.failed_name = text.empty() ? "" : text[0].substr(text[0].rfind('/') + 1); }
+    } else switch (verb) {
         case FilesVerb::Undo:    o = fileops::undo(areas, changes, hooks); break;
         case FilesVerb::Copy:    o = fileops::copy(areas, text, to, hooks); break;
         case FilesVerb::Move:    o = fileops::move(areas, text, to, hooks); break;
@@ -280,7 +335,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         undoable = g_undo.contains(job->client);
     }
     shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, undoable ? 1u : 0u, o.failed, o.error, {}};
-    putText(ev.text_, archive ? archiveops::say(verb == FilesVerb::Pack, o) : verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
+    putText(ev.text_, media && verb == FilesVerb::Trash ? mediaops::sayRemoved(o) : archive ? archiveops::say(verb == FilesVerb::Pack, o) : verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
     tell(*job, ev, true);
 }
 
@@ -355,7 +410,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         }
         case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
         case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
-        case FilesOpcode::NewFile: case FilesOpcode::Picture: break;
+        case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch: break;
         default: refuse(EINVAL); return;
         }
 

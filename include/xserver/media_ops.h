@@ -1,0 +1,45 @@
+#pragma once
+
+// Phones and cameras in Files: each one that's open is a folder of its own, /media/<its
+// name>, that isn't on disk. What's asked of a path in it goes to its xmtp (mtp_wire.h),
+// which talks to the device; nothing here reads what the device says but through it.
+//
+// Copies follow file_ops' rules where they land here: under a hidden name until whole,
+// nothing overwritten (what's replaced goes to the Trash), and what's moved to a phone
+// goes to the Trash here once it's there. On the phone there's no Trash: what's deleted
+// there is gone (Files says so before).
+
+#include "xserver/file_ops.h"
+
+#include <string>
+#include <vector>
+
+namespace fbx::xserver::mediaops {
+
+// One that's opened: xmtp started (`how`: {"usb", "1.8"}, or a test's {"fake", folder}) and
+// shown at `root`. 0; ENXIO if it shows nothing (a phone that's locked, or not set to File
+// transfer); else an errno.
+int open(const std::string& root, const std::vector<std::string>& how);
+void close(const std::string& root);
+void closeAll();
+
+[[nodiscard]] bool owns(const std::string& path);           // in an open one (or its top)
+[[nodiscard]] bool anyOwned(const std::vector<std::string>& paths);
+
+int list(const std::string& path, std::vector<fileops::Entry>& out, bool hidden);
+int makeFolder(const std::string& parent, std::string& name);
+int readPicture(const std::string& path, std::string& bytes);
+[[nodiscard]] uint64_t space(const std::string& path);      // free bytes there (0: not known)
+// A copy here of a file on one, to open it with: in ~/.cache/freebsdx/devices.
+int fetch(const std::string& path, std::string& local);
+
+// To one, from one, or (`move`) and then the originals: here, to the Trash; there, deleted.
+fileops::Outcome copy(const fileops::Areas& areas, const std::vector<std::string>& items, const std::string& folder,
+                      const fileops::Hooks& hooks, bool move);
+// Deleted from the device, for good.
+fileops::Outcome remove(const std::vector<std::string>& items, const fileops::Hooks& hooks);
+[[nodiscard]] std::string sayRemoved(const fileops::Outcome& o);
+
+void setProgram(std::string path);                          // xmtp, for tests
+
+}  // namespace fbx::xserver::mediaops

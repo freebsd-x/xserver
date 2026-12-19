@@ -21,6 +21,8 @@ struct Volume {
     std::vector<std::string> names;     // what a mount of it may be from: dev, "msdosfs/HOLIDAY"
     uint64_t    bytes = 0;
     bool        card = false;
+    uint32_t    media = 0;                // a phone (2) or camera (3): usb_media.h; its dev is "usb1.8"
+    std::string address;                  // and its USB address, "1.8"
     bool operator==(const Volume&) const = default;
 };
 
@@ -112,6 +114,7 @@ inline std::string sizeText(uint64_t bytes) {                   // as it's writt
     return b;
 }
 inline std::string nameOf(const Volume& v) {
+    if (v.media) return !v.label.empty() ? v.label : v.media == 3 ? "Camera" : "Phone";
     return !v.label.empty() ? v.label : sizeText(v.bytes) + (v.card ? " memory card" : " USB stick");
 }
 

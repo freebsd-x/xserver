@@ -13,11 +13,14 @@
 #include "xserver/priv_ops.h"
 #include "xserver/stick_list.h"
 #include "xserver/unique_fd.h"
+#include "xserver/media_ops.h"
+#include "xserver/usb_media.h"
 
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -46,7 +49,7 @@ using sticks::Volume;
 constexpr const char* kName = "com.freebsdx.Sticks";
 
 struct Stick {
-    Volume      is;
+    Volume      is;                    // (a phone or camera: is.media)
     std::string path;                  // where it's open
     bool        unreadable = false;
 };
@@ -75,40 +78,128 @@ struct Source {
         return out;
     }
     [[nodiscard]] std::vector<Volume> volumes() const {
+        std::vector<Volume> out;
         if (test.empty()) {
             const std::string all = readSysctl("kern.geom.conftxt");
-            return sticks::volumes(all, all.find(" DISK da") != std::string::npos && !devices().empty());
+            out = sticks::volumes(all, all.find(" DISK da") != std::string::npos && !devices().empty());
+        } else {
+            std::ifstream f(test + "/conftxt");
+            std::stringstream s;
+            s << f.rdbuf();
+            out = sticks::volumes(s.str(), true);
         }
-        std::ifstream f(test + "/conftxt");
-        std::stringstream s;
-        s << f.rdbuf();
-        return sticks::volumes(s.str(), true);
+        for (auto& m : media()) out.push_back(std::move(m));
+        return out;
     }
+
+    // Phones and cameras: the USB devices no driver has, each asked about once
+    // (media.grant: root reads what it is, and hands a phone or camera to the user).
+    // A test's: lines of "<bus.address> phone|camera <name>" in its folder's "media".
+    [[nodiscard]] std::vector<Volume> media() const {
+        std::vector<Volume> out;
+        const auto add = [&](const std::string& address, usbmedia::Kind kind, const std::string& name) {
+            Volume v;
+            v.dev = v.disk = "usb" + address;
+            v.label = name;
+            v.media = static_cast<uint32_t>(kind);
+            v.address = address;
+            if (const std::string at = folderFor(v.address); !at.empty()) v.names = {"mtp:" + at};
+            out.push_back(std::move(v));
+        };
+        if (!test.empty()) {
+            std::ifstream f(test + "/media");
+            for (std::string line; std::getline(f, line);) {
+                std::istringstream w(line);
+                std::string address, kind, name;
+                w >> address >> kind;
+                std::getline(w >> std::ws, name);
+                uint32_t bus = 0, addr = 0;
+                if (usbmedia::parseAddress(address, bus, addr) && (kind == "phone" || kind == "camera"))
+                    add(address, kind == "phone" ? usbmedia::Kind::Phone : usbmedia::Kind::Camera, name);
+            }
+            return numbered(std::move(out));
+        }
+        std::vector<std::string> ugens;
+        if (DIR* d = ::opendir("/dev")) {
+            while (const dirent* e = ::readdir(d)) if (std::string_view(e->d_name).starts_with("ugen")) ugens.emplace_back(e->d_name);
+            ::closedir(d);
+        }
+        std::lock_guard lock(media_mutex_);
+        std::set<std::string> there;
+        const auto loose = usbmedia::unclaimed(ugens, ugens.empty() ? std::string{} : spawnArgvCapture({"/usr/sbin/devinfo", "-v"}));
+        for (const auto& address : loose) {
+            there.insert(address);
+            auto it = known_.find(address);
+            if (it == known_.end()) {
+                Known k;
+                const int rc = runPrivilegedOp(privops::kMediaGrant, address);
+                k.kind = rc == 2 ? usbmedia::Kind::Phone : rc == 3 ? usbmedia::Kind::Camera : usbmedia::Kind::None;
+                if (rc == kBrokerUnreachable) continue;                    // (asked again once it's there)
+                if (k.kind != usbmedia::Kind::None)
+                    k.name = usbmedia::nameOf(usbmedia::namesOf(spawnArgvCapture({"/usr/sbin/usbconfig", "-d", "ugen" + address, "dump_device_desc"})), k.kind);
+                LOG_INFO("Sticks: usb {}: {}", address, k.kind == usbmedia::Kind::None ? "not a phone or camera" : k.name);
+                it = known_.emplace(address, std::move(k)).first;
+            }
+            if (it->second.kind != usbmedia::Kind::None) add(address, it->second.kind, it->second.name);
+        }
+        std::erase_if(known_, [&](const auto& k) { return !there.contains(k.first); });   // (unplugged: a new one may come there)
+        return numbered(std::move(out));
+    }
+
+    // Two of the same name (two Pixel 8s): "Pixel 8", "Pixel 8 2", in the order they're on USB.
+    static std::vector<Volume> numbered(std::vector<Volume> all) {
+        std::map<std::string, int> seen;
+        for (auto& v : all) if (const int n = ++seen[v.label]; n > 1) v.label += " " + std::to_string(n);
+        return all;
+    }
+
+    // Where a phone or camera is open: the folder chosen when it was opened; "" if it isn't.
+    // (Not one its name would have: another of the same name may be open there.)
+    [[nodiscard]] std::string folderFor(const std::string& address) const {
+        std::lock_guard lock(media_mutex_);
+        const auto it = folders_.find(address);
+        return it == folders_.end() ? std::string{} : it->second;
+    }
+    [[nodiscard]] std::string base() const { return test.empty() ? "/media" : test + "/media.d"; }
     // What's mounted: from (without /dev/) → where.
     [[nodiscard]] std::map<std::string, std::string> mounted() const {
         std::map<std::string, std::string> out;
         if (!test.empty()) {
-            for (const auto& v : volumes()) if (has("open-" + v.dev)) out[v.dev] = test + "/" + v.dev;
-            return out;
+            for (const auto& v : volumes()) {
+                if (!has("open-" + v.dev)) continue;
+                if (!v.media) out[v.dev] = test + "/" + v.dev;
+            }
+            return withMedia(std::move(out));
         }
         int n = ::getfsstat(nullptr, 0, MNT_NOWAIT);
         std::vector<struct statfs> all(static_cast<size_t>(std::max(0, n)) + 8);
         n = ::getfsstat(all.data(), static_cast<long>(all.size() * sizeof(struct statfs)), MNT_NOWAIT);
         for (int i = 0; i < n; ++i) {
-            const std::string_view from = all[static_cast<size_t>(i)].f_mntfromname;
-            if (from.starts_with("/dev/")) out[std::string(from.substr(5))] = all[static_cast<size_t>(i)].f_mntonname;
+            const auto& fs = all[static_cast<size_t>(i)];
+            const std::string_view from = fs.f_mntfromname;
+            if (from.starts_with("/dev/")) out[std::string(from.substr(5))] = fs.f_mntonname;
         }
+        return withMedia(std::move(out));
+    }
+    // And the phones and cameras that are open: known by where (media_ops.h).
+    std::map<std::string, std::string> withMedia(std::map<std::string, std::string> out) const {
+        std::lock_guard lock(media_mutex_);
+        for (const auto& [address, root] : folders_) if (mediaops::owns(root)) out["mtp:" + root] = root;
         return out;
     }
     [[nodiscard]] bool has(const std::string& name) const { return ::access((test + "/" + name).c_str(), F_OK) == 0; }
 
-    int mount(const std::string& dev) const {
+    int mount(const Volume& v) const {
+        if (v.media) return openMedia(v);
+        const std::string& dev = v.dev;
         if (test.empty()) return runPrivilegedOp(privops::kDiskMount, dev);
         if (has("unreadable-" + dev)) return -EFTYPE;
         std::ofstream(test + "/open-" + dev) << "\n";
         return 0;
     }
-    int unmount(const std::string& dev) const {
+    int unmount(const Volume& v, bool force = false) const {
+        if (v.media) return closeMedia(v, force);
+        const std::string& dev = v.dev;
         if (test.empty()) return runPrivilegedOp(privops::kDiskUnmount, dev);
         if (has("busy")) return -EBUSY;
         ::unlink((test + "/open-" + dev).c_str());
@@ -117,7 +208,7 @@ struct Source {
     // Unmounted and switched off, where it can be.
     int eject(const std::vector<Stick>& on, size_t usb_disks) const {
         const std::string disk = on.front().is.disk;
-        if (test.empty() && !on.front().is.card) {
+        if (test.empty() && !on.front().is.card && !on.front().is.media) {
             std::string ident;
             for (const auto& d : geom::parseDisks(spawnArgvCapture({"geom", "disk", "list", disk}))) if (d.name == disk) ident = d.ident;
             const std::string device = sticks::deviceOf(devices(), ident, usb_disks);
@@ -125,9 +216,56 @@ struct Source {
         }
         for (const auto& s : on)
             if (!s.path.empty())
-                if (const int rc = unmount(s.is.dev); rc != 0 && rc != -ENOENT) return rc;
+                if (const int rc = unmount(s.is); rc != 0 && rc != -ENOENT) return rc;
         return 0;
     }
+
+    // A phone or camera opened: its xmtp started (media_ops.h), and shown in Files as a folder
+    // of its own, /media/<its name>, that isn't on disk. (A test's: a made-up phone, the
+    // folder usb<address> in its folder; "locked" in that: it shows nothing.)
+    int openMedia(const Volume& v) const {
+        uint32_t bus = 0, addr = 0;
+        if (!usbmedia::parseAddress(v.address, bus, addr)) return -ENODEV;
+        const std::string want = usbmedia::folderOf(sticks::nameOf(v));
+        if (!usbmedia::safeFolder(want)) return -EINVAL;
+        std::string root;
+        for (int i = 1; i <= 9 && root.empty(); ++i) {             // ("Pixel 8", "Pixel 8 2", …: one may be taken)
+            const std::string at = base() + "/" + (i == 1 ? want : want + " " + std::to_string(i));
+            struct stat st{};
+            bool taken = ::lstat(at.c_str(), &st) == 0;            // (a stick's, or anything in /media)
+            { std::lock_guard lock(media_mutex_); for (const auto& [a, f] : folders_) taken = taken || f == at; }
+            if (!taken) root = at;
+        }
+        if (root.empty()) return -EEXIST;
+        const std::vector<std::string> how = test.empty() ? std::vector<std::string>{"usb", v.address}
+                                                          : std::vector<std::string>{"fake", test + "/usb" + v.address};
+        if (const int e = mediaops::open(root, how)) {
+            LOG_WARN("Sticks: {} didn't open: {}", v.dev, std::strerror(e));
+            return e == ENOENT ? kNoProgram : v.media == static_cast<uint32_t>(usbmedia::Kind::Camera) ? kCameraFailed : kMediaFailed;
+        }
+        { std::lock_guard lock(media_mutex_); folders_[v.address] = root; }
+        if (!test.empty()) std::ofstream(test + "/open-" + v.dev) << "\n";
+        return 0;
+    }
+    int closeMedia(const Volume& v, bool force) const {
+        const std::string root = folderFor(v.address);
+        if (root.empty()) return -ENOENT;                            // (not open)
+        if (!test.empty()) {
+            if (has("busy") && !force) return -EBUSY;
+            ::unlink((test + "/open-" + v.dev).c_str());
+        }
+        mediaops::close(root);
+        std::lock_guard lock(media_mutex_);
+        folders_.erase(v.address);
+        return 0;
+    }
+    static constexpr int kNoProgram = -2001, kMediaFailed = -2003, kCameraFailed = -2004;
+
+private:
+    struct Known { usbmedia::Kind kind = usbmedia::Kind::None; std::string name; };
+    mutable std::mutex media_mutex_;
+    mutable std::map<std::string, Known> known_;          // what each USB address was found to be
+    mutable std::map<std::string, std::string> folders_;  // where each phone or camera is open
 };
 
 const char* words(int rc, bool eject) {
@@ -141,6 +279,9 @@ const char* words(int rc, bool eject) {
     case -EFTYPE: return "FreeBSD-X can't read what is on it. Nothing on it was changed.";
     case -EINVAL: return "Restart the computer first, to finish the last update.";   // an older xsessiond
     case kBrokerUnreachable: return kNoRootHelper;
+    case Source::kNoProgram: return "A part of FreeBSD-X that opens phones and cameras (xmtp) is missing. Reinstall FreeBSD-X.";
+    case Source::kMediaFailed: return "Unlock the phone, and on it choose File transfer. Then open it again.";
+    case Source::kCameraFailed: return "Turn the camera on (some need to be set to PC or PTP mode). Then open it again.";
     default: return eject ? "It couldn't be ejected. Don't pull it out yet." : "It couldn't be opened.";
     }
 }
@@ -154,7 +295,7 @@ shared::StickInfo infoOf(const Stick& s) {
     i.bytes_ = s.is.bytes;
     struct statfs fs{};
     if (!s.path.empty() && ::statfs(s.path.c_str(), &fs) == 0 && fs.f_bavail > 0) i.free_ = static_cast<uint64_t>(fs.f_bavail) * fs.f_bsize;
-    i.card_ = s.is.card ? 1 : 0;
+    i.kind_ = s.is.media ? s.is.media : s.is.card ? 1u : 0u;   // (StickKind)
     i.unreadable_ = s.unreadable ? 1 : 0;
     return i;
 }
@@ -212,7 +353,7 @@ public:
         const auto there = find(dev);
         if (!there) return say(r, words(-ENODEV, false));
         if (there->path.empty()) {
-            const int rc = from.mount(dev);
+            const int rc = from.mount(there->is);
             LOG_INFO("Sticks: open {}: {}", dev, rc);
             if (rc == -EFTYPE) { std::lock_guard lock(mutex_); unreadable_.insert(dev); }
             if (rc != 0) { changed(); return say(r, words(rc, false)); }
@@ -271,7 +412,8 @@ private:
             if (n == 0) return false;
             if (n < 0) return errno == EAGAIN || errno == EINTR;
             const std::string_view s(b, static_cast<size_t>(n));
-            news = news || s.find("cdev=da") != s.npos || s.find("cdev=mmcsd") != s.npos;
+            news = news || s.find("cdev=da") != s.npos || s.find("cdev=mmcsd") != s.npos ||
+                   s.find("ugen=ugen") != s.npos || s.find("cdev=ugen") != s.npos;   // (a phone or camera)
         }
     }
 
@@ -341,7 +483,10 @@ private:
             all = now_;
         }
         if (different) BroadcastXBusMessage(message(StickOpcode::Changed, 0u));
-        for (const auto& s : lost) tell(shared::StickEventKind::Lost, s, 1);
+        for (const auto& s : lost) {
+            if (s.is.media) (void)from.unmount(s.is, true);   // (its program has nothing to talk to: let the folder go)
+            tell(shared::StickEventKind::Lost, s, 1);
+        }
         const bool at_once = !came.empty() && ConfigService::get("sticks.open") == "1";
         for (const auto& d : came) {
             const Stick* biggest = nullptr;
@@ -381,7 +526,7 @@ void SticksService::init() noexcept try {
         from.test = dir;
     }
     g_sticks = new Sticks;
-    g_sticks->from = std::move(from);
+    g_sticks->from.test = from.test;
     std::thread([] { g_sticks->watch(); }).detach();
 } catch (...) {}
 

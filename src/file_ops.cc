@@ -1082,6 +1082,9 @@ std::string errorText(int e) {
         case ESTALE:       return "It changed while it was being moved, so it was left where it was.";
         case ENOTEMPTY:    return "Something in it changed meanwhile, and was left where it was.";
         case EBUSY:        return "It's in use.";
+        case ENXIO:        return "It isn't available now. If it's a phone, unlock it and check it's set to File transfer.";   // (media_ops)
+        case EXDEV:        return "That can't be done between two phones or cameras. Copy it here first.";
+        case EIO:          return "It stopped answering. Check the cable, then try again.";
         default:           return std::string(std::strerror(e)) + ".";
     }
 }

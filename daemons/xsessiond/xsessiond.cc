@@ -29,6 +29,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
+#include "xserver/usb_media.h"
 #include "xserver/vpn_conf.h"
 #include "xserver/wifi_saved.h"
 #include "xserver/account_ops.h"
@@ -626,6 +627,69 @@ int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
     return runFixed(f.fs == "ufs" ? "/sbin/newfs" : "/sbin/newfs_msdos", argv) == 0 ? 0 : -EIO;
 }
 
+// ── media.grant (usb_media.h) ──
+// A phone or camera has no kernel driver: the desktop's xmtp, run as the user, talks to it
+// (MTP/PTP) through its /dev/usb nodes, which are root's. media.grant hands one device's
+// nodes to the user at the screen, if it is a phone or camera, and they're given back
+// when that session ends (unplugged, they go anyway: a new one is root's).
+
+uid_t seatOwnerUid();                         // (below, beside the seat)
+std::map<std::string, uid_t> g_media_granted; // "bus.address" → to whom
+
+// The caller may have a device: a user, and the one at the screen if one has it.
+int32_t mayHaveDevices(uid_t caller, gid_t& gid) {
+    const passwd* pw = caller == 0 || caller == static_cast<uid_t>(-1) ? nullptr : ::getpwuid(caller);
+    if (!pw) return -EPERM;
+    gid = pw->pw_gid;
+    const uid_t owner = seatOwnerUid();
+    return owner == static_cast<uid_t>(-1) || owner == caller ? 0 : -EPERM;
+}
+
+// Its nodes in /dev/usb ("1.8.0", "1.8.1", …) given to uid:gid with `mode`. How many.
+int giveNodes(uint32_t bus, uint32_t addr, uid_t uid, gid_t gid, mode_t mode) {
+    const int dir = ::open("/dev/usb", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    if (dir < 0) return 0;
+    DIR* d = ::fdopendir(::dup(dir));
+    const std::string prefix = std::to_string(bus) + "." + std::to_string(addr) + ".";
+    int n = 0;
+    while (d)
+        if (const dirent* e = ::readdir(d)) {
+            const std::string_view name = e->d_name;
+            if (!name.starts_with(prefix) || name.size() == prefix.size() || name.size() > prefix.size() + 3) continue;
+            if (!std::all_of(name.begin() + static_cast<long>(prefix.size()), name.end(), [](char c) { return c >= '0' && c <= '9'; })) continue;
+            if (::fchownat(dir, e->d_name, uid, gid, AT_SYMLINK_NOFOLLOW) == 0 &&
+                ::fchmodat(dir, e->d_name, mode, AT_SYMLINK_NOFOLLOW) == 0) ++n;
+        } else break;
+    if (d) ::closedir(d);
+    ::close(dir);
+    return n;
+}
+
+int32_t grantMedia(const std::string& arg, uid_t caller) {
+    using namespace fbx::xserver;
+    uint32_t bus = 0, addr = 0;
+    if (!usbmedia::parseAddress(arg, bus, addr)) return -EINVAL;
+    gid_t gid = 0;
+    if (const int32_t r = mayHaveDevices(caller, gid); r != 0) return r;
+    const std::string ugen = "ugen" + std::to_string(bus) + "." + std::to_string(addr);
+    // Not one a driver has (a disk, a keyboard): only those nobody else is using.
+    if (usbmedia::unclaimed({ugen}, captureFixed("/usr/sbin/devinfo", {"devinfo", "-v"})).empty()) return -EBUSY;
+    const auto kind = usbmedia::kindOf(captureFixed("/usr/sbin/usbconfig", {"usbconfig", "-d", ugen.c_str(), "dump_curr_config_desc"}));
+    if (kind == usbmedia::Kind::None) return -ENODEV;
+    if (giveNodes(bus, addr, caller, gid, 0600) == 0) return -ENODEV;
+    g_media_granted[arg] = caller;
+    return static_cast<int32_t>(kind);
+}
+
+// The session at the screen has ended: what it was given is root's again.
+void revokeMedia() {
+    for (const auto& [at, uid] : g_media_granted) {
+        uint32_t bus = 0, addr = 0;
+        if (fbx::xserver::usbmedia::parseAddress(at, bus, addr)) (void)giveNodes(bus, addr, 0, 5 /* operator */, 0660);
+    }
+    g_media_granted.clear();
+}
+
 // ── power.profile ──
 // How the processor weighs speed against power: 0 (fastest) to 100 (least power), for
 // each core. Without that control: the highest, a middle or the lowest of its speeds.
@@ -1055,6 +1119,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kDiskMount)    return mountDisk(arg, caller_uid);
     if (verb == kDiskUnmount)  return unmountDisk(arg, caller_uid);
     if (verb == kDiskFormat)   return formatDisk(arg, caller_uid);
+    if (verb == kMediaGrant)   return grantMedia(arg, caller_uid);
     if (verb == kPowerProfile) return setPowerProfile(arg);
     if (verb == kVpnImport)    return importVpn(arg);
     if (verb == kVpnUp)        return upVpn(arg);
@@ -1491,6 +1556,15 @@ private:
 NativeSeatOps   g_seat_ops;
 SeatController  g_seat{g_seat_ops};
 
+// Whose the screen is: the seat owner's connection's user; -1 while nobody has it.
+uid_t seatOwnerUid() {
+    uid_t uid = static_cast<uid_t>(-1);
+    gid_t gid = 0;
+    const int fd = g_seat.owner();
+    if (fd < 0 || ::getpeereid(fd, &uid, &gid) != 0) return static_cast<uid_t>(-1);
+    return uid;
+}
+
 // Process one received datagram for a connection. Returns false if the
 // connection should be closed (bad framing → fail closed); true to keep it open.
 // The event loop owns the recv() and the teardown; this is pure per-message
@@ -1814,6 +1888,7 @@ int main() {
             session_teardown(it->second);          // devices closed first...
             sessions.erase(it);
         }
+        if (fd == g_seat.owner()) revokeMedia();   // (the phones and cameras it was given)
         g_seat.onDisconnect(fd);                   // ...then the console back
         ::close(fd);
     };
