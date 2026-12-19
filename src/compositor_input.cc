@@ -809,6 +809,19 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         LockService::lock();
     }
 
+    // --- Super+H: the Assistant, listening (the shell starts it, or brings it to
+    // the front, with "listen"). With Shift it's directional focus (InputManager).
+    // The key isn't typed into the window in front. ---
+    if (shortcuts::enabled(shortcuts::kAssistant) && msg.modifiers_ & 8 && !(msg.modifiers_ & 1)
+        && msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0 && msg.value_a_ == 35 /* KEY_H */) {
+        std::cout << "[xserver] Super+H: the Assistant, listening\n";
+        InputMessage listen{};
+        listen.type_ = InputEventType::AssistantListen;
+        if (g_surface_clients.contains(999u))
+            (void)g_surface_clients[999u]->sendMessage({reinterpret_cast<const uint8_t*>(&listen), sizeof(listen)});
+        return;
+    }
+
     // --- Forward keyboard, mouse, touch, stylus, and pinch to apps ---
     // Suppress mouse move/button while a DnD drag is active.
     const bool dnd_active = GetDnDState().active;
