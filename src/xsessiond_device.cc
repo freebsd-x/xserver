@@ -32,7 +32,7 @@ int device_connect() noexcept {
     if (path.size() >= sizeof(addr.sun_path)) return -1;
     std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
 
-    int fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);   // (not the children's)
     if (fd < 0) return -1;
     if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         ::close(fd);

@@ -69,6 +69,11 @@ inline pid_t start(const std::string& path, const std::string& argv0,
     if (opt.stdin_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.stdin_fd, STDIN_FILENO);
     if (opt.third_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.third_fd, 3);
     if (opt.fourth_fd >= 0) posix_spawn_file_actions_adddup2(&fa, opt.fourth_fd, 4);
+    // Nothing else of the compositor's goes with it: an fd left without
+    // close-on-exec (its xsessiond connection was one) kept xsessiond's seat
+    // owned after the compositor had gone, while a child lived on, and gave the
+    // child the seat owner's say over devices. (Above what was put at 3 and 4.)
+    posix_spawn_file_actions_addclosefrom_np(&fa, opt.fourth_fd >= 0 ? 5 : opt.third_fd >= 0 ? 4 : 3);
     if (opt.new_group || opt.group > 0) {
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attr, opt.group);

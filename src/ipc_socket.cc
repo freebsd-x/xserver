@@ -49,7 +49,7 @@ bool IpcSocket::connect() noexcept {
     // without MSG_EOR coalesce and SEQPACKET degrades to a byte stream. Max
     // message is sizeof(XBusMessage) == the slot buffer, so records never split;
     // an oversized one would truncate (MSG_TRUNC), guarded above at compile time.
-    int s = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);   // (not the children's)
     if (s < 0) return false;
 
     struct sockaddr_un addr;
