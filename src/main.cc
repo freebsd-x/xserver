@@ -933,7 +933,12 @@ int main(int argc, char** argv) {
     });
     // Server-side scene changes (e.g. wallpaper reload) request a recomposite.
     XBusDispatcher::OnRedraw([]() { g_scene_dirty = true; });
-    XBusDispatcher::OnCursorShape([drm_ptr](uint32_t shape) {
+    XBusDispatcher::OnCursorShape([drm_ptr](const std::shared_ptr<IpcSocket>& client, uint32_t shape) {
+        // Only from the app whose window is under the pointer. An app's answer to a move
+        // from just before the pointer left it came after the arrow was put back, and its
+        // + (Image Viewer's) stayed over the taskbar, whose own arrow it had already asked for.
+        const auto under = g_surface_clients.find(g_hover_surface);
+        if (under == g_surface_clients.end() || under->second != client) return;
         if (drm_ptr) drm_ptr->setCursorShape(shape, window_stack.getOutputScale(0) * g_cursor_size_factor);
         g_cursor_shape = shape;  // keep the hover tracker in sync with client requests
     });

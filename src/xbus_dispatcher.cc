@@ -1077,7 +1077,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             // Cursor shape change request (wp_cursor_shape_v1)
             uint32_t shape = 0;
             std::memcpy(&shape, msg->payload_, sizeof(shape));
-            if (cursor_shape_cb_) cursor_shape_cb_(shape);
+            if (cursor_shape_cb_) cursor_shape_cb_(client, shape);
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Display") == 0) {

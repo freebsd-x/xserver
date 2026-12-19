@@ -82,7 +82,8 @@ class WindowStack;
 class XBusDispatcher {
 public:
     using CursorLockCallback    = std::function<void(bool locked)>;
-    using CursorShapeCallback   = std::function<void(uint32_t shape)>;
+    // (Who asked: only the app under the pointer may set it.)
+    using CursorShapeCallback   = std::function<void(const std::shared_ptr<IpcSocket>& client, uint32_t shape)>;
     using RaiseCallback         = std::function<void(uint32_t surface_id)>;
     using WindowCallback        = std::function<void(uint32_t surface_id, bool close)>;   // or minimize
     using RedrawCallback        = std::function<void()>;
