@@ -662,6 +662,19 @@ int main(int argc, char** argv) {
                     if (broker->takeSeat()) {
                         g_native_vt = broker;
                         LOG_INFO("[seat] xsessiond owns the VT (native seat: Ctrl+Alt+Fn switches)");
+                    } else if (broker->refusedUs()) {
+                        // Without it there's no keyboard or mouse: a sign-in screen nothing can
+                        // reach, that then went dark. Say so and stop.
+                        char self[PATH_MAX] = {};   // (its real file: out-icons/freebsdx, not out/)
+                        size_t n = sizeof(self) - 1;
+                        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+                        if (::sysctl(mib, 4, self, &n, nullptr, 0) != 0) self[0] = '\0';
+                        LOG_ERROR("[seat] xsessiond doesn't serve this program ({}): it isn't in "
+                                  "xsessiond_compositor in /etc/rc.conf, or xsessiond is older and "
+                                  "looked the paths up when it started (sudo service xsessiond restart)", self);
+                        std::cerr << "freebsdx: xsessiond refused " << self << " — add it to xsessiond_compositor "
+                                     "in /etc/rc.conf, or restart xsessiond (sudo service xsessiond restart)\n";
+                        return 1;
                     } else {
                         LOG_WARN("[seat] xsessiond didn't take the VT (older daemon?) — "
                                  "keeping our own keyboard grab, no VT switching");

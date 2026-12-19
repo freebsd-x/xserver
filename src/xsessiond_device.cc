@@ -211,7 +211,9 @@ int XsessiondDeviceManager::getFd() const noexcept {
 
 bool XsessiondDeviceManager::takeSeat() noexcept {
     if (!send_request(fd_, Opcode::TakeSeat, 4, {})) return false;
-    return recv_reply(fd_, Reply::SeatResult, pending_) == 1;
+    const int32_t res = recv_reply(fd_, Reply::SeatResult, pending_);
+    refused_ = res == -EPERM;
+    return res == 1;
 }
 
 std::expected<void, std::error_code> XsessiondDeviceManager::switchVt(int n) noexcept {

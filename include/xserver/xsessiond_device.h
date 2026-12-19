@@ -68,6 +68,9 @@ public:
     // then not grab the console keyboard itself. false = it doesn't here (an
     // older daemon, or another owner); nothing changed.
     bool takeSeat() noexcept;
+    // The daemon refused us outright (EPERM: this program isn't one of the compositors
+    // it serves, xsessiond_compositor in rc.conf); known after takeSeat().
+    [[nodiscard]] bool refusedUs() const noexcept { return refused_; }
     // Switch to VT n (1-based), for Ctrl+Alt+Fn. Only after takeSeat().
     std::expected<void, std::error_code> switchVt(int n) noexcept;
 
@@ -83,6 +86,7 @@ private:
     ActivationFn on_disable_;
     ActivationFn on_enable_;
     // Activation pushes that arrived ahead of a synchronous reply, in order.
+    bool refused_ = false;
     std::vector<uint16_t> pending_;
     // Our copy of each leased fd (device id → fd), closed by closeDevice() as
     // the ISeatManager contract says — callers release their UniqueFd first.

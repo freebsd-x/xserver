@@ -1576,7 +1576,12 @@ uid_t seatOwnerUid() {
 // of any user. A connection is served only if its peer runs one of the
 // compositor binaries in XSESSIOND_COMPOSITOR (':'-separated absolute paths;
 // default: the installed freebsdx / xserver), checked by the peer's pid → executable.
-static std::vector<std::string> g_allowed_compositors;   // real paths
+// The paths as listed, each looked up to its real file when a client connects, not
+// once at start: round2's out is a link moved to each new build, and a path resolved
+// at 13:14 refused the build it pointed to by evening (no VT, no input devices, a
+// sign-in screen nothing could reach). The trust is the same: each path is one root
+// listed, and where it leads was the listing user's to choose before as well.
+static std::vector<std::string> g_allowed_compositors;   // as listed (absolute)
 
 // Read before scrub_environment() wipes environ.
 static void load_allowed_compositors() {
@@ -1587,18 +1592,19 @@ static void load_allowed_compositors() {
         size_t colon = list.find(':', start);
         if (colon == std::string::npos) colon = list.size();
         std::string path = list.substr(start, colon - start);
-        char real[PATH_MAX];
-        if (!path.empty() && path[0] == '/' && ::realpath(path.c_str(), real))
-            g_allowed_compositors.emplace_back(real);
+        if (!path.empty() && path[0] == '/') g_allowed_compositors.push_back(std::move(path));
         start = colon + 1;
     }
 }
 
 static bool peer_allowed(int fd) {
     const std::string exe = fbx::xserver::peer::executable(fd);
-    return !exe.empty() &&
-           std::find(g_allowed_compositors.begin(), g_allowed_compositors.end(), exe) !=
-               g_allowed_compositors.end();
+    if (exe.empty()) return false;
+    for (const auto& path : g_allowed_compositors) {
+        char real[PATH_MAX];
+        if (::realpath(path.c_str(), real) && exe == real) return true;
+    }
+    return false;
 }
 
 bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {

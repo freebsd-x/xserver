@@ -138,13 +138,23 @@ int main(int argc, char** argv) {
     { int f = ::open(devfile.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600); if (f >= 0) ::close(f); }
 
     ::setenv(kSocketPathEnv, sock, 1);
-    // The daemon serves only the compositor: name this test as it.
+    // The daemon serves only the compositor: name this test as it, by a link (as round2's
+    // out is) that leads nowhere yet when the daemon starts, and to this test once it's up.
+    // (It looked the paths up as it started, and refused the build the link was moved to.)
+    char self[PATH_MAX] = {};
     {
-        char self[PATH_MAX] = {};
         size_t len = sizeof(self) - 1;
         int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
-        if (::sysctl(mib, 4, self, &len, nullptr, 0) == 0) ::setenv("XSESSIOND_COMPOSITOR", self, 1);
+        if (::sysctl(mib, 4, self, &len, nullptr, 0) != 0) self[0] = '\0';
     }
+    const std::string link = std::string(dir) + "compositor";
+    const auto point = [&](const char* to) {
+        const std::string tmp = link + ".new";
+        ::unlink(tmp.c_str());
+        return ::symlink(to, tmp.c_str()) == 0 && ::rename(tmp.c_str(), link.c_str()) == 0;
+    };
+    (void)point("/nonexistent/freebsdx");
+    ::setenv("XSESSIOND_COMPOSITOR", link.c_str(), 1);
     ::setenv("XSESSIOND_DEV_PREFIX", dir, 1);
     // An updater that says what it was asked and takes its time.
     const std::string helper = std::string(dir) + "/updater";
@@ -225,6 +235,15 @@ int main(int argc, char** argv) {
     if (!up) { std::fprintf(stderr, "daemon did not come up on %s\n", sock); return 1; }
 
     std::printf("== xsessiond smoke (daemon pid %d) ==\n", static_cast<int>(g_daemon));
+
+    // --- Who it serves: the listed link, wherever it leads at each connection -------------
+    check("the link moved to this test", point(self));
+    check("served once the link leads to it (-EINVAL, not -EPERM)", runPrivilegedOp("update.install", "bash") == -EINVAL);
+    check("the link moved to another program", point("/bin/sh"));
+    // (Refused, it answers Error, not a result: to a client, the broker is unreachable.)
+    check("then refused", runPrivilegedOp("update.install", "bash") == kBrokerUnreachable);
+    check("the link moved back", point(self));
+    check("and served again", runPrivilegedOp("update.install", "bash") == -EINVAL);
 
     // --- Protocol + capabilities ------------------------------------------------
     const int want_caps = kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged |
