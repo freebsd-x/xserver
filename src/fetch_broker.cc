@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <deque>
 #include <vector>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -12,6 +13,9 @@
 #include "xserver/fetch_policy.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/peer_identity.h"
+#include "xserver/safe_store.h"
+#include "xserver/tab_session.h"
+#include "xserver/user_files.h"
 
 #include <cstdio>
 #include <cstring>
@@ -341,6 +345,50 @@ size_t indexInGroup(const std::vector<std::weak_ptr<IpcSocket>>& g, const IpcSoc
     for (size_t i = 0; i < g.size(); ++i)
         if (g[i].lock().get() == c) return i;
     return g.size();
+}
+
+// The Browser's tabs kept for later (tab_session.h): each open tab's state as it last
+// said, the closed ones to open again, and the open ones on disk for the next start.
+struct KeptTab {
+    std::weak_ptr<IpcSocket> socket;
+    std::string              state;     // "" for one restoring a session (not saved)
+    bool                     closed = false;
+};
+std::vector<KeptTab>    g_kept_tabs;
+std::deque<std::string> g_closed_tabs;
+
+std::string sessionPath() {
+    const std::string dir = safestore::folder() + "/browser";
+    ::mkdir(dir.c_str(), 0700);
+    return dir + "/session";
+}
+
+KeptTab* keptTabLocked(const IpcSocket* c) {
+    std::erase_if(g_kept_tabs, [](const KeptTab& k) { return k.socket.expired(); });
+    for (KeptTab& k : g_kept_tabs)
+        if (k.socket.lock().get() == c) return &k;
+    return nullptr;
+}
+
+// The open tabs, in their windows' order, then any not in a group yet. Written only when
+// a tab says something (not as they end: a window closing ends them one by one, and its
+// tabs are the session to come back to).
+void saveSessionLocked() {
+    std::vector<std::string> states;
+    const auto add = [&](const IpcSocket* c) {
+        for (const KeptTab& k : g_kept_tabs)
+            if (k.socket.lock().get() == c && !k.closed && !k.state.empty() && states.size() < tabsession::kMostTabs) states.push_back(k.state);
+    };
+    std::vector<const IpcSocket*> grouped;
+    for (const auto& g : g_groups)
+        for (const auto& w : g)
+            if (auto s = w.lock()) {
+                add(s.get());
+                grouped.push_back(s.get());
+            }
+    for (const KeptTab& k : g_kept_tabs)
+        if (auto s = k.socket.lock(); s && std::find(grouped.begin(), grouped.end(), s.get()) == grouped.end()) add(s.get());
+    safestore::write(sessionPath(), tabsession::sessionFile(states));
 }
 
 void expireHandoffsLocked() {
@@ -747,6 +795,69 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 }
         }
         UniqueFd out = textFd(text);
+        shared::FetchReply r{};
+        r.status_ = static_cast<int32_t>(out ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+        r.size_ = text.size();
+        replyTo(client, msg.transaction_id_, r, out ? out.get() : -1);
+        return;
+    }
+
+    case O::TabState:
+    case O::TabClosed:
+    case O::TabReopen:
+    case O::SessionRestore: {
+        if (!peer::isOneOf(client->fd(), {"xwebview", "browser"})) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+            return;
+        }
+        const auto op = static_cast<O>(msg.opcode_);
+        groupOfLocked(client.get());   // (the groups without the tabs gone)
+        KeptTab* kept = keptTabLocked(client.get());
+        if (op == O::TabState) {
+            std::string state;
+            if (!readLongUrl(fd.get(), state, tabsession::kMostState) || state.empty()) {
+                fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+                return;
+            }
+            if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{client, {}, false});
+            if (kept->closed) {
+                fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+                return;
+            }
+            kept->state = std::move(state);
+            saveSessionLocked();
+            fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
+            return;
+        }
+        if (op == O::TabClosed) {
+            if (kept && !kept->closed) {
+                kept->closed = true;
+                tabsession::pushClosed(g_closed_tabs, kept->state);
+                saveSessionLocked();
+            }
+            fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
+            return;
+        }
+        std::string text;
+        if (op == O::TabReopen) {
+            if (!g_closed_tabs.empty()) {
+                text = std::move(g_closed_tabs.back());
+                g_closed_tabs.pop_back();
+            }
+        } else {
+            // Only for the first tab: with others open, they're the session.
+            const bool others = std::any_of(g_kept_tabs.begin(), g_kept_tabs.end(), [&](const KeptTab& k) {
+                return !k.closed && k.socket.lock().get() != client.get();
+            });
+            if (!others) {
+                if (!kept) g_kept_tabs.push_back(KeptTab{client, {}, false});   // (a second start waits for this one)
+                if (const auto file = userfiles::readFile(sessionPath())) {
+                    const auto states = tabsession::readSession(*file);
+                    if (!states.empty()) text = tabsession::pack(states);
+                }
+            }
+        }
+        UniqueFd out = text.empty() ? UniqueFd{} : textFd(text);
         shared::FetchReply r{};
         r.status_ = static_cast<int32_t>(out ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
         r.size_ = text.size();
