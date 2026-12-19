@@ -124,6 +124,10 @@ struct Source {
             while (const dirent* e = ::readdir(d)) if (std::string_view(e->d_name).starts_with("ugen")) ugens.emplace_back(e->d_name);
             ::closedir(d);
         }
+        // (What was found is added after the lock is let go: add() asks folderFor(), which
+        // takes it too, and a second lock on one thread throws, which ended the desktop.)
+        std::vector<std::pair<std::string, Known>> found;
+        {
         std::lock_guard lock(media_mutex_);
         std::set<std::string> there;
         const auto loose = usbmedia::unclaimed(ugens, ugens.empty() ? std::string{} : spawnArgvCapture({"/usr/sbin/devinfo", "-v"}));
@@ -140,9 +144,11 @@ struct Source {
                 LOG_INFO("Sticks: usb {}: {}", address, k.kind == usbmedia::Kind::None ? "not a phone or camera" : k.name);
                 it = known_.emplace(address, std::move(k)).first;
             }
-            if (it->second.kind != usbmedia::Kind::None) add(address, it->second.kind, it->second.name);
+            if (it->second.kind != usbmedia::Kind::None) found.emplace_back(address, it->second);
         }
         std::erase_if(known_, [&](const auto& k) { return !there.contains(k.first); });   // (unplugged: a new one may come there)
+        }
+        for (const auto& [address, k] : found) add(address, k.kind, k.name);
         return numbered(std::move(out));
     }
 
