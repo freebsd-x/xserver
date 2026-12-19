@@ -198,7 +198,10 @@ void BluetoothService::runScan() noexcept {
     //   Page Scan Rep. Mode: 0x01
     //   Class: ...
     //   Clock offset: 0x...
-    std::string out = runCmd({"hccontrol", "-n", kNode, "inquiry"});
+    // (Waited for here, on the scan's own thread. The cached runner, runCmd(), is for the
+    // compositor's thread: it answers at once with what it had, empty the first time, and the
+    // scan ended in a moment having found nothing.)
+    std::string out = spawnArgvCapture({"hccontrol", "-n", kNode, "inquiry"}, {.timeout_sec = 20});
 
     std::istringstream ss(out);
     std::string line;
@@ -212,7 +215,7 @@ void BluetoothService::runScan() noexcept {
         if (!have_dev) return;
         // Resolve name via hccontrol remote_name_request (best-effort, quick timeout)
         if (std::strncmp(cur.name_, cur.addr_.str_, 17) == 0) {
-            std::string nc = runCmd({"hccontrol", "-n", kNode, "remote_name_request", cur.addr_.str_});
+            std::string nc = spawnArgvCapture({"hccontrol", "-n", kNode, "remote_name_request", cur.addr_.str_}, {.timeout_sec = 6});
             std::smatch nm;
             if (std::regex_search(nc, nm, name_re))
                 std::strncpy(cur.name_, nm[1].str().c_str(), sizeof(cur.name_) - 1);
