@@ -139,11 +139,17 @@ compositor_core_srcs = files(
 
 # The icon font font_manager.cc has in it (sdk/xrender/icons): the root build makes it once, here.
 icon_font = executable('icon_font', files('../../../sdk/xrender/icons/icon_font.cc'), native : true)
-xrender_icons = custom_target('icon_font.inc',
-  input   : files('../../../sdk/xrender/icons/icons.txt'),
-  output  : 'icon_font.inc',
-  command : [icon_font, '@INPUT@', '@OUTPUT@'],
-)
+# In four weights: the line's width on the icons' 24-unit grid, for text that's light,
+# regular, semibold and bold (docs/DESIGN.md, Icons). An icon whose holes a heavier line
+# would close keeps a lighter one (icon_font --kept lists them).
+xrender_icons = []
+foreach w : [['icon_font.inc', '2.0'], ['icon_font_light.inc', '1.2'], ['icon_font_semibold.inc', '2.4'], ['icon_font_bold.inc', '2.9']]
+  xrender_icons += custom_target(w[0],
+    input   : files('../../../sdk/xrender/icons/icons.txt'),
+    output  : w[0],
+    command : [icon_font, '--weight=' + w[1], '@INPUT@', '@OUTPUT@'],
+  )
+endforeach
 compositor_core_srcs += xrender_icons
 
 # ── All XBus services ──────────────────────────────────────────────────────────
