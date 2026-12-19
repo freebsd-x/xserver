@@ -39,17 +39,23 @@ inline State stateOf(const char* path) {
     return e == ECONNREFUSED ? State::Stale : State::Live;
 }
 
-// The socket's identity, to remove it at the end only if it's still the one made.
-struct Mine { dev_t dev = 0; ino_t ino = 0; };
+// The socket's identity, to remove it at the end only if it's still the one made. Its
+// number alone isn't it: once ours is gone, the next file made there may be given the same
+// one (it was, on CI's /tmp), so when it was made counts too.
+struct Mine { dev_t dev = 0; ino_t ino = 0; time_t born = 0; long born_ns = 0; };
 inline Mine identify(const char* path) {
     struct stat st{};
     if (::lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode)) return {};
-    return {st.st_dev, st.st_ino};
+#if defined(__FreeBSD__) || defined(__APPLE__)
+    return {st.st_dev, st.st_ino, st.st_birthtim.tv_sec, st.st_birthtim.tv_nsec};
+#else
+    return {st.st_dev, st.st_ino, st.st_ctim.tv_sec, st.st_ctim.tv_nsec};
+#endif
 }
 inline bool stillMine(const char* path, const Mine& m) {
     if (m.ino == 0) return false;
     const Mine now = identify(path);
-    return now.dev == m.dev && now.ino == m.ino;
+    return now.dev == m.dev && now.ino == m.ino && now.born == m.born && now.born_ns == m.born_ns;
 }
 
 }  // namespace fbx::xserver::socketclaim

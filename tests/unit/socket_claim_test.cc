@@ -63,11 +63,18 @@ TEST_F(Folder, OnlyTheOneMadeIsRemovedAtTheEnd) {
     const int s = listening(p);
     const auto mine = socketclaim::identify(p.c_str());
     EXPECT_TRUE(socketclaim::stillMine(p.c_str(), mine));
-    ::close(s);
+    // Another's is put in its place while ours is still open, as it would be.
     ::unlink(p.c_str());
-    const int other = listening(p);                             // another's, since
+    const int other = listening(p);
     EXPECT_FALSE(socketclaim::stillMine(p.c_str(), mine));
     ::close(other);
+    ::close(s);
+    // And after ours is closed: the next made may get the same number, a moment later.
+    ::unlink(p.c_str());
+    ::usleep(20000);
+    const int later = listening(p);
+    EXPECT_FALSE(socketclaim::stillMine(p.c_str(), mine));
+    ::close(later);
     EXPECT_FALSE(socketclaim::stillMine(p.c_str(), {}));
 }
 
