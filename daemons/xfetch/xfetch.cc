@@ -11,6 +11,7 @@
 #include "xserver/crash_handler.h"
 #include "xserver/fetch_policy.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/unique_fd.h"
 
 #include <algorithm>
 #include <vector>
@@ -80,6 +81,9 @@ struct Job {
     int hops = 0;
     bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
+    bool navigate = false;       // a page gone to (web): a file to keep is answered Download
+    // A download (web): the file it's written to, the compositor's (see kFetchDownload).
+    std::shared_ptr<xserver::UniqueFd> download;
 };
 const bool g_trace = std::getenv("FBX_FETCH_TRACE") != nullptr;   // per-request timing to the log
 std::mutex              g_jobs_mu;
@@ -319,11 +323,26 @@ void reply(uint32_t txn, const shared::FetchReply& r, int fd) {
     (void)g_sock->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
 }
 
+void sendProgress(uint32_t txn, uint64_t total) {
+    shared::FetchReply r{};
+    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+    r.size_ = total;
+    shared::XBusMessage m{};
+    m.magic_ = shared::XBUS_MAGIC;
+    m.transaction_id_ = txn;
+    std::strncpy(m.service_name_, "com.freebsdx.Fetch", sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(shared::FetchOpcode::ProviderProgress);
+    std::memcpy(m.payload_, &r, sizeof(r));
+    std::lock_guard<std::mutex> lk(g_send_mu);
+    (void)g_sock->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
+
 // Answer one request: the body (if ok) goes in a read-only shm fd.
 void finish(const Job& job, shared::FetchReply r, const std::string& body,
             std::chrono::steady_clock::time_point started) {
     int fd = -1;
-    if (r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok)) {
+    if ((r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && !job.download) ||
+        r.status_ == static_cast<int32_t>(shared::FetchStatus::Download)) {
         fd = bodyFd(body);
         if (fd < 0) r.status_ = static_cast<int32_t>(shared::FetchStatus::NetworkError);
         else r.size_ = body.size();
@@ -348,7 +367,138 @@ struct Transfer {
     std::chrono::steady_clock::time_point started;
     curl_slist* headers = nullptr;   // a POST's content type, a script's headers
     std::string response_headers;    // a script's request: the last response's, as "name: value\r\n"
+    CURL*       curl = nullptr;
+    // A page gone to: what its response says it is, and whether that's a file to keep.
+    std::string type, disposition, length;
+    bool        is_file = false;
+    // A download: bytes written, the whole size told, when the file was last looked at.
+    uint64_t    written = 0;
+    curl_off_t  told_total = 0;
+    std::chrono::steady_clock::time_point looked;
+    bool        write_failed = false;
 };
+
+// Whether a response is a file to keep rather than a page to show: an attachment, or a
+// type the engine doesn't show (it shows text, HTML and XML, JSON and scripts, pictures).
+bool isFileToKeep(std::string type, const std::string& disposition) {
+    std::string d = disposition.substr(0, disposition.find(';'));
+    for (char& ch : d) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (d.find("attachment") != std::string::npos) return true;
+    type = type.substr(0, type.find(';'));
+    std::erase_if(type, [](char ch) { return ch == ' ' || ch == '\t'; });
+    for (char& ch : type) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (type.empty() || type.starts_with("text/") || type.starts_with("image/")) return false;
+    for (const char* shown : {"html", "xml", "json", "javascript", "ecmascript"})
+        if (type.find(shown) != std::string::npos) return false;
+    return true;
+}
+
+// The file name a Content-Disposition gives (filename*=UTF-8'' first), or "".
+std::string dispositionName(const std::string& d) {
+    const auto unpercent = [](const std::string& in) {
+        std::string out;
+        for (size_t i = 0; i < in.size(); ++i) {
+            if (in[i] == '%' && i + 2 < in.size() && std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
+                std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
+                out += static_cast<char>(std::stoi(in.substr(i + 1, 2), nullptr, 16));
+                i += 2;
+            } else {
+                out += in[i];
+            }
+        }
+        return out;
+    };
+    std::string lower = d;
+    for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (size_t at = lower.find("filename*="); at != std::string::npos) {
+        std::string v = d.substr(at + 10);
+        v = v.substr(0, v.find(';'));
+        if (size_t q = v.find("''"); q != std::string::npos) return unpercent(v.substr(q + 2));
+    }
+    if (size_t at = lower.find("filename="); at != std::string::npos) {
+        std::string v = d.substr(at + 9);
+        if (v.starts_with('"')) {
+            const size_t end = v.find('"', 1);
+            return v.substr(1, end == std::string::npos ? std::string::npos : end - 1);
+        }
+        v = v.substr(0, v.find(';'));
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\r' || v.back() == '\n')) v.pop_back();
+        return v;
+    }
+    return {};
+}
+
+// A page gone to: its response's headers, until they say it's a file to keep, which
+// ends the transfer there (the Browser asks for it again as a download).
+size_t onPageHeader(char* p, size_t sz, size_t n, void* ud) {
+    auto* t = static_cast<Transfer*>(ud);
+    std::string line(p, sz * n);
+    if (line.rfind("HTTP/", 0) == 0) {
+        t->type.clear();
+        t->disposition.clear();
+        t->length.clear();
+        return sz * n;
+    }
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+    if (line.empty()) {   // the end of one response's headers
+        long code = 0;
+        curl_easy_getinfo(t->curl, CURLINFO_RESPONSE_CODE, &code);
+        if (code >= 200 && code < 300 && isFileToKeep(t->type, t->disposition)) {
+            t->is_file = true;
+            return 0;   // stops it
+        }
+        return sz * n;
+    }
+    const size_t colon = line.find(':');
+    if (colon == std::string::npos) return sz * n;
+    std::string name = line.substr(0, colon);
+    for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    std::string value = line.substr(colon + 1);
+    while (!value.empty() && value.front() == ' ') value.erase(value.begin());
+    if (name == "content-type") t->type = value;
+    else if (name == "content-disposition") t->disposition = value;
+    else if (name == "content-length") t->length = value;
+    return sz * n;
+}
+
+// A download's body, into its file as it comes (a redirect's or an error's isn't kept).
+size_t onDownloadData(char* p, size_t sz, size_t n, void* ud) {
+    auto* t = static_cast<Transfer*>(ud);
+    long code = 0;
+    curl_easy_getinfo(t->curl, CURLINFO_RESPONSE_CODE, &code);
+    if (code < 200 || code >= 300) return sz * n;
+    size_t done = 0;
+    while (done < sz * n) {
+        const ssize_t w = ::write(t->job.download->get(), p + done, sz * n - done);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            t->write_failed = true;   // (the disk full)
+            return 0;
+        }
+        done += static_cast<size_t>(w);
+    }
+    t->written += done;
+    return done;
+}
+
+void sendProgress(uint32_t txn, uint64_t total);
+
+// A download going on: its whole size told once it's known; stopped once its file is
+// gone from the folder (cancelled).
+int onDownloadProgress(void* ud, curl_off_t dltotal, curl_off_t, curl_off_t, curl_off_t) {
+    auto* t = static_cast<Transfer*>(ud);
+    if (dltotal > 0 && dltotal != t->told_total) {
+        t->told_total = dltotal;
+        sendProgress(t->job.txn, static_cast<uint64_t>(dltotal));
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - t->looked >= std::chrono::milliseconds(500)) {
+        t->looked = now;
+        struct stat st{};
+        if (::fstat(t->job.download->get(), &st) != 0 || st.st_nlink == 0) return 1;   // stops it
+    }
+    return 0;
+}
 
 // A response header line, for a script's request. A redirect's headers are dropped
 // when the next status line comes; Set-Cookie never reaches a script.
@@ -616,8 +766,23 @@ void networkLoop() {
                 finish(job, r, body, now);
             } else if (CURL* c = curl_easy_init()) {
                 auto* t = new Transfer{std::move(job), {{}, limit}, cacheable, now};
+                t->curl = c;
                 setOptions(c, t->job.url, &t->body);
                 if (t->job.web) setWebOptions(c);
+                if (t->job.web && t->job.download) {
+                    // Into its file, however big and however long it takes while it comes.
+                    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onDownloadData);
+                    curl_easy_setopt(c, CURLOPT_WRITEDATA, t);
+                    curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(0));
+                    curl_easy_setopt(c, CURLOPT_TIMEOUT, 0L);
+                    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, nullptr);   // the file as it is
+                    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+                    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, onDownloadProgress);
+                    curl_easy_setopt(c, CURLOPT_XFERINFODATA, t);
+                } else if (t->job.web && t->job.navigate && !t->job.script) {
+                    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, onPageHeader);
+                    curl_easy_setopt(c, CURLOPT_HEADERDATA, t);
+                }
                 if (t->job.app_host) curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
                 if (!t->job.cookie_site.empty()) curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
                 if (t->job.web && t->job.cookies && g_cookies) {
@@ -689,6 +854,39 @@ void networkLoop() {
                     delete t;
                     continue;
                 }
+            }
+            if (t->is_file) {
+                // A file to keep: what it is, for the Browser to ask for it as a download.
+                char* final_url = nullptr;
+                curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &final_url);
+                r.status_ = static_cast<int32_t>(shared::FetchStatus::Download);
+                std::string about = std::string(final_url ? final_url : t->job.url.c_str()) + "\n" + t->type + "\n" + t->length + "\n" +
+                                    dispositionName(t->disposition) + "\n";
+                std::erase_if(about, [](char ch) { return ch == '\r'; });
+                finish(t->job, r, about, t->started);
+                curl_multi_remove_handle(multi, c);
+                curl_easy_cleanup(c);
+                if (t->headers) curl_slist_free_all(t->headers);
+                delete t;
+                continue;
+            }
+            if (t->job.download) {
+                // All of it written (an error status's body isn't: it's a failure).
+                if (rc == CURLE_OK && code >= 200 && code < 300) {
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                    r.size_ = t->written;
+                } else {
+                    r.status_ = static_cast<int32_t>(rc == CURLE_OK ? shared::FetchStatus::HttpError : shared::FetchStatus::NetworkError);
+                    if (t->write_failed) r.status_ = static_cast<int32_t>(shared::FetchStatus::TooLarge);
+                }
+                if (rc != CURLE_OK) LOG_INFO("download {} → curl {} after {} bytes", t->job.url.substr(0, 200), static_cast<int>(rc), t->written);
+                finish(t->job, r, {}, t->started);
+                curl_multi_remove_handle(multi, c);
+                if (t->job.cookies) g_cookies_dirty = true;
+                curl_easy_cleanup(c);
+                if (t->headers) curl_slist_free_all(t->headers);
+                delete t;
+                continue;
             }
             if (rc == CURLE_WRITE_ERROR || rc == CURLE_FILESIZE_EXCEEDED)
                 r.status_ = static_cast<int32_t>(shared::FetchStatus::TooLarge);
@@ -783,7 +981,21 @@ int main() {
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
         job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);
-        if ((req.flags_ & shared::kFetchDocCookie) && job.cookies) {
+        job.navigate = job.web && (req.flags_ & shared::kFetchNavigate) && !(req.flags_ & (shared::kFetchPost | shared::kFetchScript));
+        if ((req.flags_ & shared::kFetchDownload) && job.web) {
+            // The file to write it to, holding "<url>\n" (the compositor's checked copy):
+            // read, then emptied for the file's own bytes.
+            if (!res->second.isValid()) continue;
+            std::string head(xserver::fetch_policy::kWebMaxUrl + 1, '\0');
+            const ssize_t got = ::pread(res->second.get(), head.data(), head.size(), 0);
+            const size_t eol = got > 0 ? head.find('\n') : std::string::npos;
+            if (eol == std::string::npos || eol >= static_cast<size_t>(got) || ::ftruncate(res->second.get(), 0) != 0 ||
+                ::lseek(res->second.get(), 0, SEEK_SET) != 0)
+                continue;
+            url = head.substr(0, eol);
+            job.download = std::make_shared<xserver::UniqueFd>(std::move(res->second));
+            job.navigate = false;
+        } else if ((req.flags_ & shared::kFetchDocCookie) && job.cookies) {
             // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie>".
             struct stat st{};
             const int fd = res->second.get();
