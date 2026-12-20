@@ -56,7 +56,8 @@ Goals
 
 Non-goals (for now)
 - Bluetooth Low Energy beyond what HID needs (phase 4 investigates).
-- Audio (A2DP/HFP): later phase, needs SBC encoding and an OSS sink.
+- Audio: phases 5 and 6 below (headset playback, then its microphone),
+  asked for by the user on 2026-12-20.
 - Serving profiles to other devices (we're a central/host only).
 
 ## 4. Shape
@@ -120,7 +121,34 @@ Pushes (serial 0): `AdapterChanged`, `DeviceFound` (addr, name, class, RSSI),
    channels, reports → `/dev/uinput`; reconnect on boot/wake; bthidd no
    longer needed.
 4. **LE investigation:** what FreeBSD 15's stack supports for LE HID.
-5. **Audio (later):** A2DP sink → OSS.
+5. **Headset playback (A2DP source).** The laptop *sends* the sound (the
+   headset is the A2DP sink): an OSS playback device apps play into (a
+   virtual_oss-style loopback, or our own cuse device) → SBC encoder →
+   AVDTP media channel over L2CAP. Pieces: SDP lookup of the headset's A2DP
+   sink, AVDTP signalling (discover, get capabilities, set configuration,
+   open, start, suspend), SBC encoding (libsbc or our own; bitpool chosen
+   from the headset's capabilities), AVRCP basics (volume, play/pause from
+   the headset's buttons). The shell's sound outputs list gains the
+   headset, chosen like any output; it switches back when the headset goes.
+   Live test: music from the Music app in the headset, volume from its
+   buttons, unplug/replug (off/on) without the app noticing.
+6. **Headset microphone (HFP, audio gateway role).** Large, and it may not
+   be possible on this stack: the microphone needs a SCO/eSCO voice link,
+   and on a USB adapter that runs over isochronous transfers. Steps, each
+   one a go/no-go:
+   a. *Investigate first:* does FreeBSD 15's `ng_ubt` carry SCO over the
+      Intel 8265's isochronous endpoints, and does `ng_hci` pass SCO data
+      through the raw socket? A small probe that opens a SCO link to the
+      headset and counts packets each way. If not, the work is in the kernel
+      (ng_ubt isoc + an SCO socket) — a separate decision with the user.
+   b. HFP signalling over RFCOMM (AT commands: service level connection,
+      codec negotiation CVSD / mSBC, volume, call buttons).
+   c. Voice audio: CVSD (8 kHz) or mSBC (16 kHz) ↔ PCM, exposed as an OSS
+      recording device (and playback, since HFP replaces A2DP while the
+      microphone is in use, as on every OS).
+   d. The Assistant (Super+H) and any app recording pick it as the input;
+      the shell's sound panel shows it.
+   Live test: Super+H dictation through the headset's microphone.
 
 Each phase ends with a live test on this laptop.
 
