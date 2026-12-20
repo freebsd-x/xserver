@@ -62,7 +62,8 @@ constexpr int64_t kRetryAdapterMs = 3000;
 std::string g_db_path = "/var/db/xblued/devices";
 std::string g_node = "ubt0hci";
 int g_fake_hci_fd = -1;
-std::vector<std::string> g_allowed;          // real paths of allowed compositors
+std::vector<std::string> g_allowed;          // real paths of allowed compositors (at start)
+std::vector<std::string> g_allowed_given;    // as given: links resolved again at each check
 int g_sig_pipe[2] = {-1, -1};
 
 int64_t now_ms() {
@@ -84,7 +85,10 @@ void load_allowed(const char* env) {
         if (colon == std::string::npos) colon = list.size();
         std::string p = list.substr(start, colon - start);
         char real[PATH_MAX];
-        if (!p.empty() && p[0] == '/' && ::realpath(p.c_str(), real)) g_allowed.emplace_back(real);
+        if (!p.empty() && p[0] == '/') {
+            g_allowed_given.push_back(p);
+            if (::realpath(p.c_str(), real)) g_allowed.emplace_back(real);
+        }
         start = colon + 1;
     }
 }
@@ -95,7 +99,15 @@ bool peer_allowed(int fd) {
     gid_t gid = static_cast<gid_t>(-1);
     if (::getpeereid(fd, &uid, &gid) == 0 && uid == 0) return true;
     const std::string exe = peer::executable(fd);
-    return !exe.empty() && std::find(g_allowed.begin(), g_allowed.end(), exe) != g_allowed.end();
+    if (exe.empty()) return false;
+    // What a path pointed at when xblued started, or points at now (a build's "out"
+    // link may have moved to a new build since, and its desktop started from there).
+    if (std::find(g_allowed.begin(), g_allowed.end(), exe) != g_allowed.end()) return true;
+    for (const auto& p : g_allowed_given) {
+        char real[PATH_MAX];
+        if (::realpath(p.c_str(), real) && exe == real) return true;
+    }
+    return false;
 }
 
 // ── The controller ──────────────────────────────────────────────────────────

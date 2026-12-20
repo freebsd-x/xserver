@@ -2,7 +2,7 @@
 // the Bluetooth controller over a socketpair (XBLUED_FAKE_HCI_FD). Covers the
 // bring-up, state, the device database, discovery with names (EIR and remote
 // name request), pairing (keys kept, others refused), forget, power, losing the
-// adapter, the compositor-only check, and a clean stop. Plain exit-code test. Daemon path = argv[1].
+// adapter, the compositor-only check (a moved link included), and a clean stop. Plain exit-code test. Daemon path = argv[1].
 
 #include "xserver/hci.h"
 #include "xserver/xblued_client.h"
@@ -386,6 +386,27 @@ int main(int argc, char** argv) {
     CHECK(inquiries == 0);
     ::close(g_ctrl);
     CHECK(stop_daemon(pid) == 0);
+
+    // ── Run 3: an allowed path that's a link, moved after the start ─────────
+    // (a build's "out" link switched to a new build, whose desktop then starts).
+    if (::geteuid() != 0) {
+        const std::string link = g_dir + "/out-freebsdx";
+        CHECK(::symlink("/usr/bin/true", link.c_str()) == 0);
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) { std::perror("socketpair"); return 2; }
+        g_ctrl = sp[0];
+        pid = start_daemon(daemon, link, sp[1]);
+        ::close(sp[1]);
+        CHECK(Client::connect(g_sock) == nullptr);              // not us yet
+        ::unlink(link.c_str());
+        CHECK(::symlink(me.c_str(), link.c_str()) == 0);
+        auto moved = Client::connect(g_sock);
+        CHECK(moved != nullptr && (moved->caps() & kCapDiscovery));
+        moved.reset();
+        while ((opc = nextCommand(nullptr, 300)) != 0) complete(opc);
+        ::close(g_ctrl);
+        CHECK(stop_daemon(pid) == 0);
+        ::unlink(link.c_str());
+    }
 
     ::unlink(g_db.c_str());
     ::rmdir(g_dir.c_str());
