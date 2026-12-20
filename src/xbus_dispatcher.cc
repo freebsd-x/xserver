@@ -205,6 +205,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return !is(FileChooserOpcode::Respond);   // saying it would get any file it names
     if (svc == "com.freebsdx.WebData")         // the Browser's bookmarks and history: its own
         return from({"xwebview", "browser"});
+    if (svc == "com.freebsdx.MicMute")         // whether it's muted: the Assistant asks before it
+        return is(MicMuteOpcode::GetState);     // listens; muting is the shell's (Quick Settings)
     if (svc == "com.freebsdx.ScreenLock")      // (turning auto-lock off is the user's to do)
         return from({"settings"});
     if (svc == "com.freebsdx.ScreenTimeout")
