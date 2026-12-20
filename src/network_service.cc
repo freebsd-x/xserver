@@ -83,6 +83,10 @@ static std::string runCmd(std::vector<std::string> args) noexcept {
 
 // ── GetStatus ─────────────────────────────────────────────────────────────────
 
+// A headless test's fake wpa_supplicant (FBX_TEST_WPA): set the first time a
+// Network call comes; then the status is the fake's too (and not this computer's).
+static bool g_test_wpa = false;
+
 shared::NetworkStatus NetworkService::getStatus() noexcept {
     shared::NetworkStatus status{};
     std::strcpy(status.ip_address_, "0.0.0.0");
@@ -91,7 +95,7 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
     std::string wlan = findWlanInterface();
     status.wifi_ = wlan.empty() ? 0u : 1u;
     if (!wlan.empty()) {
-        std::string wpa_out = runCmd({"wpa_cli", "-i", wlan, "status"});
+        std::string wpa_out = g_test_wpa ? wpa::request(wlan, "STATUS") : runCmd({"wpa_cli", "-i", wlan, "status"});
         std::istringstream ss(wpa_out);
         std::string line;
         while (std::getline(ss, line)) {
@@ -106,7 +110,7 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
     }
 
     // IP address from ioctl
-    std::string iface = findActiveInterface();
+    std::string iface = g_test_wpa ? std::string{} : findActiveInterface();
     int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0 && !iface.empty()) {
         struct ifreq ifr{};
@@ -325,11 +329,33 @@ void NetworkService::disconnect() noexcept {
     BroadcastXBusMessage(bcast);
 }
 
+// Wi-Fi on again (Quick Settings' tile): back to the saved network, as before it was
+// turned off. (Turning it on used to do nothing: a network had to be chosen again.)
+void NetworkService::reconnect() noexcept {
+    std::string wlan = findWlanInterface();
+    if (wlan.empty()) return;
+    (void)wpa::request(wlan, "RECONNECT");
+    std::cout << "[NetworkService] Reconnecting\n";
+
+    shared::XBusMessage bcast{};
+    bcast.magic_ = shared::XBUS_MAGIC;
+    std::strncpy(bcast.service_name_, "com.freebsdx.Network",
+                 sizeof(bcast.service_name_) - 1);
+    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
+    BroadcastXBusMessage(bcast);
+}
+
 // ── ProcessMessage ────────────────────────────────────────────────────────────
 
 bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                     const shared::XBusMessage& msg) noexcept {
     if (std::strcmp(msg.service_name_, "com.freebsdx.Network") != 0) return false;
+    static const bool test_wpa = [] {   // (a headless test's fake wpa_supplicant)
+        const char* dir = HeadlessService::isHeadless() ? std::getenv("FBX_TEST_WPA") : nullptr;
+        if (dir && *dir) { wpa::ctrlDir() = dir; g_test_wpa = true; }
+        return true;
+    }();
+    (void)test_wpa;
 
     using namespace shared;
     XBusMessage response = msg;
@@ -390,6 +416,12 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         std::thread([]() { try { disconnect(); } catch (...) {} }).detach();
+        break;
+
+    case NetworkOpcode::Reconnect:
+        (void)client->sendMessage(
+            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        std::thread([]() { try { reconnect(); } catch (...) {} }).detach();
         break;
 
     default:

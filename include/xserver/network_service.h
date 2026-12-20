@@ -21,6 +21,7 @@ private:
     static void scanBackground() noexcept;
     static void connect(const shared::WifiConnectRequest& req) noexcept;
     static void disconnect() noexcept;
+    static void reconnect() noexcept;
 
     static std::vector<shared::WifiNetwork> scan_cache_;
     // Guards scan_cache_: written by the detached scanBackground() thread, read

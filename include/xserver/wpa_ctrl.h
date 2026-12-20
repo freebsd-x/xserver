@@ -36,11 +36,19 @@ inline bool onlyReads(const std::string& cmd) {
 inline std::atomic<bool> g_reads_only{false};
 inline void readsOnly() { g_reads_only = true; }
 
+// Where wpa_supplicant's control sockets are. A headless test points it at a fake
+// one's (NetworkService, FBX_TEST_WPA): what it asks there may change things, since
+// that adapter is the test's.
+inline std::string& ctrlDir() {
+    static std::string dir = "/var/run/wpa_supplicant";
+    return dir;
+}
+
 // Send `cmd` to wpa_supplicant on `iface`; its reply ("" on error/timeout; "FAIL" for
-// one that would change something, in a run that reads only).
+// one that would change something, in a run that reads only, unless it's a test's fake).
 inline std::string request(const std::string& iface, const std::string& cmd, int timeout_ms = 3000) {
     if (!validIface(iface)) return {};
-    if (g_reads_only && !onlyReads(cmd)) {
+    if (g_reads_only && !onlyReads(cmd) && ctrlDir() == "/var/run/wpa_supplicant") {
         std::fprintf(stderr, "[wpa] %s on %s: not sent (headless: the adapter isn't ours)\n",
                      cmd.substr(0, cmd.find(' ')).c_str(), iface.c_str());
         return "FAIL";
@@ -56,7 +64,7 @@ inline std::string request(const std::string& iface, const std::string& cmd, int
     ::unlink(local.sun_path);
     sockaddr_un dest{};
     dest.sun_family = AF_UNIX;
-    std::snprintf(dest.sun_path, sizeof(dest.sun_path), "/var/run/wpa_supplicant/%s", iface.c_str());
+    std::snprintf(dest.sun_path, sizeof(dest.sun_path), "%s/%s", ctrlDir().c_str(), iface.c_str());
     std::string reply;
     if (::bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0) {
         if (::connect(s, reinterpret_cast<sockaddr*>(&dest), sizeof(dest)) == 0 &&
