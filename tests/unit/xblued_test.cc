@@ -525,6 +525,28 @@ TEST(XbluedPairing, BusyLinkGivesUp) {
     EXPECT_EQ(h.pairings[0].second, -EBUSY);
 }
 
+TEST(XbluedPairing, TheirOwnConnectionCarriesOn) {
+    // Asked to connect while the earbuds connect to us by themselves: ours
+    // completes with "already exists", then theirs comes; pairing goes on with it.
+    Harness h;
+    h.up();
+    ASSERT_EQ(h.ad.pair(kA, 0), 0);
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 0, 0x0B), 0);
+    EXPECT_TRUE(h.pairings.empty());
+    h.ad.onPacket(connComplete(kA, 7), 0);
+    EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::AuthenticationRequested);
+    // And the other order: theirs first, then ours "already exists".
+    Harness g;
+    g.up();
+    g.ad.onPacket(connComplete(kA, 9), 0);
+    ASSERT_EQ(g.ad.pair(kA, 0), 0);
+    ack(g);
+    g.ad.onPacket(connComplete(kA, 0, 0x0B), 0);
+    EXPECT_TRUE(g.pairings.empty());
+    EXPECT_EQ(opcodeOf(g.io.sent.back()), hci::op::AuthenticationRequested);
+}
+
 TEST(XbluedPairing, LegacyPin) {
     Harness h;
     h.up();

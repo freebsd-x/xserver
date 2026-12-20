@@ -466,6 +466,18 @@ private:
     void onConnected(const hci::ConnectionComplete& c, int64_t now) {
         if (c.link_type != 0x01) return;                       // ACL only (not SCO)
         const bool asked = pairingWith(c.addr);
+        if (c.status == 0x0B && asked) {
+            // A link to it is there already, or coming: earbuds connect to us by
+            // themselves, as when the adapter comes back. Go on with that one:
+            // now if it's up, else when its own Connection Complete comes (the
+            // pairing's timeout if it never does).
+            if (const auto it = devices_.find(c.addr); it != devices_.end() && it->second.handle) {
+                pairing_->handle = *it->second.handle;
+                enqueue(hci::authenticationRequested(*it->second.handle));
+                pump(now);
+            }
+            return;
+        }
         if (c.status != 0) {
             if (asked) finishPairing(c.status == 0x04 ? -EHOSTDOWN : -ECONNREFUSED);   // 0x04: page timeout
             return;
