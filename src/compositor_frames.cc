@@ -482,17 +482,36 @@ void renderTick(CompositorContext& c) {
         for (auto imsg : injected) handleInput(c, imsg);
     }
 
-    // Drain virtual keyboard injected keys → focused surface
+    // Drain virtual keyboard injected keys → focused surface. Each is a key as a
+    // physical one is: pressed with its character, then let go, and through the input
+    // method (its 한/영 key switches it; Korean is composed from the letters). They
+    // were sent bare, as a release with no character, which text fields ignore.
     {
         auto vk_keys = VirtualKeyboardService::drainInjectedKeys();
         if (!vk_keys.empty()) g_scene_dirty = true;
-        for (const auto& imsg : vk_keys) {
+        for (auto press : vk_keys) {
+            press.value_b_ = 1;
+            press.char_value_ = InputManager::charForKey(static_cast<uint32_t>(press.value_a_), (press.modifiers_ & 1u) != 0);
+            shared::InputMessage release = press;
+            release.value_b_ = 0;
+            release.char_value_ = 0;
+            const auto send = [](const std::shared_ptr<IpcSocket>& to, const shared::InputMessage& m) {
+                (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+            };
             if (LockService::isLocked()) {
-                if (auto ls = LockService::lockscreenClient())
-                    (void)ls->sendMessage({reinterpret_cast<const uint8_t*>(&imsg), sizeof(imsg)});
-            } else if (g_surface_clients.contains(focused_surface)) {
-                (void)g_surface_clients[focused_surface]->sendMessage(
-                    {reinterpret_cast<const uint8_t*>(&imsg), sizeof(imsg)});
+                if (auto ls = LockService::lockscreenClient()) {
+                    send(ls, press);
+                    send(ls, release);
+                }
+            } else {
+                // A tap on the keyboard gives the shell the focus (it's the shell's): its
+                // keys are for the window that had it before, while that's still open.
+                uint32_t to = focused_surface;
+                if (to == 999u && g_focus_before_grab && window_stack.isOpen(g_focus_before_grab)) to = g_focus_before_grab;
+                if (!g_surface_clients.contains(to)) continue;
+                const auto& client = g_surface_clients[to];
+                if (!ImeService::FilterKeyPress(client, press)) send(client, press);
+                if (!ImeService::FilterKeyPress(client, release)) send(client, release);
             }
         }
     }

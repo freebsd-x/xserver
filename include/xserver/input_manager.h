@@ -39,6 +39,10 @@ public:
 
     [[nodiscard]] int getFd() const noexcept;
 
+    // A key's character on the US layout (0 for none): what a physical key gives
+    // without a keymap, for the on-screen keyboard's keys.
+    [[nodiscard]] static int32_t charForKey(uint32_t key, bool shift) noexcept;
+
     // VT switch: close every input device (suspend) when the seat goes away,
     // reopen them (resume) when it comes back. The seat daemon revokes input
     // fds while we're switched away, so the old ones can't be kept.

@@ -929,6 +929,8 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
     }
 }
 
+int32_t InputManager::charForKey(uint32_t key, bool shift) noexcept { return translateKey(key, shift); }
+
 std::vector<shared::InputMessage> InputManager::dueKeys() noexcept {
     std::vector<shared::InputMessage> messages;
     for (const auto& k : key_filters_.due(KeyFilters::Clock::now())) handleKey(k.code, k.pressed, messages);
