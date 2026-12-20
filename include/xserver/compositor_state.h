@@ -89,6 +89,18 @@ void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::func
 void noteDrawn(uint32_t surface_id, float w, float h) noexcept;
 // Its title changed (a Browser window's "Loading..." gone: its page is shown).
 void noteTitled(uint32_t surface_id) noexcept;
+// A window from a Browser started to carry on another's browsing (its arguments say
+// so): not shown from its first frame (it would start opening, then be held back when
+// the handoff comes: a few frames of it fading in over the old page). The handoff's
+// swap shows it; if none comes in kHandoffHoldMs it's shown as any window.
+void holdForHandoff(uint32_t surface_id) noexcept;
+// It isn't taking another's place after all (no old window): shown now.
+void releaseHandoffHold(uint32_t surface_id) noexcept;
+inline constexpr int kHandoffHoldMs = 5000;
+// The handoff came before the new process had a window: its window, when it comes,
+// isn't held (nothing will swap it in). `client`: the new process's connection.
+void handoffBeforeWindow(const void* client) noexcept;
+[[nodiscard]] bool takeHandoffBeforeWindow(const void* client) noexcept;
 // Each tick: the ones waited for too long.
 void swapsOverdue() noexcept;
 extern bool g_show_whole;

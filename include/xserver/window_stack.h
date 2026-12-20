@@ -1637,6 +1637,13 @@ public:
                 if (w.surface_id_ == surface_id && !w.is_subsurface_ && !w.is_shell_) w.opacity_ = w.target_opacity_ = 0.0f;
     }
 
+    // Held back for nothing after all: it opens as a window does.
+    void releaseHold(uint32_t surface_id) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id && !w.is_subsurface_ && !w.is_shell_ && !w.is_minimized_) w.target_opacity_ = 1.0f;
+    }
+
     // Another tab of a group shown: `surface_id` at once where `old_id` is (its place, size
     // and state), and `old_id` hidden behind it at once.
     std::optional<xkit::Size> showTabInPlaceOf(uint32_t surface_id, uint32_t old_id) noexcept {

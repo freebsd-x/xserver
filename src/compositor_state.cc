@@ -2,6 +2,7 @@
 // in main.cc (review #8).
 
 #include "xserver/compositor_state.h"
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <cstdio>
@@ -266,6 +267,7 @@ struct WaitingSwap {
     std::function<void()> swap;
 };
 std::vector<WaitingSwap> g_waiting_swaps;
+std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> g_handoff_holds;   // shown by then
 std::unordered_map<uint32_t, std::pair<float, float>> g_drawn_size;   // each window's last frame's
 bool fits(float a, float b) { return std::fabs(a - b) <= 2.0f; }
 // Its page shown, not still coming (the Browser's "Loading..." till then): as Chrome
@@ -289,7 +291,37 @@ void doSwaps(const std::function<bool(const WaitingSwap&)>& which) {
 }
 }   // namespace
 
+std::vector<std::pair<const void*, std::chrono::steady_clock::time_point>> g_handoff_before_window;
+
+void handoffBeforeWindow(const void* client) noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    std::erase_if(g_handoff_before_window, [&](const auto& e) { return now - e.second > std::chrono::seconds(30); });
+    g_handoff_before_window.emplace_back(client, now);
+}
+
+bool takeHandoffBeforeWindow(const void* client) noexcept {
+    const auto it = std::find_if(g_handoff_before_window.begin(), g_handoff_before_window.end(),
+                                 [&](const auto& e) { return e.first == client; });
+    if (it == g_handoff_before_window.end()) return false;
+    g_handoff_before_window.erase(it);
+    return true;
+}
+
+void holdForHandoff(uint32_t surface_id) noexcept {
+    std::fprintf(stderr, "[swap] window %u held: it carries on another window's browsing\n", surface_id);
+    window_stack.holdBack(surface_id);
+    g_handoff_holds[surface_id] = std::chrono::steady_clock::now() + std::chrono::milliseconds(kHandoffHoldMs);
+}
+
+void releaseHandoffHold(uint32_t surface_id) noexcept {
+    if (g_handoff_holds.erase(surface_id)) {
+        window_stack.releaseHold(surface_id);
+        g_scene_dirty = true;
+    }
+}
+
 void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::function<void()> swap) noexcept {
+    g_handoff_holds.erase(new_id);   // (the swap shows it now, or its own wait running out)
     doSwaps([&](const WaitingSwap& s) { return s.new_id == new_id || s.new_id == old_id || s.old_id == new_id; });
     WaitingSwap s{new_id, old_id, w, h, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), std::move(swap)};
     if (ready(s)) {
@@ -310,8 +342,16 @@ void noteTitled(uint32_t surface_id) noexcept {
 }
 
 void swapsOverdue() noexcept {
-    if (g_waiting_swaps.empty()) return;
     const auto now = std::chrono::steady_clock::now();
+    if (!g_handoff_holds.empty()) {
+        std::vector<uint32_t> due;
+        for (const auto& [id, by] : g_handoff_holds) if (now >= by) due.push_back(id);
+        for (uint32_t id : due) {
+            std::fprintf(stderr, "[swap] window %u held for a handoff that didn't come: shown\n", id);
+            releaseHandoffHold(id);
+        }
+    }
+    if (g_waiting_swaps.empty()) return;
     // (Said: a new page's window shown before it was ready is a dark or blank moment;
     // this tells which wait ran out, and what it hadn't got.)
     for (const WaitingSwap& w : g_waiting_swaps) {

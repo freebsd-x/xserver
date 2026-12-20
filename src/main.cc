@@ -568,6 +568,8 @@ int main(int argc, char** argv) {
         }
         const auto size = old_id && new_id ? window_stack.takePlaceOf(new_id, old_id) : std::nullopt;
         if (!size) {
+            if (new_id) releaseHandoffHold(new_id);                 // (no place to take: shown as it is)
+            else if (to) handoffBeforeWindow(to);                    // (its window, when it comes, isn't held)
             swapWhenDrawn(0, 0, -100, -100, std::move(placed));   // (next tick: nothing to wait for)
             return;
         }

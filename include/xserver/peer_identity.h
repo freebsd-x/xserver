@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
@@ -29,6 +30,24 @@ inline pid_t pid(int fd) {
     if (::getsockopt(fd, 0 /* SOL_LOCAL */, LOCAL_PEERCRED, &xu, &len) != 0 || xu.cr_version != XUCRED_VERSION || xu.cr_pid <= 0)
         return 0;
     return xu.cr_pid;
+}
+
+// Whether one of the peer's arguments (past its program's name) starts with `prefix`.
+inline bool startedWith(int fd, std::string_view prefix) {
+    const pid_t p = pid(fd);
+    if (p <= 0) return false;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, static_cast<int>(p)};
+    char args[4096];
+    size_t len = sizeof(args);
+    if (::sysctl(mib, 4, args, &len, nullptr, 0) != 0 || len == 0) return false;
+    const std::string_view all(args, len);
+    size_t at = all.find('\0');                  // (its program's name)
+    while (at != std::string_view::npos && at + 1 < all.size()) {
+        const size_t end = all.find('\0', at + 1);
+        if (all.substr(at + 1, (end == std::string_view::npos ? all.size() : end) - at - 1).starts_with(prefix)) return true;
+        at = end;
+    }
+    return false;
 }
 
 // The executables of the processes asked about, by pid and start time. The kernel only

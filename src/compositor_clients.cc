@@ -368,6 +368,8 @@ void acceptClient(CompositorContext& c) {
                         win_h = std::min<uint32_t>(820u,  static_cast<uint32_t>(full_h * 0.80f));
                         window_stack.addWindow(r->surface_id_, VK_NULL_HANDLE,
                                                static_cast<float>(win_w), static_cast<float>(win_h));
+                        if (peer::startedWith(c_sock->fd(), "xweb-handoff:") && !takeHandoffBeforeWindow(c_sock.get()))
+                            holdForHandoff(r->surface_id_);
                         const bool resizes = r->stride_ == shared::kResizes;
                         if (resizes) window_stack.setResizes(r->surface_id_);
                         // Where the app's last window was, and that size.
