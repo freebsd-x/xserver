@@ -848,6 +848,18 @@ void networkLoop() {
             CURL* c = msg->easy_handle;
             Transfer* t = nullptr;
             curl_easy_getinfo(c, CURLINFO_PRIVATE, &t);
+            if (g_trace) {
+                // Where its time went inside curl: waiting for one of the connections the
+                // limits allow (the "took" of the line after includes it), connecting,
+                // then the server.
+                curl_off_t queue = 0, connect = 0, first = 0, total = 0;
+                curl_easy_getinfo(c, CURLINFO_QUEUE_TIME_T, &queue);
+                curl_easy_getinfo(c, CURLINFO_CONNECT_TIME_T, &connect);
+                curl_easy_getinfo(c, CURLINFO_STARTTRANSFER_TIME_T, &first);
+                curl_easy_getinfo(c, CURLINFO_TOTAL_TIME_T, &total);
+                LOG_INFO("trace {} curl: queued {} ms, connected {} ms, first byte {} ms, total {} ms", t->job.url,
+                         queue / 1000, connect / 1000, first / 1000, total / 1000);
+            }
             long code = 0;
             curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
             const CURLcode rc = msg->data.result;
