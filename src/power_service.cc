@@ -1,4 +1,5 @@
 #include "xserver/power_service.h"
+#include "xserver/backlight_service.h"
 #include "xserver/config_service.h"
 #include "xserver/sleep_service.h"
 #include "xserver/headless_service.h"
@@ -42,7 +43,7 @@ const auto g_started = std::chrono::steady_clock::now();
 
 // ── Static state ────────────────────────────────────────────────────────────
 
-uint32_t               PowerService::last_on_ac_            = 0xFF;    // uninitialised
+std::atomic<uint32_t>  PowerService::last_on_ac_{0xFF};    // uninitialised
 
 // ── ACPI helpers ─────────────────────────────────────────────────────────────
 
@@ -99,6 +100,11 @@ Reading read() {
 }
 
 battery::CriticalWatch g_critical;
+// Before the first poll, the power settings read it now (power_settings.cc).
+[[maybe_unused]] const bool g_reader_set = [] {
+    PowerService::setBatteryReader([]() noexcept { const Reading r = read(); return r.present && !r.on_ac; });
+    return true;
+}();
 }  // namespace
 
 shared::PowerState PowerService::getPowerState() noexcept {
@@ -164,6 +170,8 @@ void PowerService::pollAndBroadcast() noexcept {
             fbx::event::info(on_ac ? "Plugged in (battery " + std::to_string(r.percent) + "%)"
                                    : "On battery (" + std::to_string(r.percent) + "%)");
         PowerProfileService::onAcChanged(on_ac != 0);
+        knownOnBattery(on_ac == 0 && r.present);
+        BacklightService::powerSourceChanged(on_ac == 0 && r.present);
     }
     if (same) return;
 
@@ -270,8 +278,9 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::SetSleepTimeout: {
         PowerSleepTimeoutRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        ConfigService::set(kSleepKey, std::to_string(req.seconds_));
-        std::cout << "[PowerService] Sleep timeout set to " << req.seconds_ << "s\n";
+        setSetting(kSleepKey, req.which_, std::to_string(req.seconds_));
+        std::cout << "[PowerService] Sleep timeout set to " << req.seconds_ << "s"
+                  << (req.which_ == 1 ? " (plugged in)" : req.which_ == 2 ? " (on battery)" : "") << "\n";
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
@@ -279,6 +288,9 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::GetSleepTimeout: {
         PowerSleepTimeoutRequest rep{};
         rep.seconds_ = getSleepTimeoutSeconds();
+        const auto [plugged, battery] = settings(kSleepKey, "0");
+        rep.plugged_in_secs_ = static_cast<uint32_t>(std::strtoul(plugged.c_str(), nullptr, 10));
+        rep.on_battery_secs_ = static_cast<uint32_t>(std::strtoul(battery.c_str(), nullptr, 10));
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &rep, sizeof(rep));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
@@ -299,6 +311,9 @@ shared::PowerLidAction PowerService::getLidPolicy() noexcept {
     default: return shared::PowerLidAction::DoNothing;
     }
 }
-uint32_t PowerService::getSleepTimeoutSeconds() noexcept { return stored(kSleepKey); }
+uint32_t PowerService::getSleepTimeoutSeconds() noexcept {
+    return static_cast<uint32_t>(std::strtoul(setting(kSleepKey, "0").c_str(), nullptr, 10));
+}
+
 
 } // namespace fbx::xserver

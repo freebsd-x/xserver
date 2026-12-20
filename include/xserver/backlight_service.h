@@ -42,6 +42,9 @@ public:
     static void setLevel(uint32_t level) noexcept;
     // As it was left last time; untouched if it was never set here. Never quite dark.
     static void init() noexcept;
+    // Plugged in or unplugged: the brightness last set for that (kept for each, as Settings
+    // and the keys set it); the first time, the one there is now is kept for it.
+    static void powerSourceChanged(bool on_battery) noexcept;
     // The machine's own, unless a test puts another here. read(): -1 without one.
     struct Device { int (*read)() noexcept; bool (*write)(uint32_t level) noexcept; };
     static void setDevice(Device d) noexcept;

@@ -28,7 +28,10 @@ std::atomic<bool> g_silent{false};   // setSilent(): a pretend backlight
 
 std::atomic<uint32_t> g_saved{0};    // the level idle began at; 0 while not idle
 
-constexpr const char* kLevelKey = "backlight.level";
+constexpr const char* kLevelKey = "backlight.level";   // plugged in (and a desktop)
+constexpr const char* kBatteryLevelKey = "backlight.level.battery";
+std::atomic<bool> g_on_battery{false};
+const char* levelKey() noexcept { return g_on_battery ? kBatteryLevelKey : kLevelKey; }
 constexpr uint32_t kLowestAtStart = 5;   // a login screen nobody can see helps nobody
 
 // The screen's backlight(9) device (group `video`, which the compositor is in for DRM:
@@ -104,7 +107,26 @@ void BacklightService::setLevel(uint32_t level) noexcept {
     for (uint32_t was = g_saved; was && !g_saved.compare_exchange_weak(was, std::max(1u, level));) {}
     writeLevel(level);
     const std::string kept = std::to_string(level);
-    if (ConfigService::get(kLevelKey) != kept) ConfigService::set(kLevelKey, kept);
+    if (ConfigService::get(levelKey()) != kept) ConfigService::set(levelKey(), kept);
+}
+
+void BacklightService::powerSourceChanged(bool on_battery) noexcept {
+    if (g_on_battery.exchange(on_battery) == on_battery) return;
+    if (g_none) return;
+    const std::string kept = ConfigService::get(levelKey());
+    uint32_t level = 0;
+    const auto [end, err] = std::from_chars(kept.data(), kept.data() + kept.size(), level);
+    if (kept.empty() || err != std::errc{} || end != kept.data() + kept.size()) {
+        // Never set for this: as it is now, from here on.
+        const uint32_t now = g_saved ? g_saved.load() : getLevel();
+        if (now <= 100) ConfigService::set(levelKey(), std::to_string(now));
+        return;
+    }
+    level = std::clamp(level, kLowestAtStart, 100u);
+    std::cout << "[BacklightService] " << (on_battery ? "On battery" : "Plugged in") << ": brightness " << level << "%\n";
+    // Dimmed or dark (idle): where it comes back to.
+    for (uint32_t was = g_saved; was && !g_saved.compare_exchange_weak(was, level);) {}
+    if (!g_saved) writeLevel(level);
 }
 
 void BacklightService::init() noexcept {
