@@ -1597,12 +1597,45 @@ static void load_allowed_compositors() {
     }
 }
 
+// The compositor processes let in, by pid and start time: a running desktop stays
+// let in. The paths are looked up anew for each connection (above), so switching
+// round2's out to a new build refused the desktop still running the last one: its lock
+// screen's password check got EPERM, and every password was "not right" (2026-12-20,
+// locked from 17:30, out switched at 17:42). The trust is the same: that process was
+// an allowed compositor when it came, and it's still that process.
+static std::map<pid_t, timeval> g_trusted_compositors;
+
+static bool process_started(pid_t pid, timeval& started) {
+    struct kinfo_proc kp{};
+    size_t len = sizeof(kp);
+    int who[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (pid <= 0 || ::sysctl(who, 4, &kp, &len, nullptr, 0) != 0 || len != sizeof(kp)) return false;
+    started = kp.ki_start;
+    return true;
+}
+
 static bool peer_allowed(int fd) {
+    const pid_t pid = fbx::xserver::peer::pid(fd);
+    timeval started{};
+    const bool known_start = process_started(pid, started);
+    if (known_start) {
+        const auto it = g_trusted_compositors.find(pid);
+        if (it != g_trusted_compositors.end()) {
+            if (it->second.tv_sec == started.tv_sec && it->second.tv_usec == started.tv_usec) return true;
+            g_trusted_compositors.erase(it);   // (that pid's another process now)
+        }
+    }
     const std::string exe = fbx::xserver::peer::executable(fd);
     if (exe.empty()) return false;
     for (const auto& path : g_allowed_compositors) {
         char real[PATH_MAX];
-        if (::realpath(path.c_str(), real) && exe == real) return true;
+        if (::realpath(path.c_str(), real) && exe == real) {
+            if (known_start) {
+                if (g_trusted_compositors.size() >= 64) g_trusted_compositors.clear();
+                g_trusted_compositors[pid] = started;
+            }
+            return true;
+        }
     }
     return false;
 }

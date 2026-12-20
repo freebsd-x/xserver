@@ -240,10 +240,20 @@ int main(int argc, char** argv) {
     check("the link moved to this test", point(self));
     check("served once the link leads to it (-EINVAL, not -EPERM)", runPrivilegedOp("update.install", "bash") == -EINVAL);
     check("the link moved to another program", point("/bin/sh"));
+    // A compositor it has served stays served: round2's out moved to a new build mustn't
+    // shut out the desktop still running (its lock screen took no password, 2026-12-20).
+    check("the process served before still is", runPrivilegedOp("update.install", "bash") == -EINVAL);
+    // Another process of the same program, new since: by the path, which leads elsewhere.
     // (Refused, it answers Error, not a result: to a client, the broker is unreachable.)
-    check("then refused", runPrivilegedOp("update.install", "bash") == kBrokerUnreachable);
+    const auto from_new_process = [] {
+        const pid_t child = ::fork();
+        if (child == 0) ::_exit(runPrivilegedOp("update.install", "bash") == kBrokerUnreachable ? 0 : 1);
+        int status = 0;
+        return child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) == 0 : false;
+    };
+    check("a new process of it is refused", from_new_process());
     check("the link moved back", point(self));
-    check("and served again", runPrivilegedOp("update.install", "bash") == -EINVAL);
+    check("and a new one served again", !from_new_process());
 
     // --- Protocol + capabilities ------------------------------------------------
     const int want_caps = kCapAuthenticate | kCapSession | kCapDevice | kCapPrivileged |
