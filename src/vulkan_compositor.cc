@@ -231,6 +231,11 @@ std::expected<void, VulkanError> VulkanCompositor::init() noexcept {
     {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(physical_device_, &props);
+        device_name_ = props.deviceName;
+    }
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physical_device_, &props);
         max_viewport_ = static_cast<float>(std::min(props.limits.maxViewportDimensions[0],
                                                     props.limits.maxViewportDimensions[1]));
     }
@@ -2321,3 +2326,5 @@ void VulkanCompositor::clearCursorHoverTarget() noexcept {
 }
 
 } // namespace fbx::xserver
+
+std::string fbx::xserver::VulkanCompositor::deviceName() const noexcept { return device_name_; }

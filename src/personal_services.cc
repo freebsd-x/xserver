@@ -303,7 +303,7 @@ void ScreenLockService::handleMessage(const shared::XBusMessage& msg,
         break;
     }
     case O::LockNow:
-        LockService::lock();
+        LockService::lock("Lock, from the menu");
         ack(msg, client, kName);
         break;
     default: break;

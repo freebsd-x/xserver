@@ -806,7 +806,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // LockService, same path as the Quick Settings Lock button). ---
     if (shortcuts::enabled(shortcuts::kLock) && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
         && msg.value_b_ != 0 && msg.value_a_ == 38 /* KEY_L */) {
-        LockService::lock();
+        LockService::lock("Super+L");
     }
 
     // --- Super+H: the Assistant, listening (the shell starts it, or brings it to

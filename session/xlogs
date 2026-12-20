@@ -7,6 +7,8 @@
 #   xlogs --since 03:00        from then on (a time alone: today; or "2026-12-20 03:00")
 #   xlogs --until 03:30        up to then
 #   xlogs --from xshell        only the lines of one part ([xshell], [WM], [Idle] ...)
+#   xlogs --events             only what happened: started, signed in, locked,
+#                              woke (and by what), slept, crashed, stopped ...
 #   xlogs --errors             only errors, warnings and crashes
 #   xlogs -f                   follow: lines as they come
 #   xlogs --list               the sessions kept, with when each started
@@ -16,10 +18,10 @@
 
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 LOG="$LOG_DIR/freebsdx.log"
-N=0 SINCE="" UNTIL="" FROM="" ERRORS=0 FOLLOW=0
+N=0 SINCE="" UNTIL="" FROM="" ERRORS=0 EVENTS=0 FOLLOW=0
 
 usage() {
-    sed -n '2,16s/^# \{0,1\}//p' "$0"
+    sed -n '2,18s/^# \{0,1\}//p' "$0"
     exit "${1:-0}"
 }
 
@@ -40,6 +42,7 @@ while [ $# -gt 0 ]; do
         --until|-u) [ $# -ge 2 ] || usage 2; UNTIL="$(when "$2")" || exit 2; shift ;;
         --from) [ $# -ge 2 ] || usage 2; FROM="$2"; shift ;;
         --errors|-e) ERRORS=1 ;;
+        --events|-E) EVENTS=1 ;;
         -f|--follow) FOLLOW=1 ;;
         --path) echo "$LOG"; exit 0 ;;
         --list)
@@ -68,7 +71,7 @@ fi
 
 # The lines, with the day carried from the day lines, filtered.
 filter() {
-    awk -v since="$SINCE" -v until_="$UNTIL" -v from="$FROM" -v errors="$ERRORS" '
+    awk -v since="$SINCE" -v until_="$UNTIL" -v from="$FROM" -v errors="$ERRORS" -v events="$EVENTS" '
         # A day line is shown before the first line of that day that is.
         /^=== [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { day = $2; dayline = $0; next }
         {
@@ -76,6 +79,7 @@ filter() {
             if (since != "" && at < since) next
             if (until_ != "" && at > until_ ":99") next
             if (from != "" && index($0, "[" from "]") == 0) next
+            if (events == 1 && index($0, "[event] ") == 0) next
             if (errors == 1 && $0 !~ /ERROR|FATAL|WARN|[Ee]rror|[Ff]ailed|crash|[Cc]rashed|SIG[A-Z]+|abort/) next
             if (dayline != "") { print dayline; dayline = "" }
             print

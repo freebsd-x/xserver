@@ -108,6 +108,7 @@
 #include "xserver/shm_frame.h"
 #include "shared/protocol.h"
 #include "shared/logger.h"
+#include "shared/event_log.h"
 #include <iostream>
 #include <stdexcept>
 #include <csignal>
@@ -257,10 +258,13 @@ static void start_shell(bool again) {
         opt.new_group = true;
         g_shell_pid = g_session_group = spawn::start(shell, "xshell", {}, opt);
     }
-    if (g_shell_pid < 0)
+    if (g_shell_pid < 0) {
         std::cerr << "[xserver] FATAL: couldn't start xshell (no binary found)\n";
-    else
+        fbx::event::error("The shell couldn't be started (no xshell found)");
+    } else {
         g_shell_watch.begin(ShellWatch::Clock::now());
+        if (again) fbx::event::info("The shell started again (pid " + std::to_string(g_shell_pid) + ")");
+    }
 }
 
 void fbx::xserver::shellAnswered(const IpcSocket* from, uint32_t serial) noexcept {
@@ -341,10 +345,10 @@ static void tend_shell() {
         const bool own_file = !spawn::sessionLog();
         if (own_file) (void)::rename(log.c_str(), (log + ".crashed").c_str());
         const auto wait = g_shell_keeper.ended(now);
-        LOG_ERROR("The shell (pid {}) {}; {}. {}", g_shell_pid, how,
+        fbx::event::error(std::format("The shell (pid {}) {}; {}. {}", g_shell_pid, how,
                   own_file ? "its log is " + log + ".crashed" : std::string("its last lines are above"),
                   wait ? "Starting another in " + std::to_string(wait->count()) + " s"
-                       : std::string("It keeps ending: no other is started"));
+                       : std::string("It keeps ending: no other is started")));
         g_shell_pid = -1;
         if (wait) g_shell_due = now + *wait;
     }
@@ -388,11 +392,12 @@ void fbx::xserver::shellKeyboardGrab(bool on) noexcept {
 }
 
 
+// (Said at the end: a signal handler can't build a log line safely.)
+static volatile sig_atomic_t g_stop_signal = 0;
+
 void signal_handler(int sig) {
-    if (g_loop) {
-        LOG_INFO("Received signal {}, shutting down...", sig);
-        g_loop->stop();
-    }
+    g_stop_signal = sig;
+    if (g_loop) g_loop->stop();
 }
 
 // ── VT console keyboard grab (keystroke-leak fix) ─────────────────────────────
@@ -533,7 +538,7 @@ int main(int argc, char** argv) {
     // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
-        LOG_INFO("Session {} requested.", restart ? "restart" : "stop");
+        fbx::event::info(restart ? "Desktop restart asked for (fbx-session restart)" : "Desktop stop asked for (fbx-session stop)");
         g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
         loop->stop();
     });
@@ -862,7 +867,7 @@ int main(int argc, char** argv) {
     // as root. A headless run only says it would: the machine isn't its own.
     SleepService::init({
         .at_greeter = [] { return LoginService::isGreeterActive(); },
-        .lock = [] { LockService::lock(); },
+        .lock = [] { LockService::lock("before sleep"); },
         .redraw = [] { g_redraw_asked = true; },
         .secure_frames = [] { return g_secure_frames.load(); },
         .secure_now = [] { return g_last_shown_secure.load(); },
@@ -1590,12 +1595,18 @@ int main(int argc, char** argv) {
                 g_key_repeat.stop();   // its release goes to the other VT
                 if (input) input->suspend();
                 LOG_INFO("[seat] switched away — GPU quiet, input closed");
+                fbx::event::info("Switched away from the desktop (another console, or going to sleep)");
             },
             [&input, drm_ptr, apply_color_pipeline, lp = loop.get()]() {
                 g_seat_active = true;
                 g_flip_pending = false;   // a flip in flight when master went never completes
                 // Coming back counts as activity: a dark display wakes (DPMS on)
                 // instead of showing what the console left on it.
+                if (const long asleep = SleepService::takeWake(); asleep >= 0)
+                    fbx::event::info("Woke from sleep (asleep about " + std::to_string(asleep / 60) + " min "
+                                     + std::to_string(asleep % 60) + " s)");
+                else
+                    fbx::event::info("Back on the desktop's console");
                 (void)IdleService::noteInput("coming back to this VT");
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();
@@ -1617,6 +1628,13 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "FreeBSD-X Master is up and running.\n" << std::flush;
+    {
+        const std::size_t outs = drm_ptr ? drm_ptr->outputs().size() : comp->outputCount();
+        fbx::event::info("Desktop started (" + peer::ownDirectory() + "; "
+                         + (comp->isSoftware() ? "software rendering, " + comp->deviceName() : "GPU: " + comp->deviceName())
+                         + "; " + std::to_string(outs) + (outs == 1 ? " screen" : " screens")
+                         + (g_headless ? "; headless" : "") + ")");
+    }
     window_stack.setOnPlace([](const std::string& app, const place::Place& p) {
         (void)AppSettingsService::store().set(app, AppSettingsService::kWindow, place::format(p));
     });
@@ -1684,5 +1702,9 @@ int main(int argc, char** argv) {
 
     if (udev_ctx) udev_unref(udev_ctx);
     std::cout << "[teardown] complete — exiting.\n" << std::flush;
+    if (g_exit_code == shared::kSessionRestartExitCode) fbx::event::info("Desktop stopped, to start again");
+    else if (g_exit_code == kSoftwareExitCode) fbx::event::warn("Desktop stopped, to start again in software (the GPU stopped)");
+    else if (g_stop_signal != 0) fbx::event::info(std::string("Desktop stopped (") + strsignal(g_stop_signal) + ")");
+    else fbx::event::info("Desktop stopped");
     _exit(g_exit_code);
 }

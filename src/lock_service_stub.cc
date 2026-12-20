@@ -11,6 +11,6 @@ uint32_t LockService::timeoutSeconds() noexcept { return timeout_seconds_.load()
 void LockService::setTimeoutSeconds(uint32_t seconds) noexcept { timeout_seconds_.store(seconds); }
 
 std::atomic<int> g_stub_lock_calls{0};
-void LockService::lock() noexcept { ++g_stub_lock_calls; }
+void LockService::lock(const char*) noexcept { ++g_stub_lock_calls; }
 
 }  // namespace fbx::xserver

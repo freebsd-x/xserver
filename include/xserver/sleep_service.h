@@ -37,6 +37,11 @@ public:
 
     // Waits for the sleep now() started to have been asked for (tests).
     static void join() noexcept;
+
+    // Coming back to the screen after a suspend was asked for: how long ago it was
+    // asked (seconds, by the wall clock: the monotonic one may not count the time
+    // asleep), once; -1 if none was. The VT return says "Woke from sleep" by it.
+    static long takeWake() noexcept;
 };
 
 }  // namespace fbx::xserver

@@ -196,6 +196,8 @@ public:
     // Rendering on the CPU (no usable GPU): frames are ordinary memory, and can't be
     // handed to the display as a DMABUF.
     [[nodiscard]] bool isSoftware() const noexcept { return software_; }
+    // The renderer's name, as Vulkan gives it ("AMD Radeon ...", "llvmpipe ...").
+    [[nodiscard]] std::string deviceName() const noexcept;
     // The last composited frame, readable by the CPU until the next composite of the
     // output but one. Software rendering only.
     struct FrameData { const uint8_t* pixels; uint32_t stride; };
@@ -313,6 +315,7 @@ private:
 
     VkInstance instance_{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device_{VK_NULL_HANDLE};
+    std::string device_name_;
     bool software_{false};
     bool has_modifiers_{false};     // images in a DRM layout, passed on as dma-bufs
     uint32_t foreign_family_{VK_QUEUE_FAMILY_EXTERNAL};   // whom the display's images go to

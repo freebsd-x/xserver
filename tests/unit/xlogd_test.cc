@@ -2,16 +2,21 @@
 // ended still in the file, the last sessions kept, and a session held to its
 // size without losing its newest lines. FBX_XLOGD_TOOL is the built xlogd.
 #include "xserver/xlogd.h"
+#include "shared/event_log.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
+#include <iostream>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -99,4 +104,49 @@ TEST(XLogD, ASessionPastItsSizeKeepsItsNewestLines) {
     struct stat st{};
     ASSERT_EQ(0, ::stat(xl::earlier(log).c_str(), &st));
     EXPECT_LT(st.st_size, 1024 * 1024 + 4096);
+}
+
+// The moments that matter, one form to search by (xlogs --events).
+TEST(Events, OneFormAtALevel) {
+    EXPECT_EQ("[event] Screen locked (Super+L)", fbx::event::line(fbx::event::Level::Info, "Screen locked (Super+L)"));
+    EXPECT_EQ("[event] [WARN] Unlock refused: wrong password",
+              fbx::event::line(fbx::event::Level::Warn, "Unlock refused: wrong password"));
+    EXPECT_EQ("[event] [ERROR] The GPU stopped", fbx::event::line(fbx::event::Level::Error, "The GPU stopped"));
+}
+
+// Said from many threads at once, each line stays whole; what std::cout held
+// before an event comes before it.
+TEST(Events, WholeLinesFromManyThreadsAndInOrder) {
+    Dir d;
+    const std::string out = d / "out";
+    std::cout.flush();
+    std::fflush(stdout);
+    const int saved = ::dup(STDOUT_FILENO);
+    const int fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(STDOUT_FILENO, ::dup2(fd, STDOUT_FILENO));
+    ::close(fd);
+    std::cout << "said before\n";   // (no flush: the event must write it first)
+    fbx::event::info("first");
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 8; ++t)
+        ts.emplace_back([t] {
+            for (int i = 0; i < 200; ++i)
+                fbx::event::warn("thread " + std::to_string(t) + " says " + std::to_string(i) + " " + std::string(100, 'x'));
+        });
+    for (auto& t : ts) t.join();
+    std::fflush(stdout);
+    ::dup2(saved, STDOUT_FILENO);
+    ::close(saved);
+
+    std::istringstream in(read(out));
+    std::string l;
+    ASSERT_TRUE(std::getline(in, l));
+    EXPECT_EQ("said before", l);
+    ASSERT_TRUE(std::getline(in, l));
+    EXPECT_EQ("[event] first", l);
+    const std::regex whole("\\[event\\] \\[WARN\\] thread [0-7] says [0-9]+ x{100}");
+    int n = 0;
+    while (std::getline(in, l)) { EXPECT_TRUE(std::regex_match(l, whole)) << l; ++n; }
+    EXPECT_EQ(8 * 200, n);
 }

@@ -39,6 +39,7 @@
 #include "xserver/window_decorator.h"
 #include "xserver/vulkan_compositor.h"
 #include "shared/gpu_order.h"
+#include "shared/event_log.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/audio_service.h"
@@ -195,7 +196,7 @@ void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
 }
 
 void gpuStopped() {
-    LOG_ERROR("The GPU has stopped: the desktop has to start again, in software");
+    fbx::event::error("The GPU stopped: the desktop starts again, in software");
     g_exit_code = kSoftwareExitCode;
     g_loop->stop();
 }

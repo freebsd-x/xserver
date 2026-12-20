@@ -9,6 +9,7 @@
 #include "xserver/security_events_service.h"
 #include "xserver/xsessiond_session.h"
 #include "xserver/ipc_socket.h"
+#include "shared/event_log.h"
 #include <security/pam_appl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -154,6 +155,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
 
 void LoginService::startSession(const char* username) noexcept {
     std::cout << "[LoginService] Authentication succeeded for user: " << username << "\n";
+    fbx::event::info(std::string("Signed in: ") + username);
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         greeter_active_ = false;
@@ -208,6 +210,7 @@ void LoginService::endSession() noexcept {
     // greeter_active_ and shows the login screen again.
     active_session_.reset();
     std::cout << "[LoginService] Desktop session ended\n";
+    fbx::event::info("Signed out");
 }
 
 // ── isGreeterActive / greeterClient ──────────────────────────────────────────
@@ -265,7 +268,10 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (ok) throttle.recordSuccess(saved_user);
             else    throttle.recordFailure(saved_user, now);
             SecurityEventsService::record(ok ? "login" : "fail", saved_user, "local", ok);
+            if (!ok) fbx::event::warn(std::string("Sign-in refused for ") + saved_user + ": wrong password");
         } else {
+            fbx::event::warn(std::string("Sign-in refused for ") + saved_user
+                             + (gate.locked_out ? ": locked out for a while" : ": too many tries, wait a moment"));
             std::cout << "[LoginService] throttled "
                       << (gate.locked_out ? "(locked out) " : "(backing off) ")
                       << saved_user << " — retry in " << gate.retry_after_s << "s\n";

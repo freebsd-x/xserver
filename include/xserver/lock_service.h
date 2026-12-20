@@ -22,10 +22,11 @@ public:
                                const shared::XBusMessage& msg) noexcept;
 
     // Initiate a screen lock (spawns lockscreen, broadcasts LockStateChanged).
-    static void lock() noexcept;
+    // `why` goes in the log's event line: "locked (Super+L)".
+    static void lock(const char* why = "asked by an app") noexcept;
 
     // Clear the locked state (called after successful PAM auth).
-    static void unlock() noexcept;
+    static void unlock(const char* how = "with the password") noexcept;
 
     [[nodiscard]] static bool     isLocked()      noexcept;
     [[nodiscard]] static uint32_t timeoutSeconds() noexcept;

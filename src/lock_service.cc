@@ -6,6 +6,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/auth_throttle.h"
 #include "xserver/security_events_service.h"
+#include "shared/event_log.h"
 #include <chrono>
 #include <iostream>
 #include <cstring>
@@ -65,18 +66,18 @@ std::shared_ptr<IpcSocket> LockService::lockscreenClient() noexcept {
     return lockscreen_client_.lock();
 }
 
-void LockService::lock() noexcept {
+void LockService::lock(const char* why) noexcept {
     if (locked_.load()) return;
     locked_.store(true);
-    std::cout << "[LockService] Screen locked.\n";
+    fbx::event::info(std::string("Screen locked (") + why + ")");
     broadcastState();
     spawn_lockscreen();
 }
 
-void LockService::unlock() noexcept {
+void LockService::unlock(const char* how) noexcept {
     if (!locked_.load()) return;
     locked_.store(false);
-    std::cout << "[LockService] Screen unlocked.\n";
+    fbx::event::info(std::string("Screen unlocked (") + how + ")");
 
     // Kill the lock screen process
     if (lockscreen_pid_ > 0) {
@@ -102,7 +103,7 @@ void LockService::tick() noexcept {
         if (r == 0) return;                                      // running
         if (r < 0 && ::kill(lockscreen_pid_, 0) == 0) return;    // (someone else's to reap)
     }
-    std::cerr << "[LockService] The lock screen is gone; starting another\n";
+    fbx::event::warn("The lock screen ended while locked; starting another");
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         lockscreen_client_.reset();
@@ -138,7 +139,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     switch (static_cast<LockOpcode>(msg.opcode_)) {
 
     case LockOpcode::Lock: {
-        lock();
+        lock(client && peer::isOneOf(client->fd(), {"xshell"}) ? "Lock, from Start" : "asked by an app");
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
@@ -194,7 +195,8 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             const auto next = gate.allowed ? throttle.check(req.username_, now) : gate;
             st.retry_after_s_ = next.allowed ? 0u : next.retry_after_s;
             st.locked_out_ = next.locked_out ? 1u : 0u;
-            std::cerr << "[LockService] Authentication failed.\n";
+            fbx::event::warn(next.locked_out ? "Unlock refused: wrong password, locked out for a while"
+                                             : "Unlock refused: wrong password");
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));

@@ -4,6 +4,7 @@
 #include "xserver/power_service.h"
 #include "xserver/sleep_service.h"
 #include "xserver/screen_timeout_service.h"
+#include "shared/event_log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -36,11 +37,17 @@ uint32_t secondsSince(Clock::time_point t) {
     return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - t).count());
 }
 
-void setPhase(idle::Phase p) {
+// `why`: what brought the screen back (a key, the mouse, the lid ...), for the event line.
+void setPhase(idle::Phase p, const char* why = nullptr) {
     if (p == g_phase) return;
+    const idle::Phase was = g_phase;
     g_phase = p;
-    static constexpr const char* kNames[] = {"on", "dimmed", "off"};
-    std::cout << "[Idle] Screen " << kNames[static_cast<int>(p)] << "\n" << std::flush;
+    if (p == idle::Phase::Active)
+        fbx::event::info(std::string("Screen on") + (was == idle::Phase::Off ? ", woken by " : ", from dimmed, by ")
+                         + (why ? why : "activity"));
+    else
+        fbx::event::info(std::string(p == idle::Phase::Dim ? "Screen dimmed" : "Screen off")
+                         + " (idle " + std::to_string(secondsSince(g_last_input)) + " s)");
     if (g_hooks.set_phase) g_hooks.set_phase(p);
 }
 
@@ -72,8 +79,7 @@ bool IdleService::noteInput(const char* why) noexcept {
     // the key goes nowhere.
     if (g_lid_closed) return true;
     const bool woke = g_phase == idle::Phase::Off;
-    if (woke) std::cout << "[Idle] Woken by " << why << "\n" << std::flush;
-    setPhase(idle::Phase::Active);
+    setPhase(idle::Phase::Active, why);
     return woke;
 }
 
@@ -82,11 +88,11 @@ bool IdleService::lidClosed() noexcept { return g_lid_closed; }
 void IdleService::setLid(bool closed) noexcept {
     if (closed == g_lid_closed) return;
     g_lid_closed = closed;
-    std::cout << "[Idle] Lid " << (closed ? "closed" : "opened") << "\n" << std::flush;
+    fbx::event::info(closed ? "Lid closed" : "Lid opened");
     if (!closed) {
         g_last_input = Clock::now();
         g_slept = false;
-        setPhase(idle::Phase::Active);
+        setPhase(idle::Phase::Active, "opening the lid");
     }
     tick();   // now, not within the second
 }
@@ -120,7 +126,7 @@ void IdleService::tick() noexcept {
 
     const idle::Decision d = idle::decide(s, n);
     if (d.lock && !locked) {
-        LockService::lock();
+        LockService::lock("idle");
         g_locked_at = Clock::now();
         g_was_locked = true;
     }

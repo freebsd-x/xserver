@@ -1,4 +1,5 @@
 #include "xserver/sleep_service.h"
+#include "shared/event_log.h"
 
 #include <atomic>
 #include <chrono>
@@ -14,6 +15,7 @@ std::mutex g_mutex;
 SleepService::Hooks g_hooks;
 std::atomic<bool> g_busy{false};
 std::thread g_worker;
+std::atomic<long long> g_slept_at{0};   // wall-clock seconds; 0: no sleep asked for
 
 void goToSleep(std::string reason, SleepService::Hooks h) {
     using Clock = std::chrono::steady_clock;
@@ -47,11 +49,26 @@ void goToSleep(std::string reason, SleepService::Hooks h) {
     // The flip was asked for; give it the frame or two it takes to be seen.
     if (shown && !greeter) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
+    fbx::event::info("Going to sleep (" + reason + ")");
+    g_slept_at = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     const int r = h.suspend ? h.suspend() : -1;
-    if (r != 0) std::cout << "[Sleep] " << reason << ": suspend refused (" << r << ")\n";
+    if (r != 0) {
+        g_slept_at = 0;
+        std::cout << "[Sleep] " << reason << ": suspend refused (" << r << ")\n";
+        fbx::event::warn("Sleep refused (" + std::to_string(r) + "): still awake");
+    }
     g_busy = false;
 }
 }  // namespace
+
+long SleepService::takeWake() noexcept {
+    const long long at = g_slept_at.exchange(0);
+    if (at == 0) return -1;
+    const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return static_cast<long>(now > at ? now - at : 0);
+}
 
 void SleepService::init(Hooks hooks) noexcept {
     std::lock_guard<std::mutex> lk(g_mutex);
