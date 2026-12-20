@@ -363,8 +363,18 @@ std::string sessionPath() {
     return dir + "/session";
 }
 
+// A tab that's gone, though the compositor may not have let go of its connection yet (a
+// window closing ends its tabs at once: the next Browser started asks for the session
+// before they're all dropped). Its end of the socket hung up.
+bool goneTab(const KeptTab& k) {
+    const auto socket = k.socket.lock();
+    if (!socket) return true;
+    pollfd p{socket->fd(), POLLIN, 0};
+    return ::poll(&p, 1, 0) == 1 && (p.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+}
+
 KeptTab* keptTabLocked(const IpcSocket* c) {
-    std::erase_if(g_kept_tabs, [](const KeptTab& k) { return k.socket.expired(); });
+    std::erase_if(g_kept_tabs, goneTab);   // (not saved in the session again, nor counted as open)
     for (KeptTab& k : g_kept_tabs)
         if (k.socket.lock().get() == c) return &k;
     return nullptr;
@@ -847,7 +857,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         } else {
             // Only for the first tab: with others open, they're the session.
             const bool others = std::any_of(g_kept_tabs.begin(), g_kept_tabs.end(), [&](const KeptTab& k) {
-                return !k.closed && k.socket.lock().get() != client.get();
+                return !k.closed && k.socket.lock().get() != client.get() && !goneTab(k);
             });
             if (!others) {
                 if (!kept) g_kept_tabs.push_back(KeptTab{client, {}, false});   // (a second start waits for this one)
