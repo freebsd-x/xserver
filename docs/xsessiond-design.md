@@ -342,7 +342,7 @@ live seat.
      session + write utmpx (connection = session); `SessiondSession` holds it for
      the desktop's lifetime, best-effort. Positive path needs the root daemon
      on a live seat.
-   - **1c — greetd inversion (deferred, §4d).** Daemon *execs* the session as an
+   - **1c — greetd inversion (approved 2026-12, the plan is §17).** Daemon *execs* the session as an
      arbitrary uid so PAM limits/env/creds apply to session processes. Needs
      `freebsdx` privileged; live-seat-only.
 
@@ -713,3 +713,95 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
 - VT 1 filling with `linux: … unsupported madvise behav 22` is the Linux
   ABI layer's console logging (`compat.linux.debug`), not the seat;
   `sysctl compat.linux.debug=0` silences it.
+
+## 17. Each person's own desktop (2026-12, approved)
+
+The goal, as on Windows and macOS: whoever signs in gets a desktop that *is*
+their account: their processes, their files, their settings, their rights.
+Today it isn't. `fbx-startx` starts `freebsdx` as whoever ran it (the
+developer's `wheel`), and a sign-in at the greeter only sets `USER` and starts
+the shell in that same process: every person's apps run as `wheel`, can read
+each other's files, and may use every root action.
+
+This is §10's phase 1c (the greetd inversion), now the plan rather than
+deferred. The pieces already there: PAM and utmpx in xsessiond (§4e, 1b), the
+native seat with one owner at a time (§16, `TakeSeat`), per-caller checks for
+disks, USB and accounts (`caller_uid`, `acc::isAdmin`), `--no-greeter`, and
+`XBUS_SOCKET` honoured by every app.
+
+### How it works
+
+```
+boot → rc.d xsessiond (root), xsessiond_desktop="YES"
+     → picks a free VT, opens its ttyv, setsid + TIOCSCTTY
+     → fork: setusercontext(xgreeter), exec freebsdx --greeter-only
+greeter (uid xgreeter) → Authenticate{user,pass} → ok + a one-time ticket
+        → StartSession{ticket} → xsessiond remembers it, the greeter exits
+xsessiond → greeter gone, seat free
+          → fork: pam_open_session, utmpx, setusercontext(LOGIN_SETALL) for
+            the user, chdir HOME, a clean environment (HOME, USER, LOGNAME,
+            SHELL, PATH, LANG from login.conf, XDG_RUNTIME_DIR =
+            /var/run/xdg/<user>, XBUS_SOCKET = $XDG_RUNTIME_DIR/freebsdx.sock)
+          → exec freebsdx --no-greeter (TakeSeat as the user)
+sign out → the user's freebsdx exits → pam_close_session, utmpx out,
+           every process of that session ended (its process group, then
+           what's left of the uid's processes started by it) → greeter again
+exit 75 (fbx-session restart) → the same user's desktop again, no greeter
+```
+
+- **The ticket.** StartSession names no user: only the ticket an
+  Authenticate on the same connection gave, valid once and for 30 s. A greeter
+  can't start a session for someone whose password it didn't have.
+- **`xgreeter`.** A system account the package makes (`pw useradd`, nologin,
+  home `/var/db/xgreeter`, no groups). The greeter needs no rights of its own:
+  devices come through xsessiond, and the user list and pictures are read as
+  they are now (pictures in homes that aren't world-readable: xsessiond hands
+  them over, as for Accounts).
+- **One seat owner.** xsessiond already lets one compositor hold the seat. A
+  session's compositor may take it only if xsessiond started it (its pid) or
+  it is the same uid; the greeter's TakeSeat is refused while a session holds
+  the seat.
+- **Root actions by who's asking.** With the desktop running as the person,
+  `peer_uid` means something. Root actions (Wi-Fi, VPN, updates, shut down,
+  disks, accounts, time) are done for an administrator (in `wheel`, as
+  Accounts already decides). Anyone else gets `-EACCES`, and Settings says
+  "Ask an administrator"; the one at the screen may still use their own USB
+  stick, phone and home snapshot, as now. Shutdown and restart are allowed to
+  whoever is at the screen (as on a laptop) when no one else is signed in.
+- **What may run.** Only the compositors listed in `xsessiond_compositor`,
+  as now; the greeter and every session are execs of those paths.
+- **Crash loops.** A greeter or session that dies within 10 s of starting,
+  five times running, stops the loop: xsessiond gives the VT back to the text
+  console and logs it. Ctrl+Alt+F1 (a getty on ttyv0) is always the way out.
+- **Off switch.** `sysrc xsessiond_desktop=NO; service xsessiond restart`
+  from the console. `fbx-startx` stays as it is, for development.
+
+### Single-user assumptions to clear first
+- `/tmp/freebsdx.sock`, the fallback in 63 places, must not be the place two
+  sessions meet: each session's socket is under its own `XDG_RUNTIME_DIR`,
+  which xsessiond makes (0700, the user's) and removes at sign-out.
+- Per-user state already under `$HOME` (`~/.config/freebsdx`, `~/.freebsdx`,
+  `~/.local/state/freebsdx`) is fine. Machine-wide state the compositor writes
+  (Wi-Fi, time, update stamps) goes through xsessiond instead.
+- The greeter's own settings (keyboard layout, the last user) move from the
+  developer's home to `/var/db/xgreeter`.
+- Tools that look for "the" desktop (`fbx-screenshot`, `xlog`,
+  `fbx-session`) look for the caller's own.
+
+### Steps (each one tested before the next)
+1. **The greeter at boot** as `xgreeter`, on a VT xsessiond picks; it ends
+   once the password is right (the session itself still started the old way,
+   for this step only). Headless: a test mode runs it without a VT
+   (`XSESSIOND_FAKE_VT`) and with a made-up `xgreeter` account.
+2. **The session as the user**: ticket, `pam_open_session`,
+   `setusercontext`, the clean environment, the socket in `XDG_RUNTIME_DIR`,
+   the seat handed over.
+3. **Sign-out** back to the greeter; restart (exit 75) back to the same
+   desktop; crash-loop stop.
+4. **Root actions for administrators only**, "Ask an administrator"
+   elsewhere.
+5. Later: switching user without signing out (a second session on its own
+   VT, the seat moved between them: §6).
+
+Steps 1–3 need the user's install and a live try (rc.d, root, the real
+VT); each is first proven headless with the test hooks.
