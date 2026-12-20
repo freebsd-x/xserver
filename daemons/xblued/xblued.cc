@@ -46,6 +46,7 @@
 #include <sstream>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern char** environ;
@@ -101,9 +102,12 @@ bool peer_allowed(int fd) {
 class SocketHci final : public HciIo {
 public:
     int fd = -1;
+    int last_errno = 0;   // the last failed send's
     bool send(const hci::Packet& p) override {
         if (fd < 0) return false;
-        return ::send(fd, p.data(), p.size(), 0) == static_cast<ssize_t>(p.size());
+        if (::send(fd, p.data(), p.size(), 0) == static_cast<ssize_t>(p.size())) return true;
+        last_errno = errno;
+        return false;
     }
 };
 
@@ -323,7 +327,18 @@ int main() {
         if (io.fd < 0) return;
         ::close(io.fd);
         io.fd = -1;
-        std::fprintf(stderr, "xblued: adapter %s gone\n", g_node.c_str());
+        const int why = std::exchange(io.last_errno, 0);
+        // Not root: the controller's there, but its commands that change it are
+        // refused (ng_btsocket lets anyone read it and look round, no more). Said
+        // once, then tried again slowly: not "up, gone" every few seconds.
+        if (why == EPERM || why == EACCES) {
+            static bool said = false;
+            if (!said) std::fprintf(stderr, "xblued: %s refused its commands (%s): xblued runs as root\n", g_node.c_str(), std::strerror(why));
+            said = true;
+            next_try = now_ms() + 60000;
+        } else {
+            std::fprintf(stderr, "xblued: adapter %s gone%s%s\n", g_node.c_str(), why ? ": " : "", why ? std::strerror(why) : "");
+        }
         ad.detach();
     };
 
