@@ -1,8 +1,10 @@
 #include "xserver/audio_service.h"
+#include "xserver/bluetooth_audio.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
 #include <iostream>
+#include <cerrno>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -89,6 +91,7 @@ bool AudioService::init() noexcept {
 }
 
 void AudioService::shutdown() noexcept {
+    bluetoothaudio::stopAll();
     if (!running_) return;
     running_ = false;
     if (audio_thread_.joinable()) audio_thread_.join();
@@ -257,6 +260,16 @@ void AudioService::audioThreadLoop() noexcept {
         auto outputFor = [&](const std::string& path) -> Output& {
             auto [it, inserted] = outputs.try_emplace(path);
             Output& o = it->second;
+            // Bluetooth: its stream's socket while it plays; asked again each block
+            // till then (it comes and goes; nothing to remember a failure by).
+            if (bluetoothaudio::isBluetoothPath(path) && o.fd < 0) {
+                o.fd = silent_ ? -1 : bluetoothaudio::outputFd(path);
+                if (o.mix.empty()) {
+                    o.mix.assign(mix_frames * 2, 0);
+                    o.equalizer.configure(eq_gains, static_cast<double>(dsp_sample_rate_));
+                }
+                return o;
+            }
             if (inserted) {
                 if (path == init_path && dsp_fd_ >= 0) { o.fd = dsp_fd_; o.owned = false; }
                 else o.fd = openOutput(silent_ ? "/dev/null" : path, dsp_sample_rate_);
@@ -316,7 +329,16 @@ void AudioService::audioThreadLoop() noexcept {
             for (size_t i = 0; i < mix_frames * 2; ++i)
                 out_buffer[i] = static_cast<int16_t>(std::clamp(o.mix[i], -32768, 32767));
             auto written = ::write(o.fd, out_buffer.data(), mix_bytes);
-            (void)written;
+            if (written < 0 && bluetoothaudio::isBluetoothPath(path) && errno != EAGAIN) {
+                ::close(o.fd);        // its stream ended: asked for again next block
+                o.fd = -1;
+            }
+        }
+        // A Bluetooth output no one plays on now (the default went back): let it go.
+        for (auto& [path, o] : outputs) {
+            if (o.used || o.fd < 0 || !bluetoothaudio::isBluetoothPath(path)) continue;
+            ::close(o.fd);
+            o.fd = -1;
         }
 
         const uint32_t sleep_us =
@@ -354,6 +376,29 @@ void AudioService::setAppRoute(const std::string& app, const std::string& path) 
 std::string AudioService::defaultSinkPath() noexcept {
     std::lock_guard<std::mutex> lock(clients_mutex_);
     return default_sink_path_;
+}
+
+void AudioService::useSink(const std::string& path) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex_);
+        if (default_sink_path_ == path) return;
+        if (!bluetoothaudio::isBluetoothPath(default_sink_path_)) sink_before_bt_ = default_sink_path_;
+        default_sink_path_ = path;
+    }
+    std::cout << "[AudioService] Default sink → " << path << "\n";
+    broadcastVolumeChanged();
+}
+
+void AudioService::sinkGone(const std::string& path) noexcept {
+    std::string now;
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex_);
+        if (default_sink_path_ != path) return;
+        default_sink_path_ = sink_before_bt_.empty() ? "/dev/dsp" : sink_before_bt_;
+        now = default_sink_path_;
+    }
+    std::cout << "[AudioService] " << path << " gone: default sink → " << now << "\n";
+    broadcastVolumeChanged();
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────

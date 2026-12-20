@@ -4,6 +4,7 @@
 #include "xserver/async_shell.h"
 #include "xserver/hci.h"
 #include "xserver/xblued_client.h"
+#include "xserver/bluetooth_audio.h"
 #include <chrono>
 #include <poll.h>
 #include <algorithm>
@@ -98,6 +99,9 @@ void startXbluedEvents() {
                             broadcastDevice(kind == xblued::Reply::DeviceFound ? shared::BluetoothOpcode::DeviceFound
                                                                                : shared::BluetoothOpcode::DeviceChanged,
                                             toShared(d));
+                            if (kind == xblued::Reply::DeviceChanged)
+                                bluetoothaudio::deviceChanged(d.addr, d.cod, d.flags & xblued::kDevPaired,
+                                                              d.flags & xblued::kDevConnected);
                         } else if (kind == xblued::Reply::PairingDone && m->payload.size() == 6) {
                             hci::BdAddr a;
                             std::memcpy(a.b.data(), m->payload.data(), 6);

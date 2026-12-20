@@ -49,6 +49,10 @@ public:
     [[nodiscard]] std::vector<StreamInfo> streams() noexcept;
     void setAppRoute(const std::string& app, const std::string& path) noexcept;
     [[nodiscard]] std::string defaultSinkPath() noexcept;
+    // A Bluetooth output began playing: everything plays there now (the output
+    // before is kept to go back to). sinkGone: it stopped; back, if it was in use.
+    void useSink(const std::string& path) noexcept;
+    void sinkGone(const std::string& path) noexcept;
 
     // All that apps play, mixed as loud as each plays it, whatever the speakers are set
     // to: for a recording. Called on the sound thread; null: no longer. 16 bits, stereo.
@@ -103,6 +107,7 @@ private:
     Listener listener_;                                  // guarded by clients_mutex_
     std::string default_sink_path_{"/dev/dsp"};          // guarded by clients_mutex_
     std::map<std::string, std::string> app_routes_;      // app → /dev/dspN; clients_mutex_
+    std::string sink_before_bt_;                         // clients_mutex_
 };
 
 } // namespace fbx::xserver

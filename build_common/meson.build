@@ -179,6 +179,8 @@ xbus_service_srcs = files(
   '../src/sleep_service.cc',
   '../src/backlight_service.cc',
   '../src/bluetooth_service.cc',
+  '../src/a2dp_source.cc',
+  '../src/bluetooth_audio.cc',
   '../src/xblued_client.cc',
   '../src/vpn_service.cc',
   '../src/screenshot_service.cc',
