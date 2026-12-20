@@ -312,6 +312,14 @@ void noteTitled(uint32_t surface_id) noexcept {
 void swapsOverdue() noexcept {
     if (g_waiting_swaps.empty()) return;
     const auto now = std::chrono::steady_clock::now();
+    // (Said: a new page's window shown before it was ready is a dark or blank moment;
+    // this tells which wait ran out, and what it hadn't got.)
+    for (const WaitingSwap& w : g_waiting_swaps) {
+        if (now < w.by) continue;
+        const auto d = g_drawn_size.find(w.new_id);
+        std::fprintf(stderr, "[swap] window %u shown in %u's place unready after 1.5 s: %s\n", w.new_id, w.old_id,
+                     d == g_drawn_size.end() ? "nothing drawn yet" : ready(w) ? "ready" : "drawn, not at its size or not titled");
+    }
     doSwaps([&](const WaitingSwap& s) { return now >= s.by || !g_surface_clients.contains(s.new_id); });
 }
 // Show the next frame whatever it holds (the display may not be showing ours).
