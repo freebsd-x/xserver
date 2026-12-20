@@ -99,11 +99,26 @@ bool peer_allowed(int fd) {
 
 // ── The controller ──────────────────────────────────────────────────────────
 
+// XBLUED_TRACE=1: each command's opcode and each event's code and status byte on
+// stderr (never their parameters: some carry link keys).
+bool g_trace = false;
+
+void trace_event(std::span<const uint8_t> p) {
+    if (!g_trace || p.size() < 4 || p[0] != hci::kEventPkt) return;
+    if (p[1] == hci::ev::CommandComplete && p.size() >= 7)
+        std::fprintf(stderr, "xblued: < complete %04x status %02x\n", p[4] | (p[5] << 8), p[6]);
+    else if (p[1] == hci::ev::CommandStatus && p.size() >= 7)
+        std::fprintf(stderr, "xblued: < status %04x status %02x\n", p[5] | (p[6] << 8), p[3]);
+    else
+        std::fprintf(stderr, "xblued: < event %02x first byte %02x\n", p[1], p[3]);
+}
+
 class SocketHci final : public HciIo {
 public:
     int fd = -1;
     int last_errno = 0;   // the last failed send's
     bool send(const hci::Packet& p) override {
+        if (g_trace && p.size() >= 3) std::fprintf(stderr, "xblued: > command %04x\n", p[1] | (p[2] << 8));
         if (fd < 0) return false;
         if (::send(fd, p.data(), p.size(), 0) == static_cast<ssize_t>(p.size())) return true;
         last_errno = errno;
@@ -148,14 +163,19 @@ void load_db(Adapter& ad) {
 bool save_db(const Adapter& ad) {
     const std::string dir = g_db_path.substr(0, g_db_path.rfind('/'));
     if (!dir.empty()) (void)::mkdir(dir.c_str(), 0700);
+    // 0600 from the start: it holds the link keys.
     const std::string tmp = g_db_path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out) return false;
-        out << formatDeviceDb(ad.devices());
-        if (!out.flush()) return false;
+    (void)::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    const std::string text = formatDeviceDb(ad.devices());
+    size_t off = 0;
+    while (off < text.size()) {
+        const ssize_t w = ::write(fd, text.data() + off, text.size() - off);
+        if (w <= 0) { if (w < 0 && errno == EINTR) continue; ::close(fd); ::unlink(tmp.c_str()); return false; }
+        off += static_cast<size_t>(w);
     }
-    ::chmod(tmp.c_str(), 0600);
+    if (::fsync(fd) != 0 || ::close(fd) != 0) { ::unlink(tmp.c_str()); return false; }
     return ::rename(tmp.c_str(), g_db_path.c_str()) == 0;
 }
 
@@ -212,7 +232,7 @@ bool dispatch(int fd, Client& c, Adapter& ad, const uint8_t* buf, size_t n) {
     const uint8_t* payload = buf + sizeof(Header);
     const auto op = static_cast<Opcode>(h.kind);
     if (op == Opcode::Hello) {
-        send_msg(fd, Reply::Welcome, h.serial, c.peer_ok ? kCapDiscovery : 0);
+        send_msg(fd, Reply::Welcome, h.serial, c.peer_ok ? kCapDiscovery | kCapPairing : 0);
         return true;
     }
     if (!c.peer_ok) {
@@ -246,6 +266,19 @@ bool dispatch(int fd, Client& c, Adapter& ad, const uint8_t* buf, size_t n) {
                  static_cast<uint32_t>(out.size() * sizeof(DeviceInfo)));
         break;
     }
+    case Opcode::Pair:
+    case Opcode::Connect:
+    case Opcode::Disconnect: {
+        if (h.len != 6) { send_msg(fd, Reply::Error, h.serial, -EINVAL); break; }
+        hci::BdAddr a;
+        std::memcpy(a.b.data(), payload, 6);
+        const int32_t r = op == Opcode::Pair ? ad.pair(a, now) : op == Opcode::Connect ? ad.connect(a, now)
+                                                                                       : ad.disconnect(a, now);
+        std::fprintf(stderr, "xblued: %s %s: %d\n", op == Opcode::Pair ? "pair" : op == Opcode::Connect ? "connect" : "disconnect",
+                     a.str().c_str(), r);
+        send_msg(fd, Reply::Result, h.serial, r);
+        break;
+    }
     case Opcode::Forget: {
         if (h.len != 6) { send_msg(fd, Reply::Error, h.serial, -EINVAL); break; }
         hci::BdAddr a;
@@ -274,6 +307,7 @@ std::string socket_path() {
 int main() {
     const std::string path = socket_path();
     load_allowed(::getenv("XBLUED_COMPOSITOR"));
+    if (const char* t = ::getenv("XBLUED_TRACE"); t && t[0] == '1') g_trace = true;
     if (const char* p = ::getenv("XBLUED_DB"); p && p[0] == '/') g_db_path = p;
     if (const char* p = ::getenv("XBLUED_NODE"); p && p[0]) g_node = p;
     if (const char* p = ::getenv("XBLUED_FAKE_HCI_FD"); p && p[0]) {
@@ -310,6 +344,17 @@ int main() {
         [&] { AdapterInfo a = adapter_info(ad); push_all(Reply::AdapterChanged, &a, sizeof(a)); },
         [&](const Device& d) { DeviceInfo i = device_info(d); push_all(Reply::DeviceFound, &i, sizeof(i)); },
         [&] { push_all(Reply::DiscoveryDone, nullptr, 0); },
+        [&](const Device& d) {
+            DeviceInfo i = device_info(d);
+            push_all(Reply::DeviceChanged, &i, sizeof(i));
+            if (d.paired && !save_db(ad))
+                std::fprintf(stderr, "xblued: can't write %s: %s\n", g_db_path.c_str(), std::strerror(errno));
+        },
+        [&](const hci::BdAddr& a, int32_t result) {
+            std::fprintf(stderr, "xblued: pairing with %s: %s\n", a.str().c_str(), result == 0 ? "done" : std::strerror(-result));
+            for (const auto& [fd, c] : g_clients)
+                if (c.peer_ok) send_msg(fd, Reply::PairingDone, kPushSerial, result, a.b.data(), 6);
+        },
     });
     load_db(ad);
 
@@ -381,7 +426,10 @@ int main() {
         if (io.fd >= 0 && pfds[2].revents) {
             uint8_t pkt[1024];
             const ssize_t n = ::recv(io.fd, pkt, sizeof(pkt), 0);
-            if (n > 0) ad.onPacket(std::span<const uint8_t>(pkt, static_cast<size_t>(n)), t);
+            if (n > 0) {
+                trace_event(std::span<const uint8_t>(pkt, static_cast<size_t>(n)));
+                ad.onPacket(std::span<const uint8_t>(pkt, static_cast<size_t>(n)), t);
+            }
             else if (n == 0 || (errno != EAGAIN && errno != EINTR)) lose_adapter();
         }
 

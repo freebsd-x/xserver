@@ -24,8 +24,8 @@ namespace fbx::xserver {
 // Requests use one connection (called from the event loop; xblued answers at
 // once). Its events — devices found while scanning — come in on a second
 // connection read by a background thread and go out as the usual DeviceFound
-// broadcasts. Without xblued the old hccontrol path below still works; pairing
-// and connecting stay on it until xblued's phases 2 and 3.
+// broadcasts. Without xblued the old hccontrol path below still works. Connect
+// pairs a device that isn't yet (the shell has no separate Pair button).
 namespace {
 
 int64_t steadyMs() {
@@ -90,11 +90,19 @@ void startXbluedEvents() {
                     (void)::poll(&p, 1, 1000);
                     if (!c->pump()) break;
                     while (auto m = c->nextPush()) {
-                        if (m->hdr.kind == static_cast<uint16_t>(xblued::Reply::DeviceFound) &&
+                        const auto kind = static_cast<xblued::Reply>(m->hdr.kind);
+                        if ((kind == xblued::Reply::DeviceFound || kind == xblued::Reply::DeviceChanged) &&
                             m->payload.size() == sizeof(xblued::DeviceInfo)) {
                             xblued::DeviceInfo d{};
                             std::memcpy(&d, m->payload.data(), sizeof(d));
-                            broadcastDevice(shared::BluetoothOpcode::DeviceFound, toShared(d));
+                            broadcastDevice(kind == xblued::Reply::DeviceFound ? shared::BluetoothOpcode::DeviceFound
+                                                                               : shared::BluetoothOpcode::DeviceChanged,
+                                            toShared(d));
+                        } else if (kind == xblued::Reply::PairingDone && m->payload.size() == 6) {
+                            hci::BdAddr a;
+                            std::memcpy(a.b.data(), m->payload.data(), 6);
+                            std::cout << "[BluetoothService] xblued: pairing with " << a.str() << ": "
+                                      << (m->hdr.result == 0 ? std::string("done") : std::strerror(-m->hdr.result)) << "\n";
                         }
                     }
                 }
@@ -268,15 +276,11 @@ void BluetoothService::runScan() noexcept {
 }
 
 // ── Through xblued ────────────────────────────────────────────────────────────
-// true = handled (replied); false = xblued isn't there or this request stays on
-// the legacy path (Connect / Disconnect / Pair, until phases 2–3).
+// true = handled (replied); false = xblued isn't there (the legacy path then).
 bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& client,
                                          const shared::XBusMessage& msg) noexcept {
     using namespace shared;
     const auto op = static_cast<BluetoothOpcode>(msg.opcode_);
-    if (op == BluetoothOpcode::Connect || op == BluetoothOpcode::Disconnect || op == BluetoothOpcode::Pair)
-        return false;
-
     std::lock_guard<std::mutex> lk(g_xb_mutex);
     xblued::Client* xb = xbluedLocked();
     if (!xb) return false;
@@ -336,6 +340,25 @@ bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& clien
             pg.has_more_   = (page + 1 < devs->size()) ? 1u : 0u;
         }
         std::memcpy(resp.payload_, &pg, sizeof(pg));
+        send();
+        return true;
+    }
+    case BluetoothOpcode::Pair:
+    case BluetoothOpcode::Connect:
+    case BluetoothOpcode::Disconnect: {
+        if (!(xb->caps() & xblued::kCapPairing)) return false;     // an xblued from before pairing
+        BluetoothDeviceRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.addr_.str_[sizeof(req.addr_.str_) - 1] = '\0';
+        auto a = hci::BdAddr::parse(req.addr_.str_);
+        if (!a) { send(); return true; }
+        const int32_t r = op == BluetoothOpcode::Pair      ? xb->pair(a->b.data())
+                        : op == BluetoothOpcode::Connect   ? xb->connect(a->b.data())
+                                                           : xb->disconnect(a->b.data());
+        if (r == -EIO) return false;
+        std::cout << "[BluetoothService] xblued: "
+                  << (op == BluetoothOpcode::Pair ? "pair " : op == BluetoothOpcode::Connect ? "connect " : "disconnect ")
+                  << req.addr_.str_ << " (" << r << ")\n";
         send();
         return true;
     }

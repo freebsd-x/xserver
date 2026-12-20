@@ -14,10 +14,12 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +37,11 @@ struct Device {
     // For a remote name request.
     uint8_t  page_scan_rep_mode = 0;
     uint16_t clock_offset = 0;
+    // From pairing: the link key it's known by (kept in the database), and the
+    // connection while there is one.
+    std::optional<hci::LinkKey> link_key;
+    uint8_t key_type = 0;
+    std::optional<uint16_t> handle;
 };
 
 class HciIo {
@@ -47,6 +54,10 @@ struct Callbacks {
     std::function<void()>              adapter_changed;   // present/powered/discovering/address
     std::function<void(const Device&)> device_found;      // new device or new name/RSSI
     std::function<void()>              discovery_done;
+    std::function<void(const Device&)> device_changed = nullptr;   // paired / connected / its key
+    // A pair() ended: 0, or a negative errno (-EHOSTDOWN not reached, -EACCES refused,
+    // -ETIMEDOUT, -ECONNRESET the link dropped, -ENODEV the adapter went).
+    std::function<void(const hci::BdAddr&, int32_t)> pairing_done = nullptr;
 };
 
 class Adapter {
@@ -54,6 +65,7 @@ public:
     static constexpr int64_t kCommandTimeoutMs = 2000;
     static constexpr int64_t kNameTimeoutMs    = 10000;
     static constexpr uint8_t kInquiryUnits     = 8;       // × 1.28 s ≈ 10 s
+    static constexpr int64_t kPairTimeoutMs    = 40000;   // connect, pair, keys
     // Major class computer, minor laptop.
     static constexpr uint32_t kClassOfDevice   = (0x01 << 8) | (0x03 << 2);
 
@@ -70,6 +82,7 @@ public:
         waiting_.reset();
         names_todo_.clear();
         name_in_flight_.reset();
+        if (pairing_) finishPairing(-ENODEV);
         enqueue(hci::reset());
         enqueue(hci::readBdAddr());
         // Results with RSSI (1), not extended ones (2): asked for extended results, the
@@ -77,6 +90,10 @@ public:
         // seen in every scan in modes 0 and 1, in none of four in mode 2). Names come by
         // a remote name request after (as for results without one).
         enqueue(hci::writeInquiryMode(1));
+        // Secure Simple Pairing (2.1): its events, and the mode on. (A controller
+        // without it refuses both; pairing then is by PIN.)
+        enqueue(hci::setEventMask(hci::kEventMask));
+        enqueue(hci::writeSimplePairingMode(true));
         enqueue(hci::writeClassOfDevice(kClassOfDevice));
         enqueue(hci::writeLocalName(local_name));
         enqueue(hci::writeScanEnable(scanMode()));
@@ -93,7 +110,8 @@ public:
         waiting_.reset();
         names_todo_.clear();
         name_in_flight_.reset();
-        for (auto& [a, d] : devices_) { d.connected = false; d.in_range = false; }
+        for (auto& [a, d] : devices_) { d.connected = false; d.in_range = false; d.handle.reset(); }
+        if (pairing_) finishPairing(-ENODEV);
         if (was) changed();
     }
 
@@ -130,6 +148,44 @@ public:
         return 0;
     }
 
+    // Pair with `a` (asked for by the user): connect, authenticate, and answer the
+    // pairing as a device with no screen or keys (Secure Simple Pairing "Just Works";
+    // a legacy one gets PIN 0000). Pairing is accepted only while it's been asked for,
+    // for that device: anything else nearby asking to pair is refused. The result
+    // comes by pairing_done. With `fresh` false (connect()) a key it's known by is
+    // kept and given when the device asks; it pairs only if it has none.
+    int32_t pair(const hci::BdAddr& a, int64_t now, bool fresh = true) {
+        if (!present_) return -ENODEV;
+        if (!powered_) return -ENETDOWN;
+        if (pairing_) return -EBUSY;
+        Device& d = devices_[a];
+        d.addr = a;
+        if (fresh) d.link_key.reset();   // (asked again: a new key, not the old one)
+        pairing_ = Pairing{a, now + kPairTimeoutMs, d.handle};
+        if (discovering_) enqueue(hci::inquiryCancel());
+        if (d.handle) enqueue(hci::authenticationRequested(*d.handle));
+        else enqueue(hci::createConnection(a, d.page_scan_rep_mode, d.clock_offset ? static_cast<uint16_t>(d.clock_offset | 0x8000) : 0));
+        pump(now);
+        return 0;
+    }
+
+    // Connect to `a`: a paired device with its key, any other by pairing.
+    int32_t connect(const hci::BdAddr& a, int64_t now) {
+        if (const auto it = devices_.find(a); it != devices_.end() && it->second.connected && it->second.paired) return 0;
+        return pair(a, now, false);
+    }
+
+    // End the link to `a`. -ENOTCONN if there's none.
+    int32_t disconnect(const hci::BdAddr& a, int64_t now) {
+        const auto it = devices_.find(a);
+        if (it == devices_.end() || !it->second.handle) return -ENOTCONN;
+        enqueue(hci::disconnect(*it->second.handle));
+        pump(now);
+        return 0;
+    }
+
+    [[nodiscard]] bool pairing() const { return pairing_.has_value(); }
+
     // Remember a paired device (from the device database).
     void addKnown(Device d) {
         d.paired = true;
@@ -141,6 +197,7 @@ public:
     // Drop a device. false: not known.
     bool forget(const hci::BdAddr& a) {
         if (name_in_flight_ && *name_in_flight_ == a) name_in_flight_.reset();
+        if (pairing_ && pairing_->addr == a) finishPairing(-ECANCELED);
         std::erase(names_todo_, a);
         return devices_.erase(a) > 0;
     }
@@ -167,6 +224,26 @@ public:
         case hci::ev::RemoteNameRequestComplete:
             if (auto r = hci::parseRemoteName(*e)) onRemoteName(*r, now);
             break;
+        case hci::ev::ConnectionComplete:
+            if (auto c = hci::parseConnectionComplete(*e)) onConnected(*c, now);
+            break;
+        case hci::ev::DisconnectionComplete:
+            if (auto h = hci::parseHandleStatus(*e)) onDisconnected(*h);
+            break;
+        case hci::ev::AuthenticationComplete:
+            if (auto h = hci::parseHandleStatus(*e)) onAuthenticated(*h, now);
+            break;
+        case hci::ev::LinkKeyNotification:
+            if (auto k = hci::parseLinkKeyNotification(*e)) onLinkKey(*k);
+            break;
+        case hci::ev::LinkKeyRequest:
+        case hci::ev::PinCodeRequest:
+        case hci::ev::IoCapabilityRequest:
+        case hci::ev::UserConfirmationRequest:
+        case hci::ev::UserPasskeyRequest:
+        case hci::ev::SimplePairingComplete:
+            if (auto a = hci::eventAddr(*e)) onPairingQuestion(e->code, *a, e->params, now);
+            break;
         default:
             break;
         }
@@ -183,6 +260,7 @@ public:
             name_in_flight_.reset();
             nextName(now);
         }
+        if (pairing_ && now >= pairing_->deadline) finishPairing(-ETIMEDOUT);
     }
 
     // How long the loop may sleep (ms), -1 for no deadline.
@@ -195,6 +273,7 @@ public:
         };
         if (waiting_) take(waiting_->second + kCommandTimeoutMs);
         if (name_in_flight_) take(name_deadline_);
+        if (pairing_) take(pairing_->deadline);
         return static_cast<int>(t);
     }
 
@@ -239,6 +318,11 @@ private:
     }
 
     void onCommandStatus(const hci::CommandStatus& s, int64_t now) {
+        if (pairing_ && s.status != 0 && (s.opcode == hci::op::CreateConnection || s.opcode == hci::op::AuthenticationRequested)) {
+            settle(s.opcode, now);
+            finishPairing(s.opcode == hci::op::CreateConnection ? -EHOSTDOWN : -EACCES);
+            return;
+        }
         if (s.opcode == hci::op::Inquiry && s.status != 0 && discovering_) {
             discovering_ = false;                     // refused: nothing to wait for
             changed();
@@ -312,6 +396,112 @@ private:
 
     void changed() { if (cb_.adapter_changed) cb_.adapter_changed(); }
 
+    // ── Connections and pairing ─────────────────────────────────────────────
+    struct Pairing {
+        hci::BdAddr addr;
+        int64_t deadline = 0;
+        std::optional<uint16_t> handle;
+    };
+
+    bool pairingWith(const hci::BdAddr& a) const { return pairing_ && pairing_->addr == a; }
+    void deviceChanged(const Device& d) { if (cb_.device_changed) cb_.device_changed(d); }
+
+    void finishPairing(int32_t result) {
+        if (!pairing_) return;
+        const hci::BdAddr a = pairing_->addr;
+        pairing_.reset();
+        if (auto it = devices_.find(a); it != devices_.end()) {
+            if (result == 0) it->second.paired = true;
+            deviceChanged(it->second);
+        }
+        if (cb_.pairing_done) cb_.pairing_done(a, result);
+    }
+
+    void onConnected(const hci::ConnectionComplete& c, int64_t now) {
+        if (c.link_type != 0x01) return;                       // ACL only (not SCO)
+        const bool asked = pairingWith(c.addr);
+        if (c.status != 0) {
+            if (asked) finishPairing(c.status == 0x04 ? -EHOSTDOWN : -ECONNREFUSED);   // 0x04: page timeout
+            return;
+        }
+        Device& d = devices_[c.addr];
+        d.addr = c.addr;
+        d.connected = true;
+        d.handle = c.handle;
+        deviceChanged(d);
+        if (asked) {
+            pairing_->handle = c.handle;
+            enqueue(hci::authenticationRequested(c.handle));
+            pump(now);
+        }
+    }
+
+    void onDisconnected(const hci::HandleStatus& h) {
+        if (h.status != 0) return;
+        for (auto& [a, d] : devices_)
+            if (d.handle == h.handle) {
+                d.handle.reset();
+                d.connected = false;
+                deviceChanged(d);
+                if (pairing_ && pairing_->handle == h.handle) finishPairing(-ECONNRESET);
+                return;
+            }
+    }
+
+    void onAuthenticated(const hci::HandleStatus& h, int64_t now) {
+        if (!pairing_ || pairing_->handle != h.handle) return;
+        const auto it = devices_.find(pairing_->addr);
+        if (h.status != 0 || it == devices_.end() || !it->second.link_key) {
+            finishPairing(-EACCES);
+            return;
+        }
+        enqueue(hci::setConnectionEncryption(h.handle, true));
+        pump(now);
+        finishPairing(0);
+    }
+
+    void onLinkKey(const hci::LinkKeyNote& k) {
+        // Only for a device being paired, or one paired before (a key changed on the
+        // link): never a key from a pairing nobody asked for.
+        const auto it = devices_.find(k.addr);
+        if (it == devices_.end() || !(pairingWith(k.addr) || it->second.paired)) return;
+        it->second.link_key = k.key;
+        it->second.key_type = k.type;
+        if (it->second.paired) deviceChanged(it->second);     // (its new key to keep)
+    }
+
+    void onPairingQuestion(uint8_t code, const hci::BdAddr& a, std::span<const uint8_t> params, int64_t now) {
+        const bool asked = pairingWith(a);
+        const auto it = devices_.find(a);
+        switch (code) {
+        case hci::ev::LinkKeyRequest:
+            if (it != devices_.end() && it->second.link_key) enqueue(hci::linkKeyRequestReply(a, *it->second.link_key));
+            else enqueue(hci::linkKeyRequestNegativeReply(a));
+            break;
+        case hci::ev::PinCodeRequest:
+            if (asked) enqueue(hci::pinCodeRequestReply(a, "0000"));
+            else enqueue(hci::pinCodeRequestNegativeReply(a));
+            break;
+        case hci::ev::IoCapabilityRequest:
+            if (asked) enqueue(hci::ioCapabilityRequestReply(a, 0x03, 0x02));   // no input or output; dedicated bonding
+            else enqueue(hci::ioCapabilityRequestNegativeReply(a));
+            break;
+        case hci::ev::UserConfirmationRequest:
+            if (asked) enqueue(hci::userConfirmationRequestReply(a));          // Just Works
+            else enqueue(hci::userConfirmationRequestNegativeReply(a));
+            break;
+        case hci::ev::UserPasskeyRequest:
+            enqueue(hci::userPasskeyRequestNegativeReply(a));                  // (we said we've no keys)
+            break;
+        case hci::ev::SimplePairingComplete:
+            if (asked && !params.empty() && params[0] != 0) finishPairing(-EACCES);
+            return;
+        default:
+            return;
+        }
+        pump(now);
+    }
+
     HciIo&    io_;
     Callbacks cb_;
     bool present_ = false;
@@ -325,11 +515,13 @@ private:
     std::optional<hci::BdAddr> name_in_flight_;
     int64_t name_deadline_ = 0;
     std::map<hci::BdAddr, Device> devices_;
+    std::optional<Pairing> pairing_;
 };
 
 // ── Device database ─────────────────────────────────────────────────────────
-// Paired devices, one per line: "AA:BB:CC:DD:EE:FF<TAB>cod-hex<TAB>name".
-// Phase 1 only reads, forgets and rewrites it; pairing (phase 2) adds to it.
+// Paired devices, one per line: "AA:BB:CC:DD:EE:FF<TAB>cod-hex<TAB>name<TAB>key", the
+// key 32 hex digits (as the controller gave it), ":" and its type. (Lines from before
+// pairing have no key.) The file is root's, mode 0600: the keys are the pairing.
 
 inline std::vector<Device> parseDeviceDb(std::string_view text) {
     std::vector<Device> out;
@@ -354,7 +546,26 @@ inline std::vector<Device> parseDeviceDb(std::string_view text) {
             if (v < 0) { d.cod = 0; break; }
             d.cod = d.cod * 16 + static_cast<uint32_t>(v);
         }
-        if (t2 != std::string_view::npos) d.name = std::string(line.substr(t2 + 1));
+        if (t2 != std::string_view::npos) {
+            const size_t t3 = line.find('\t', t2 + 1);
+            d.name = std::string(line.substr(t2 + 1, (t3 == std::string_view::npos ? line.size() : t3) - t2 - 1));
+            if (t3 != std::string_view::npos) {
+                const std::string_view k = line.substr(t3 + 1);
+                hci::LinkKey key{};
+                bool ok = k.size() >= 32;
+                for (size_t i = 0; ok && i < 32; ++i) {
+                    const char c = k[i];
+                    const int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+                                : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+                    if (v < 0) ok = false;
+                    else key[i / 2] = static_cast<uint8_t>(key[i / 2] * 16 + v);
+                }
+                if (ok) {
+                    d.link_key = key;
+                    if (k.size() > 33 && k[32] == ':') d.key_type = static_cast<uint8_t>(std::atoi(std::string(k.substr(33)).c_str()));
+                }
+            }
+        }
         d.paired = true;
         out.push_back(std::move(d));
     }
@@ -362,14 +573,20 @@ inline std::vector<Device> parseDeviceDb(std::string_view text) {
 }
 
 inline std::string formatDeviceDb(const std::map<hci::BdAddr, Device>& devices) {
-    std::string out = "# xblued paired devices: address, class of device, name\n";
+    std::string out = "# xblued paired devices: address, class of device, name, link key:type\n";
     for (const auto& [a, d] : devices) {
         if (!d.paired) continue;
         char cod[16];
         std::snprintf(cod, sizeof(cod), "%06x", d.cod & 0xFFFFFF);
         std::string name;
         for (char c : d.name) name += (c == '\n' || c == '\t') ? ' ' : c;
-        out += a.str() + "\t" + cod + "\t" + name + "\n";
+        out += a.str() + "\t" + cod + "\t" + name;
+        if (d.link_key) {
+            char key[40];
+            for (size_t i = 0; i < 16; ++i) std::snprintf(key + 2 * i, 3, "%02x", (*d.link_key)[i]);
+            out += "\t" + std::string(key, 32) + ":" + std::to_string(d.key_type);
+        }
+        out += "\n";
     }
     return out;
 }

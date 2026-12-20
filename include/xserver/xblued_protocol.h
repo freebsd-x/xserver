@@ -27,6 +27,9 @@ enum class Opcode : uint16_t {
     StopDiscovery  = 5,   //                       → Result
     ListDevices    = 6,   //                       → Devices (payload DeviceInfo[result])
     Forget         = 7,   // payload uint8[6] addr → Result
+    Pair           = 8,   // payload uint8[6] addr → Result (started; PairingDone ends it)
+    Disconnect     = 9,   // payload uint8[6] addr → Result
+    Connect        = 10,  // payload uint8[6] addr → Result (as Pair, keeping a key it has)
 };
 
 enum class Reply : uint16_t {
@@ -38,10 +41,13 @@ enum class Reply : uint16_t {
     AdapterChanged = 0x81,   // payload AdapterInfo
     DeviceFound    = 0x82,   // payload DeviceInfo (new device, or a name/RSSI update)
     DiscoveryDone  = 0x83,   // no payload
+    DeviceChanged  = 0x84,   // payload DeviceInfo (paired / connected changed)
+    PairingDone    = 0x85,   // payload uint8[6] addr; result = 0 or a negative errno
     Error     = 0xFFFF,      // result = negative errno
 };
 
 inline constexpr int32_t kCapDiscovery = 1 << 0;
+inline constexpr int32_t kCapPairing   = 1 << 1;   // Pair / Connect / Disconnect, DeviceChanged / PairingDone
 
 struct Header {
     uint32_t magic;

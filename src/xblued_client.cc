@@ -134,4 +134,16 @@ int32_t Client::forget(const uint8_t addr[6]) {
     return simple(Opcode::Forget, std::span<const uint8_t>(addr, 6));
 }
 
+int32_t Client::pair(const uint8_t addr[6]) {
+    return simple(Opcode::Pair, std::span<const uint8_t>(addr, 6));
+}
+
+int32_t Client::connect(const uint8_t addr[6]) {
+    return simple(Opcode::Connect, std::span<const uint8_t>(addr, 6));
+}
+
+int32_t Client::disconnect(const uint8_t addr[6]) {
+    return simple(Opcode::Disconnect, std::span<const uint8_t>(addr, 6));
+}
+
 }  // namespace fbx::xserver::xblued

@@ -1,8 +1,8 @@
 // xblued smoke test: the real daemon, the real client, and this test playing
 // the Bluetooth controller over a socketpair (XBLUED_FAKE_HCI_FD). Covers the
 // bring-up, state, the device database, discovery with names (EIR and remote
-// name request), forget, power, losing the adapter, the compositor-only
-// check, and a clean stop. Plain exit-code test. Daemon path = argv[1].
+// name request), pairing (keys kept, others refused), forget, power, losing the
+// adapter, the compositor-only check, and a clean stop. Plain exit-code test. Daemon path = argv[1].
 
 #include "xserver/hci.h"
 #include "xserver/xblued_client.h"
@@ -171,8 +171,9 @@ int main(int argc, char** argv) {
     pid_t pid = start_daemon(daemon, me, sp[1]);
     ::close(sp[1]);
 
-    // Bring-up: six commands, one at a time.
+    // Bring-up: eight commands, one at a time.
     const uint16_t expect[] = {hci::op::Reset, hci::op::ReadBdAddr, hci::op::WriteInquiryMode,
+                               hci::op::SetEventMask, hci::op::WriteSimplePairingMode,
                                hci::op::WriteClassOfDevice, hci::op::WriteLocalName, hci::op::WriteScanEnable};
     for (uint16_t opc : expect) {
         const uint16_t got = nextCommand();
@@ -185,6 +186,7 @@ int main(int argc, char** argv) {
     CHECK(c != nullptr);
     if (!c) { stop_daemon(pid); return 1; }
     CHECK(c->caps() & kCapDiscovery);
+    CHECK(c->caps() & kCapPairing);
 
     auto st = c->state();
     CHECK(st && st->present && st->powered && !st->discovering);
@@ -241,12 +243,78 @@ int main(int argc, char** argv) {
         CHECK(!((*devs)[1].flags & kDevPaired) && ((*devs)[1].flags & kDevInRange));
     }
 
+    // Pair with the headphones (Secure Simple Pairing, Just Works): kept, with the key.
+    CHECK(c->pair(kPhones.b.data()) == 0);
+    CHECK(nextCommand(&cmd) == hci::op::CreateConnection);
+    CHECK(cmd.size() >= 10 && std::memcmp(cmd.data() + 4, kPhones.b.data(), 6) == 0);
+    status(hci::op::CreateConnection);
+    auto withAddr = [](uint8_t code, std::vector<uint8_t> pre, std::vector<uint8_t> more) {
+        pre.insert(pre.end(), kPhones.b.begin(), kPhones.b.end());
+        pre.insert(pre.end(), more.begin(), more.end());
+        return event(code, pre);
+    };
+    emit(withAddr(hci::ev::ConnectionComplete, {0, 0x2A, 0x00}, {0x01, 0x00}));
+    CHECK(nextCommand(&cmd) == hci::op::AuthenticationRequested && cmd.size() == 6 && cmd[4] == 0x2A);
+    status(hci::op::AuthenticationRequested);
+    emit(withAddr(hci::ev::LinkKeyRequest, {}, {}));
+    CHECK(nextCommand() == hci::op::LinkKeyRequestNegativeReply);
+    complete(hci::op::LinkKeyRequestNegativeReply);
+    emit(withAddr(hci::ev::IoCapabilityRequest, {}, {}));
+    CHECK(nextCommand(&cmd) == hci::op::IoCapabilityRequestReply && cmd.size() == 13 && cmd[10] == 0x03);
+    complete(hci::op::IoCapabilityRequestReply);
+    emit(withAddr(hci::ev::UserConfirmationRequest, {}, {0x40, 0xE2, 0x01, 0x00}));
+    CHECK(nextCommand() == hci::op::UserConfirmationRequestReply);
+    complete(hci::op::UserConfirmationRequestReply);
+    emit(withAddr(hci::ev::SimplePairingComplete, {0}, {}));
+    std::vector<uint8_t> key;
+    for (int i = 0; i < 16; ++i) key.push_back(static_cast<uint8_t>(0x10 + i));
+    key.push_back(4);
+    emit(withAddr(hci::ev::LinkKeyNotification, {}, key));
+    emit(event(hci::ev::AuthenticationComplete, {0, 0x2A, 0x00}));
+    auto pd = waitPush(*c, Reply::PairingDone);
+    CHECK(pd && pd->hdr.result == 0 && pd->payload.size() == 6 &&
+          std::memcmp(pd->payload.data(), kPhones.b.data(), 6) == 0);
+    CHECK(nextCommand() == hci::op::SetConnectionEncryption);
+    status(hci::op::SetConnectionEncryption);
+    {
+        const std::string db = read_file(g_db);
+        CHECK(db.find(kPhones.str() + "\t240404\tWH-1000XM4\t101112131415161718191a1b1c1d1e1f:4\n") != std::string::npos);
+        struct stat sb{};
+        CHECK(::stat(g_db.c_str(), &sb) == 0 && (sb.st_mode & 0777) == 0600);
+    }
+    devs = c->devices();
+    CHECK(devs && devs->size() == 3);
+    if (devs) {
+        int paired = 0;
+        for (const auto& d : *devs)
+            if ((d.flags & kDevPaired) && (d.flags & kDevConnected)) ++paired;
+        CHECK(paired == 1);
+    }
+    // Next connection, the key is given back; a device nobody asked about is refused.
+    emit(withAddr(hci::ev::LinkKeyRequest, {}, {}));
+    CHECK(nextCommand(&cmd) == hci::op::LinkKeyRequestReply && cmd.size() == 26 && cmd[10] == 0x10);
+    complete(hci::op::LinkKeyRequestReply);
+    {
+        std::vector<uint8_t> p(kKeys.b.begin(), kKeys.b.end());
+        emit(event(hci::ev::IoCapabilityRequest, p));
+        CHECK(nextCommand() == hci::op::IoCapabilityRequestNegativeReply);
+        complete(hci::op::IoCapabilityRequestNegativeReply);
+    }
+    CHECK(c->disconnect(kPhones.b.data()) == 0);
+    CHECK(nextCommand() == hci::op::Disconnect);
+    status(hci::op::Disconnect);
+    emit(event(hci::ev::DisconnectionComplete, {0, 0x2A, 0x00, 0x16}));
+    auto dc = waitPush(*c, Reply::DeviceChanged);
+    CHECK(dc && !(reinterpret_cast<const DeviceInfo*>(dc->payload.data())->flags & kDevConnected));
+    CHECK(c->disconnect(kPhones.b.data()) == -ENOTCONN);
+
     // Forget the paired one: gone from the list and the database.
     CHECK(c->forget(kPaired.b.data()) == 0);
     CHECK(c->forget(kPaired.b.data()) == -ENOENT);
     CHECK(read_file(g_db).find(kPaired.str()) == std::string::npos);
     devs = c->devices();
     CHECK(devs && devs->size() == 2);
+    CHECK(read_file(g_db).find(kPhones.str()) != std::string::npos);    // the other one is kept
 
     // Power off: scans off, discovery refused.
     CHECK(c->setPowered(false) == 0);

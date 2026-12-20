@@ -6,7 +6,9 @@
 // (vol 4 part E). On FreeBSD a raw HCI socket carries whole packets including
 // the one-byte packet type (0x01 command, 0x04 event), so these do too.
 
+#include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -68,6 +70,23 @@ inline constexpr uint16_t WriteScanEnable     = opcode(0x03, 0x001A);
 inline constexpr uint16_t WriteClassOfDevice  = opcode(0x03, 0x0024);
 inline constexpr uint16_t WriteInquiryMode    = opcode(0x03, 0x0045);
 inline constexpr uint16_t ReadBdAddr          = opcode(0x04, 0x0009);
+// Connections and pairing (Core spec vol 4 part E §7.1, §7.3). Not in FreeBSD's
+// ng_hci.h for the Secure Simple Pairing ones.
+inline constexpr uint16_t CreateConnection             = opcode(0x01, 0x0005);
+inline constexpr uint16_t Disconnect                   = opcode(0x01, 0x0006);
+inline constexpr uint16_t LinkKeyRequestReply          = opcode(0x01, 0x000B);
+inline constexpr uint16_t LinkKeyRequestNegativeReply  = opcode(0x01, 0x000C);
+inline constexpr uint16_t PinCodeRequestReply          = opcode(0x01, 0x000D);
+inline constexpr uint16_t PinCodeRequestNegativeReply  = opcode(0x01, 0x000E);
+inline constexpr uint16_t AuthenticationRequested      = opcode(0x01, 0x0011);
+inline constexpr uint16_t SetConnectionEncryption      = opcode(0x01, 0x0013);
+inline constexpr uint16_t IoCapabilityRequestReply     = opcode(0x01, 0x002B);
+inline constexpr uint16_t UserConfirmationRequestReply = opcode(0x01, 0x002C);
+inline constexpr uint16_t UserConfirmationRequestNegativeReply = opcode(0x01, 0x002D);
+inline constexpr uint16_t UserPasskeyRequestNegativeReply = opcode(0x01, 0x002F);
+inline constexpr uint16_t IoCapabilityRequestNegativeReply = opcode(0x01, 0x0034);
+inline constexpr uint16_t SetEventMask                 = opcode(0x03, 0x0001);
+inline constexpr uint16_t WriteSimplePairingMode       = opcode(0x03, 0x0056);
 }  // namespace op
 
 // Events xblued reads.
@@ -79,6 +98,16 @@ inline constexpr uint8_t CommandComplete           = 0x0E;
 inline constexpr uint8_t CommandStatus             = 0x0F;
 inline constexpr uint8_t InquiryResultWithRssi     = 0x22;
 inline constexpr uint8_t ExtendedInquiryResult     = 0x2F;
+inline constexpr uint8_t ConnectionComplete        = 0x03;
+inline constexpr uint8_t DisconnectionComplete     = 0x05;
+inline constexpr uint8_t AuthenticationComplete    = 0x06;
+inline constexpr uint8_t PinCodeRequest            = 0x16;
+inline constexpr uint8_t LinkKeyRequest            = 0x17;
+inline constexpr uint8_t LinkKeyNotification       = 0x18;
+inline constexpr uint8_t IoCapabilityRequest       = 0x31;
+inline constexpr uint8_t UserConfirmationRequest   = 0x33;
+inline constexpr uint8_t UserPasskeyRequest        = 0x34;
+inline constexpr uint8_t SimplePairingComplete     = 0x36;
 }  // namespace ev
 
 using Packet = std::vector<uint8_t>;
@@ -140,6 +169,79 @@ inline Packet remoteNameRequest(const BdAddr& a, uint8_t page_scan_rep_mode, uin
     p[8] = static_cast<uint8_t>(clock_offset);
     p[9] = static_cast<uint8_t>(clock_offset >> 8);
     return command(op::RemoteNameRequest, p);
+}
+
+// ── Connections and pairing ──────────────────────────────────────────────────
+
+using LinkKey = std::array<uint8_t, 16>;
+
+namespace detail {
+inline Packet withAddr(uint16_t opc, const BdAddr& a, std::initializer_list<uint8_t> more = {}) {
+    std::vector<uint8_t> p(a.b.begin(), a.b.end());
+    p.insert(p.end(), more.begin(), more.end());
+    return command(opc, p);
+}
+}  // namespace detail
+
+// An ACL link to `a` (DM1/DH1/DM3/DH3/DM5/DH5; role switch allowed). Clock offset with
+// bit 15 set if it's known (from an inquiry result).
+inline Packet createConnection(const BdAddr& a, uint8_t page_scan_rep_mode, uint16_t clock_offset) {
+    return detail::withAddr(op::CreateConnection, a, {0x18, 0xCC, page_scan_rep_mode, 0x00,
+                            static_cast<uint8_t>(clock_offset), static_cast<uint8_t>(clock_offset >> 8), 0x01});
+}
+inline Packet disconnect(uint16_t handle, uint8_t reason = 0x13) {   // 0x13: the user ended it
+    const uint8_t p[] = {static_cast<uint8_t>(handle), static_cast<uint8_t>(handle >> 8), reason};
+    return command(op::Disconnect, p);
+}
+inline Packet authenticationRequested(uint16_t handle) {
+    const uint8_t p[] = {static_cast<uint8_t>(handle), static_cast<uint8_t>(handle >> 8)};
+    return command(op::AuthenticationRequested, p);
+}
+inline Packet setConnectionEncryption(uint16_t handle, bool on) {
+    const uint8_t p[] = {static_cast<uint8_t>(handle), static_cast<uint8_t>(handle >> 8), static_cast<uint8_t>(on)};
+    return command(op::SetConnectionEncryption, p);
+}
+inline Packet linkKeyRequestReply(const BdAddr& a, const LinkKey& key) {
+    std::vector<uint8_t> p(a.b.begin(), a.b.end());
+    p.insert(p.end(), key.begin(), key.end());
+    return command(op::LinkKeyRequestReply, p);
+}
+inline Packet linkKeyRequestNegativeReply(const BdAddr& a) { return detail::withAddr(op::LinkKeyRequestNegativeReply, a); }
+// A legacy (pre-2.1) PIN, up to 16 bytes.
+inline Packet pinCodeRequestReply(const BdAddr& a, std::string_view pin) {
+    std::vector<uint8_t> p(a.b.begin(), a.b.end());
+    const size_t n = std::min<size_t>(pin.size(), 16);
+    p.push_back(static_cast<uint8_t>(n));
+    for (size_t i = 0; i < 16; ++i) p.push_back(i < n ? static_cast<uint8_t>(pin[i]) : 0);
+    return command(op::PinCodeRequestReply, p);
+}
+inline Packet pinCodeRequestNegativeReply(const BdAddr& a) { return detail::withAddr(op::PinCodeRequestNegativeReply, a); }
+// io: 0 display only, 1 display yes/no, 2 keyboard only, 3 no input no output.
+// auth: 0x02 dedicated bonding, 0x04 general bonding (+1: man-in-the-middle protection).
+inline Packet ioCapabilityRequestReply(const BdAddr& a, uint8_t io, uint8_t auth) {
+    return detail::withAddr(op::IoCapabilityRequestReply, a, {io, 0x00 /* no OOB data */, auth});
+}
+inline Packet ioCapabilityRequestNegativeReply(const BdAddr& a, uint8_t reason = 0x18) {   // 0x18: pairing not allowed
+    return detail::withAddr(op::IoCapabilityRequestNegativeReply, a, {reason});
+}
+inline Packet userConfirmationRequestReply(const BdAddr& a) { return detail::withAddr(op::UserConfirmationRequestReply, a); }
+inline Packet userConfirmationRequestNegativeReply(const BdAddr& a) { return detail::withAddr(op::UserConfirmationRequestNegativeReply, a); }
+inline Packet userPasskeyRequestNegativeReply(const BdAddr& a) { return detail::withAddr(op::UserPasskeyRequestNegativeReply, a); }
+inline Packet setEventMask(uint64_t mask) {
+    uint8_t p[8];
+    for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(mask >> (8 * i));
+    return command(op::SetEventMask, p);
+}
+// The controller's default events (0x1FFFFFFFFFFF, all of them up to 0x2D: with
+// Number Of Completed Packets, which ng_hci's ACL flow control counts on) and the 2.1
+// ones it sends only when asked: extended inquiry results, encryption key refresh,
+// the Secure Simple Pairing ones (IO capability request/response, user confirmation,
+// passkey, OOB, pairing complete, passkey notification, keypress), link supervision
+// timeout changed, remote host features.
+inline constexpr uint64_t kEventMask = 0x1CBFDFFFFFFFFFFFull;
+inline Packet writeSimplePairingMode(bool on) {
+    const uint8_t p[] = {static_cast<uint8_t>(on)};
+    return command(op::WriteSimplePairingMode, p);
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────
@@ -278,6 +380,34 @@ inline std::optional<RemoteName> parseRemoteName(const Event& e) {
     while (len < name.size() && name[len] != 0) ++len;
     r.name.assign(reinterpret_cast<const char*>(name.data()), len);
     return r;
+}
+
+// Connection / pairing events: what xblued needs of each. nullopt if it's short.
+struct ConnectionComplete { uint8_t status; uint16_t handle; BdAddr addr; uint8_t link_type; };
+inline std::optional<ConnectionComplete> parseConnectionComplete(const Event& e) {
+    if (e.code != ev::ConnectionComplete || e.params.size() < 11) return std::nullopt;
+    return ConnectionComplete{e.params[0], static_cast<uint16_t>((e.params[1] | (e.params[2] << 8)) & 0x0FFF),
+                              readAddr(e.params.subspan(3)), e.params[9]};
+}
+struct HandleStatus { uint8_t status; uint16_t handle; uint8_t reason; };   // disconnection / authentication complete
+inline std::optional<HandleStatus> parseHandleStatus(const Event& e) {
+    if ((e.code != ev::DisconnectionComplete && e.code != ev::AuthenticationComplete) || e.params.size() < 3) return std::nullopt;
+    return HandleStatus{e.params[0], static_cast<uint16_t>((e.params[1] | (e.params[2] << 8)) & 0x0FFF),
+                        e.params.size() > 3 ? e.params[3] : uint8_t{0}};
+}
+// The address the event is about: PIN code / link key / IO capability / user
+// confirmation / passkey requests (it's first), simple pairing complete (after the status).
+inline std::optional<BdAddr> eventAddr(const Event& e) {
+    const size_t at = e.code == ev::SimplePairingComplete ? 1 : 0;
+    if (e.params.size() < at + 6) return std::nullopt;
+    return readAddr(e.params.subspan(at));
+}
+struct LinkKeyNote { BdAddr addr; LinkKey key; uint8_t type; };
+inline std::optional<LinkKeyNote> parseLinkKeyNotification(const Event& e) {
+    if (e.code != ev::LinkKeyNotification || e.params.size() < 23) return std::nullopt;
+    LinkKeyNote n{readAddr(e.params), {}, e.params[22]};
+    std::copy_n(e.params.begin() + 6, 16, n.key.begin());
+    return n;
 }
 
 // A short word for what kind of device a class of device describes, for the

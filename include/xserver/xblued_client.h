@@ -54,6 +54,10 @@ public:
     int32_t stopDiscovery();
     std::optional<std::vector<DeviceInfo>> devices();
     int32_t forget(const uint8_t addr[6]);
+    // Started (0) or why not; the end comes as a PairingDone push.
+    int32_t pair(const uint8_t addr[6]);
+    int32_t connect(const uint8_t addr[6]);
+    int32_t disconnect(const uint8_t addr[6]);
 
 private:
     explicit Client(int fd) : fd_(fd) {}
