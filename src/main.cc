@@ -1360,9 +1360,12 @@ int main(int argc, char** argv) {
     // closes. The copy next to this binary wins, so out-asan/ runs its own.
     {
         const std::string& own = peer::ownDirectory();
+        // A headless session's log is its own, next to its socket: it wrote the live
+        // desktop's /tmp/xfetch.log (as its audio once played on the real speakers).
+        const std::string fetch_log = g_headless ? std::string(kSocketPath) + ".xfetch.log" : "/tmp/xfetch.log";
         pid_t fetch_pid = spawn::start(
             spawn::firstExecutable({own + "xfetch", "/usr/local/bin/xfetch"}), "xfetch", {},
-            {.env = {{"XBUS_SOCKET", kSocketPath}}, .stdout_path = "/tmp/xfetch.log"});
+            {.env = {{"XBUS_SOCKET", kSocketPath}}, .stdout_path = fetch_log});
         if (fetch_pid < 0)
             std::cerr << "[xserver] xfetch not found: sandboxed apps have no network\n";
 
