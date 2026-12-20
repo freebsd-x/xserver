@@ -81,6 +81,7 @@ struct Job {
     int hops = 0;
     bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
+    bool clear_cookies = false;  // every cookie forgotten (the compositor's, for the Browser's settings)
     bool navigate = false;       // a page gone to (web): a file to keep is answered Download
     // A download (web): the file it's written to, the compositor's (see kFetchDownload).
     std::shared_ptr<xserver::UniqueFd> download;
@@ -751,7 +752,21 @@ void networkLoop() {
             }
             xserver::fetch_policy::Url app_url;
             if (job.app_host) limit = xserver::fetch_policy::kAppMaxBytes;
-            if (job.doc_cookie) {
+            if (job.clear_cookies) {
+                // Here, on the thread whose transfers share the jar; its file emptied too
+                // (a flush with none left may leave the old one).
+                if (g_cookie_jar) {
+                    curl_easy_setopt(g_cookie_jar, CURLOPT_COOKIELIST, "ALL");
+                    std::error_code ec;
+                    if (fs::exists(g_cookie_file, ec)) fs::resize_file(g_cookie_file, 0, ec);
+                    g_cookies_dirty = false;
+                    LOG_INFO("cookies cleared");
+                }
+                r.status_ = static_cast<int32_t>(g_cookie_jar ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+                r.http_status_ = 200;
+                body = "\ntext/plain\n";
+                finish(job, r, body, now);
+            } else if (job.doc_cookie) {
                 // Here, on the thread whose transfers share the jar.
                 if (!g_cookie_jar) {
                     r.status_ = static_cast<int32_t>(shared::FetchStatus::Unavailable);
@@ -988,6 +1003,7 @@ int main() {
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
         job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);
+        job.clear_cookies = job.web && (req.flags_ & shared::kFetchClearCookies);
         job.navigate = job.web && (req.flags_ & shared::kFetchNavigate) && !(req.flags_ & (shared::kFetchPost | shared::kFetchScript));
         if ((req.flags_ & shared::kFetchDownload) && job.web) {
             // The file to write it to, holding "<url>\n" (the compositor's checked copy):

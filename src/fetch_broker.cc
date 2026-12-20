@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "xserver/wire_string.h"
 #include "xserver/fetch_broker.h"
+#include "xserver/file_chooser_service.h"
 #include "xserver/desktop_services.h"
 #include "xserver/app_sandbox_service.h"
 #include "xserver/consent_broker.h"
@@ -58,7 +59,9 @@ struct Pending {
 // (the Downloads service, watching the folder, then says it's finished).
 struct Download {
     uint32_t    id = 0;
+    std::string dir;    // its folder: ~/Downloads, or where the user picked
     std::string name;   // the file's, in the folder
+    bool        chosen = false;   // its name the user's (said yes to replacing one there)
     shared::DownloadState state = shared::DownloadState::Active;
     uint64_t    received = 0, total = 0;
 };
@@ -82,13 +85,14 @@ Download* downloadLocked(uint32_t id) {
 void downloadEndedLocked(uint32_t id, bool ok, uint64_t size) {
     Download* d = downloadLocked(id);
     if (!d) return;
-    const std::string dir = downloadsDir() + "/";
+    const std::string dir = d->dir + "/";
     const std::string part = dir + d->name + ".part";
     if (ok && d->state == shared::DownloadState::Active) {
-        // Its name may have been taken meanwhile: the next free one, then.
+        // Its name may have been taken meanwhile: the next free one, then (not one the
+        // user picked: they said to replace what's there).
         std::string name = d->name;
         struct stat st{};
-        for (int n = 2; ::lstat((dir + name).c_str(), &st) == 0 && n < 1000; ++n) {
+        for (int n = 2; !d->chosen && ::lstat((dir + name).c_str(), &st) == 0 && n < 1000; ++n) {
             const size_t dot = d->name.rfind('.');
             const bool ext = dot != std::string::npos && dot > 0;
             name = (ext ? d->name.substr(0, dot) : d->name) + " (" + std::to_string(n) + ")" + (ext ? d->name.substr(dot) : "");
@@ -508,6 +512,76 @@ UniqueFd textFd(const std::string& text) {
 
 }  // namespace
 
+// A download begins: its file made in `dir` ("<name>.part", the name `wanted` or, unless
+// the user chose it, the next free one), xfetch told to write it, and `client` answered.
+void startDownloadLocked(const std::shared_ptr<IpcSocket>& client, uint32_t txn, const std::string& url, uint32_t flags,
+                         const std::string& dir, const std::string& wanted, bool chosen) {
+    const size_t active = static_cast<size_t>(std::count_if(g_downloads.begin(), g_downloads.end(),
+        [](const Download& d) { return d.state == shared::DownloadState::Active; }));
+    auto provider = g_provider.lock();
+    if (!provider || active >= kMaxActiveDownloads || g_pending.size() >= kMaxPending) {
+        fail(client, txn, shared::FetchStatus::Unavailable);
+        return;
+    }
+    // Its file: a free name, made here (O_EXCL: never one that's there).
+    if (!chosen) (void)::mkdir(dir.c_str(), 0755);
+    const std::string& base = wanted;
+    std::string name = base;
+    UniqueFd file;
+    struct stat st{};
+    for (int n = 2; n < 1000; ++n) {
+        if (chosen || ::lstat((dir + "/" + name).c_str(), &st) != 0) {
+            file = UniqueFd(::open((dir + "/" + name + ".part").c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
+            if (file || errno != EEXIST || chosen) break;
+        }
+        const size_t dot = base.rfind('.');
+        const bool ext = dot != std::string::npos && dot > 0;
+        name = (ext ? base.substr(0, dot) : base) + " (" + std::to_string(n) + ")" + (ext ? base.substr(dot) : "");
+    }
+    const std::string first = url + "\n";   // (xfetch reads it, then empties the file)
+    if (!file || ::write(file.get(), first.data(), first.size()) != static_cast<ssize_t>(first.size())) {
+        if (file) ::unlink((dir + "/" + name + ".part").c_str());
+        std::cerr << "[Fetch] download: can't make " << dir << "/" << name << ".part\n";
+        fail(client, txn, shared::FetchStatus::NetworkError);
+        return;
+    }
+    const uint32_t id = nextIdLocked();
+    shared::XBusMessage fwd{};
+    fwd.magic_ = shared::XBUS_MAGIC;
+    fwd.transaction_id_ = id;
+    std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
+    fwd.opcode_ = static_cast<uint32_t>(shared::FetchOpcode::Get);
+    shared::FetchRequest out{};
+    out.flags_ = flags;
+    std::memcpy(fwd.payload_, &out, sizeof(out));
+    if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, file.get())) {
+        ::unlink((dir + "/" + name + ".part").c_str());
+        fail(client, txn, shared::FetchStatus::Unavailable);
+        return;
+    }
+    Download d;
+    d.id = g_next_download++;
+    d.dir = dir;
+    d.name = name;
+    d.chosen = chosen;
+    if (g_downloads.size() >= kMaxDownloads) {
+        auto old = std::find_if(g_downloads.begin(), g_downloads.end(),
+                                [](const Download& x) { return x.state != shared::DownloadState::Active; });
+        if (old != g_downloads.end()) g_downloads.erase(old);
+    }
+    g_downloads.push_back(d);
+    Pending p{};
+    p.download = d.id;
+    g_pending[id] = p;
+    std::cout << "[Fetch] download " << d.id << ": " << name << "\n";
+    shared::FetchReply r{};
+    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+    const std::string text = std::to_string(d.id) + "\n" + name + "\n";
+    r.size_ = text.size();
+    const UniqueFd said = textFd(text);
+    replyTo(client, txn, r, said ? said.get() : -1);
+}
+
 void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                  const shared::XBusMessage& msg, UniqueFd& fd) noexcept {
     using O = shared::FetchOpcode;
@@ -593,69 +667,26 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (w.site.empty()) w.site = site;
             if (!site.empty() && site == w.site) flags |= shared::kFetchCookies;
         }
-        const size_t active = static_cast<size_t>(std::count_if(g_downloads.begin(), g_downloads.end(),
-            [](const Download& d) { return d.state == shared::DownloadState::Active; }));
-        auto provider = g_provider.lock();
-        if (!provider || active >= kMaxActiveDownloads || g_pending.size() >= kMaxPending) {
-            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+        if (!(req.flags_ & shared::kDownloadAskWhere)) {
+            startDownloadLocked(client, msg.transaction_id_, url, flags, downloadsDir(), downloadName(suggested, url), false);
             return;
         }
-        // Its file: a free name, made here (O_EXCL: never one that's there).
-        const std::string dir = downloadsDir();
-        (void)::mkdir(dir.c_str(), 0755);
-        const std::string base = downloadName(suggested, url);
-        std::string name = base;
-        UniqueFd file;
-        struct stat st{};
-        for (int n = 2; n < 1000; ++n) {
-            if (::lstat((dir + "/" + name).c_str(), &st) != 0) {
-                file = UniqueFd(::open((dir + "/" + name + ".part").c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
-                if (file || errno != EEXIST) break;
-            }
-            const size_t dot = base.rfind('.');
-            const bool ext = dot != std::string::npos && dot > 0;
-            name = (ext ? base.substr(0, dot) : base) + " (" + std::to_string(n) + ")" + (ext ? base.substr(dot) : "");
-        }
-        const std::string first = url + "\n";   // (xfetch reads it, then empties the file)
-        if (!file || ::write(file.get(), first.data(), first.size()) != static_cast<ssize_t>(first.size())) {
-            if (file) ::unlink((dir + "/" + name + ".part").c_str());
-            std::cerr << "[Fetch] download: can't make " << dir << "/" << name << ".part\n";
-            fail(client, msg.transaction_id_, shared::FetchStatus::NetworkError);
-            return;
-        }
-        const uint32_t id = nextIdLocked();
-        shared::XBusMessage fwd{};
-        fwd.magic_ = shared::XBUS_MAGIC;
-        fwd.transaction_id_ = id;
-        std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
-        fwd.opcode_ = static_cast<uint32_t>(O::Get);
-        shared::FetchRequest out{};
-        out.flags_ = flags;
-        std::memcpy(fwd.payload_, &out, sizeof(out));
-        if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, file.get())) {
-            ::unlink((dir + "/" + name + ".part").c_str());
-            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
-            return;
-        }
-        Download d;
-        d.id = g_next_download++;
-        d.name = name;
-        if (g_downloads.size() >= kMaxDownloads) {
-            auto old = std::find_if(g_downloads.begin(), g_downloads.end(),
-                                    [](const Download& x) { return x.state != shared::DownloadState::Active; });
-            if (old != g_downloads.end()) g_downloads.erase(old);
-        }
-        g_downloads.push_back(d);
-        Pending p{};
-        p.download = d.id;
-        g_pending[id] = p;
-        std::cout << "[Fetch] download " << d.id << ": " << name << "\n";
-        shared::FetchReply r{};
-        r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
-        const std::string text = std::to_string(d.id) + "\n" + name + "\n";
-        r.size_ = text.size();
-        const UniqueFd said = textFd(text);
-        replyTo(client, msg.transaction_id_, r, said ? said.get() : -1);
+        // Where the user picks (the shell's save dialog, which asks before replacing one).
+        const std::string name = downloadName(suggested, url);
+        const uint32_t txn = msg.transaction_id_;
+        const bool picking = FileChooserService::askToSave("Save " + name.substr(0, 40), downloadsDir() + "//" + name, client,
+            [weak = std::weak_ptr<IpcSocket>(client), txn, url, flags](bool chosen, const std::string& path) {
+                std::lock_guard<std::mutex> lk(g_mu);
+                const auto c = weak.lock();
+                if (!c) return;
+                const size_t slash = path.rfind('/');
+                if (!chosen || slash == std::string::npos || slash + 1 >= path.size() || path[0] != '/') {
+                    fail(c, txn, shared::FetchStatus::Cancelled);
+                    return;
+                }
+                startDownloadLocked(c, txn, url, flags, slash == 0 ? "/" : path.substr(0, slash), path.substr(slash + 1), true);
+            });
+        if (!picking) fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
         return;
     }
 
@@ -665,11 +696,10 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             return;
         }
         std::string text;
-        const std::string dir = downloadsDir() + "/";
         for (auto it = g_downloads.rbegin(); it != g_downloads.rend(); ++it) {
             uint64_t received = it->received;
             struct stat st{};
-            if (it->state == shared::DownloadState::Active && ::stat((dir + it->name + ".part").c_str(), &st) == 0)
+            if (it->state == shared::DownloadState::Active && ::stat((it->dir + "/" + it->name + ".part").c_str(), &st) == 0)
                 received = static_cast<uint64_t>(st.st_size);
             text += std::to_string(it->id) + "\t" + std::to_string(static_cast<uint32_t>(it->state)) + "\t" + std::to_string(received) +
                     "\t" + std::to_string(it->total) + "\t" + it->name + "\n";
@@ -691,7 +721,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
             return;
         }
-        const std::string dir = downloadsDir();
+        const std::string dir = d->dir;
         if (static_cast<O>(msg.opcode_) == O::DownloadCancel) {
             // Its part goes; xfetch, seeing that, stops (and its answer finds it cancelled).
             if (d->state == shared::DownloadState::Active) {
@@ -920,6 +950,38 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return;
     }
 
+    case O::ClearCookies: {
+        // xfetch keeps the jar: told to empty it, the answer relayed back as a Get's.
+        auto provider = g_provider.lock();
+        if (!peer::isOneOf(client->fd(), {"browser"})) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+            return;
+        }
+        if (!provider || g_pending.size() >= kMaxPending) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+            return;
+        }
+        const uint32_t id = nextIdLocked();
+        shared::XBusMessage fwd{};
+        fwd.magic_ = shared::XBUS_MAGIC;
+        fwd.transaction_id_ = id;
+        std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
+        fwd.opcode_ = static_cast<uint32_t>(O::Get);
+        shared::FetchRequest out{};
+        out.flags_ = shared::kFetchWeb | shared::kFetchClearCookies;
+        std::memcpy(fwd.payload_, &out, sizeof(out));
+        if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)})) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+            return;
+        }
+        Pending p{};
+        p.client = client;
+        p.txn = msg.transaction_id_;
+        g_pending[id] = p;
+        std::cout << "[Fetch] cookies cleared (asked)\n";
+        return;
+    }
+
     case O::Get: {
         shared::FetchRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
@@ -933,7 +995,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
         const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
         if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
-        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload);   // (ours to say)
+        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies);   // (ours to say)
         if (!web) req.flags_ &= ~shared::kFetchNavigate;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {

@@ -35,12 +35,19 @@ public:
     // `client`, who it's for, is gone by then.
     static void askForFolder(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
                              std::function<void(bool chosen, const std::string& path)> done) noexcept;
+    // The same, for a file to save, `start` as SaveFd's initialDir. Asked (`done` comes
+    // later, once the user has answered) or false: nobody to ask (`done` not called).
+    static bool askToSave(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
+                          std::function<void(bool chosen, const std::string& path)> done) noexcept;
 
     // Called by dispatcher for Respond (the shell sends the user's selection;
     // apps are refused before this) — answers the requester.
     static void handleRespond(const shared::FileChooserResponse& resp) noexcept;
 
 private:
+    // The shell asked for the compositor's own sake; `done` once answered. False: no shell.
+    static bool askShell(const std::string& title, const std::string& start, bool folder, std::shared_ptr<IpcSocket> client,
+                         std::function<void(bool, const std::string&)> done) noexcept;
     struct PendingRequest {
         uint32_t                 id;
         std::weak_ptr<IpcSocket> requester;
