@@ -21,7 +21,7 @@ public:
     // `launcher` sends the shell the message that starts it (false: no shell), and
     // `placer` puts the new one's window where the old one's was. Called on the loop.
     static void onHandoff(std::function<bool(const shared::XBusMessage&)> launcher,
-                          std::function<void(const IpcSocket* from, const IpcSocket* to)> placer) noexcept;
+                          std::function<void(const IpcSocket* from, const IpcSocket* to, std::function<void()> placed)> placer) noexcept;
 
     // The Browser's tabs: `shower` puts `to`'s window where `from`'s is and hides `from`'s
     // (`since`: when it was asked for, for timing); `titler` gives a client's window title.

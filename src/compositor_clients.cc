@@ -231,6 +231,7 @@ void acceptClient(CompositorContext& c) {
                 const auto* t = reinterpret_cast<const BridgeTitleMessage*>(d.data());
                 if (owned_by_other(t->surface_id_)) return;
                 window_stack.setWindowTitle(t->surface_id_, t->title_);
+                noteTitled(t->surface_id_);
                 g_scene_dirty = true;   // its title bar shows it
                 RebuildAndBroadcastWindowList(&window_stack);
                 return;
@@ -477,6 +478,8 @@ void acceptClient(CompositorContext& c) {
                             const auto shown = shmframe::shownAt(r->stride_, shared::kSized, r->damage_width_, r->damage_height_);
                             window_stack.updateSurface(r->surface_id_, bufs[bi], r->width_, r->height_, r->damage_x_, r->damage_y_,
                                                        r->damage_width_, r->damage_height_, frame_scale, {shown.width, shown.height});
+                            if (!g_subsurface_ids.contains(r->surface_id_))
+                                noteDrawn(r->surface_id_, static_cast<float>(r->width_) / frame_scale, static_cast<float>(r->height_) / frame_scale);
                         }
                         // Apply committed window geometry (shadows/CSD border offset).
                         if (r->geom_w_ > 0)
@@ -501,6 +504,8 @@ void acceptClient(CompositorContext& c) {
                         const auto shown = shmframe::shownAt(r->stride_, shared::kSized, r->damage_width_, r->damage_height_);
                         window_stack.updateSurface(r->surface_id_, i.value(), r->width_, r->height_,
                             r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_, 1.0f, {shown.width, shown.height});
+                        if (!g_subsurface_ids.contains(r->surface_id_))
+                            noteDrawn(r->surface_id_, static_cast<float>(r->width_), static_cast<float>(r->height_));
                         if (g_subsurface_ids.contains(r->surface_id_))
                             window_stack.updateSubsurfacePosition(r->surface_id_, r->damage_x_, r->damage_y_);
                         if (r->geom_w_ > 0)

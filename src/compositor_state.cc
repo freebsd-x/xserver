@@ -2,6 +2,8 @@
 // in main.cc (review #8).
 
 #include "xserver/compositor_state.h"
+#include <cmath>
+#include <functional>
 #include <cstdio>
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
@@ -255,6 +257,63 @@ void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept {
 // whole screen blink on the login greeter. A periodic safety redraw bounds the
 // cost of any missed signal so the display can never wedge.
 bool g_scene_dirty = true;
+
+namespace {
+struct WaitingSwap {
+    uint32_t new_id, old_id;
+    float w, h;
+    std::chrono::steady_clock::time_point by;
+    std::function<void()> swap;
+};
+std::vector<WaitingSwap> g_waiting_swaps;
+std::unordered_map<uint32_t, std::pair<float, float>> g_drawn_size;   // each window's last frame's
+bool fits(float a, float b) { return std::fabs(a - b) <= 2.0f; }
+// Its page shown, not still coming (the Browser's "Loading..." till then): as Chrome
+// holds the old page's paint, the old window stays till the new one has something.
+bool showsPage(uint32_t id) {
+    const std::string title = window_stack.windowTitle(id);
+    return !title.empty() && title != "Loading...";
+}
+bool ready(const WaitingSwap& s) {
+    const auto drawn = g_drawn_size.find(s.new_id);
+    return drawn != g_drawn_size.end() && fits(drawn->second.first, s.w) && fits(drawn->second.second, s.h) && showsPage(s.new_id);
+}
+void doSwaps(const std::function<bool(const WaitingSwap&)>& which) {
+    std::vector<std::function<void()>> due;
+    std::erase_if(g_waiting_swaps, [&](WaitingSwap& s) {
+        if (!which(s)) return false;
+        due.push_back(std::move(s.swap));
+        return true;
+    });
+    for (auto& f : due) if (f) f();
+}
+}   // namespace
+
+void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::function<void()> swap) noexcept {
+    doSwaps([&](const WaitingSwap& s) { return s.new_id == new_id || s.new_id == old_id || s.old_id == new_id; });
+    WaitingSwap s{new_id, old_id, w, h, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), std::move(swap)};
+    if (ready(s)) {
+        if (s.swap) s.swap();
+        return;
+    }
+    g_waiting_swaps.push_back(std::move(s));
+}
+
+void noteDrawn(uint32_t surface_id, float w, float h) noexcept {
+    g_drawn_size[surface_id] = {w, h};
+    if (g_drawn_size.size() > 4096) g_drawn_size.clear();   // (ids gone; each is told again)
+    doSwaps([&](const WaitingSwap& s) { return s.new_id == surface_id && ready(s); });
+}
+
+void noteTitled(uint32_t surface_id) noexcept {
+    if (!g_waiting_swaps.empty()) doSwaps([&](const WaitingSwap& s) { return s.new_id == surface_id && ready(s); });
+}
+
+void swapsOverdue() noexcept {
+    if (g_waiting_swaps.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    doSwaps([&](const WaitingSwap& s) { return now >= s.by || !g_surface_clients.contains(s.new_id); });
+}
 // Show the next frame whatever it holds (the display may not be showing ours).
 bool g_show_whole = true;
 

@@ -1623,9 +1623,18 @@ public:
                 w.is_maximized_ = from.is_maximized_;
                 w.output_idx_ = from.output_idx_;
                 w.opacity_ = w.target_opacity_ = 1.0f;
+                w.scale_ = w.target_scale_ = 1.0f;   // (not opening: it's the same window to see)
                 return w.target_size_;
             }
         return std::nullopt;
+    }
+
+    // A window not shown yet (opacity 0), till it's put in another's place: it's drawing
+    // for that place first (see swapWhenDrawn in compositor_state.h).
+    void holdBack(uint32_t surface_id) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id && !w.is_subsurface_ && !w.is_shell_) w.opacity_ = w.target_opacity_ = 0.0f;
     }
 
     // Another tab of a group shown: `surface_id` at once where `old_id` is (its place, size

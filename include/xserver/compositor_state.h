@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "xserver/key_filters.h"
 
 // The compositor's shared state: what main() and the parts of its event loop
@@ -77,6 +78,19 @@ void noteShown() noexcept;
 extern std::chrono::steady_clock::time_point g_flip_issued;
 void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept;
 extern bool g_scene_dirty;
+// A Browser window coming in another's place (a tab shown, a new tab, or a new site's
+// process carrying on): `swap` is done once it has drawn a frame of `w`x`h` (logical),
+// with its page (its title no longer "Loading..."), or after a while if it doesn't;
+// till then the old one stays shown. Done at once, the
+// window was gone for a moment (nothing drawn yet): a blink. Another for either window
+// drops (does) the one waiting.
+void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::function<void()> swap) noexcept;
+// From each frame: `surface_id` drew one of that logical size.
+void noteDrawn(uint32_t surface_id, float w, float h) noexcept;
+// Its title changed (a Browser window's "Loading..." gone: its page is shown).
+void noteTitled(uint32_t surface_id) noexcept;
+// Each tick: the ones waited for too long.
+void swapsOverdue() noexcept;
 extern bool g_show_whole;
 extern bool g_seat_active;
 extern XsessiondDeviceManager* g_native_vt;

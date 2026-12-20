@@ -329,7 +329,7 @@ constexpr size_t kMaxHandoffs = 8;
 constexpr auto kHandoffLife = std::chrono::seconds(30);
 constexpr size_t kMaxHandoffState = 256 * 1024;
 std::function<bool(const shared::XBusMessage&)> g_launcher;   // to the shell
-std::function<void(const IpcSocket*, const IpcSocket*)> g_placer;
+std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> g_placer;
 
 // Tabs, a process each. A group is the Browser windows shown in one place, one at
 // a time, in their order.
@@ -442,7 +442,7 @@ void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, 
 }
 
 void FetchBroker::onHandoff(std::function<bool(const shared::XBusMessage&)> launcher,
-                            std::function<void(const IpcSocket* from, const IpcSocket* to)> placer) noexcept {
+                            std::function<void(const IpcSocket* from, const IpcSocket* to, std::function<void()> placed)> placer) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     g_launcher = std::move(launcher);
     g_placer = std::move(placer);
@@ -942,10 +942,15 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         } else if (auto from = h.from.lock()) {
             // A tab going on to another site stays the same tab.
             if (auto* g = groupOfLocked(from.get())) (*g)[indexInGroup(*g, from.get())] = client;
-            if (g_placer) g_placer(from.get(), client.get());
-            shared::FetchReply done{};
-            done.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
-            replyTo(from, h.txn, done);
+            // The old one is told (and ends) once the new one is in its place: it has drawn
+            // there (it stays shown till then, not a moment of nothing).
+            auto told = [from, txn = h.txn] {
+                shared::FetchReply done{};
+                done.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                replyTo(from, txn, done);
+            };
+            if (g_placer) g_placer(from.get(), client.get(), std::move(told));
+            else told();
         }
         return;
     }

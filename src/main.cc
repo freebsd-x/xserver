@@ -550,20 +550,22 @@ int main(int argc, char** argv) {
 
     // The Browser going on to another site in a new process: its window where the old
     // one was, the same size (told, so it lays out for it), and the one in front.
+    // (Told its size at once, and shown once it has drawn at it: the old one, which ends
+    // when `placed` is called, stays till then.)
     FetchBroker::onHandoff([](const shared::XBusMessage& m) { return SendToShell(m); },
-                           [](const IpcSocket* from, const IpcSocket* to) {
+                           [](const IpcSocket* from, const IpcSocket* to, std::function<void()> placed) {
         uint32_t old_id = 0, new_id = 0;
         for (const auto& [id, sock] : g_surface_clients) {
             if (g_subsurface_ids.contains(id) || g_layer_surface_ids.contains(id)) continue;
             if (sock.get() == from && !old_id) old_id = id;
             if (sock.get() == to && !new_id) new_id = id;
         }
-        if (!old_id || !new_id) return;
-        const auto size = window_stack.takePlaceOf(new_id, old_id);
-        if (!size) return;
-        std::cout << "[xserver] Browsing handed from window " << old_id << " to " << new_id << " (" << size->width_ << "x" << size->height_ << ")\n";
-        focused_surface = new_id;
-        window_stack.raiseToFocus(new_id);
+        const auto size = old_id && new_id ? window_stack.takePlaceOf(new_id, old_id) : std::nullopt;
+        if (!size) {
+            swapWhenDrawn(0, 0, -100, -100, std::move(placed));   // (next tick: nothing to wait for)
+            return;
+        }
+        window_stack.holdBack(new_id);
         RenderMessage cfg{
             .surface_id_ = new_id,
             .status_     = RenderMessageStatus::ConfigureRequest,
@@ -571,7 +573,17 @@ int main(int argc, char** argv) {
             .height_     = static_cast<uint32_t>(size->height_)
         };
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
-        g_scene_dirty = true;
+        const auto asked = std::chrono::steady_clock::now();
+        swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id, asked, placed = std::move(placed)] {
+            if (g_surface_clients.contains(new_id) && window_stack.takePlaceOf(new_id, old_id)) {
+                std::cout << "[xserver] Browsing handed from window " << old_id << " to " << new_id << " (after "
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked).count() << " ms)\n";
+                focused_surface = new_id;
+                window_stack.raiseToFocus(new_id);
+                g_scene_dirty = true;
+            }
+            if (placed) placed();
+        });
     });
 
     // The Browser's tabs: another tab of a group shown where the one in front is; the
@@ -584,10 +596,11 @@ int main(int argc, char** argv) {
             if (sock.get() == to && !new_id) new_id = id;
         }
         if (!old_id || !new_id) return;
-        const auto size = window_stack.showTabInPlaceOf(new_id, old_id);
+        const auto size = window_stack.takePlaceOf(new_id, old_id);
         if (!size) return;
-        focused_surface = new_id;
-        window_stack.raiseToFocus(new_id);
+        // Told its size, and to draw, at once; put in front once it has drawn at it (a
+        // new tab hasn't drawn at all yet), the old one shown till then.
+        window_stack.holdBack(new_id);
         RenderMessage cfg{
             .surface_id_ = new_id,
             .status_     = RenderMessageStatus::ConfigureRequest,
@@ -595,14 +608,22 @@ int main(int argc, char** argv) {
             .height_     = static_cast<uint32_t>(size->height_)
         };
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
-        // Each told: the one in front draws, the one behind needn't (nor run its page fast).
-        for (const auto [id, shown] : {std::pair{old_id, 0u}, std::pair{new_id, 1u}}) {
-            RenderMessage vis{.surface_id_ = id, .status_ = RenderMessageStatus::Visibility, .width_ = shown};
-            if (const auto it = g_surface_clients.find(id); it != g_surface_clients.end() && it->second)
-                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&vis), sizeof(vis)});
-        }
-        RebuildAndBroadcastWindowList(&window_stack);
-        g_scene_dirty = true;
+        RenderMessage draw{.surface_id_ = new_id, .status_ = RenderMessageStatus::Visibility, .width_ = 1u};
+        (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&draw), sizeof(draw)});
+        swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id] {
+            if (!g_surface_clients.contains(new_id) || !window_stack.showTabInPlaceOf(new_id, old_id)) return;
+            focused_surface = new_id;
+            window_stack.raiseToFocus(new_id);
+            // Each told: the one in front draws, the one behind needn't (nor run its page
+            // fast). (Again for the one in front: a swap done before this may have said not.)
+            for (const auto [id, shown] : {std::pair{old_id, 0u}, std::pair{new_id, 1u}}) {
+                RenderMessage vis{.surface_id_ = id, .status_ = RenderMessageStatus::Visibility, .width_ = shown};
+                if (const auto it = g_surface_clients.find(id); it != g_surface_clients.end() && it->second)
+                    (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&vis), sizeof(vis)});
+            }
+            RebuildAndBroadcastWindowList(&window_stack);
+            g_scene_dirty = true;
+        });
     }, [](const IpcSocket* c) {
         for (const auto& [id, sock] : g_surface_clients)
             if (sock.get() == c && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return window_stack.windowTitle(id);
@@ -1431,6 +1452,7 @@ int main(int argc, char** argv) {
     // frame when something changed, and feeds in injected input.
     (void)loop->addTimer(1, 16, [&ctx]() {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
+        swapsOverdue();
         renderTick(ctx);
     });
 
