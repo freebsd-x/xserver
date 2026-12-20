@@ -1,0 +1,59 @@
+// The battery: FreeBSD's state bits, the times, and nearly empty → sleep.
+#include "xserver/battery_policy.h"
+#include <gtest/gtest.h>
+
+using namespace fbx::xserver::battery;
+using namespace std::chrono_literals;
+
+TEST(Battery, StateFromFreeBSDBits) {
+    EXPECT_EQ(protocolState(kDischarging, false), 0u);
+    EXPECT_EQ(protocolState(kDischarging | kCritical, false), 0u);   // (5: was shown as "discharging" by luck)
+    EXPECT_EQ(protocolState(kCharging, true), 1u);                   // (2: was never "charging")
+    EXPECT_EQ(protocolState(kCharging | kCritical, true), 1u);       // (6)
+    EXPECT_EQ(protocolState(kCritical, false), 0u);                  // (4: was taken for "charging")
+    EXPECT_EQ(protocolState(0, true), 2u);                           // plugged in, not charging
+    EXPECT_EQ(protocolState(kAbsent, true), 3u);
+    EXPECT_TRUE(critical(kDischarging | kCritical));
+    EXPECT_FALSE(critical(kDischarging));
+    EXPECT_FALSE(critical(kAbsent));
+}
+
+TEST(Battery, Times) {
+    EXPECT_EQ(minutesLeft(20000, 10000), 120u);          // 20 Wh at 10 W: 2 h
+    EXPECT_EQ(minutesLeft(20000, 0), kUnknown);
+    EXPECT_EQ(minutesLeft(kAcpiUnknown, 10000), kUnknown);
+    EXPECT_EQ(minutesLeft(20000, kAcpiUnknown), kUnknown);
+    EXPECT_EQ(minutesToFull(10000, 30000, 20000), 60u);  // 20 Wh to go at 20 W: 1 h
+    EXPECT_EQ(minutesToFull(30000, 30000, 20000), 0u);
+    EXPECT_EQ(minutesToFull(10000, kAcpiUnknown, 20000), kUnknown);
+    EXPECT_EQ(minutesToFull(10000, 30000, 0), kUnknown);
+}
+
+TEST(Battery, NearlyEmptyWarnsThenSleeps) {
+    CriticalWatch w;
+    const auto t0 = CriticalWatch::Clock::time_point{} + 1000s;
+    EXPECT_EQ(w.step(true, 30, false, t0), CriticalWatch::Do::Nothing);
+    EXPECT_EQ(w.step(true, 5, false, t0), CriticalWatch::Do::Warn);
+    EXPECT_EQ(w.step(true, 5, false, t0 + 30s), CriticalWatch::Do::Nothing);
+    EXPECT_EQ(w.step(true, 4, false, t0 + 60s), CriticalWatch::Do::Sleep);
+    // Woken, still unplugged: asleep again a minute later, not at once.
+    EXPECT_EQ(w.step(true, 4, false, t0 + 90s), CriticalWatch::Do::Nothing);
+    EXPECT_EQ(w.step(true, 4, false, t0 + 120s), CriticalWatch::Do::Sleep);
+}
+
+TEST(Battery, PluggedInInTimeStaysAwake) {
+    CriticalWatch w;
+    const auto t0 = CriticalWatch::Clock::time_point{} + 1000s;
+    EXPECT_EQ(w.step(true, 3, false, t0), CriticalWatch::Do::Warn);
+    EXPECT_EQ(w.step(false, 3, false, t0 + 60s), CriticalWatch::Do::Nothing);
+    EXPECT_EQ(w.step(false, 3, false, t0 + 600s), CriticalWatch::Do::Nothing);
+    // Unplugged again: warned again first.
+    EXPECT_EQ(w.step(true, 3, false, t0 + 601s), CriticalWatch::Do::Warn);
+}
+
+TEST(Battery, CriticalBitCountsAboveFivePercent) {
+    CriticalWatch w;
+    const auto t0 = CriticalWatch::Clock::time_point{} + 1000s;
+    EXPECT_EQ(w.step(true, 9, true, t0), CriticalWatch::Do::Warn);   // a worn battery says critical at 9%
+    EXPECT_EQ(w.step(true, 9, true, t0 + 60s), CriticalWatch::Do::Sleep);
+}

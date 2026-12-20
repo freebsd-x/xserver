@@ -9,6 +9,14 @@
 #include "xserver/lock_service.h"
 #include "xserver/power_profile_service.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/battery_policy.h"
+#include "shared/event_log.h"
+#include <dev/acpica/acpiio.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <algorithm>
+#include <fstream>
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <chrono>
@@ -38,76 +46,131 @@ uint32_t               PowerService::last_on_ac_            = 0xFF;    // uninit
 
 // ── ACPI helpers ─────────────────────────────────────────────────────────────
 
+namespace {
+// What the battery says: from /dev/acpi (readable by everyone), or, in a headless run
+// given FBX_TEST_BATTERY, from that file ("on_ac percent state-bits rate remaining full"),
+// so a test can be on battery, nearly empty, or charging.
+struct Reading {
+    bool present = false, on_ac = true;
+    int percent = 100, bits = battery::kAbsent;
+    uint32_t rate = battery::kAcpiUnknown, remaining = battery::kAcpiUnknown, full = battery::kAcpiUnknown;
+};
+
+const char* testBattery() {
+    static const char* f = [] {
+        const char* e = std::getenv("FBX_TEST_BATTERY");
+        return e && *e && HeadlessService::isHeadless() ? e : nullptr;
+    }();
+    return f;
+}
+
+Reading read() {
+    Reading r;
+    if (const char* f = testBattery()) {
+        std::ifstream in(f);
+        int on_ac = 1;
+        if (in >> on_ac >> r.percent >> r.bits >> r.rate >> r.remaining >> r.full) {
+            r.on_ac = on_ac != 0;
+            r.present = r.bits != battery::kAbsent;
+        }
+        return r;
+    }
+    int v = 1;
+    size_t len = sizeof(v);
+    if (::sysctlbyname("hw.acpi.acline", &v, &len, nullptr, 0) == 0) r.on_ac = v != 0;
+    len = sizeof(v);
+    if (::sysctlbyname("hw.acpi.battery.life", &v, &len, nullptr, 0) == 0) r.percent = v;
+    len = sizeof(v);
+    if (::sysctlbyname("hw.acpi.battery.state", &v, &len, nullptr, 0) != 0) return r;   // no battery (a desktop)
+    r.bits = v;
+    r.present = v != battery::kAbsent;
+    // The rate and capacities, for the times (hw.acpi.battery.time is often "unknown",
+    // and there's none for "until full").
+    if (const int fd = ::open("/dev/acpi", O_RDONLY | O_CLOEXEC); fd >= 0) {
+        union acpi_battery_ioctl_arg arg{};
+        arg.unit = 0;
+        if (::ioctl(fd, ACPIIO_BATT_GET_BST, &arg) == 0) { r.rate = arg.bst.rate; r.remaining = arg.bst.cap; }
+        arg = {};
+        arg.unit = 0;
+        if (::ioctl(fd, ACPIIO_BATT_GET_BIX, &arg) == 0) r.full = arg.bix.lfcap;
+        ::close(fd);
+    }
+    return r;
+}
+
+battery::CriticalWatch g_critical;
+}  // namespace
+
 shared::PowerState PowerService::getPowerState() noexcept {
     shared::PowerState st{};
-    st.time_remaining_ = 0xFFFFFFFFu; // unknown until sysctl succeeds
-
-    // hw.acpi.acline: 0 = on battery, 1 = on AC
-    int acline = 1;
-    size_t len = sizeof(acline);
-    if (sysctlbyname("hw.acpi.acline", &acline, &len, nullptr, 0) == 0)
-        st.on_ac_ = static_cast<uint32_t>(acline);
-    else
-        st.on_ac_ = 1; // assume AC if sysctl missing (desktop)
-
-    // hw.acpi.battery.life: 0–100
-    int life = 100;
-    len = sizeof(life);
-    if (sysctlbyname("hw.acpi.battery.life", &life, &len, nullptr, 0) == 0)
-        st.battery_life_ = static_cast<uint32_t>(life);
-    else
-        st.battery_life_ = 100;
-
-    // hw.acpi.battery.state: 0=high/discharging, 1=low, 2=critical,
-    //   4=charging, 7=absent. Map to protocol: 0=discharging,1=charging,
-    //   2=full,3=absent.
-    int bstate = 0;
-    len = sizeof(bstate);
-    if (sysctlbyname("hw.acpi.battery.state", &bstate, &len, nullptr, 0) == 0) {
-        if (bstate == 7)
-            st.battery_state_ = 3; // absent
-        else if (bstate == 4)
-            st.battery_state_ = 1; // charging
-        else if (life >= 99 && acline)
-            st.battery_state_ = 2; // full
-        else
-            st.battery_state_ = 0; // discharging
-    } else {
-        // No hw.acpi.battery at all: a desktop (this iMac), with no battery to show.
-        // (It said "full", and the taskbar showed a battery at 100%.)
-        st.battery_state_ = 3; // absent
-    }
-
-    // hw.acpi.battery.time: minutes remaining; -1 if unknown/charging
-    int btime = -1;
-    len = sizeof(btime);
-    if (sysctlbyname("hw.acpi.battery.time", &btime, &len, nullptr, 0) == 0 && btime >= 0)
-        st.time_remaining_ = static_cast<uint32_t>(btime);
-
+    const Reading r = read();
+    st.on_ac_ = r.on_ac ? 1u : 0u;
+    st.battery_life_ = static_cast<uint32_t>(std::clamp(r.percent, 0, 100));
+    st.battery_state_ = r.present ? battery::protocolState(r.bits, r.on_ac) : 3u;
+    st.time_remaining_ = st.battery_state_ == 0 ? battery::minutesLeft(r.remaining, r.rate) : battery::kUnknown;
+    st.time_to_full_ = st.battery_state_ == 1 ? battery::minutesToFull(r.remaining, r.full, r.rate) : battery::kUnknown;
+    st.critical_ = r.present && !r.on_ac && (r.percent <= battery::kCriticalPercent || battery::critical(r.bits)) ? 1u : 0u;
     return st;
+}
+
+// Nearly empty on battery: said, then (a minute later, still unplugged) locked and asleep.
+void PowerService::batteryTick() noexcept {
+    const Reading r = read();
+    if (!r.present) return;
+    std::chrono::seconds grace = battery::kCriticalGrace;
+    if (testBattery())
+        if (const char* g = std::getenv("FBX_TEST_BATTERY_GRACE")) grace = std::chrono::seconds(std::atoi(g));
+    switch (g_critical.step(!r.on_ac, r.percent, battery::critical(r.bits), std::chrono::steady_clock::now(), grace)) {
+    case battery::CriticalWatch::Do::Warn:
+        fbx::event::warn("Battery nearly empty (" + std::to_string(r.percent) + "%): going to sleep in "
+                         + std::to_string(grace.count()) + " s unless plugged in");
+        break;
+    case battery::CriticalWatch::Do::Sleep:
+        fbx::event::warn("Battery nearly empty (" + std::to_string(r.percent) + "%), still unplugged: going to sleep");
+        (void)SleepService::now("battery nearly empty");
+        break;
+    case battery::CriticalWatch::Do::Nothing: break;
+    }
 }
 
 // ── Poll for AC/battery change and broadcast ──────────────────────────────────
 
 void PowerService::pollAndBroadcast() noexcept {
-    int acline = 1;
-    size_t len = sizeof(acline);
-    if (sysctlbyname("hw.acpi.acline", &acline, &len, nullptr, 0) != 0)
-        return; // no ACPI (desktop without battery — skip)
+    struct After { ~After() { batteryTick(); } } after;   // (nearly empty: said after "On battery")
+    const Reading r = read();
+    if (!r.present && !testBattery()) {
+        int acline = 1;
+        size_t len = sizeof(acline);
+        if (sysctlbyname("hw.acpi.acline", &acline, &len, nullptr, 0) != 0)
+            return; // no ACPI (desktop without battery — skip)
+    }
 
-    uint32_t on_ac = static_cast<uint32_t>(acline);
-    if (on_ac == last_on_ac_) return; // no change
-    last_on_ac_ = on_ac;
+    shared::PowerState st = getPowerState();
+    // Told to every client when it's plugged in or out, and when the battery's
+    // percent or state changes (the taskbar and the low-battery notices follow
+    // within the poll, not the shell's own half-minute).
+    static shared::PowerState last{};
+    static bool told = false;
+    const bool same = told && st.on_ac_ == last.on_ac_ && st.battery_life_ == last.battery_life_
+                      && st.battery_state_ == last.battery_state_ && st.critical_ == last.critical_;
+    last = st;
+    told = true;
 
-    std::cout << "[PowerService] AC state changed: " << (on_ac ? "plugged in" : "on battery") << "\n";
-
-    PowerProfileService::onAcChanged(on_ac != 0);
+    const uint32_t on_ac = st.on_ac_;
+    if (on_ac != last_on_ac_) {
+        const bool first = last_on_ac_ == 0xFF;
+        last_on_ac_ = on_ac;
+        if (!first || !on_ac)   // (not "plugged in" at the start: only a change)
+            fbx::event::info(on_ac ? "Plugged in (battery " + std::to_string(r.percent) + "%)"
+                                   : "On battery (" + std::to_string(r.percent) + "%)");
+        PowerProfileService::onAcChanged(on_ac != 0);
+    }
+    if (same) return;
 
     shared::XBusMessage msg{};
     msg.magic_ = shared::XBUS_MAGIC;
     std::strncpy(msg.service_name_, "com.freebsdx.Power", sizeof(msg.service_name_) - 1);
     msg.opcode_ = static_cast<uint32_t>(shared::PowerOpcode::PowerChanged);
-    shared::PowerState st = getPowerState();
     std::memcpy(msg.payload_, &st, sizeof(st));
     BroadcastXBusMessage(msg);
 }

@@ -465,7 +465,7 @@ int main(int argc, char** argv) {
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
         if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
-        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); WeatherService::offline(); fbx::xserver::wpa::readsOnly(); }
+        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); WeatherService::offline(); fbx::xserver::wpa::readsOnly(); ::setenv("FBX_NO_SYSLOG", "1", 1); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
             auto token = remote_test::takeToken(std::string(arg.substr(14)));
             if (token.empty()) {
@@ -1407,8 +1407,11 @@ int main(int argc, char** argv) {
     });
 
     // Poll AC/battery state every 30 seconds (timer id=3) and broadcast
-    // PowerChanged to all clients if the AC↔battery state changed.
-    (void)loop->addTimer(3, 30000, []() {
+    // PowerChanged to all clients if the AC↔battery state changed; the battery
+    // nearly empty is acted on there too. (Every second in a test with a made-up
+    // battery, FBX_TEST_BATTERY.)
+    const bool test_battery = g_headless && std::getenv("FBX_TEST_BATTERY");
+    (void)loop->addTimer(3, test_battery ? 1000 : 30000, []() {
         PowerService::pollAndBroadcast();
         NightLightService::tick();
     });

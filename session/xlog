@@ -1,27 +1,32 @@
 #!/bin/sh
-# xlogs: read the desktop's log (what xlogd writes: one log per session, every
+# xlog: read the desktop's log (what xlogd writes: one log per session, every
 # line timed, in ~/.local/state/freebsdx).
 #
-#   xlogs                      this session's log, in a pager
-#   xlogs -1                   the session before (-2 ... -5: earlier ones)
-#   xlogs --since 03:00        from then on (a time alone: today; or "2026-12-20 03:00")
-#   xlogs --until 03:30        up to then
-#   xlogs --from xshell        only the lines of one part ([xshell], [WM], [Idle] ...)
-#   xlogs --events             only what happened: started, signed in, locked,
+#   xlog                      this session's log, in a pager
+#   xlog -1                   the session before (-2 ... -5: earlier ones)
+#   xlog --since 03:00        from then on (a time alone: today; or "2026-12-20 03:00")
+#   xlog --until 03:30        up to then
+#   xlog --from xshell        only the lines of one part ([xshell], [WM], [Idle] ...)
+#   xlog --events             only what happened: started, signed in, locked,
 #                              woke (and by what), slept, crashed, stopped ...
-#   xlogs --errors             only errors, warnings and crashes
-#   xlogs -f                   follow: lines as they come
-#   xlogs --list               the sessions kept, with when each started
-#   xlogs --path               where the log is
+#   xlog --errors             only errors, warnings and crashes
+#   xlog -f                   follow: lines as they come
+#   xlog --list               the sessions kept, with when each started
+#   xlog --path               where the log is
+#   xlog --system             the computer's own record, every session and
+#                              account: the events and xsessiond, in
+#                              /var/log/freebsdx.log (root and wheel; -1 ... -7:
+#                              the older ones; with --errors, --from, -f)
 #
-# Options combine: xlogs -1 --since 03:00 --errors.
+# Options combine: xlog -1 --since 03:00 --errors.
 
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 LOG="$LOG_DIR/freebsdx.log"
-N=0 SINCE="" UNTIL="" FROM="" ERRORS=0 EVENTS=0 FOLLOW=0
+SYSLOG=/var/log/freebsdx.log
+N=0 SINCE="" UNTIL="" FROM="" ERRORS=0 EVENTS=0 FOLLOW=0 SYSTEM=0
 
 usage() {
-    sed -n '2,18s/^# \{0,1\}//p' "$0"
+    sed -n '2,22s/^# \{0,1\}//p' "$0"
     exit "${1:-0}"
 }
 
@@ -31,7 +36,7 @@ when() {
         [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ *) echo "$1" ;;
         [0-9]:[0-9][0-9]*) echo "$(date +%Y-%m-%d) 0$1" ;;
         [0-9][0-9]:[0-9][0-9]*) echo "$(date +%Y-%m-%d) $1" ;;
-        *) echo "xlogs: '$1': give a time (03:00) or a day and time (2026-12-20 03:00)" >&2; exit 2 ;;
+        *) echo "xlog: '$1': give a time (03:00) or a day and time (2026-12-20 03:00)" >&2; exit 2 ;;
     esac
 }
 
@@ -44,6 +49,7 @@ while [ $# -gt 0 ]; do
         --errors|-e) ERRORS=1 ;;
         --events|-E) EVENTS=1 ;;
         -f|--follow) FOLLOW=1 ;;
+        --system|-S) SYSTEM=1 ;;
         --path) echo "$LOG"; exit 0 ;;
         --list)
             for f in "$LOG" "$LOG".[1-9]; do
@@ -57,15 +63,54 @@ while [ $# -gt 0 ]; do
             done
             exit 0 ;;
         -h|--help) usage 0 ;;
-        *) echo "xlogs: unknown option $1" >&2; usage 2 ;;
+        *) echo "xlog: unknown option $1" >&2; usage 2 ;;
     esac
     shift
 done
 
+# The system log: syslogd's lines ("Dec 20 20:30:01 host freebsdx[812]: Screen
+# locked"), all of them events; newsyslog keeps the older ones as .0.bz2 ...
+if [ "$SYSTEM" -eq 1 ]; then
+    if [ -n "$SINCE$UNTIL" ]; then
+        echo "xlog: --since and --until are for a session's log, not --system" >&2
+        exit 2
+    fi
+    FILE="$SYSLOG"
+    [ "$N" -gt 0 ] && FILE="$SYSLOG.$((N - 1)).bz2"
+    if [ ! -e "$FILE" ]; then
+        echo "xlog: no system log at $FILE (the package makes it; see its install message)" >&2
+        exit 1
+    fi
+    if [ ! -r "$FILE" ]; then
+        echo "xlog: $FILE is for root and the wheel group" >&2
+        exit 1
+    fi
+    sysfilter() {
+        awk -v from="$FROM" -v errors="$ERRORS" '
+            {
+                if (from != "" && index($0, " " from "[") == 0) next
+                if (errors == 1 && $0 !~ /\[ERROR\]|\[WARN\]|ERROR|[Ee]rror|[Ff]ailed|crash|[Cc]rashed|SIG[A-Z]+|abort/) next
+                print
+                fflush()
+            }'
+    }
+    if [ "$FOLLOW" -eq 1 ]; then
+        tail -n 40 -F "$FILE" | sysfilter
+        exit 0
+    fi
+    case "$FILE" in *.bz2) show() { bzcat "$FILE"; } ;; *) show() { cat "$FILE"; } ;; esac
+    if [ -t 1 ]; then
+        show | sysfilter | ${PAGER:-less -R +G}
+    else
+        show | sysfilter
+    fi
+    exit 0
+fi
+
 FILE="$LOG"
 [ "$N" -gt 0 ] && FILE="$LOG.$N"
 if [ ! -f "$FILE" ]; then
-    echo "xlogs: no log at $FILE (xlogs --list: the sessions kept)" >&2
+    echo "xlog: no log at $FILE (xlog --list: the sessions kept)" >&2
     exit 1
 fi
 

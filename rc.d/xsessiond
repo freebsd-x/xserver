@@ -29,8 +29,10 @@ xsessiond_env="XSESSIOND_COMPOSITOR=${xsessiond_compositor}"
 pidfile="/var/run/xsessiond.pid"
 procname="/usr/local/bin/xsessiond"
 
-# xsessiond runs in the foreground; daemonize it via daemon(8).
+# xsessiond runs in the foreground; daemonize it via daemon(8). What it says
+# goes to the system log as "xsessiond" (-S; it was thrown away), which the
+# package sends to /var/log/freebsdx.log with the desktop's events.
 command="/usr/sbin/daemon"
-command_args="-f -p ${pidfile} -t ${name} ${procname}"
+command_args="-f -S -T xsessiond -p ${pidfile} -t ${name} ${procname}"
 
 run_rc_command "$1"

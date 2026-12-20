@@ -106,7 +106,7 @@ TEST(XLogD, ASessionPastItsSizeKeepsItsNewestLines) {
     EXPECT_LT(st.st_size, 1024 * 1024 + 4096);
 }
 
-// The moments that matter, one form to search by (xlogs --events).
+// The moments that matter, one form to search by (xlog --events).
 TEST(Events, OneFormAtALevel) {
     EXPECT_EQ("[event] Screen locked (Super+L)", fbx::event::line(fbx::event::Level::Info, "Screen locked (Super+L)"));
     EXPECT_EQ("[event] [WARN] Unlock refused: wrong password",

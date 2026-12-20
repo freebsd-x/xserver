@@ -30,7 +30,7 @@ struct Options {
 
 // The compositor's output is the session's log (fbx-startx: through xlogd, which
 // times every line): what it starts writes there too, in order, instead of a
-// file of its own (stdout_path), so there's one log to read (xlogs).
+// file of its own (stdout_path), so there's one log to read (xlog).
 inline bool sessionLog() noexcept {
     const char* e = std::getenv("FBX_XLOGD_SESSION");
     return e && std::strcmp(e, "1") == 0;

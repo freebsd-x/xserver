@@ -26,7 +26,7 @@ echo "=> Desktop: $FREEBSDX"
 
 # The log: freebsdx.log in the state folder, one for the session (the compositor,
 # the shell, the apps, xfetch, the Wayland bridge), every line timed by xlogd;
-# freebsdx.log.1 ... .5 are the sessions before. Read it with xlogs.
+# freebsdx.log.1 ... .5 are the sessions before. Read it with xlog.
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 mkdir -p "$LOG_DIR"
 

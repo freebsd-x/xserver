@@ -13,7 +13,7 @@
 //
 // fbx-startx puts the compositor's output through it, and the compositor gives
 // what it starts (the shell, the apps, xfetch, the Wayland bridge) the same
-// output: one log for the session, in order. xlogs reads it. It's a process of
+// output: one log for the session, in order. xlog reads it. It's a process of
 // its own, so what a program wrote just before it crashed still reaches the
 // file: it reads until the last writer has gone. Each line is written as it
 // comes (no buffer of ours to lose). Ctrl+C in fbx-startx's terminal and a
@@ -100,7 +100,7 @@ void rotate(int keep) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: xlogd [-k N] [-m MB] [-t] FILE   (lines on stdin, timed, into FILE; read with xlogs)\n");
+    std::fprintf(stderr, "usage: xlogd [-k N] [-m MB] [-t] FILE   (lines on stdin, timed, into FILE; read with xlog)\n");
     return 2;
 }
 

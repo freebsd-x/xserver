@@ -17,6 +17,8 @@ public:
     // Called from the main event loop timer (~30 s) to detect AC↔battery
     // transitions and broadcast PowerChanged to all connected clients.
     static void pollAndBroadcast() noexcept;
+    // The battery nearly empty: said, then locked and asleep (battery_policy.h).
+    static void batteryTick() noexcept;
 
     // Powers this computer off, or restarts it. Only for the shell and Settings.
     static void leave(bool restart) noexcept;
