@@ -181,6 +181,8 @@ xbus_service_srcs = files(
   '../src/bluetooth_service.cc',
   '../src/a2dp_source.cc',
   '../src/bluetooth_audio.cc',
+  '../src/mic_input.cc',
+  '../src/hfp_gateway.cc',
   '../src/xblued_client.cc',
   '../src/vpn_service.cc',
   '../src/screenshot_service.cc',

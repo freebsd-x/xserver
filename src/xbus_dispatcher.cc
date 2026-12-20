@@ -1,3 +1,4 @@
+#include "xserver/mic_input.h"
 #include "xserver/shell_input_region.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/peer_identity.h"
@@ -842,14 +843,27 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // apps. (OpenStream can't yet be gated for capture specifically — it's
         // also the playback path — until AudioStreamRequest carries a direction
         // flag; tracked as a protocol follow-up.)
-        const Gate mic = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::ListSources)
+        // OpenInput (the microphone, through the desktop) is gated the same way.
+        const bool opens = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::OpenInput);
+        const bool chooses = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::SetDefaultSource);
+        const Gate mic = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::ListSources) || opens
                        ? gatePermission(client, *msg, PermissionStore::Microphone, "microphone") : Gate::Allow;
         if (mic == Gate::Held) {
             // waiting for the user's answer — replayed then
+        } else if (chooses && !client->isTrusted()) {
+            // Which input everyone records from is the user's (Settings), not an app's.
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});
         } else if (mic == Gate::Deny) {
-            shared::XBusMessage resp = *msg;          // empty page reply
-            shared::AudioDevicePage pg{};
-            std::memcpy(resp.payload_, &pg, sizeof(pg));
+            shared::XBusMessage resp = *msg;          // empty page reply / refused
+            std::memset(resp.payload_, 0, sizeof(resp.payload_));
+            if (opens) {
+                shared::AudioInputReply r{};
+                r.status_ = static_cast<uint32_t>(shared::AudioInputStatus::Denied);
+                std::memcpy(resp.payload_, &r, sizeof(r));
+            } else {
+                shared::AudioDevicePage pg{};
+                std::memcpy(resp.payload_, &pg, sizeof(pg));
+            }
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         } else {
             AudioService::getInstance().ProcessMessage(client, *msg, fd_opt);
@@ -1735,6 +1749,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Privacy") == 0) {
         PrivacyService::handleMessage(*msg, client);
         if (PrivacyService::cameraBlocked()) camera_worker.post([] { CameraService::blocked(); });
+        if (PrivacyService::micBlocked()) mic::blocked();   // (recordings going end now)
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.FocusMode") == 0) {

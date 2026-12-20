@@ -1,5 +1,6 @@
 #include "xserver/audio_service.h"
 #include "xserver/bluetooth_audio.h"
+#include "xserver/mic_input.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
@@ -92,6 +93,7 @@ bool AudioService::init() noexcept {
 
 void AudioService::shutdown() noexcept {
     bluetoothaudio::stopAll();
+    mic::stopAll();
     if (!running_) return;
     running_ = false;
     if (audio_thread_.joinable()) audio_thread_.join();
@@ -150,6 +152,20 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
     // Privacy: a global mic block hides all capture (input) devices, so no app can
     // discover a source to record from. Output devices are unaffected.
     if (capture && PrivacyService::micBlocked()) return devices;
+
+    // Inputs: the ones recordings come from (mic_input.h): the built-in microphone,
+    // then headsets' while they're connected.
+    if (capture) {
+        for (const auto& in : mic::inputs()) {
+            shared::AudioDevice dev{};
+            std::strncpy(dev.path_, in.path.c_str(), sizeof(dev.path_) - 1);
+            std::strncpy(dev.name_, in.name.c_str(), sizeof(dev.name_) - 1);
+            dev.channels_ = 1;
+            dev.is_default_ = in.is_default ? 1u : 0u;
+            devices.push_back(dev);
+        }
+        return devices;
+    }
 
     // Probe /dev/dsp, /dev/dsp0 .. /dev/dsp3
     int flags = capture ? O_RDONLY : O_WRONLY;
@@ -506,6 +522,31 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(response.payload_, &pg, sizeof(pg));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        break;
+    }
+
+    case AudioOpcode::OpenInput: {
+        // (The dispatcher checked the permission; the block is checked here, as it is
+        // when listing.)
+        AudioInputRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        AudioInputReply r{};
+        UniqueFd fd;
+        if (PrivacyService::micBlocked()) r.status_ = static_cast<uint32_t>(AudioInputStatus::Blocked);
+        else r = mic::open(req, client->appId(), fd);
+        std::memset(response.payload_, 0, sizeof(response.payload_));
+        std::memcpy(response.payload_, &r, sizeof(r));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)}, fd ? fd.get() : -1);
+        break;
+    }
+
+    case AudioOpcode::SetDefaultSource: {
+        AudioDeviceRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.path_[sizeof(req.path_) - 1] = '\0';
+        mic::setDefault(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));
+        broadcastVolumeChanged();   // (the device lists changed)
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
 

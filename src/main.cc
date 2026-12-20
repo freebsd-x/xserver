@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "xserver/mic_input.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
 #include "xserver/fs_noexcept.h"
@@ -857,6 +858,7 @@ int main(int argc, char** argv) {
     // (A remote test is as quiet; the backlight is its screen's.)
     if (g_headless || HeadlessService::isRemoteTest()) {
         AudioService::getInstance().setSilent();
+        mic::setSilent();
         NotifSoundService::setPlayer(nullptr);
     }
     if (g_headless) {
@@ -891,7 +893,7 @@ int main(int argc, char** argv) {
         if (closed) PowerService::lidClosed();
     });
     // Mic mute gates the input at the OSS mixer.
-    MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); });
+    MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); mic::setMuted(muted); });
     NotifScheduleService::setExtraHold([] { return PresentationService::isActive() || GameModeService::isOn(); });
     // Logout: tear down the desktop process group (xshell + its apps) but keep
     // the compositor + seat alive, end the login session, and return to the
