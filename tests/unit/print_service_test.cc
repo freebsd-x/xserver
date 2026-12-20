@@ -108,8 +108,12 @@ struct PrintServiceTest : testing::Test {
         tool("lp", "for f; do :; done; printf '%s\\n' \"$@\" > " + dir.string() + "/args; cp \"$f\" " + dir.string() + "/doc; echo 'request id is Desk-42 (1 file(s))'");
         if (!old_path_) old_path_ = ::getenv("PATH");
         ::setenv("PATH", (dir.string() + ":" + old_path_).c_str(), 1);
+        // Its own temporary folder: whether the document's copy is gone is checked
+        // there (in /tmp, other tests' and the desktop's prints showed up).
+        fs::create_directory(dir / "tmp");
+        ::setenv("TMPDIR", (dir / "tmp").c_str(), 1);
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { ::unsetenv("TMPDIR"); fs::remove_all(dir); }
     void tool(const char* name, const std::string& body) {
         std::ofstream(dir / name) << "#!/bin/sh\n" << body << "\n";
         fs::permissions(dir / name, fs::perms::owner_all);
@@ -165,8 +169,10 @@ TEST_F(PrintServiceTest, PrintsWhatWasAnswered) {
     const std::string args = slurp("args");
     for (const char* want : {"-d\nDesk\n", "-n\n3\n", "-t\nmemo; rm -rf.txt\n", "media=A3\n", "sides=two-sided-long-edge\n", "print-color-mode=monochrome\n"})
         EXPECT_NE(args.find(want), std::string::npos) << want << args;
-    EXPECT_EQ(args.find("-P"), std::string::npos);   // (the app made just those pages)
-    for (const auto& f : fs::directory_iterator("/tmp")) EXPECT_FALSE(f.path().filename().string().starts_with("fbx-print-")) << f.path();
+    // (the app made just those pages; one argument a line, and the document's file
+    // name, random, can hold "-P" too)
+    EXPECT_EQ(("\n" + args).find("\n-P\n"), std::string::npos) << args;
+    for (const auto& f : fs::directory_iterator(dir / "tmp")) EXPECT_FALSE(f.path().filename().string().starts_with("fbx-print-")) << f.path();
     // The same ticket again, and one made up.
     app.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-again"));
     ASSERT_TRUE(app.read(r));

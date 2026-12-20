@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <cups/cups.h>
 #include <deque>
@@ -104,7 +105,12 @@ std::string copyOf(int fd, std::string& error) {
     struct stat st{};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) { error = "the document didn't arrive"; return {}; }
     if (st.st_size > kMaxDocument) { error = "the document is too large"; return {}; }
-    char path[] = "/tmp/fbx-print-XXXXXX";
+    // In $TMPDIR if it's set (an absolute path), else /tmp.
+    const char* tmp = std::getenv("TMPDIR");
+    std::string where = tmp && tmp[0] == '/' ? std::string(tmp) : std::string("/tmp");
+    while (where.size() > 1 && where.back() == '/') where.pop_back();
+    std::string name = where + "/fbx-print-XXXXXX";
+    char* path = name.data();
     UniqueFd to(::mkostemp(path, O_CLOEXEC));
     if (!to) { error = std::strerror(errno); return {}; }
     std::vector<char> block(1 << 20);
