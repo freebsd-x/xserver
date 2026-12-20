@@ -24,9 +24,27 @@ inline bool validIface(const std::string& iface) {
     return true;
 }
 
-// Send `cmd` to wpa_supplicant on `iface`; its reply ("" on error/timeout).
+// A request that only reads (the state, the networks known, the last scan's results).
+inline bool onlyReads(const std::string& cmd) {
+    const std::string verb = cmd.substr(0, cmd.find(' '));
+    return verb == "STATUS" || verb == "LIST_NETWORKS" || verb == "SCAN_RESULTS" || verb == "GET_NETWORK"
+        || verb == "PING";
+}
+
+// A headless run (a test) reads the real adapter but changes nothing on it: joining,
+// forgetting or scanning there would be done to the Wi-Fi of whoever's computer it is.
+inline std::atomic<bool> g_reads_only{false};
+inline void readsOnly() { g_reads_only = true; }
+
+// Send `cmd` to wpa_supplicant on `iface`; its reply ("" on error/timeout; "FAIL" for
+// one that would change something, in a run that reads only).
 inline std::string request(const std::string& iface, const std::string& cmd, int timeout_ms = 3000) {
     if (!validIface(iface)) return {};
+    if (g_reads_only && !onlyReads(cmd)) {
+        std::fprintf(stderr, "[wpa] %s on %s: not sent (headless: the adapter isn't ours)\n",
+                     cmd.substr(0, cmd.find(' ')).c_str(), iface.c_str());
+        return "FAIL";
+    }
     int s = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (s < 0) return {};
     // The reply goes to our own bound address: a private, unique path.

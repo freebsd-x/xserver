@@ -14,6 +14,9 @@ using xserver::IpcSocket;
 class WeatherService {
 public:
     static void init() noexcept;
+    // A headless run (a test): reports only from the disk, nothing asked of the
+    // weather site (as updates ask no pkg there).
+    static void offline() noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 

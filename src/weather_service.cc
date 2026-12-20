@@ -80,10 +80,13 @@ static int jsonInt(const std::string& json, const std::string& key) noexcept {
     try { return std::stoi(v); } catch (...) { return 0; }
 }
 
+static std::atomic<bool> g_offline{false};
+
 // Through xfetch (fetch_policy.h allows the compositor wttr.in): no network in the
 // compositor itself.
 static xserver::WeatherReports& reports() {
     static xserver::WeatherReports r(xserver::safestore::folder() + "/weather", [](const std::string& url) {
+        if (g_offline) return std::string{};   // (what's on the disk, if anything)
         auto f = xserver::FetchBroker::fetchBlocking(url, std::chrono::seconds(30));
         return f.ok() ? std::move(f.body) : std::string{};
     });
@@ -91,6 +94,8 @@ static xserver::WeatherReports& reports() {
 }
 
 // ── Fetch and parse ───────────────────────────────────────────────────────────
+
+void WeatherService::offline() noexcept { g_offline = true; }
 
 bool WeatherService::fetchAndStore() noexcept {
     std::string city;

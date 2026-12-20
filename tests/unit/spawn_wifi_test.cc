@@ -75,3 +75,19 @@ TEST(Wifi, NetworkIdsAndInterfacesAreValidated) {
     EXPECT_FALSE(wpa::validIface("wlan0/x"));
     EXPECT_EQ(wpa::request("../evil", "STATUS"), "");   // refused before any socket is opened
 }
+
+// A headless run reads the real adapter and changes nothing on it.
+TEST(Wpa, AHeadlessRunOnlyReads) {
+    using namespace fbx::xserver;
+    EXPECT_TRUE(wpa::onlyReads("STATUS"));
+    EXPECT_TRUE(wpa::onlyReads("LIST_NETWORKS"));
+    EXPECT_TRUE(wpa::onlyReads("GET_NETWORK 0 key_mgmt"));
+    EXPECT_FALSE(wpa::onlyReads("ADD_NETWORK"));
+    EXPECT_FALSE(wpa::onlyReads("SELECT_NETWORK 3"));
+    EXPECT_FALSE(wpa::onlyReads("SCAN"));
+    EXPECT_FALSE(wpa::onlyReads("REMOVE_NETWORK all"));
+    wpa::readsOnly();
+    EXPECT_EQ("FAIL", wpa::request("wlan99", "ADD_NETWORK"));   // (not sent)
+    EXPECT_EQ("", wpa::request("wlan99", "STATUS"));            // (sent: nobody's there)
+    wpa::g_reads_only = false;
+}

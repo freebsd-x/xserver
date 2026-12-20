@@ -28,7 +28,8 @@ public:
     GpuProfiler(const GpuProfiler&) = delete;
     GpuProfiler& operator=(const GpuProfiler&) = delete;
 
-    // Create the VkQueryPool and open ~/.freebsdx-perf.log.
+    // Create the VkQueryPool. GPU times go in the session's log with FBX_LOG_FRAMES=1
+    // (as the other frame-by-frame lines), not a file of their own that only grew.
     bool init(VkDevice device, VkPhysicalDevice physical_device) noexcept;
     void destroy() noexcept;
 
@@ -61,7 +62,7 @@ private:
     float    last_ms_{0.0f};
     uint64_t frame_count_{0};
 
-    std::ofstream log_;
+    bool log_ = false;   // FBX_LOG_FRAMES=1
 };
 
 } // namespace fbx::xserver

@@ -30,6 +30,19 @@ echo "=> Desktop: $FREEBSDX"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 mkdir -p "$LOG_DIR"
 
+# One desktop at a time: a second fbx-startx used to remove the first one's socket
+# and move its log aside (and its Ctrl+C stopped the first). It runs holding this
+# lock; another finds it held and says so, touching nothing.
+if [ -z "$FBX_STARTX_LOCKED" ]; then
+    FBX_STARTX_LOCKED=1 lockf -s -t 0 "$LOG_DIR/.fbx-startx.lock" "$SELF_DIR/$(basename "$0")" "$@"
+    rc=$?
+    if [ "$rc" -eq 75 ]; then   # (lockf: held by another)
+        echo "fbx-startx: a desktop is already running (fbx-session stop ends it)." >&2
+        exit 1
+    fi
+    exit "$rc"
+fi
+
 # An installed desktop finds its app bundles in <prefix>/share/freebsdx/apps;
 # a build folder's (out/) in the source tree's apps/, from the tree's root.
 if [ -d "$BUILD_DIR/../share/freebsdx/apps" ]; then
@@ -39,7 +52,8 @@ else
 fi
 
 unset XBUS_SOCKET   # the live desktop serves the usual socket (a test run's is its own)
-rm -f "/tmp/freebsdx.sock"
+# (/tmp/freebsdx.sock isn't removed here: the compositor removes one nobody listens on,
+# and refuses to start beside one somebody does.)
 rm -f "/tmp/freebsd-x.sock"
 
 # Emergency Cleanup on Ctrl+C
@@ -112,7 +126,10 @@ echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
 # `fbx-session restart` (fbx-restartx) ends the compositor with 75: it's started again (with what
 # $BUILD_DIR holds now). Anything else ends the session.
 while :; do
-rm -f /tmp/freebsdx.sock
+# A socket left by a desktop that died may be there: the wait below is for one made
+# after this mark (the compositor puts its own in place of the dead one).
+STARTED_MARK="$LOG_DIR/.started"
+: > "$STARTED_MARK"
 # xlogd is a process of its own, so what the compositor (or anything it started)
 # wrote just before a crash still reaches the file; it keeps the last 5 sessions
 # itself. FBX_XLOGD_SESSION=1 tells the compositor to give what it starts the
@@ -138,7 +155,7 @@ fi
 echo "=> Waiting for IPC socket (/tmp/freebsdx.sock)..."
 MAX_TRIES=300 # 300 x 0.1s = 30s
 COUNT=0
-while [ ! -S "/tmp/freebsdx.sock" ]; do
+while [ ! -S "/tmp/freebsdx.sock" ] || ! [ /tmp/freebsdx.sock -nt "$STARTED_MARK" ]; do
     if ! kill -0 $FREEBSDX_PID 2>/dev/null; then
         echo "ERROR: Master compositor CRASHED during startup."
         echo "--- LOG SNIPPET ---"

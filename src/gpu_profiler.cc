@@ -23,15 +23,10 @@ bool GpuProfiler::init(VkDevice device, VkPhysicalDevice physical_device) noexce
         return false;
     }
 
-    // Open append-mode log.
-    const char* home = std::getenv("HOME");
-    std::string path = home ? std::string(home) + "/.freebsdx-perf.log"
-                            : "/tmp/freebsdx-perf.log";
-    log_.open(path, std::ios::app);
-    if (log_.is_open())
-        log_ << "# FreeBSD-X GPU profiler started — ns/tick=" << ns_per_tick_ << "\n";
-
-    std::cout << "[GpuProfiler] Timestamp pool ready; logging to " << path << "\n";
+    // Every kLogInterval frames, in the session's log, when frame lines are asked for.
+    const char* every = std::getenv("FBX_LOG_FRAMES");
+    log_ = every && *every == '1';
+    std::cout << "[GpuProfiler] Timestamp pool ready" << (log_ ? "; GPU times in this log" : "") << "\n";
     return true;
 }
 
@@ -79,12 +74,9 @@ void GpuProfiler::resolveFrame() noexcept {
     ++frame_count_;
 
     // Periodic log write.
-    if (log_.is_open() && (frame_count_ % kLogInterval) == 0) {
-        log_ << "frame=" << frame_count_
-             << " gpu=" << ms
-             << "ms avg=" << averageMs() << "ms\n";
-        log_.flush();
-    }
+    if (log_ && (frame_count_ % kLogInterval) == 0)
+        std::cout << "[GpuProfiler] frame=" << frame_count_ << " gpu=" << ms
+                  << "ms avg=" << averageMs() << "ms\n";
 }
 
 float GpuProfiler::averageMs() const noexcept {

@@ -94,6 +94,7 @@
 #include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
+#include "xserver/wpa_ctrl.h"
 #include "xserver/disk_service.h"
 #include "xserver/sticks_service.h"
 #include "xserver/font_manager_service.h"
@@ -464,7 +465,7 @@ int main(int argc, char** argv) {
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
         if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
-        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); }
+        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); WeatherService::offline(); fbx::xserver::wpa::readsOnly(); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
             auto token = remote_test::takeToken(std::string(arg.substr(14)));
             if (token.empty()) {

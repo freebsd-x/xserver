@@ -1920,16 +1920,21 @@ void VulkanCompositor::releaseImage(VkImage image) noexcept {
 
 // ─── Pipeline cache ────────────────────────────────────────────────────────────
 
-static std::string pipelineCachePath() {
+// One per renderer (vendor and device): a second desktop on another (a headless run's
+// software renderer) doesn't overwrite this one's, which it would only throw away.
+static std::string pipelineCachePath(VkPhysicalDevice dev) {
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(dev, &props);
+    char id[32];
+    std::snprintf(id, sizeof(id), "-%04x-%04x", props.vendorID, props.deviceID);
     const char* home = std::getenv("HOME");
-    return home ? std::string(home) + "/.freebsdx-vk-cache"
-                : "/tmp/freebsdx-vk-cache";
+    return (home ? std::string(home) + "/.freebsdx-vk-cache" : std::string("/tmp/freebsdx-vk-cache")) + id;
 }
 
 void VulkanCompositor::loadPipelineCache() noexcept {
     std::vector<char> data;
 
-    std::ifstream f(pipelineCachePath(), std::ios::binary | std::ios::ate);
+    std::ifstream f(pipelineCachePath(physical_device_), std::ios::binary | std::ios::ate);
     if (f.is_open()) {
         std::streamsize sz = f.tellg();
         if (sz >= 32) { // minimum valid Vulkan pipeline cache header
@@ -1976,11 +1981,18 @@ void VulkanCompositor::savePipelineCache() noexcept {
     std::vector<char> data(sz);
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, data.data()) != VK_SUCCESS)
         return;
-    std::ofstream f(pipelineCachePath(), std::ios::binary | std::ios::trunc);
-    if (f.is_open()) {
+    // Whole or not at all: written aside, then put in place (another desktop reading it,
+    // or this one stopped halfway, never sees half a cache).
+    const std::string path = pipelineCachePath(physical_device_);
+    const std::string aside = path + "." + std::to_string(::getpid());
+    {
+        std::ofstream f(aside, std::ios::binary | std::ios::trunc);
+        if (!f.is_open()) return;
         f.write(data.data(), static_cast<std::streamsize>(sz));
-        std::cout << "[VulkanCompositor] Pipeline cache saved (" << sz << " bytes)\n";
+        if (!f.good()) { f.close(); (void)std::remove(aside.c_str()); return; }
     }
+    if (std::rename(aside.c_str(), path.c_str()) != 0) { (void)std::remove(aside.c_str()); return; }
+    std::cout << "[VulkanCompositor] Pipeline cache saved (" << sz << " bytes)\n";
 }
 
 // ─── Descriptor-set reuse pool ─────────────────────────────────────────────────
