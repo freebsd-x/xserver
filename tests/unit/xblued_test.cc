@@ -462,6 +462,60 @@ TEST(XbluedPairing, ConnectKeepsTheKey) {
     EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::SetConnectionEncryption);
 }
 
+// As on the iMac: pairing asked for right after a discovery, while the name request
+// to the same device is out (its own link): wait for it, and retry a busy link.
+TEST(XbluedPairing, WaitsForTheNameRequest) {
+    Harness h;
+    h.up();
+    ASSERT_EQ(h.ad.startDiscovery(0), 0);
+    ack(h);
+    h.ad.onPacket(rssiHit(kA, -57, 0x240404), 0);
+    h.ad.onPacket(rssiHit(kB, -80, 0x002540), 0);
+    h.ad.onPacket(event(hci::ev::InquiryComplete, {0}), 0);
+    ASSERT_EQ(opcodeOf(h.io.sent.back()), hci::op::RemoteNameRequest);
+    ack(h);
+    ASSERT_EQ(h.ad.pair(kA, 100), 0);
+    EXPECT_NE(opcodeOf(h.io.sent.back()), hci::op::CreateConnection);   // not yet
+    h.ad.onPacket(nameComplete(kA, "QCY-T13"), 200);
+    ASSERT_EQ(opcodeOf(h.io.sent.back()), hci::op::CreateConnection);   // now; kB's name waits
+    // Its link isn't gone yet.
+    h.ad.onPacket(cmdStatus(hci::op::CreateConnection, 0x0B), 210);
+    EXPECT_TRUE(h.pairings.empty());
+    EXPECT_LE(h.ad.pollTimeoutMs(210), Adapter::kConnectRetryMs);
+    const size_t before = h.io.sent.size();
+    h.ad.onTick(210 + Adapter::kConnectRetryMs);
+    ASSERT_EQ(h.io.sent.size(), before + 1);
+    EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::CreateConnection);
+    ack(h, 1300);
+    h.ad.onPacket(connComplete(kA, 0x0B01), 1400);
+    EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::AuthenticationRequested);
+    ack(h, 1400);
+    h.ad.onPacket(keyNote(kA), 1500);
+    h.ad.onPacket(handleEvent(hci::ev::AuthenticationComplete, 0x0B01), 1500);
+    ASSERT_EQ(h.pairings.size(), 1u);
+    EXPECT_EQ(h.pairings[0].second, 0);
+    ack(h, 1500);
+    // Then kB's name.
+    h.ad.onTick(1600);
+    ASSERT_EQ(opcodeOf(h.io.sent.back()), hci::op::RemoteNameRequest);
+    EXPECT_EQ(Packet(h.io.sent.back().begin() + 4, h.io.sent.back().begin() + 10), Packet(kB.b.begin(), kB.b.end()));
+}
+
+TEST(XbluedPairing, BusyLinkGivesUp) {
+    Harness h;
+    h.up();
+    ASSERT_EQ(h.ad.pair(kA, 0), 0);
+    int64_t t = 0;
+    for (int i = 0; i < Adapter::kConnectTries; ++i) {
+        ASSERT_EQ(opcodeOf(h.io.sent.back()), hci::op::CreateConnection) << i;
+        h.ad.onPacket(cmdStatus(hci::op::CreateConnection, 0x0B), t);
+        t += Adapter::kConnectRetryMs;
+        h.ad.onTick(t);
+    }
+    ASSERT_EQ(h.pairings.size(), 1u);
+    EXPECT_EQ(h.pairings[0].second, -EBUSY);
+}
+
 TEST(XbluedPairing, LegacyPin) {
     Harness h;
     h.up();
