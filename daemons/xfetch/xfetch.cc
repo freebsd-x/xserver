@@ -393,6 +393,13 @@ bool isFileToKeep(std::string type, const std::string& disposition) {
     return true;
 }
 
+// Whether a Content-Disposition says it's an attachment (to keep, not to show).
+bool isAttachment(const std::string& disposition) {
+    std::string d = disposition.substr(0, disposition.find(';'));
+    for (char& ch : d) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return d.find("attachment") != std::string::npos;
+}
+
 // The file name a Content-Disposition gives (filename*=UTF-8'' first), or "".
 std::string dispositionName(const std::string& d) {
     const auto unpercent = [](const std::string& in) {
@@ -861,7 +868,7 @@ void networkLoop() {
                 curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &final_url);
                 r.status_ = static_cast<int32_t>(shared::FetchStatus::Download);
                 std::string about = std::string(final_url ? final_url : t->job.url.c_str()) + "\n" + t->type + "\n" + t->length + "\n" +
-                                    dispositionName(t->disposition) + "\n";
+                                    dispositionName(t->disposition) + "\n" + (isAttachment(t->disposition) ? "attachment\n" : "\n");
                 std::erase_if(about, [](char ch) { return ch == '\r'; });
                 finish(t->job, r, about, t->started);
                 curl_multi_remove_handle(multi, c);
