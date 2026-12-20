@@ -471,6 +471,33 @@ TEST(XbluedPairing, ConnectKeepsTheKey) {
     EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::SetConnectionEncryption);
 }
 
+// The earbuds were paired with a phone since and forgot us: our key gets "PIN or
+// Key Missing". It's dropped, and they're not paired any more.
+TEST(XbluedPairing, AForgottenKeyIsDropped) {
+    Harness h;
+    Device known;
+    known.addr = kA;
+    known.name = "QCY-T13";
+    known.link_key = testKey();
+    known.key_type = 4;
+    known.paired = true;
+    h.ad.addKnown(known);
+    h.up();
+    ASSERT_EQ(h.ad.connect(kA, 0), 0);
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 3), 0);
+    ack(h);
+    h.ad.onPacket(addrEvent(hci::ev::LinkKeyRequest, kA), 0);
+    EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::LinkKeyRequestReply);
+    ack(h);
+    h.ad.onPacket(handleEvent(hci::ev::AuthenticationComplete, 3, 0x06), 0);
+    ASSERT_EQ(h.pairings.size(), 1u);
+    EXPECT_EQ(h.pairings[0].second, -EACCES);
+    const Device& d = h.ad.devices().at(kA);
+    EXPECT_FALSE(d.link_key);
+    EXPECT_FALSE(d.paired);
+}
+
 // As on the iMac: pairing asked for right after a discovery, while the name request
 // to the same device is out (its own link): wait for it, and retry a busy link.
 TEST(XbluedPairing, WaitsForTheNameRequest) {

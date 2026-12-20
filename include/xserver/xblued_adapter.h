@@ -509,6 +509,14 @@ private:
     void onAuthenticated(const hci::HandleStatus& h, int64_t now) {
         if (!pairing_ || pairing_->handle != h.handle) return;
         const auto it = devices_.find(pairing_->addr);
+        if (h.status == 0x06 && it != devices_.end() && it->second.link_key) {
+            // "PIN or Key Missing": the device has forgotten us (paired with
+            // something else since). The key is no use: dropped, and the device
+            // shown as not paired, so pairing it again is what's offered.
+            it->second.link_key.reset();
+            it->second.key_type = 0;
+            it->second.paired = false;
+        }
         if (h.status != 0 || it == devices_.end() || !it->second.link_key) {
             finishPairing(-EACCES);
             return;

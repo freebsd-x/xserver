@@ -45,6 +45,7 @@
 #include <map>
 #include <poll.h>
 #include <sstream>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -177,6 +178,8 @@ void load_db(Adapter& ad) {
     ss << in.rdbuf();
     for (auto& d : parseDeviceDb(ss.str())) ad.addKnown(std::move(d));
 }
+
+std::set<std::string> g_in_db;   // the addresses in the saved list
 
 bool save_db(const Adapter& ad) {
     const std::string dir = g_db_path.substr(0, g_db_path.rfind('/'));
@@ -365,7 +368,11 @@ int main() {
         [&](const Device& d) {
             DeviceInfo i = device_info(d);
             push_all(Reply::DeviceChanged, &i, sizeof(i));
-            if (d.paired && !save_db(ad))
+            // Saved when a paired one changes, and when one in the saved list isn't
+            // paired any more (its key dropped: gone from the list for good).
+            const bool listed = g_in_db.contains(d.addr.str());
+            if (d.paired) g_in_db.insert(d.addr.str()); else g_in_db.erase(d.addr.str());
+            if ((d.paired || listed) && !save_db(ad))
                 std::fprintf(stderr, "xblued: can't write %s: %s\n", g_db_path.c_str(), std::strerror(errno));
         },
         [&](const hci::BdAddr& a, int32_t result) {
@@ -375,6 +382,7 @@ int main() {
         },
     });
     load_db(ad);
+    for (const auto& [a, d] : ad.devices()) if (d.paired) g_in_db.insert(a.str());
 
     int64_t next_try = 0;
     auto try_adapter = [&](int64_t now) {
