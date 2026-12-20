@@ -72,6 +72,8 @@ public:
     std::vector<Packet> sent;
     bool ok = true;
     bool send(const Packet& p) override { if (!ok) return false; sent.push_back(p); return true; }
+    int inits = 0;
+    void initNode() override { ++inits; }
     std::vector<uint16_t> opcodes() const {
         std::vector<uint16_t> v;
         for (const auto& p : sent) v.push_back(opcodeOf(p));
@@ -93,7 +95,7 @@ struct Harness {
     // Attach and answer the whole bring-up.
     void up() {
         ad.attach("ubt0hci", "test", 0);
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 10; ++i) {
             const uint16_t opc = opcodeOf(io.sent.back());
             if (opc == hci::op::ReadBdAddr) {
                 ad.onPacket(cmdComplete(opc, {0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11}), 0);
@@ -205,13 +207,20 @@ TEST(XbluedAdapter, BringUpSendsOneCommandAtATime) {
     EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::ReadBdAddr);
     h.ad.onPacket(cmdComplete(hci::op::ReadBdAddr, {0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11}), 0);
     EXPECT_EQ(h.ad.address().str(), "11:22:33:44:55:66");
+    EXPECT_EQ(h.io.inits, 0);
+    h.ad.onPacket(cmdComplete(opcodeOf(h.io.sent.back())), 0);           // features
+    EXPECT_EQ(h.io.inits, 0);
+    h.ad.onPacket(cmdComplete(opcodeOf(h.io.sent.back())), 0);           // buffer sizes
+    EXPECT_EQ(h.io.inits, 1);                                           // the kernel's node: ready again
     for (int i = 0; i < 6; ++i) h.ad.onPacket(cmdComplete(opcodeOf(h.io.sent.back())), 0);
+    EXPECT_EQ(h.io.inits, 1);
     EXPECT_EQ(h.io.opcodes(), (std::vector<uint16_t>{
-        hci::op::Reset, hci::op::ReadBdAddr, hci::op::WriteInquiryMode, hci::op::SetEventMask,
+        hci::op::Reset, hci::op::ReadBdAddr, hci::op::ReadLocalFeatures, hci::op::ReadBufferSize,
+        hci::op::WriteInquiryMode, hci::op::SetEventMask,
         hci::op::WriteSimplePairingMode, hci::op::WriteClassOfDevice, hci::op::WriteLocalName,
         hci::op::WriteScanEnable}));
     // The pairing events asked for, on top of the default ones.
-    const Packet& mask = h.io.sent[3];
+    const Packet& mask = h.io.sent[5];
     ASSERT_EQ(mask.size(), 12u);
     uint64_t m = 0;
     for (int i = 0; i < 8; ++i) m |= uint64_t{mask[4 + i]} << (8 * i);
@@ -219,8 +228,8 @@ TEST(XbluedAdapter, BringUpSendsOneCommandAtATime) {
                       hci::ev::SimplePairingComplete, hci::ev::LinkKeyNotification,
                       hci::ev::ConnectionComplete, uint8_t{0x13} /* completed packets */})
         EXPECT_TRUE(m & (uint64_t{1} << (e - 1))) << int(e);
-    EXPECT_EQ(h.io.sent[4].back(), 0x01);                      // simple pairing on
-    EXPECT_EQ(h.io.sent[2].back(), 0x01);                      // results with RSSI, not extended
+    EXPECT_EQ(h.io.sent[6].back(), 0x01);                      // simple pairing on
+    EXPECT_EQ(h.io.sent[4].back(), 0x01);                      // results with RSSI, not extended
     EXPECT_EQ(h.io.sent.back().back(), 0x02);                  // connectable while powered
     EXPECT_TRUE(h.ad.present());
     EXPECT_TRUE(h.ad.powered());

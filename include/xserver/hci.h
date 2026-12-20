@@ -70,6 +70,8 @@ inline constexpr uint16_t WriteScanEnable     = opcode(0x03, 0x001A);
 inline constexpr uint16_t WriteClassOfDevice  = opcode(0x03, 0x0024);
 inline constexpr uint16_t WriteInquiryMode    = opcode(0x03, 0x0045);
 inline constexpr uint16_t ReadBdAddr          = opcode(0x04, 0x0009);
+inline constexpr uint16_t ReadLocalFeatures   = opcode(0x04, 0x0003);
+inline constexpr uint16_t ReadBufferSize      = opcode(0x04, 0x0005);
 // Connections and pairing (Core spec vol 4 part E §7.1, §7.3). Not in FreeBSD's
 // ng_hci.h for the Secure Simple Pairing ones.
 inline constexpr uint16_t CreateConnection             = opcode(0x01, 0x0005);
@@ -127,6 +129,8 @@ inline Packet command(uint16_t opc, std::span<const uint8_t> params = {}) {
 
 inline Packet reset() { return command(op::Reset); }
 inline Packet readBdAddr() { return command(op::ReadBdAddr); }
+inline Packet readLocalFeatures() { return command(op::ReadLocalFeatures); }
+inline Packet readBufferSize() { return command(op::ReadBufferSize); }
 
 // 0 = no scans, 1 = inquiry scan (discoverable), 2 = page scan (connectable),
 // 3 = both.

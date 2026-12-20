@@ -27,6 +27,7 @@
 #define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -123,6 +124,11 @@ public:
         if (::send(fd, p.data(), p.size(), 0) == static_cast<ssize_t>(p.size())) return true;
         last_errno = errno;
         return false;
+    }
+    void initNode() override {
+        if (fd < 0 || g_fake_hci_fd >= 0) return;
+        if (::ioctl(fd, SIOC_HCI_RAW_NODE_INIT) != 0)
+            std::fprintf(stderr, "xblued: can't mark %s ready: %s\n", g_node.c_str(), std::strerror(errno));
     }
 };
 

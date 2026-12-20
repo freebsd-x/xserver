@@ -171,8 +171,9 @@ int main(int argc, char** argv) {
     pid_t pid = start_daemon(daemon, me, sp[1]);
     ::close(sp[1]);
 
-    // Bring-up: eight commands, one at a time.
-    const uint16_t expect[] = {hci::op::Reset, hci::op::ReadBdAddr, hci::op::WriteInquiryMode,
+    // Bring-up: ten commands, one at a time.
+    const uint16_t expect[] = {hci::op::Reset, hci::op::ReadBdAddr, hci::op::ReadLocalFeatures,
+                               hci::op::ReadBufferSize, hci::op::WriteInquiryMode,
                                hci::op::SetEventMask, hci::op::WriteSimplePairingMode,
                                hci::op::WriteClassOfDevice, hci::op::WriteLocalName, hci::op::WriteScanEnable};
     for (uint16_t opc : expect) {

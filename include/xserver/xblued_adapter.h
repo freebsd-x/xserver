@@ -34,8 +34,9 @@ struct Device {
     bool paired = false;
     bool connected = false;
     bool in_range = false;           // seen in the current / last discovery
-    // For a remote name request.
-    uint8_t  page_scan_rep_mode = 0;
+    // For a remote name request or a connection; until an inquiry result says,
+    // R1 (most devices' mode: paged long enough for R0 ones too).
+    uint8_t  page_scan_rep_mode = 1;
     uint16_t clock_offset = 0;
     // From pairing: the link key it's known by (kept in the database), and the
     // connection while there is one.
@@ -48,6 +49,10 @@ class HciIo {
 public:
     virtual ~HciIo() = default;
     virtual bool send(const hci::Packet& pkt) = 0;   // false: the adapter is gone
+    // The bring-up has read what the kernel's HCI layer (ng_hci) keeps of the
+    // controller (address, features, buffer sizes): tell it it may use it again.
+    // (A reset leaves it "not ready", and then every L2CAP connection is refused.)
+    virtual void initNode() {}
 };
 
 struct Callbacks {
@@ -88,6 +93,8 @@ public:
         if (pairing_) finishPairing(-ENODEV);
         enqueue(hci::reset());
         enqueue(hci::readBdAddr());
+        enqueue(hci::readLocalFeatures());
+        enqueue(hci::readBufferSize());
         // Results with RSSI (1), not extended ones (2): asked for extended results, the
         // iMac's Broadcom (LMP 2.1) never passed on some devices' answers (a set-top box
         // seen in every scan in modes 0 and 1, in none of four in mode 2). Names come by
@@ -322,6 +329,8 @@ private:
             changed();
         } else if (c.opcode == hci::op::InquiryCancel && discovering_) {
             finishDiscovery(now);
+        } else if (c.opcode == hci::op::ReadBufferSize && waiting_ && waiting_->first == c.opcode) {
+            io_.initNode();
         }
         settle(c.opcode, now);
     }
