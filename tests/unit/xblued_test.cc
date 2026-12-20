@@ -204,6 +204,7 @@ TEST(XbluedAdapter, BringUpSendsOneCommandAtATime) {
     EXPECT_EQ(h.io.opcodes(), (std::vector<uint16_t>{
         hci::op::Reset, hci::op::ReadBdAddr, hci::op::WriteInquiryMode,
         hci::op::WriteClassOfDevice, hci::op::WriteLocalName, hci::op::WriteScanEnable}));
+    EXPECT_EQ(h.io.sent[2].back(), 0x01);                      // results with RSSI, not extended
     EXPECT_EQ(h.io.sent.back().back(), 0x02);                  // connectable while powered
     EXPECT_TRUE(h.ad.present());
     EXPECT_TRUE(h.ad.powered());

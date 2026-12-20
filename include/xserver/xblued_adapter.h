@@ -72,7 +72,11 @@ public:
         name_in_flight_.reset();
         enqueue(hci::reset());
         enqueue(hci::readBdAddr());
-        enqueue(hci::writeInquiryMode(2));            // RSSI / extended results
+        // Results with RSSI (1), not extended ones (2): asked for extended results, the
+        // iMac's Broadcom (LMP 2.1) never passed on some devices' answers (a set-top box
+        // seen in every scan in modes 0 and 1, in none of four in mode 2). Names come by
+        // a remote name request after (as for results without one).
+        enqueue(hci::writeInquiryMode(1));
         enqueue(hci::writeClassOfDevice(kClassOfDevice));
         enqueue(hci::writeLocalName(local_name));
         enqueue(hci::writeScanEnable(scanMode()));
