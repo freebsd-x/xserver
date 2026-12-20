@@ -760,13 +760,22 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             SendSwitcherEnd();
             break;
         case SwipeGesture::Ends::Down:
-            if (!g_desktop_shown.on()) {
+            if (AllWindowsShown()) {                       // (all the windows up: away)
+                SendAllWindows(false);
+                std::cout << "[wm] Swipe down: all the windows put away\n";
+            } else if (!g_desktop_shown.on()) {
                 showDesktop();
-                break;
+            } else {
+                putWindowsBack();                          // (down again: back, as Super+D does it twice)
             }
-            [[fallthrough]];   // (down again: back, as Super+D does it twice)
+            break;
         case SwipeGesture::Ends::Up:
-            if (g_desktop_shown.on()) putWindowsBack();
+            if (g_desktop_shown.on()) {
+                putWindowsBack();
+            } else if (!AllWindowsShown() && !window_stack.openWindows().empty()) {
+                SendAllWindows(true);
+                std::cout << "[wm] Swipe up: all the windows\n";
+            }
             break;
         case SwipeGesture::Ends::Nothing:
             endSwitcher();   // (cancelled, or back where it started: as it was)

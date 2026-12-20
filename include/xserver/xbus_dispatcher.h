@@ -68,6 +68,9 @@ void SendPresentFeedback(const shared::PresentFeedback& fb);
 void BroadcastWorkspaceChanged(uint32_t index) noexcept;
 void SendSwitcherAt(uint32_t surface_id);
 void SendSwitcherEnd();
+// All the windows (ShellOpcode::AllWindows): shown or put away, and whether it's up now.
+void SendAllWindows(bool open);
+bool AllWindowsShown() noexcept;
 // The open windows, to the shell, if they changed since it was last told (or `again`).
 void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again = false);
 void LoadTheme();

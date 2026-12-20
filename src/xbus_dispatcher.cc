@@ -163,6 +163,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <unistd.h>
+#include <atomic>
 
 namespace fbx::xserver {
 
@@ -595,6 +596,13 @@ static void tellShell(shared::ShellOpcode op, const void* with, size_t size) {
 
 void SendSwitcherAt(uint32_t surface_id) { tellShell(shared::ShellOpcode::SwitcherUpdate, &surface_id, sizeof(surface_id)); }
 void SendSwitcherEnd() { tellShell(shared::ShellOpcode::SwitcherDismiss, nullptr, 0); }
+static std::atomic<bool> g_all_windows{false};
+void SendAllWindows(bool open) {
+    g_all_windows = open;
+    const uint32_t on = open ? 1u : 0u;
+    tellShell(shared::ShellOpcode::AllWindows, &on, sizeof(on));
+}
+bool AllWindowsShown() noexcept { return g_all_windows; }
 
 // Only if it changed since: asked each frame.
 void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
@@ -1187,8 +1195,13 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&on, msg->payload_, sizeof(on));
             shellKeyboardGrab(on != 0);
         }
+        // The shell put all the windows away.
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::AllWindows) && client->isTrusted()) {
+            g_all_windows = false;
+        }
         // A shell that starts, maybe after another crashed: what's there already.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::GetState) && client->isTrusted() && stack) {
+            g_all_windows = false;   // (a new shell has nothing up)
             BroadcastWorkspaceChanged(static_cast<uint32_t>(stack->getActiveWorkspace()));
             RebuildAndBroadcastWindowList(stack);
         }
