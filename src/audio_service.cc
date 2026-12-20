@@ -177,6 +177,18 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
         ++found;
     }
 
+    // Bluetooth headphones while they play, by their name.
+    if (!capture)
+        for (const auto& p : bluetoothaudio::playing()) {
+            shared::AudioDevice dev{};
+            std::strncpy(dev.path_, p.path.c_str(), sizeof(dev.path_) - 1);
+            std::strncpy(dev.name_, p.name.c_str(), sizeof(dev.name_) - 1);
+            dev.channels_ = 2;
+            dev.is_default_ = default_sink_path_ == p.path ? 1u : 0u;
+            devices.push_back(dev);
+            ++found;
+        }
+
     // If nothing found, return a placeholder representing the default device
     if (found == 0) {
         shared::AudioDevice dev{};

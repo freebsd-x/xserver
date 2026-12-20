@@ -23,13 +23,18 @@ namespace {
 
 struct Sink {
     hci::BdAddr addr;
+    std::string name;
     std::shared_ptr<A2dpSource> source;
     bool playing = false;
 };
 std::mutex g_mutex;
 std::map<std::string, Sink> g_sinks;          // by path
 
-std::string pathOf(const hci::BdAddr& a) { return "bt:" + a.str(); }
+std::string pathOf(const hci::BdAddr& a) {
+    std::string p = "bt:";
+    for (char c : a.str()) if (c != ':') p += c;
+    return p;
+}
 
 // An L2CAP channel to the sink's AVDTP PSM. Blocking: it runs on the stream's own
 // thread. (The link's authentication is xblued's: it answers the key request.)
@@ -64,7 +69,7 @@ void retire(std::shared_ptr<A2dpSource> src) {
     std::thread([src = std::move(src)] { src->stop(); }).detach();
 }
 
-void start(const hci::BdAddr& a) {
+void start(const hci::BdAddr& a, const std::string& name) {
     const std::string path = pathOf(a);
     std::lock_guard lk(g_mutex);
     if (g_sinks.contains(path)) return;
@@ -96,7 +101,7 @@ void start(const hci::BdAddr& a) {
             }
         },
     });
-    g_sinks[path] = Sink{a, src, false};
+    g_sinks[path] = Sink{a, name.empty() ? a.str() : name, src, false};
     std::cout << "[BluetoothAudio] " << path << ": starting\n";
     if (!src->start(AudioService::getInstance().sampleRate())) {
         g_sinks.erase(path);
@@ -120,10 +125,10 @@ void stop(const hci::BdAddr& a) {
 
 }  // namespace
 
-void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connected) {
+void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connected, const std::string& name) {
     hci::BdAddr a;
     std::memcpy(a.b.data(), addr, 6);
-    if (connected && paired && isAudioDevice(cod)) start(a);
+    if (connected && paired && isAudioDevice(cod)) start(a, name);
     else if (!connected) stop(a);
 }
 
@@ -133,6 +138,13 @@ int outputFd(const std::string& path) {
     if (it == g_sinks.end() || !it->second.playing || !it->second.source) return -1;
     const int fd = it->second.source->pcmFd();
     return fd >= 0 ? ::fcntl(fd, F_DUPFD_CLOEXEC, 0) : -1;
+}
+
+std::vector<Playing> playing() {
+    std::lock_guard lk(g_mutex);
+    std::vector<Playing> out;
+    for (const auto& [path, s] : g_sinks) if (s.playing) out.push_back({path, s.name});
+    return out;
 }
 
 void stopAll() {

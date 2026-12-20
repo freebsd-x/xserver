@@ -101,7 +101,8 @@ void startXbluedEvents() {
                                             toShared(d));
                             if (kind == xblued::Reply::DeviceChanged)
                                 bluetoothaudio::deviceChanged(d.addr, d.cod, d.flags & xblued::kDevPaired,
-                                                              d.flags & xblued::kDevConnected);
+                                                              d.flags & xblued::kDevConnected,
+                                                              std::string(d.name, strnlen(d.name, sizeof(d.name))));
                         } else if (kind == xblued::Reply::PairingDone && m->payload.size() == 6) {
                             hci::BdAddr a;
                             std::memcpy(a.b.data(), m->payload.data(), 6);
