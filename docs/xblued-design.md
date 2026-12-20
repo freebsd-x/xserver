@@ -1,8 +1,8 @@
 # xblued — FreeBSD-X's own Bluetooth daemon (design)
 
-Status: phase 1 built and tested headless (2026-12-09); not yet run on the
-real adapter (it needs its firmware first, phase 0). Name: **xblued**
-(chosen by the user); starts at boot.
+Status (2026-12-20): phases 1 and 2 built and run on the iMac's Broadcom adapter (found,
+paired and reconnected a QCY-T13); A2DP sound to it played from a test program, the
+desktop's own output written. Name: **xblued** (chosen by the user); starts at boot.
 
 ## 1. Why
 
@@ -194,3 +194,34 @@ Each phase ends with a live test on this laptop.
 
 Not yet: power state isn't remembered across restarts; the real adapter is
 untested (phase 0).
+
+## 11. Phase 2 as built (2026-12-20)
+
+- Bring-up: reset, address, local features, buffer sizes, then the kernel's HCI node is
+  marked initialized again (`SIOC_HCI_RAW_NODE_INIT`: a reset leaves `ng_hci` "not ready"
+  and it refuses every L2CAP connection); inquiry mode 1 (RSSI: the Broadcom drops some
+  extended results), the 2.1 event mask, Secure Simple Pairing on, class, name, scans.
+- `Pair` / `Connect` / `Disconnect`: create the ACL link (after a name request that holds
+  one, retrying "connection already exists"), authenticate, encrypt. Pairing answers as a
+  device with no input or output (Just Works), PIN 0000 for legacy ones; only for the
+  device asked for; anything else asking is refused and no key is kept from it. Connect
+  gives a key it has; Pair asks for a new one.
+- Keys in the device list (`address, class, name, key:type`, mode 0600 from the start).
+- Pushes `DeviceChanged` and `PairingDone`; the compositor's Connect/Disconnect/Pair go to
+  xblued. `XBLUED_TRACE=1` logs command opcodes and event codes (never parameters).
+
+## 12. Sound: A2DP (2026-12-20)
+
+Not in xblued: the compositor (uid 1001) opens the L2CAP channels itself (`ng_btsocket`
+asks no privilege for them), so the root daemon never parses what a remote device sends.
+xblued's part is the link and its key.
+
+- `include/xserver/sbc.h`: our SBC encoder (8 subbands; all modes); checked against
+  ffmpeg's decoder (47–68 dB SNR, unity gain).
+- `include/xserver/avdtp.h`: AVDTP source signalling and RTP media packets.
+- `src/a2dp_source.cc`: one stream: set-up, then PCM from a socket encoded and sent; the
+  sink's suspend/resume/close answered; resampling if its rate isn't the mixer's.
+- `src/bluetooth_audio.cc`: a paired audio device that connects gets a stream; while it
+  plays, AudioService's default output is it (`bt:<address>`), then back.
+- Next: the T13 reconnecting itself (incoming links), AVRCP volume, the output in the UI;
+  then HFP for the microphone (RFCOMM, SCO).
