@@ -78,7 +78,8 @@ bool AudioService::init() noexcept {
     // Read current hardware volume into cache
     master_vol_.store(readMixerVolume());
 
-    std::cout << "[AudioService] Initialized OSS on " << default_sink_path_
+    // (Silent, as a test's compositor is: into /dev/null, which the log says, not the card.)
+    std::cout << "[AudioService] Initialized OSS on " << (silent_ ? std::string("/dev/null (silent)") : default_sink_path_)
               << " (" << speed << "Hz, " << channels << " ch). Master vol: "
               << master_vol_.load() << "%\n";
 
