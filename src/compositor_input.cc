@@ -118,6 +118,7 @@
 #include <cstring>
 #include <drm_fourcc.h>
 #include "xwayland-bridge/wayland_bridge.h"
+#include "xserver/swipe_gesture.h"
 
 extern "C" char** environ;  // POSIX doesn't guarantee a header declares it
 namespace shared = fbx::shared; // allows shared::XYZ qualified access
@@ -320,11 +321,40 @@ void minimizeWindow(uint32_t id) {
 }
 
 static WindowSwitcher g_switcher;
+static SwipeGesture g_swipe;
+static DesktopShown g_desktop_shown;
 static std::vector<uint32_t> idsOf(const std::vector<const Window*>& windows) {
     std::vector<uint32_t> ids;
     for (const Window* w : windows) ids.push_back(w->surface_id_);
     return ids;
 }
+// The desktop shown: every window that's out put away (into its taskbar button), and
+// remembered, to come back as it was, the one in front in front.
+static void showDesktop() {
+    std::vector<uint32_t> out;
+    for (const Window* w : window_stack.openWindows())
+        if (!w->is_minimized_) out.push_back(w->surface_id_);
+    if (out.empty()) return;
+    for (uint32_t id : out) minimizeWindow(id);
+    g_desktop_shown.hide(out);
+    RebuildAndBroadcastWindowList(&window_stack);
+    std::cout << "[wm] Swipe down: the desktop shown (" << out.size() << " windows put away)\n";
+}
+static void putWindowsBack() {
+    const auto back = g_desktop_shown.putBack([](uint32_t id) {
+        for (const Window* w : window_stack.openWindows())
+            if (w->surface_id_ == id) return w->is_minimized_;
+        return false;
+    });
+    for (uint32_t id : back) window_stack.raiseToFocus(id);
+    if (!back.empty()) {
+        focused_surface = back.back();
+        g_scene_dirty = true;
+        RebuildAndBroadcastWindowList(&window_stack);
+    }
+    std::cout << "[wm] Swipe up: " << back.size() << " windows back\n";
+}
+
 void endSwitcher() {
     if (!g_switcher.on()) return;
     g_switcher.cancel();
@@ -703,6 +733,45 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     if (g_switcher.on() && msg.type_ == InputEventType::KeyPress && msg.value_a_ == 1) {
         if (msg.value_b_ != 0) endSwitcher();
         return;
+    }
+
+    // --- Three- or four-finger swipes (swipe_gesture.h): left/right through the apps,
+    // down the desktop, up (or down again) the windows back ---
+    if (msg.type_ == InputEventType::GestureSwipeBegin) {
+        g_swipe.begin(msg.value_a_);
+    } else if (msg.type_ == InputEventType::GestureSwipeUpdate && g_swipe.on()) {
+        if (const int by = g_swipe.update(msg.value_a_, msg.value_b_)) {
+            const auto open = window_stack.openWindows();
+            if (const uint32_t at = g_switcher.step(by, idsOf(open), !open.empty() && !open.front()->is_minimized_)) {
+                RebuildAndBroadcastWindowList(&window_stack);
+                SendSwitcherAt(at);
+            }
+        }
+    } else if (msg.type_ == InputEventType::GestureSwipeEnd) {
+        switch (g_swipe.end(msg.value_a_ != 0)) {
+        case SwipeGesture::Ends::Switched:
+            if (const uint32_t id = g_switcher.end(idsOf(window_stack.openWindows()))) {
+                window_stack.raiseToFocus(id);
+                focused_surface = id;
+                g_desktop_shown.forget();
+                g_scene_dirty = true;
+                std::cout << "[wm] Swipe: switched to " << id << "\n";
+            }
+            SendSwitcherEnd();
+            break;
+        case SwipeGesture::Ends::Down:
+            if (!g_desktop_shown.on()) {
+                showDesktop();
+                break;
+            }
+            [[fallthrough]];   // (down again: back, as Super+D does it twice)
+        case SwipeGesture::Ends::Up:
+            if (g_desktop_shown.on()) putWindowsBack();
+            break;
+        case SwipeGesture::Ends::Nothing:
+            endSwitcher();   // (cancelled, or back where it started: as it was)
+            break;
+        }
     }
 
     // --- Snap layouts (#38): Super+Z, for the window in use ---

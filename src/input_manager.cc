@@ -512,17 +512,23 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
                    GestureService::swipeScale() == 0.0f) {
 
         // ── Gesture: swipe ────────────────────────────────────────────────────
+        // (The fingers, then each movement x100: a touchpad's moves are a pixel or
+        // two, and rounded each time they came to nothing.)
         } else if (type == LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN) {
-            messages.push_back({ .type_ = shared::InputEventType::GestureSwipeBegin });
+            auto* swipe = libinput_event_get_gesture_event(event);
+            messages.push_back({ .type_ = shared::InputEventType::GestureSwipeBegin,
+                                 .value_a_ = libinput_event_gesture_get_finger_count(swipe) });
         } else if (type == LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE) {
             auto* swipe = libinput_event_get_gesture_event(event);
             messages.push_back({
                 .type_ = shared::InputEventType::GestureSwipeUpdate,
-                .value_a_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dx(swipe) * GestureService::swipeScale())),
-                .value_b_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dy(swipe) * GestureService::swipeScale()))
+                .value_a_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dx(swipe) * GestureService::swipeScale() * 100.0)),
+                .value_b_ = static_cast<int32_t>(std::lround(libinput_event_gesture_get_dy(swipe) * GestureService::swipeScale() * 100.0))
             });
         } else if (type == LIBINPUT_EVENT_GESTURE_SWIPE_END) {
-            messages.push_back({ .type_ = shared::InputEventType::GestureSwipeEnd });
+            auto* swipe = libinput_event_get_gesture_event(event);
+            messages.push_back({ .type_ = shared::InputEventType::GestureSwipeEnd,
+                                 .value_a_ = libinput_event_gesture_get_cancelled(swipe) ? 1 : 0 });
 
         // ── Gesture: pinch ────────────────────────────────────────────────────
         } else if (type == LIBINPUT_EVENT_GESTURE_PINCH_BEGIN) {
