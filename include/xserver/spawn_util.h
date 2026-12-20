@@ -2,6 +2,8 @@
 
 #include <fcntl.h>
 #include <spawn.h>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -19,12 +21,20 @@ namespace fbx::xserver::spawn {
 
 struct Options {
     std::vector<std::pair<std::string, std::string>> env;   // set / override in the child
-    std::string stdout_path;   // non-empty: stdout+stderr go here (truncated)
+    std::string stdout_path;   // non-empty: stdout+stderr go here (truncated), but see sessionLog()
     int stdout_fd = -1;        // otherwise, 0 or more: stdout is this descriptor
     int stdin_fd = -1, third_fd = -1, fourth_fd = -1;   // 0 or more: descriptors 0, 3 and 4 (give ones past 4)
     bool new_group = false;    // lead a new process group (signal it as a unit)
     pid_t group = 0;           // or join this one (it fails if nobody's left in it)
 };
+
+// The compositor's output is the session's log (fbx-startx: through xlogd, which
+// times every line): what it starts writes there too, in order, instead of a
+// file of its own (stdout_path), so there's one log to read (xlogs).
+inline bool sessionLog() noexcept {
+    const char* e = std::getenv("FBX_XLOGD_SESSION");
+    return e && std::strcmp(e, "1") == 0;
+}
 
 // The first of `candidates` that is executable, or "".
 inline std::string firstExecutable(const std::vector<std::string>& candidates) {
@@ -60,7 +70,7 @@ inline pid_t start(const std::string& path, const std::string& argv0,
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&fa);
     posix_spawnattr_init(&attr);
-    if (!opt.stdout_path.empty()) {
+    if (!opt.stdout_path.empty() && !sessionLog()) {
         posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, opt.stdout_path.c_str(),
                                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
         posix_spawn_file_actions_adddup2(&fa, STDOUT_FILENO, STDERR_FILENO);

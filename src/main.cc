@@ -335,11 +335,14 @@ static void tend_shell() {
         const std::string how = froze ? "froze, and was stopped" : r < 0 ? "ended"
             : WIFSIGNALED(status) ? std::string("crashed: ") + strsignal(WTERMSIG(status))
                                   : "ended with status " + std::to_string(WEXITSTATUS(status));
-        // What it last said, kept from the next one's.
+        // What it last said, kept from the next one's: in the session's log, just
+        // above (xlogd), or in its own file, moved aside.
         const std::string log = shellLog();
-        (void)::rename(log.c_str(), (log + ".crashed").c_str());
+        const bool own_file = !spawn::sessionLog();
+        if (own_file) (void)::rename(log.c_str(), (log + ".crashed").c_str());
         const auto wait = g_shell_keeper.ended(now);
-        LOG_ERROR("The shell (pid {}) {}; its log is {}.crashed. {}", g_shell_pid, how, log,
+        LOG_ERROR("The shell (pid {}) {}; {}. {}", g_shell_pid, how,
+                  own_file ? "its log is " + log + ".crashed" : std::string("its last lines are above"),
                   wait ? "Starting another in " + std::to_string(wait->count()) + " s"
                        : std::string("It keeps ending: no other is started"));
         g_shell_pid = -1;

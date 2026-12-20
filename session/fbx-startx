@@ -24,7 +24,9 @@ fi
 BUILD_DIR="$(cd "$(dirname "$FREEBSDX")" && pwd)"
 echo "=> Desktop: $FREEBSDX"
 
-# Logs: freebsdx.log (and .prev, the session before) in the state folder.
+# The log: freebsdx.log in the state folder, one for the session (the compositor,
+# the shell, the apps, xfetch, the Wayland bridge), every line timed by xlogd;
+# freebsdx.log.1 ... .5 are the sessions before. Read it with xlogs.
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 mkdir -p "$LOG_DIR"
 
@@ -111,10 +113,26 @@ echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
 # $BUILD_DIR holds now). Anything else ends the session.
 while :; do
 rm -f /tmp/freebsdx.sock
-# Keep the last session's log: starting again used to overwrite it.
-[ -s "$LOG_DIR/freebsdx.log" ] && mv -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.prev"
-"$FREEBSDX" > "$LOG_DIR/freebsdx.log" 2>&1 &
-FREEBSDX_PID=$!
+# xlogd is a process of its own, so what the compositor (or anything it started)
+# wrote just before a crash still reaches the file; it keeps the last 5 sessions
+# itself. FBX_XLOGD_SESSION=1 tells the compositor to give what it starts the
+# same output instead of files of their own. Without xlogd, as before: no times,
+# the session before kept as .1, and the shell's log in /tmp.
+LOG_FIFO="$LOG_DIR/.freebsdx.log.pipe"
+rm -f "$LOG_FIFO"
+XLOGD="$BUILD_DIR/xlogd"
+[ -x "$XLOGD" ] || XLOGD="$(command -v xlogd 2>/dev/null || true)"
+if [ -n "$XLOGD" ] && [ -x "$XLOGD" ] && mkfifo -m 600 "$LOG_FIFO"; then
+    export FBX_XLOGD_SESSION=1
+    "$XLOGD" -k 5 "$LOG_DIR/freebsdx.log" < "$LOG_FIFO" &
+    "$FREEBSDX" > "$LOG_FIFO" 2>&1 &
+    FREEBSDX_PID=$!           # (the pipe's name goes at the next start)
+else
+    unset FBX_XLOGD_SESSION
+    [ -s "$LOG_DIR/freebsdx.log" ] && mv -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.1"
+    "$FREEBSDX" > "$LOG_DIR/freebsdx.log" 2>&1 &
+    FREEBSDX_PID=$!
+fi
 
 # 2. Wait for Handshake Socket (the loop also catches an early crash)
 echo "=> Waiting for IPC socket (/tmp/freebsdx.sock)..."
@@ -150,7 +168,7 @@ wait $FREEBSDX_PID
 RC=$?
 if [ "$RC" -eq 75 ]; then
     echo "=> Restarting FreeBSD-X (fbx-session restart)..."
-    continue                  # the log is kept as .prev at the top
+    continue                  # the log is kept as .1 at the top
 fi
 if [ "$RC" -eq 76 ]; then     # the GPU stopped: on without it
     echo "=> The GPU stopped. Restarting FreeBSD-X, rendering in software..."

@@ -411,8 +411,16 @@ void acceptClient(CompositorContext& c) {
                         (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&hello), sizeof(hello)});
                     }
                 } else if (r->status_ == RenderMessageStatus::FrameReady) {
+                    // A surface's first frame, then (FBX_LOG_FRAMES=1) every 60th: frame by
+                    // frame, these were most of the log.
+                    static const bool every = [] { const char* e = std::getenv("FBX_LOG_FRAMES"); return e && *e == '1'; }();
+                    static std::unordered_set<uint32_t> drawn;
                     static int frame_ready_count = 0;
-                    if (frame_ready_count++ % 60 == 0) std::cout << "[xserver] FrameReady received from ID: " << r->surface_id_ << " (Valid FD: " << (f.isValid() ? "YES" : "NO") << ")\n";
+                    const bool first = drawn.insert(r->surface_id_).second;
+                    if (first || (every && frame_ready_count % 60 == 0))
+                        std::cout << "[xserver] FrameReady received from ID: " << r->surface_id_ << " (Valid FD: " << (f.isValid() ? "YES" : "NO") << ")"
+                                  << (first ? " (its first)" : "") << "\n";
+                    ++frame_ready_count;
                     if (!g_surface_clients.contains(r->surface_id_)) {
                         std::cerr << "[xserver] FrameReady for unknown surface " << r->surface_id_ << "; discarding\n";
                         return;

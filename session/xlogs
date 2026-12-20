@@ -1,0 +1,96 @@
+#!/bin/sh
+# xlogs: read the desktop's log (what xlogd writes: one log per session, every
+# line timed, in ~/.local/state/freebsdx).
+#
+#   xlogs                      this session's log, in a pager
+#   xlogs -1                   the session before (-2 ... -5: earlier ones)
+#   xlogs --since 03:00        from then on (a time alone: today; or "2026-12-20 03:00")
+#   xlogs --until 03:30        up to then
+#   xlogs --from xshell        only the lines of one part ([xshell], [WM], [Idle] ...)
+#   xlogs --errors             only errors, warnings and crashes
+#   xlogs -f                   follow: lines as they come
+#   xlogs --list               the sessions kept, with when each started
+#   xlogs --path               where the log is
+#
+# Options combine: xlogs -1 --since 03:00 --errors.
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
+LOG="$LOG_DIR/freebsdx.log"
+N=0 SINCE="" UNTIL="" FROM="" ERRORS=0 FOLLOW=0
+
+usage() {
+    sed -n '2,16s/^# \{0,1\}//p' "$0"
+    exit "${1:-0}"
+}
+
+# "03:00" → today's date + time; "2026-12-20 03:00" as it is; seconds optional.
+when() {
+    case "$1" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ *) echo "$1" ;;
+        [0-9]:[0-9][0-9]*) echo "$(date +%Y-%m-%d) 0$1" ;;
+        [0-9][0-9]:[0-9][0-9]*) echo "$(date +%Y-%m-%d) $1" ;;
+        *) echo "xlogs: '$1': give a time (03:00) or a day and time (2026-12-20 03:00)" >&2; exit 2 ;;
+    esac
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -[1-9]) N="${1#-}" ;;
+        --since|-s) [ $# -ge 2 ] || usage 2; SINCE="$(when "$2")" || exit 2; shift ;;
+        --until|-u) [ $# -ge 2 ] || usage 2; UNTIL="$(when "$2")" || exit 2; shift ;;
+        --from) [ $# -ge 2 ] || usage 2; FROM="$2"; shift ;;
+        --errors|-e) ERRORS=1 ;;
+        -f|--follow) FOLLOW=1 ;;
+        --path) echo "$LOG"; exit 0 ;;
+        --list)
+            for f in "$LOG" "$LOG".[1-9]; do
+                [ -f "$f" ] || continue
+                case "$f" in "$LOG") name="this session" ;; *) name="-${f##*.}" ;; esac
+                start=$(sed -n 's/^=== \([0-9-]*\).*/\1/p;' "$f" | head -n 1)
+                first=$(grep -m 1 '^[0-9][0-9]:' "$f" | cut -c1-8)
+                last=$(grep '^[0-9][0-9]:' "$f" | tail -n 1 | cut -c1-8)
+                size=$(du -h "$f" | cut -f1)
+                printf '%-14s %s %s - %s  %s\n' "$name" "$start" "$first" "$last" "$size"
+            done
+            exit 0 ;;
+        -h|--help) usage 0 ;;
+        *) echo "xlogs: unknown option $1" >&2; usage 2 ;;
+    esac
+    shift
+done
+
+FILE="$LOG"
+[ "$N" -gt 0 ] && FILE="$LOG.$N"
+if [ ! -f "$FILE" ]; then
+    echo "xlogs: no log at $FILE (xlogs --list: the sessions kept)" >&2
+    exit 1
+fi
+
+# The lines, with the day carried from the day lines, filtered.
+filter() {
+    awk -v since="$SINCE" -v until_="$UNTIL" -v from="$FROM" -v errors="$ERRORS" '
+        # A day line is shown before the first line of that day that is.
+        /^=== [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { day = $2; dayline = $0; next }
+        {
+            if (/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) at = day " " substr($0, 1, 12)
+            if (since != "" && at < since) next
+            if (until_ != "" && at > until_ ":99") next
+            if (from != "" && index($0, "[" from "]") == 0) next
+            if (errors == 1 && $0 !~ /ERROR|FATAL|WARN|[Ee]rror|[Ff]ailed|crash|[Cc]rashed|SIG[A-Z]+|abort/) next
+            if (dayline != "") { print dayline; dayline = "" }
+            print
+            fflush()
+        }'
+}
+
+if [ "$FOLLOW" -eq 1 ]; then
+    tail -n 40 -F "$FILE" | filter
+    exit 0
+fi
+# The part of a long session moved aside comes first.
+show() { [ -f "$FILE.earlier" ] && cat "$FILE.earlier"; cat "$FILE"; }
+if [ -t 1 ]; then
+    show | filter | ${PAGER:-less -R +G}
+else
+    show | filter
+fi
