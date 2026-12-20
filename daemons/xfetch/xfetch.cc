@@ -357,7 +357,8 @@ void finish(const Job& job, shared::FetchReply r, const std::string& body,
         const auto end = std::chrono::steady_clock::now();
         LOG_INFO("trace {} waited {} ms, took {} ms{}", job.url,
                  std::chrono::duration_cast<ms>(started - job.queued).count(),
-                 std::chrono::duration_cast<ms>(end - started).count(), r.from_cache_ ? " (cache)" : "");
+                 std::chrono::duration_cast<ms>(end - started).count(),
+                 job.doc_cookie ? " (cookie)" : r.from_cache_ ? " (cache)" : "");   // (cookie: the page's document.cookie, no request)
     }
 }
 
