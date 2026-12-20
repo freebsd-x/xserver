@@ -28,6 +28,8 @@
 #include <bluetooth.h>
 
 #include <sys/ioctl.h>
+#include <netgraph.h>
+#include <netgraph/ng_message.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -142,6 +144,29 @@ public:
         if (fd < 0 || g_fake_hci_fd >= 0) return;
         if (::ioctl(fd, SIOC_HCI_RAW_NODE_INIT) != 0)
             std::fprintf(stderr, "xblued: can't mark %s ready: %s\n", g_node.c_str(), std::strerror(errno));
+        connectVoiceHook();
+    }
+
+    // The kernel's voice (SCO) sockets wired to the adapter: rc.d/bluetooth wires its
+    // data (L2CAP) and raw sockets, not these, and a headset's microphone comes over
+    // them ("No route to host" without). As `ngctl connect ubt0hci: btsock_sco: sco ubt0`;
+    // already wired is fine.
+    void connectVoiceHook() {
+        if (!g_node.ends_with("hci")) return;
+        int cs = -1;
+        if (::NgMkSockNode(nullptr, &cs, nullptr) != 0) {
+            std::fprintf(stderr, "xblued: no netgraph socket: %s\n", std::strerror(errno));
+            return;
+        }
+        ngm_connect c{};
+        std::strncpy(c.path, "btsock_sco:", sizeof(c.path) - 1);
+        std::strncpy(c.ourhook, "sco", sizeof(c.ourhook) - 1);
+        const std::string peer = g_node.substr(0, g_node.size() - 3);   // ubt0hci → ubt0
+        std::strncpy(c.peerhook, peer.c_str(), sizeof(c.peerhook) - 1);
+        const std::string path = g_node + ":";
+        if (::NgSendMsg(cs, path.c_str(), NGM_GENERIC_COOKIE, NGM_CONNECT, &c, sizeof(c)) < 0 && errno != EEXIST)
+            std::fprintf(stderr, "xblued: can't wire %s's voice sockets: %s\n", g_node.c_str(), std::strerror(errno));
+        ::close(cs);
     }
 };
 
