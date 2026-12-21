@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <libutil.h>
+#include <pwd.h>
 #include <string>   // forkpty on FreeBSD
 
 // Forward-declared broadcast helper from xbus_dispatcher.cc
@@ -134,6 +135,14 @@ uint32_t TerminalService::doCreate(const std::string& name,
         // the compositor's own environment) would have shells show Hangul as raw bytes.
         const char* lang = ::getenv("LANG");
         if ((!lang || !*lang) && !::getenv("LC_ALL") && !::getenv("LC_CTYPE")) ::setenv("LANG", "C.UTF-8", 1);
+        // In the user's home folder, as a terminal starts: not wherever the compositor was
+        // started from (fbx-startx runs it from the build tree).
+        const char* home = ::getenv("HOME");
+        if (!home || !*home) {
+            const struct passwd* pw = ::getpwuid(::getuid());
+            home = pw ? pw->pw_dir : nullptr;
+        }
+        if (home && *home && ::chdir(home) == 0) ::setenv("PWD", home, 1);
         const char* shell = ::getenv("SHELL");
         if (!shell || shell[0] == '\0') shell = "/bin/sh";
         ::execl(shell, shell, nullptr);
