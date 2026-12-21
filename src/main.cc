@@ -893,6 +893,18 @@ int main(int argc, char** argv) {
         mic::setSilent();
         NotifSoundService::setPlayer(nullptr);
     }
+    // A headless run's test microphone: recordings played to whoever records (only
+    // headless: a real desktop's microphone is never files).
+    if (g_headless)
+        if (const char* m = std::getenv("FBX_TEST_MIC"); m && *m) {
+            std::vector<std::string> paths;
+            for (std::string all = m; !all.empty();) {
+                const size_t colon = all.find(':');
+                paths.push_back(all.substr(0, colon));
+                all = colon == std::string::npos ? std::string() : all.substr(colon + 1);
+            }
+            mic::setTestRecordings(paths);
+        }
     if (g_headless) {
         BacklightService::setSilent();
         KbdBacklightService::setSilent();

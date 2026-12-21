@@ -9,6 +9,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 using namespace fbx::xserver;
@@ -223,4 +225,61 @@ TEST(MicInput, ChoosingAndFailing) {
     EXPECT_TRUE(closedSoon(d.get()));
     EXPECT_EQ(h.stops, 2);
     mic::removeSource("bt:84ac6044106d");
+}
+
+// A headless run's test microphone (FBX_TEST_MIC): each recording opened plays the next
+// file, at a device's pace, then silence; with none left, silence; and it's named so.
+TEST(MicInput, TestRecordingsThenSilence) {
+    mic::setSilent();
+    char dir[] = "/tmp/mic_input_test.XXXXXX";
+    ASSERT_NE(::mkdtemp(dir), nullptr);
+    const std::string a = std::string(dir) + "/a.raw", b = std::string(dir) + "/b.raw";
+    const auto write = [](const std::string& p, size_t n, int16_t v) {
+        std::vector<int16_t> s(n, v);
+        FILE* f = std::fopen(p.c_str(), "wb");
+        ASSERT_NE(f, nullptr);
+        std::fwrite(s.data(), sizeof(int16_t), s.size(), f);
+        std::fclose(f);
+    };
+    write(a, 3200, 1000);    // 0.2 s at 16 kHz
+    write(b, 1600, -500);    // 0.1 s
+    mic::setTestRecordings({a, b});
+    EXPECT_EQ(mic::inputs()[0].name, "Test Microphone");
+
+    UniqueFd fd;
+    const auto r = mic::open(ask(16000), "test", fd);
+    ASSERT_EQ(r.status_, uint32_t(AudioInputStatus::Ok));
+    EXPECT_STREQ(r.name_, "Test Microphone");
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto s = readSamples(fd.get(), 4800);      // the recording, then 0.1 s of silence
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    ASSERT_EQ(s.size(), 4800u);
+    for (size_t i = 0; i < 3200; ++i) ASSERT_EQ(s[i], 1000) << i;
+    for (size_t i = 3200; i < 4800; ++i) ASSERT_EQ(s[i], 0) << i;
+    EXPECT_GT(took, 0.2);                            // as a device gives it, not all at once
+    fd = UniqueFd();
+
+    // The next opened gets the next file, at the rate and channels it asked for.
+    const auto r2 = mic::open(ask(8000, 2), "test", fd);
+    ASSERT_EQ(r2.status_, uint32_t(AudioInputStatus::Ok));
+    const auto s2 = readSamples(fd.get(), 1600);    // 0.1 s at 8 kHz, stereo
+    ASSERT_EQ(s2.size(), 1600u);
+    for (size_t i = 0; i < 1590; ++i) ASSERT_EQ(s2[i], -500) << i;
+    fd = UniqueFd();
+
+    // None left: silence.
+    mic::open(ask(16000), "test", fd);
+    for (int16_t v : readSamples(fd.get(), 1600)) ASSERT_EQ(v, 0);
+    fd = UniqueFd();
+
+    // A file that isn't there plays nothing (silence), and none at all ends it.
+    mic::setTestRecordings({std::string(dir) + "/missing.raw"});
+    mic::open(ask(16000), "test", fd);
+    for (int16_t v : readSamples(fd.get(), 800)) ASSERT_EQ(v, 0);
+    fd = UniqueFd();
+    mic::setTestRecordings({});
+    EXPECT_EQ(mic::inputs()[0].name, "Built-in Microphone");
+    std::remove(a.c_str());
+    std::remove(b.c_str());
+    ::rmdir(dir);
 }

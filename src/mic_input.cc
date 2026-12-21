@@ -13,7 +13,10 @@
 #include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <deque>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -24,6 +27,8 @@ namespace {
 
 constexpr const char* kBuiltinPath = "/dev/dsp";
 constexpr const char* kBuiltinName = "Built-in Microphone";
+constexpr const char* kTestName = "Test Microphone";
+constexpr uint32_t kTestRate = 16000;      // the test recordings'
 constexpr int kSocketBuffer = 64 * 1024;   // ~2 s at 16 kHz mono: a slow reader loses, not waits
 
 // One app's recording from a headset (the built-in ones run in their own threads).
@@ -49,6 +54,8 @@ struct State {
     std::atomic<int> builtin_running{0};
     std::atomic<bool> muted{false};
     std::atomic<bool> silent{false};
+    bool test_mic = false;                         // FBX_TEST_MIC (a headless run's)
+    std::deque<std::vector<int16_t>> test_recordings;   // the next recording's first
     std::function<void()> changed;
 };
 
@@ -98,9 +105,14 @@ bool otherEndClosed(int fd) {
 
 // The built-in microphone for one recording: /dev/dsp read at its format (the kernel's
 // sound system converts and shares the device), written to its socket.
-void builtinLoop(UniqueFd sock, uint32_t rate, uint32_t channels, uint32_t generation) {
+// `script`: a test recording (kTestRate mono) said first, in place of silence.
+void builtinLoop(UniqueFd sock, uint32_t rate, uint32_t channels, uint32_t generation,
+                 std::vector<int16_t> script) {
     State& s = state();
     ++s.builtin_running;
+    std::vector<int16_t> said;   // the script, at this recording's rate and channels
+    if (!script.empty()) Resampler(kTestRate, rate, channels).convert(script, said);
+    size_t at = 0;
     UniqueFd dsp;
     if (!s.silent.load()) {
         dsp = UniqueFd(::open(kBuiltinPath, O_RDONLY | O_CLOEXEC));
@@ -123,8 +135,12 @@ void builtinLoop(UniqueFd sock, uint32_t rate, uint32_t channels, uint32_t gener
             if (n <= 0) break;
             got = static_cast<size_t>(n) / sizeof(int16_t);
         } else {
-            // Silence, at the pace a device would give it.
+            // Silence (after the test recording, if there is one), at the pace a device
+            // would give it.
             std::fill(buf.begin(), buf.end(), int16_t{0});
+            const size_t n = std::min(block, said.size() - std::min(at, said.size()));
+            std::copy_n(said.begin() + static_cast<long>(at), n, buf.begin());
+            at += n;
             next += std::chrono::milliseconds(20);
             std::this_thread::sleep_until(next);
         }
@@ -232,13 +248,18 @@ shared::AudioInputReply open(const shared::AudioInputRequest& req, const std::st
     if (!socketPair(ours, theirs)) { r.status_ = static_cast<uint32_t>(St::Failed); return r; }
 
     std::string path, name;
+    std::vector<int16_t> script;   // a test recording's, for the built-in input
     std::function<bool()> start;
     bool start_needed = false;
     uint32_t source_rate = 8000;
     {
         std::lock_guard l(s.m);
         path = defaultLocked(s);
-        name = kBuiltinName;
+        name = s.test_mic ? kTestName : kBuiltinName;
+        if (s.test_mic && path == kBuiltinPath && !s.test_recordings.empty()) {
+            script = std::move(s.test_recordings.front());
+            s.test_recordings.pop_front();
+        }
         for (const auto& src : s.sources)
             if (src.path == path) {
                 name = src.name;
@@ -251,7 +272,7 @@ shared::AudioInputReply open(const shared::AudioInputRequest& req, const std::st
     std::strncpy(r.path_, path.c_str(), sizeof(r.path_) - 1);
 
     if (path == kBuiltinPath) {
-        std::thread(builtinLoop, std::move(ours), rate, channels, s.generation.load()).detach();
+        std::thread(builtinLoop, std::move(ours), rate, channels, s.generation.load(), std::move(script)).detach();
     } else {
         // A headset's: its voice link opened for the first recording of it.
         if (start_needed && !(start && start())) { r.status_ = static_cast<uint32_t>(St::Failed); return r; }
@@ -269,7 +290,7 @@ std::vector<Listed> inputs() noexcept {
     State& s = state();
     std::lock_guard l(s.m);
     const std::string def = defaultLocked(s);
-    std::vector<Listed> v{{kBuiltinPath, kBuiltinName, def == kBuiltinPath, s.chosen == kBuiltinPath}};
+    std::vector<Listed> v{{kBuiltinPath, s.test_mic ? kTestName : kBuiltinName, def == kBuiltinPath, s.chosen == kBuiltinPath}};
     for (const auto& src : s.sources) v.push_back({src.path, src.name, def == src.path, s.chosen == src.path});
     return v;
 }
@@ -309,6 +330,23 @@ void setMuted(bool muted) noexcept { state().muted.store(muted); }
 void blocked() noexcept { stopAll(); }
 
 void setSilent() noexcept { state().silent.store(true); }
+
+void setTestRecordings(const std::vector<std::string>& paths) noexcept {
+    State& s = state();
+    std::deque<std::vector<int16_t>> recordings;
+    for (const auto& p : paths) {
+        std::ifstream f(p, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(f)), {});
+        std::vector<int16_t> samples(bytes.size() / sizeof(int16_t));
+        std::memcpy(samples.data(), bytes.data(), samples.size() * sizeof(int16_t));
+        std::cout << "[mic] test recording " << p << ": "
+                  << (f ? std::to_string(samples.size() / kTestRate) + " s" : std::string("couldn't be read")) << "\n";
+        recordings.push_back(std::move(samples));
+    }
+    std::lock_guard l(s.m);
+    s.test_mic = !paths.empty();
+    s.test_recordings = std::move(recordings);
+}
 
 void stopAll() noexcept {
     State& s = state();

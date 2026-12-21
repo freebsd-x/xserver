@@ -64,6 +64,13 @@ void blocked() noexcept;
 // own). Before the first open.
 void setSilent() noexcept;
 
+// A headless run's test microphone (FBX_TEST_MIC): the built-in input, called "Test
+// Microphone", plays these recordings (raw 16-bit little-endian, 16 kHz mono), the
+// next one to each recording opened, at the pace a device gives it, then silence; with
+// none left, silence. Only a headless run's: a real desktop never reads its
+// microphone from files. After setSilent; none (empty) ends it.
+void setTestRecordings(const std::vector<std::string>& paths) noexcept;
+
 // Every recording ended (shutdown).
 void stopAll() noexcept;
 
