@@ -3,6 +3,7 @@
 #include "shared/logger.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -38,7 +39,15 @@ void SysLogService::handleMessage(const shared::XBusMessage& msg,
     shared::SysLogRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));
 
-    std::vector<std::string> lines = tailMessages();
+    // Asked a page (an entry) at a time, up to 200 in a row: the file read once for them
+    // all, again after 2 s. (Only syslog_worker calls this: one thread.)
+    static std::vector<std::string> lines;
+    static std::chrono::steady_clock::time_point read_at{};
+    const auto now = std::chrono::steady_clock::now();
+    if (req.page_ == 0 || now - read_at > std::chrono::seconds(2)) {
+        lines = tailMessages();
+        read_at = now;
+    }
 
     shared::SysLogPageFlat pg{};
     pg.page_  = req.page_;

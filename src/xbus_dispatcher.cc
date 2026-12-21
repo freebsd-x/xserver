@@ -382,6 +382,13 @@ private:
 };
 
 static SerialWorker& camera_worker = *new SerialWorker;   // opening a camera, and ffmpeg, can take seconds
+// Services whose requests run commands or wait on another daemon, seen in the "slow XBus
+// handler" lines (up to 0.7 s each): each on its own worker, in order. They touch
+// nothing of the compositor's, input's or the IME's: who may call is decided here first.
+static SerialWorker& disk_worker      = *new SerialWorker;   // geom, gpart, zpool (ListZpools: 0.7 s)
+static SerialWorker& network_worker   = *new SerialWorker;   // wpa_cli and ifconfig (GetStatus: 90 ms)
+static SerialWorker& bluetooth_worker = *new SerialWorker;   // xblued, or hccontrol (GetState: 70 ms)
+static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
     static constexpr ShellOnlyService kTable[] = {
@@ -910,7 +917,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Network") == 0) {
-        NetworkService::ProcessMessage(client, *msg);
+        network_worker.post([m = *msg, client] { NetworkService::ProcessMessage(client, m); });
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.VPN") == 0) {
         // Reads are open to all apps; tunnel and config writes denied to sandboxed clients.
@@ -1038,7 +1045,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Bluetooth write\n";
         } else {
-            BluetoothService::ProcessMessage(client, *msg);
+            bluetooth_worker.post([m = *msg, client] { BluetoothService::ProcessMessage(client, m); });
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Backlight") == 0) {
@@ -1540,7 +1547,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SysLog") == 0) {
-        SysLogService::handleMessage(*msg, client);
+        syslog_worker.post([m = *msg, client] { SysLogService::handleMessage(m, client); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Packages") == 0) {
@@ -1845,7 +1852,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (!client->isTrusted() && is_destructive && !peer::isOneOf(client->fd(), {"diskmanager"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Disk destructive op\n";
         } else {
-            DiskService::handleMessage(*msg, client);
+            disk_worker.post([m = *msg, client] { DiskService::handleMessage(m, client); });
         }
         return {true, std::nullopt};
     }
