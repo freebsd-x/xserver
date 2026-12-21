@@ -68,6 +68,7 @@ void SendPresentFeedback(const shared::PresentFeedback& fb);
 void BroadcastWorkspaceChanged(uint32_t index) noexcept;
 void SendSwitcherAt(uint32_t surface_id);
 void SendSwitcherEnd();
+void SendDesktopPressed();   // ShellOpcode::DesktopPressed
 // All the windows (ShellOpcode::AllWindows): shown or put away, and whether it's up now.
 void SendAllWindows(bool open);
 bool AllWindowsShown() noexcept;

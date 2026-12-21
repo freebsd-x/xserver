@@ -597,6 +597,7 @@ static void tellShell(shared::ShellOpcode op, const void* with, size_t size) {
 
 void SendSwitcherAt(uint32_t surface_id) { tellShell(shared::ShellOpcode::SwitcherUpdate, &surface_id, sizeof(surface_id)); }
 void SendSwitcherEnd() { tellShell(shared::ShellOpcode::SwitcherDismiss, nullptr, 0); }
+void SendDesktopPressed() { tellShell(shared::ShellOpcode::DesktopPressed, nullptr, 0); }
 static std::atomic<bool> g_all_windows{false};
 void SendAllWindows(bool open) {
     g_all_windows = open;

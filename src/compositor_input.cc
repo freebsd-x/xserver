@@ -547,8 +547,10 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     window_stack.raiseToFocus(*body_hit);
                 } else if (!on_shell_popup && pointerTarget(mpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId)) {
                     focused_surface = shared::kDesktopSurfaceId;   // the desktop's icons (#39)
+                    if (!on_popup) SendDesktopPressed();           // (the on-screen keyboard goes)
                 } else if (!on_shell_popup && g_surface_clients.contains(999u)) {
                     focusShell();   // the desktop or the taskbar, with no window there: the press is the shell's
+                    SendDesktopPressed();
                 }
             }
             } // end else (not resize_hit)
