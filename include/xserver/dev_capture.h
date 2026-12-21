@@ -1,6 +1,6 @@
 #pragma once
 
-// Screen capture for developers: the fbx-screenshot command saves a PNG of the
+// Screen capture for developers: the xscreenshot command saves a PNG of the
 // screen as it is, for someone (or a coding agent) working in a terminal to look
 // at. As USB debugging on a phone, it's off until the user turns it on (Settings >
 // Developer access), and then each capture is announced. Apps never get it: only

@@ -8,7 +8,7 @@
 #
 # What fbx-startx does for a desktop, without the console's part: the log in
 # the state folder, timed by xlogd (freebsdx.log, the five before kept), the
-# desktop started again on 75 (fbx-session restart) and in software on 76 (the
+# desktop started again on 75 (xsession restart) and in software on 76 (the
 # GPU stopped). Ends with the compositor's own status; xsessiond then brings
 # the sign-in screen back.
 
@@ -48,7 +48,7 @@ while :; do
     wait                           # (xlogd, once it has written the last lines)
     rm -f "$LOG_FIFO"
     case "$RC" in
-    75) continue ;;                # fbx-session restart: the same person's desktop again
+    75) continue ;;                # xsession restart: the same person's desktop again
     76) cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
         export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
         continue ;;                # the GPU stopped: on without it

@@ -226,7 +226,7 @@ void noteShown() noexcept {
     if (g_composing_secure) ++g_secure_frames;
 }
 
-// What the compositor exits with: 0, or kSessionRestartExitCode for fbx-session restart.
+// What the compositor exits with: 0, or kSessionRestartExitCode for xsession restart.
 int g_exit_code = 0;
 
 

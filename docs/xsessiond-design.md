@@ -747,7 +747,7 @@ xsessiond → greeter gone, seat free
 sign out → the user's freebsdx exits → pam_close_session, utmpx out,
            every process of that session ended (its process group, then
            what's left of the uid's processes started by it) → greeter again
-exit 75 (fbx-session restart) → the same user's desktop again, no greeter
+exit 75 (xsession restart) → the same user's desktop again, no greeter
 ```
 
 - **No ticket needed.** LaunchSession names no user: it takes the PAM handle
@@ -792,8 +792,8 @@ exit 75 (fbx-session restart) → the same user's desktop again, no greeter
   (Wi-Fi, time, update stamps) goes through xsessiond instead.
 - The greeter's own settings (keyboard layout, the last user) move from the
   developer's home to `/var/db/xgreeter`.
-- Tools that look for "the" desktop (`fbx-screenshot`, `xlog`,
-  `fbx-session`) look for the caller's own.
+- Tools that look for "the" desktop (`xscreenshot`, `xlog`,
+  `xsession`) look for the caller's own.
 
 ### Steps (each one tested before the next)
 1. **The greeter at boot** as `xgreeter`, on a VT xsessiond picks; it ends
@@ -810,8 +810,8 @@ exit 75 (fbx-session restart) → the same user's desktop again, no greeter
    DNS, firewall, ad-block, services, drivers, boot environments, ZFS scrub,
    jails, a new VPN, adding/removing accounts); xsessiond answers
    `-ENEEDAUTH` to anyone not in wheel, and the compositor shows "Ask an
-   administrator". Commands run from outside a desktop (`fbx-session`,
-   `fbx-screenshot`) find the caller's own (`desktop_socket.h`).
+   administrator". Commands run from outside a desktop (`xsession`,
+   `xscreenshot`) find the caller's own (`desktop_socket.h`).
 5. Later: switching user without signing out (a second session on its own
    VT, the seat moved between them: §6).
 

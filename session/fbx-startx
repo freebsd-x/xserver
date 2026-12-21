@@ -37,7 +37,7 @@ if [ -z "$FBX_STARTX_LOCKED" ]; then
     FBX_STARTX_LOCKED=1 lockf -s -t 0 "$LOG_DIR/.fbx-startx.lock" "$SELF_DIR/$(basename "$0")" "$@"
     rc=$?
     if [ "$rc" -eq 75 ]; then   # (lockf: held by another)
-        echo "fbx-startx: a desktop is already running (fbx-session stop ends it)." >&2
+        echo "fbx-startx: a desktop is already running (xsession stop ends it)." >&2
         exit 1
     fi
     exit "$rc"
@@ -123,7 +123,7 @@ echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
 # misbehaves, XSESSIOND_NATIVE_VT=0 fbx-startx keeps the devices but goes
 # back to the compositor's own keyboard grab. See
 # core/xserver/docs/xsessiond-design.md §16.
-# `fbx-session restart` (fbx-restartx) ends the compositor with 75: it's started again (with what
+# `xsession restart` (fbx-restartx) ends the compositor with 75: it's started again (with what
 # $BUILD_DIR holds now). Anything else ends the session.
 while :; do
 # A socket left by a desktop that died may be there: the wait below is for one made
@@ -184,7 +184,7 @@ echo "=========================================="
 wait $FREEBSDX_PID
 RC=$?
 if [ "$RC" -eq 75 ]; then
-    echo "=> Restarting FreeBSD-X (fbx-session restart)..."
+    echo "=> Restarting FreeBSD-X (xsession restart)..."
     continue                  # the log is kept as .1 at the top
 fi
 if [ "$RC" -eq 76 ]; then     # the GPU stopped: on without it

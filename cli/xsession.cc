@@ -1,9 +1,9 @@
-// fbx-session — stop or restart the FreeBSD-X desktop from a shell.
+// xsession — stop or restart the FreeBSD-X desktop from a shell.
 //
-//   fbx-session stop       the desktop shuts down (back to the console)
-//   fbx-session restart    it shuts down and fbx-startx starts it again, with
+//   xsession stop       the desktop shuts down (back to the console)
+//   xsession restart    it shuts down and fbx-startx starts it again, with
 //                          whatever out/ now holds (after a build)
-//   fbx-session sign-out   as the Start menu's Sign Out: your own desktop ends,
+//   xsession sign-out   as the Start menu's Sign Out: your own desktop ends,
 //                          and the sign-in screen comes back
 //
 // Works in a Terminal on the desktop or from the console it was started on. The
@@ -27,7 +27,7 @@
 int main(int argc, char** argv) {
     const std::string_view what = argc == 2 ? argv[1] : "";
     if (what != "stop" && what != "restart" && what != "sign-out") {
-        std::fprintf(stderr, "usage: fbx-session stop|restart|sign-out\n");
+        std::fprintf(stderr, "usage: xsession stop|restart|sign-out\n");
         return 2;
     }
     fbx::shared::XBusMessage msg{};
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
     if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0) {
-        std::fprintf(stderr, "fbx-session: the desktop isn't running (%s)\n", path);
+        std::fprintf(stderr, "xsession: the desktop isn't running (%s)\n", path);
         ::close(s);
         return 1;
     }
@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
                           reply.transaction_id_ == msg.transaction_id_;
     ::close(s);
     if (!answered) {
-        std::fprintf(stderr, "fbx-session: the desktop didn't take it (is this out/fbx-session?)\n");
+        std::fprintf(stderr, "xsession: the desktop didn't take it (is this out/xsession?)\n");
         return 1;
     }
     std::printf("%s\n", what == "restart" ? "Restarting the desktop..." : what == "sign-out" ? "Signing out..." : "Stopping the desktop...");

@@ -1,4 +1,4 @@
-// fbx-screenshot's permission (xserver/dev_capture.h): off until turned on, never
+// xscreenshot's permission (xserver/dev_capture.h): off until turned on, never
 // from a sandbox, never of the lock or login screen.
 
 #include "xserver/dev_capture.h"

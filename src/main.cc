@@ -548,7 +548,7 @@ int main(int argc, char** argv) {
     std::shared_ptr<EventLoop> loop = std::move(loop_res.value());
     g_loop = loop;
 
-    // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
+    // xsession stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
     // A root action only an administrator may do, asked by someone who isn't one.
     setOnNeedsAdministrator([](std::string_view verb) {
@@ -572,7 +572,7 @@ int main(int argc, char** argv) {
         });
 
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
-        fbx::event::info(restart ? "Desktop restart asked for (fbx-session restart)" : "Desktop stop asked for (fbx-session stop)");
+        fbx::event::info(restart ? "Desktop restart asked for (xsession restart)" : "Desktop stop asked for (xsession stop)");
         g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
         loop->stop();
     });

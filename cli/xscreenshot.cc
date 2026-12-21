@@ -1,6 +1,6 @@
-// fbx-screenshot — save a PNG of the running desktop's screen and print its path.
+// xscreenshot — save a PNG of the running desktop's screen and print its path.
 //
-//   fbx-screenshot [-o FILE.png] [-n OUTPUT]
+//   xscreenshot [-o FILE.png] [-n OUTPUT]
 //
 // For developers (and coding agents) working in a terminal: it is off until the
 // user turns on Settings > App Permissions, never captures the lock screen or
@@ -27,11 +27,11 @@
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: fbx-screenshot [-o FILE.png] [-n OUTPUT]\n");
+    std::fprintf(stderr, "usage: xscreenshot [-o FILE.png] [-n OUTPUT]\n");
     return 2;
 }
 
-// ~/Pictures/Screenshots/fbx-screenshot-YYYYMMDD-HHMMSS.png
+// ~/Pictures/Screenshots/xscreenshot-YYYYMMDD-HHMMSS.png
 std::string defaultPath() {
     const char* home = std::getenv("HOME");
     std::string dir = std::string(home && *home ? home : "/tmp") + "/Pictures";
@@ -41,7 +41,7 @@ std::string defaultPath() {
     char stamp[32];
     const std::time_t now = std::time(nullptr);
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&now));
-    return dir + "/fbx-screenshot-" + stamp + ".png";
+    return dir + "/xscreenshot-" + stamp + ".png";
 }
 
 // The compositor writes the file: it's to be given a whole path.
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     fbx::shared::ScreenshotRequest req{};
     req.output_idx_ = output;
     if (out.size() >= sizeof(req.save_path_)) {
-        std::fprintf(stderr, "fbx-screenshot: the path is too long (%zu bytes at most)\n", sizeof(req.save_path_) - 1);
+        std::fprintf(stderr, "xscreenshot: the path is too long (%zu bytes at most)\n", sizeof(req.save_path_) - 1);
         return 2;
     }
     std::memcpy(req.save_path_, out.c_str(), out.size());
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, sock, sizeof(addr.sun_path) - 1);
     if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0) {
-        std::fprintf(stderr, "fbx-screenshot: the desktop isn't running (%s)\n", sock);
+        std::fprintf(stderr, "xscreenshot: the desktop isn't running (%s)\n", sock);
         ::close(s);
         return 1;
     }
@@ -120,12 +120,12 @@ int main(int argc, char** argv) {
     }
     ::close(s);
     if (!answered) {
-        std::fprintf(stderr, "fbx-screenshot: the desktop didn't answer (is this the installed fbx-screenshot,"
+        std::fprintf(stderr, "xscreenshot: the desktop didn't answer (is this the installed xscreenshot,"
                              " next to the running freebsdx?)\n");
         return 1;
     }
     if (!resp.success_) {
-        std::fprintf(stderr, "fbx-screenshot: %s\n", resp.path_);
+        std::fprintf(stderr, "xscreenshot: %s\n", resp.path_);
         return 1;
     }
     std::printf("%s\n", resp.path_);

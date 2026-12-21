@@ -3,8 +3,8 @@
 # installed now (after a `sudo meson install`, say). fbx-startx, which started
 # it, waits for this and starts it again; the session's apps close.
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-for s in "$SELF_DIR/fbx-session" /usr/local/bin/fbx-session "$SELF_DIR/../../../out/fbx-session"; do
+for s in "$SELF_DIR/xsession" /usr/local/bin/xsession "$SELF_DIR/../../../out/xsession"; do
     [ -x "$s" ] && exec "$s" restart
 done
-echo "fbx-restartx: fbx-session not found" >&2
+echo "fbx-restartx: xsession not found" >&2
 exit 1

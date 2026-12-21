@@ -239,7 +239,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands
         return from({"terminal"});
     if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only
-        return from({"fbx-session"});
+        return from({"xsession"});
     if (svc == "com.freebsdx.AppManager")
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
                from({"appmanager"});
@@ -792,11 +792,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                   << " (subscribe/query) from an app\n";
         return {true, std::nullopt};
     }
-    // fbx-screenshot, the developer's capture command (dev_capture.h): Screenshot is
+    // xscreenshot, the developer's capture command (dev_capture.h): Screenshot is
     // the shell's, but this one capture is the command's when the user turned it on.
     if (!trusted && std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0 &&
         msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::Capture) &&
-        peer::isOneOf(client->fd(), {"fbx-screenshot"})) {
+        peer::isOneOf(client->fd(), {"xscreenshot"})) {
         const auto answer = devcapture::decide(ConfigService::get(devcapture::kConfigKey, "0") == "1",
                                                peer::inCapabilityMode(client->fd()),
                                                LockService::isLocked() || LoginService::isGreeterActive());
@@ -811,8 +811,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 shared::NotificationPayload n{};
                 n.timeout_ms_ = 3000;
                 std::strncpy(n.title_, "Screen captured", sizeof(n.title_) - 1);
-                std::strncpy(n.message_, "By fbx-screenshot (Settings > App Permissions)", sizeof(n.message_) - 1);
-                std::strncpy(n.app_name_, "fbx-screenshot", sizeof(n.app_name_) - 1);
+                std::strncpy(n.message_, "By xscreenshot (Settings > App Permissions)", sizeof(n.message_) - 1);
+                std::strncpy(n.app_name_, "xscreenshot", sizeof(n.app_name_) - 1);
                 NotificationService::post(n);
             }
         } else {
@@ -820,7 +820,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                                                                     : devcapture::why(answer);
             std::strncpy(resp.path_, std::string(why).c_str(), sizeof(resp.path_) - 1);
         }
-        std::cerr << "[XBusDispatcher] fbx-screenshot: " << (resp.success_ ? "captured " : "refused: ") << resp.path_ << "\n";
+        std::cerr << "[XBusDispatcher] xscreenshot: " << (resp.success_ ? "captured " : "refused: ") << resp.path_ << "\n";
         shared::XBusMessage reply = *msg;
         std::memcpy(reply.payload_, &resp, sizeof(resp));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
@@ -889,7 +889,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted Update service\n";
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Session") == 0) {
-        // (Only fbx-session gets here: appMayCall.) Answered first, then ended.
+        // (Only xsession gets here: appMayCall.) Answered first, then ended.
         const bool restart = msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Restart);
         if (restart || msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Stop)) {
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
