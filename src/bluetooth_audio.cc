@@ -4,6 +4,7 @@
 #include "xserver/a2dp_source.h"
 #include "xserver/audio_service.h"
 #include "xserver/hci.h"
+#include "xserver/hfp_ag.h"
 #include "xserver/hfp_gateway.h"
 #include "xserver/mic_input.h"
 
@@ -90,9 +91,7 @@ int openHandsFree(const hci::BdAddr& a) {
     sdp_attr_t val{0, 0, sizeof(buf), buf};
     int channel = 0;
     if (sdp_search(sdp, 1, &uuid, 1, &attr, 1, &val) == 0)
-        // The protocol list's RFCOMM entry: UUID16 0x0003, then its channel (uint8).
-        for (uint32_t i = 0; i + 5 < val.vlen; ++i)
-            if (buf[i] == 0x19 && buf[i + 1] == 0x00 && buf[i + 2] == 0x03 && buf[i + 3] == 0x08) { channel = buf[i + 4]; break; }
+        channel = hfp::rfcommChannel(buf, val.vlen);   // (its RFCOMM entry)
     sdp_close(sdp);
     if (channel < 1 || channel > 30) {
         std::cout << "[BluetoothAudio] " << a.str() << ": no hands-free service (no microphone)\n";

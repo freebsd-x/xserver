@@ -67,3 +67,15 @@ TEST(HfpAg, Junk) {
     EXPECT_EQ(ag.feed("AT+CIND?\r"), "\r\n+CIND: 1,0,0,0,5,0,5\r\n\r\nOK\r\n");
     EXPECT_TRUE(ag.takeEvents().empty());
 }
+
+// The RFCOMM channel from a hands-free service's SDP protocol list: the QCY T13's
+// (channel 4, the list's last bytes, which a loop one byte short missed: no microphone).
+TEST(HfpAg, RfcommChannelFromSdp) {
+    const uint8_t qcy[] = {0x36, 0x00, 0x0e, 0x36, 0x00, 0x03, 0x19, 0x01, 0x00,
+                           0x36, 0x00, 0x05, 0x19, 0x00, 0x03, 0x08, 0x04};
+    EXPECT_EQ(rfcommChannel(qcy, sizeof(qcy)), 4);
+    EXPECT_EQ(rfcommChannel(qcy, sizeof(qcy) - 1), 0);    // cut short: no channel byte
+    const uint8_t l2cap_only[] = {0x36, 0x00, 0x05, 0x36, 0x00, 0x03, 0x19, 0x01, 0x00};
+    EXPECT_EQ(rfcommChannel(l2cap_only, sizeof(l2cap_only)), 0);
+    EXPECT_EQ(rfcommChannel(nullptr, 0), 0);
+}

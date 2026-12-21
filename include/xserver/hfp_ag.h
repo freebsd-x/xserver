@@ -11,6 +11,7 @@
 // Assistant's cue) and nothing else of a phone's: no calls, no in-band ringing,
 // no codec negotiation (narrowband CVSD only, for now).
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -164,5 +165,14 @@ private:
     uint32_t hf_features_ = 0;
     bool slc_ = false;
 };
+
+// The RFCOMM channel in an SDP protocol descriptor list (as sdp_search gives it):
+// UUID16 0x0003 (19 00 03), then the channel as a uint8 (08 nn); 0 if there's none.
+// (It's often the list's very last bytes, as the QCY T13's is.)
+inline int rfcommChannel(const uint8_t* buf, size_t len) {
+    for (size_t i = 0; i + 5 <= len; ++i)
+        if (buf[i] == 0x19 && buf[i + 1] == 0x00 && buf[i + 2] == 0x03 && buf[i + 3] == 0x08) return buf[i + 4];
+    return 0;
+}
 
 }  // namespace fbx::xserver::hfp
