@@ -2,6 +2,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
+#include <utility>
 
 namespace fbx::xserver {
 
@@ -29,6 +32,13 @@ public:
         // The suspend itself: 0, or a negative errno.
         std::function<int()> suspend;
         uint32_t wait_ms = 2000;
+        // Whether the suspend really happened is told by the clocks (see
+        // sleep_check.h): wall and monotonic, in ms. And the kernel's messages,
+        // for why not. Empty: the real ones. real() false: suspend() only
+        // pretends (a headless run), so there's nothing to check.
+        std::function<std::pair<int64_t, int64_t>()> clocks;
+        std::function<std::string()> kernel_log;
+        std::function<bool()> real;
     };
     static void init(Hooks hooks) noexcept;
 
@@ -38,10 +48,15 @@ public:
     // Waits for the sleep now() started to have been asked for (tests).
     static void join() noexcept;
 
-    // Coming back to the screen after a suspend was asked for: how long ago it was
-    // asked (seconds, by the wall clock: the monotonic one may not count the time
-    // asleep), once; -1 if none was. The VT return says "Woke from sleep" by it.
-    static long takeWake() noexcept;
+    // Coming back to the screen after a suspend was asked for, once; nullopt if
+    // none was. The VT return says "Woke from sleep" by it, or that it didn't.
+    struct Wake {
+        long seconds = 0;     // since it was asked for (wall clock)
+        bool slept = true;    // false: the kernel refused (or nothing happened)
+        long asleep = 0;      // seconds really asleep
+        std::string why;      // slept false: what the kernel said, if anything
+    };
+    static std::optional<Wake> takeWake() noexcept;
 };
 
 }  // namespace fbx::xserver

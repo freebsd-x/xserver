@@ -113,3 +113,83 @@ TEST(SleepService, ARefusedSuspendFreesIt) {
     SleepService::join();
     EXPECT_EQ(f.suspends.load(), 2);
 }
+
+// Whether it really slept: the clocks, and the kernel's messages for why not.
+namespace {
+struct Clocks {
+    std::atomic<int64_t> wall{100'000}, mono{50'000};
+    std::pair<int64_t, int64_t> now() { return {wall.load(), mono.load()}; }
+};
+}  // namespace
+
+TEST(SleepService, AWakeAfterRealSleep) {
+    Fake f;
+    Clocks c;
+    auto h = f.hooks();
+    h.clocks = [&c] { return c.now(); };
+    h.kernel_log = [] { return std::string("rtsx0: Suspend\n"); };
+    h.real = [] { return true; };
+    SleepService::init(h);
+    ASSERT_TRUE(SleepService::now("lid"));
+    SleepService::join();
+    c.wall += 600'000;   // 10 min asleep: the monotonic clock stood still
+    c.mono += 2'000;
+    const auto w = SleepService::takeWake();
+    ASSERT_TRUE(w.has_value());
+    EXPECT_TRUE(w->slept);
+    EXPECT_EQ(w->seconds, 600);
+    EXPECT_EQ(w->asleep, 598);
+    EXPECT_FALSE(SleepService::takeWake().has_value());   // once
+}
+
+TEST(SleepService, AWakeTheKernelRefused) {
+    Fake f;
+    Clocks c;
+    std::string log = "hmt0: TouchPad\n";
+    auto h = f.hooks();
+    h.clocks = [&c] { return c.now(); };
+    h.kernel_log = [&log] { return log; };
+    h.real = [] { return true; };
+    SleepService::init(h);
+    ASSERT_TRUE(SleepService::now("lid"));
+    SleepService::join();
+    c.wall += 11'000;    // both clocks ran: it never slept
+    c.mono += 11'000;
+    log += "drmn0: suspend: the link is not ours to start (hw.xdrm_intel.panel_off)\n"
+           "DEVICE_SUSPEND(drmn0) failed: 45\nacpi0: device_suspend failed\n";
+    const auto w = SleepService::takeWake();
+    ASSERT_TRUE(w.has_value());
+    EXPECT_FALSE(w->slept);
+    EXPECT_EQ(w->asleep, 0);
+    EXPECT_EQ(w->why, "drmn0: the link is not ours to start (hw.xdrm_intel.panel_off)");
+}
+
+TEST(SleepService, APretendSleepIsNotChecked) {
+    Fake f;
+    Clocks c;
+    auto h = f.hooks();
+    h.clocks = [&c] { return c.now(); };
+    h.kernel_log = [] { return std::string("acpi0: device_suspend failed\n"); };
+    h.real = [] { return false; };   // a headless run
+    SleepService::init(h);
+    ASSERT_TRUE(SleepService::now("lid"));
+    SleepService::join();
+    c.wall += 3'000;
+    c.mono += 3'000;
+    const auto w = SleepService::takeWake();
+    ASSERT_TRUE(w.has_value());
+    EXPECT_TRUE(w->slept);
+    EXPECT_EQ(w->asleep, 3);
+}
+
+TEST(SleepService, NoWakeWhenTheSuspendFailedOutright) {
+    Fake f;
+    f.result = -5;
+    auto h = f.hooks();
+    h.real = [] { return true; };
+    h.kernel_log = [] { return std::string(); };
+    SleepService::init(h);
+    ASSERT_TRUE(SleepService::now("lid"));
+    SleepService::join();
+    EXPECT_FALSE(SleepService::takeWake().has_value());
+}

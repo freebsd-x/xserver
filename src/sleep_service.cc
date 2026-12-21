@@ -1,4 +1,5 @@
 #include "xserver/sleep_service.h"
+#include "xserver/sleep_check.h"
 #include "shared/event_log.h"
 
 #include <atomic>
@@ -7,6 +8,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace fbx::xserver {
 
@@ -15,7 +18,21 @@ std::mutex g_mutex;
 SleepService::Hooks g_hooks;
 std::atomic<bool> g_busy{false};
 std::thread g_worker;
-std::atomic<long long> g_slept_at{0};   // wall-clock seconds; 0: no sleep asked for
+// The last suspend asked for: when (both clocks), and the kernel's messages then.
+struct Asked {
+    bool pending = false;
+    int64_t wall_ms = 0, mono_ms = 0;
+    std::string log_tail;
+    bool check = true;
+};
+std::mutex g_asked_mutex;
+Asked g_asked;
+
+std::pair<int64_t, int64_t> realClocks() {
+    using namespace std::chrono;
+    return {duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(),
+            duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count()};
+}
 
 void goToSleep(std::string reason, SleepService::Hooks h) {
     using Clock = std::chrono::steady_clock;
@@ -50,11 +67,21 @@ void goToSleep(std::string reason, SleepService::Hooks h) {
     if (shown && !greeter) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     fbx::event::info("Going to sleep (" + reason + ")");
-    g_slept_at = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    {
+        Asked a;
+        a.pending = true;
+        std::tie(a.wall_ms, a.mono_ms) = h.clocks ? h.clocks() : realClocks();
+        a.check = !h.real || h.real();
+        if (a.check) a.log_tail = sleepcheck::tail(h.kernel_log ? h.kernel_log() : sleepcheck::kernelLog());
+        std::lock_guard<std::mutex> lk(g_asked_mutex);
+        g_asked = std::move(a);
+    }
     const int r = h.suspend ? h.suspend() : -1;
     if (r != 0) {
-        g_slept_at = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_asked_mutex);
+            g_asked = {};
+        }
         std::cout << "[Sleep] " << reason << ": suspend refused (" << r << ")\n";
         fbx::event::warn("Sleep refused (" + std::to_string(r) + "): still awake");
     }
@@ -62,12 +89,32 @@ void goToSleep(std::string reason, SleepService::Hooks h) {
 }
 }  // namespace
 
-long SleepService::takeWake() noexcept {
-    const long long at = g_slept_at.exchange(0);
-    if (at == 0) return -1;
-    const long long now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    return static_cast<long>(now > at ? now - at : 0);
+std::optional<SleepService::Wake> SleepService::takeWake() noexcept {
+    Asked a;
+    {
+        std::lock_guard<std::mutex> lk(g_asked_mutex);
+        if (!g_asked.pending) return std::nullopt;
+        a = std::move(g_asked);
+        g_asked = {};
+    }
+    Hooks h;
+    {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        h = g_hooks;
+    }
+    const auto [wall, mono] = h.clocks ? h.clocks() : realClocks();
+    Wake w;
+    w.seconds = static_cast<long>(wall > a.wall_ms ? (wall - a.wall_ms) / 1000 : 0);
+    w.asleep = static_cast<long>(sleepcheck::asleepMs(wall - a.wall_ms, mono - a.mono_ms) / 1000);
+    if (a.check && !sleepcheck::slept(wall - a.wall_ms, mono - a.mono_ms)) {
+        w.slept = false;
+        w.asleep = 0;
+        try {
+            w.why = sleepcheck::refusal(a.log_tail, h.kernel_log ? h.kernel_log() : sleepcheck::kernelLog());
+        } catch (...) {}
+    }
+    if (!a.check) w.asleep = w.seconds;   // (a fake sleep: as long as it was asked for)
+    return w;
 }
 
 void SleepService::init(Hooks hooks) noexcept {

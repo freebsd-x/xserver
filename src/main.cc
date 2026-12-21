@@ -930,6 +930,7 @@ int main(int argc, char** argv) {
             if (r == kBrokerUnreachable) std::cerr << "[Sleep] xsessiond isn't running: can't sleep\n";
             return r;
         },
+        .real = [] { return !(g_headless || HeadlessService::isRemoteTest()); },
     });
     // (Not a headless run's: the machine's lid isn't its screen.)
     if (input && !g_headless) input->setOnLid([](bool closed) {
@@ -1665,11 +1666,24 @@ int main(int argc, char** argv) {
                 g_flip_pending = false;   // a flip in flight when master went never completes
                 // Coming back counts as activity: a dark display wakes (DPMS on)
                 // instead of showing what the console left on it.
-                if (const long asleep = SleepService::takeWake(); asleep >= 0)
-                    fbx::event::info("Woke from sleep (asleep about " + std::to_string(asleep / 60) + " min "
-                                     + std::to_string(asleep % 60) + " s)");
-                else
+                if (const auto wake = SleepService::takeWake(); wake && wake->slept) {
+                    fbx::event::info("Woke from sleep (asleep about " + std::to_string(wake->asleep / 60) + " min "
+                                     + std::to_string(wake->asleep % 60) + " s)");
+                } else if (wake) {
+                    // The kernel backed out (a driver refused): it said "resumed" all the
+                    // same, and the computer was on the whole time, lid shut or not.
+                    const std::string why = wake->why.empty() ? std::string("no reason given") : wake->why;
+                    fbx::event::warn("Didn't sleep: the kernel refused (" + why + ")");
+                    shared::NotificationPayload n{};
+                    n.timeout_ms_ = 15000;
+                    std::strncpy(n.title_, "This computer didn't sleep", sizeof(n.title_) - 1);
+                    const std::string msg = "It stayed on, using the battery. The kernel said: " + why;
+                    std::strncpy(n.message_, msg.c_str(), sizeof(n.message_) - 1);
+                    std::strncpy(n.app_name_, "System", sizeof(n.app_name_) - 1);
+                    NotificationService::post(n);
+                } else {
                     fbx::event::info("Back on the desktop's console");
+                }
                 // The lid may have been opened (or shut) meanwhile, with nobody told:
                 // while it's thought shut, every key and touch is ignored.
                 IdleService::setLid(lid::closed().value_or(false));
