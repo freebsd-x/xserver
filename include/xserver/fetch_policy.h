@@ -131,6 +131,56 @@ inline bool webUrlAllowed(std::string_view url) {
     return port == 80 || port == 443 || (port >= 1024 && port <= 65535);
 }
 
+// ── WebSockets ────────────────────────────────────────────────────────────────
+// A page's (FetchOpcode::WebSocket): to the same addresses as its fetches, the ws and wss
+// schemes standing for http and https. xfetch keeps them to kMaxWebSockets at once, all
+// pages together.
+inline constexpr size_t kMaxWebSockets = 64;
+inline constexpr size_t kMaxWebSocketOrigin = 512;
+inline constexpr size_t kMaxWebSocketProtocols = 1024;
+
+// The address as the http(s) one webUrlAllowed checks: "" if it isn't ws or wss.
+inline std::string webSocketHttpUrl(std::string_view url) {
+    std::string lower(url.substr(0, 6));
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (lower.starts_with("wss://")) return "https://" + std::string(url.substr(6));
+    if (lower.starts_with("ws://")) return "http://" + std::string(url.substr(5));
+    return {};
+}
+
+// The page's origin as the handshake's Origin header has it: "null", or http(s)://host[:port].
+inline bool webSocketOriginAllowed(std::string_view origin) {
+    if (origin == "null") return true;
+    if (origin.empty() || origin.size() > kMaxWebSocketOrigin) return false;
+    std::string_view rest;
+    if (origin.starts_with("https://")) rest = origin.substr(8);
+    else if (origin.starts_with("http://")) rest = origin.substr(7);
+    else return false;
+    if (rest.empty()) return false;
+    for (char c : rest)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':' || c == '_' || c == '[' || c == ']')) return false;
+    return true;
+}
+
+// Sec-WebSocket-Protocol's list: tokens (RFC 7230) parted by commas, or nothing.
+inline bool webSocketProtocolsAllowed(std::string_view list) {
+    if (list.size() > kMaxWebSocketProtocols) return false;
+    if (list.empty()) return true;
+    bool in_token = false;
+    for (char c : list) {
+        if (c == ',') {
+            if (!in_token) return false;
+            in_token = false;
+        } else if (std::isalnum(static_cast<unsigned char>(c)) || (c != '\0' && std::strchr("!#$%&'*+-.^_`|~", c))) {
+            in_token = true;
+        } else {
+            return false;
+        }
+    }
+    return in_token;
+}
+
 // ── Sites ─────────────────────────────────────────────────────────────────────
 // Cookies are a site's: a host's registrable domain ("www.example.co.kr" and
 // "img.example.co.kr" are one). The same rule as our engine's registrableDomain()

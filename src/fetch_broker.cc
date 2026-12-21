@@ -5,6 +5,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "shared/web_socket_stream.h"
 #include "xserver/wire_string.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/file_chooser_service.h"
@@ -987,6 +988,86 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return;
     }
 
+    case O::WebSocket: {
+        // A page's WebSocket: checked here like its fetches, then carried by xfetch on a
+        // stream of its own between the two (shared/web_socket_stream.h). The request goes
+        // first on it, written here: the browser's end is handed over only after.
+        if (!peer::isOneOf(client->fd(), {"xwebview", "browser"})) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+            return;
+        }
+        shared::FetchRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        std::string asked;
+        const bool read = readLongUrl(fd.get(), asked, fetch_policy::kWebMaxUrl + fetch_policy::kMaxWebSocketOrigin + fetch_policy::kMaxWebSocketProtocols + 3);
+        const size_t u_end = read ? asked.find('\n') : std::string::npos;
+        const size_t o_end = u_end == std::string::npos ? std::string::npos : asked.find('\n', u_end + 1);
+        const size_t p_end = o_end == std::string::npos ? std::string::npos : asked.find('\n', o_end + 1);
+        if (p_end == std::string::npos) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+            return;
+        }
+        const std::string url = asked.substr(0, u_end);
+        const std::string origin = asked.substr(u_end + 1, o_end - u_end - 1);
+        const std::string protocols = asked.substr(o_end + 1, p_end - o_end - 1);
+        const std::string http_url = fetch_policy::webSocketHttpUrl(url);
+        if (http_url.empty() || !fetch_policy::webUrlAllowed(http_url) || !fetch_policy::webSocketOriginAllowed(origin) ||
+            !fetch_policy::webSocketProtocolsAllowed(protocols)) {
+            std::cerr << "[Fetch] DENIED: WebSocket to " << url.substr(0, 200) << "\n";
+            fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
+            return;
+        }
+        // Cookies as for a fetch: only this process's own site's.
+        bool cookies = (req.flags_ & shared::kFetchCookies) != 0;
+        if (cookies) {
+            const std::string site = fetch_policy::webSite(http_url);
+            const WebClient& w = webClientLocked(client);
+            if (site.empty() || site != w.site) cookies = false;
+        }
+        auto provider = g_provider.lock();
+        if (!provider) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+            return;
+        }
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+            return;
+        }
+        UniqueFd browser_end(pair[0]), xfetch_end(pair[1]);
+        const int room = 256 * 1024;   // a page's messages come in bursts (a chat's backlog)
+        for (const int s : pair) {
+            (void)::setsockopt(s, SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
+            (void)::setsockopt(s, SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
+        }
+        // Never waiting here, on the compositor's thread: it fits, or it's refused.
+        const std::string request = shared::web_socket::frame('R', url + "\n" + origin + "\n" + protocols + "\n" + (cookies ? "1" : "0") + "\n");
+        if (::send(browser_end.get(), request.data(), request.size(), MSG_DONTWAIT | MSG_NOSIGNAL) != static_cast<ssize_t>(request.size())) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
+            return;
+        }
+        // The browser's end is a connection, not a way to make others.
+        cap_rights_t rights;
+        cap_rights_init(&rights, CAP_READ, CAP_WRITE, CAP_EVENT, CAP_FCNTL, CAP_FSTAT, CAP_GETSOCKOPT, CAP_SETSOCKOPT, CAP_SHUTDOWN);
+        (void)cap_rights_limit(browser_end.get(), &rights);
+        shared::XBusMessage fwd{};
+        fwd.magic_ = shared::XBUS_MAGIC;
+        fwd.transaction_id_ = nextIdLocked();   // (nothing comes back to it)
+        std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
+        fwd.opcode_ = static_cast<uint32_t>(O::Get);
+        shared::FetchRequest out{};
+        out.flags_ = shared::kFetchWeb | shared::kFetchWebSocket;
+        std::memcpy(fwd.payload_, &out, sizeof(out));
+        if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, xfetch_end.get())) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
+            return;
+        }
+        shared::FetchReply r{};
+        r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+        replyTo(client, msg.transaction_id_, r, browser_end.get());
+        return;
+    }
+
     case O::Get: {
         shared::FetchRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
@@ -1000,7 +1081,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
         const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
         if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
-        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies);   // (ours to say)
+        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies | shared::kFetchWebSocket);   // (ours to say)
         if (!web) req.flags_ &= ~shared::kFetchNavigate;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {

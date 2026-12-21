@@ -8,6 +8,7 @@
 // JSON) stays in the sandboxed app.
 #include "shared/logger.h"
 #include "shared/protocol.h"
+#include "shared/web_socket_stream.h"
 #include "xserver/crash_handler.h"
 #include "xserver/fetch_policy.h"
 #include "xserver/ipc_socket.h"
@@ -22,6 +23,7 @@
 #include <openssl/pem.h>
 #include <map>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/capsicum.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -37,7 +39,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <deque>
 #include <string>
 #include <thread>
@@ -539,10 +543,16 @@ CURL* g_cookie_jar = nullptr;   // a handle that never transfers: it loads and w
 bool g_cookies_dirty = false;
 std::chrono::steady_clock::time_point g_cookies_written;
 
+// The jar is shared by the network thread's transfers and each WebSocket's thread (whose
+// handshakes send and keep a site's cookies too): curl locks it around each use.
+std::mutex g_share_locks[CURL_LOCK_DATA_LAST];
+
 void openCookies() {
     if (g_cookie_file.empty()) return;
     g_cookies = curl_share_init();
     curl_share_setopt(g_cookies, CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE);
+    curl_share_setopt(g_cookies, CURLSHOPT_LOCKFUNC, +[](CURL*, curl_lock_data d, curl_lock_access, void*) { g_share_locks[d].lock(); });
+    curl_share_setopt(g_cookies, CURLSHOPT_UNLOCKFUNC, +[](CURL*, curl_lock_data d, void*) { g_share_locks[d].unlock(); });
     g_cookie_jar = curl_easy_init();
     if (!g_cookies || !g_cookie_jar) return;
     curl_easy_setopt(g_cookie_jar, CURLOPT_SHARE, g_cookies);
@@ -729,6 +739,247 @@ void redirected(Job& job, long code) {
 
 // The network thread: takes queued requests, answers policy refusals and cache
 // hits at once, and runs everything else concurrently in one multi handle.
+// ── WebSockets ──────────────────────────────────────────────────────────────────
+// A page's (kFetchWebSocket): each on a thread of its own, which does the handshake (as
+// a page's fetch would connect: public addresses only, the certificate checked, the site's
+// cookies if the compositor said so) and then carries messages between the server and the
+// browser's stream (shared/web_socket_stream.h). curl answers the server's pings.
+std::atomic<int> g_web_sockets{0};
+
+struct WebSocketHandshake {
+    std::string protocol, extensions;
+};
+
+size_t onWebSocketHeader(char* p, size_t sz, size_t n, void* ud) {
+    auto* h = static_cast<WebSocketHandshake*>(ud);
+    std::string_view line(p, sz * n);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.remove_suffix(1);
+    const size_t colon = line.find(':');
+    if (colon == std::string_view::npos) return sz * n;
+    const std::string name = lowerAscii(std::string(line.substr(0, colon)));
+    const std::string value = trimmed(line.substr(colon + 1));
+    if (name == "sec-websocket-protocol") h->protocol = value;
+    else if (name == "sec-websocket-extensions") h->extensions = value;
+    return sz * n;
+}
+
+// A whole frame sent, waiting for the socket as need be (up to 30 s in all).
+bool webSocketSend(CURL* c, curl_socket_t sock, unsigned flags, std::string_view data) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    size_t off = 0;
+    do {
+        size_t sent = 0;
+        const CURLcode rc = curl_ws_send(c, data.data() + off, data.size() - off, &sent, 0, flags);
+        off += sent;
+        if (rc == CURLE_AGAIN) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+            pollfd p{sock, POLLOUT, 0};
+            if (left <= 0 || ::poll(&p, 1, static_cast<int>(left)) <= 0) return false;
+            continue;
+        }
+        if (rc != CURLE_OK) return false;
+    } while (off < data.size());
+    return true;
+}
+
+void webSocketSession(xserver::UniqueFd stream) {
+    namespace ws = shared::web_socket;
+    const int out = stream.get();
+    // The compositor's request, first on the stream (it wrote it before handing the other end on).
+    ws::Reader from_browser(ws::kMaxMessage);
+    std::optional<ws::Reader::Message> asked;
+    {
+        ws::Reader first(ws::kMaxRequest);
+        timeval wait{5, 0};
+        (void)::setsockopt(out, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        asked = ws::readMessage(out, first);
+        wait = {0, 0};
+        (void)::setsockopt(out, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        if (!asked || asked->kind != 'R') return;
+        // Whatever the browser sent after it is its own.
+        while (auto more = first.next()) from_browser.feed(ws::frame(more->kind, more->payload));
+    }
+    std::vector<std::string> lines;
+    for (size_t at = 0; at < asked->payload.size() && lines.size() < 4;) {
+        const size_t eol = asked->payload.find('\n', at);
+        if (eol == std::string::npos) break;
+        lines.push_back(asked->payload.substr(at, eol - at));
+        at = eol + 1;
+    }
+    if (lines.size() != 4) return;
+    const std::string& url = lines[0];
+    const std::string& origin = lines[1];
+    const std::string& protocols = lines[2];
+    const bool cookies = lines[3] == "1";
+    const auto failed = [&](const std::string& why) {
+        LOG_INFO("WebSocket {}: {}", url.substr(0, 200), why);
+        (void)ws::writeAll(out, ws::frame('E', why));
+    };
+    // (The compositor checked these; checked again, as everything it hands over is.)
+    const std::string http_url = xserver::fetch_policy::webSocketHttpUrl(url);
+    if (http_url.empty() || !xserver::fetch_policy::webUrlAllowed(http_url) || !xserver::fetch_policy::webSocketOriginAllowed(origin) ||
+        !xserver::fetch_policy::webSocketProtocolsAllowed(protocols)) {
+        failed("not an address a page may reach");
+        return;
+    }
+    if (g_web_sockets.fetch_add(1) >= static_cast<int>(xserver::fetch_policy::kMaxWebSockets)) {
+        g_web_sockets.fetch_sub(1);
+        failed("too many WebSockets open");
+        return;
+    }
+    struct Counted {
+        ~Counted() { g_web_sockets.fetch_sub(1); }
+    } counted;
+
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle(curl_easy_init(), curl_easy_cleanup);
+    CURL* c = handle.get();
+    if (!c) {
+        failed("out of memory");
+        return;
+    }
+    WebSocketHandshake said;
+    curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, ("Origin: " + origin).c_str());
+    if (!protocols.empty()) headers = curl_slist_append(headers, ("Sec-WebSocket-Protocol: " + protocols).c_str());
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> header_list(headers, curl_slist_free_all);
+    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "ws,wss");
+    curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 2L);   // the handshake, then frames by curl_ws_send/recv
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, onSslContext);
+    curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, kWebUserAgent);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, kTimeoutSec);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);   // the handshake's, all of it
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, onWebSocketHeader);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &said);
+    if (cookies && g_multi.load() && g_cookies) {   // (the jar is the network thread's to open first)
+        curl_easy_setopt(c, CURLOPT_SHARE, g_cookies);
+        curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
+    }
+    const CURLcode rc = curl_easy_perform(c);
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    if (rc != CURLE_OK || code != 101) {
+        failed(rc != CURLE_OK ? curl_easy_strerror(rc) : "the server answered HTTP " + std::to_string(code));
+        return;
+    }
+    // A protocol the page didn't offer, or none when it asked for one: not the page's
+    // connection (as a browser has it).
+    bool offered = said.protocol.empty() == protocols.empty();
+    if (offered && !said.protocol.empty()) {
+        offered = false;
+        for (size_t at = 0; at <= protocols.size();) {
+            const size_t end = std::min(protocols.find(',', at), protocols.size());
+            if (protocols.compare(at, end - at, said.protocol) == 0 && end - at == said.protocol.size()) offered = true;
+            at = end + 1;
+        }
+    }
+    if (!offered) {
+        failed("the server chose a protocol the page didn't offer (" + said.protocol + ")");
+        return;
+    }
+    curl_socket_t sock = CURL_SOCKET_BAD;
+    curl_easy_getinfo(c, CURLINFO_ACTIVESOCKET, &sock);
+    if (sock == CURL_SOCKET_BAD || !ws::writeAll(out, ws::frame('O', said.protocol + "\n" + said.extensions))) return;
+    if (g_trace) LOG_INFO("WebSocket open: {}", url.substr(0, 200));
+
+    // The end: the browser told, once.
+    const auto closed = [&](bool clean, uint16_t code_, std::string_view reason) {
+        (void)ws::writeAll(out, ws::frame('C', std::string(1, clean ? '\1' : '\0') + ws::closePayload(code_, reason)));
+    };
+    std::string message;           // one coming in, in pieces
+    char kind = 0;
+    std::string close_frame;       // the server's close, as it comes
+    bool closing = false;          // the page closed it: the server's answer awaited
+    std::chrono::steady_clock::time_point closing_until;
+    bool drain = true;             // what came with the handshake, first
+    while (true) {
+        if (drain) {
+            drain = false;
+            while (true) {
+                char buf[65536];
+                size_t got = 0;
+                const curl_ws_frame* meta = nullptr;
+                const CURLcode r = curl_ws_recv(c, buf, sizeof(buf), &got, &meta);
+                if (r == CURLE_AGAIN) break;
+                if (r != CURLE_OK || !meta) {
+                    closed(false, 1006, {});
+                    return;
+                }
+                if (meta->flags & CURLWS_CLOSE) {
+                    close_frame.append(buf, got);
+                    if (meta->bytesleft > 0) continue;
+                    if (!closing) (void)webSocketSend(c, sock, CURLWS_CLOSE, close_frame.substr(0, 2));   // its close answered
+                    const uint16_t said_code = ws::closeCode(close_frame);
+                    closed(true, said_code ? said_code : 1005, close_frame.size() > 2 ? std::string_view(close_frame).substr(2) : std::string_view{});
+                    return;
+                }
+                if (!(meta->flags & (CURLWS_TEXT | CURLWS_BINARY))) continue;   // a ping or pong
+                kind = (meta->flags & CURLWS_TEXT) ? 'T' : 'B';
+                if (message.size() + got > ws::kMaxMessage) {
+                    (void)webSocketSend(c, sock, CURLWS_CLOSE, ws::closePayload(1009, {}));
+                    closed(false, 1009, {});
+                    return;
+                }
+                message.append(buf, got);
+                if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT)) {
+                    if (!closing && !ws::writeAll(out, ws::frame(kind, message))) {   // the browser's gone
+                        (void)webSocketSend(c, sock, CURLWS_CLOSE, ws::closePayload(1001, {}));
+                        return;
+                    }
+                    message.clear();
+                }
+            }
+        }
+        // The browser's messages for the server.
+        while (auto m = from_browser.next()) {
+            if (closing) continue;
+            if (m->kind == 'T' || m->kind == 'B') {
+                if (!webSocketSend(c, sock, m->kind == 'T' ? CURLWS_TEXT : CURLWS_BINARY, m->payload)) {
+                    closed(false, 1006, {});
+                    return;
+                }
+            } else if (m->kind == 'C') {
+                const uint16_t asked_code = ws::closeCode(m->payload);
+                (void)webSocketSend(c, sock, CURLWS_CLOSE, asked_code ? ws::closePayload(asked_code, std::string_view(m->payload).substr(2)) : std::string{});
+                closing = true;
+                closing_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            }
+        }
+        if (from_browser.bad()) {
+            (void)webSocketSend(c, sock, CURLWS_CLOSE, ws::closePayload(1009, {}));
+            closed(false, 1006, {});
+            return;
+        }
+        int wait = -1;
+        if (closing) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(closing_until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) {   // no answer: closed all the same
+                closed(false, 1006, {});
+                return;
+            }
+            wait = static_cast<int>(left);
+        }
+        pollfd p[2] = {{sock, POLLIN, 0}, {out, POLLIN, 0}};
+        const int n = ::poll(p, 2, wait);
+        if (n < 0 && errno != EINTR) return;
+        if (p[0].revents) drain = true;
+        if (p[1].revents) {
+            char buf[65536];
+            const ssize_t got = ::read(out, buf, sizeof(buf));
+            if (got <= 0 && !(got < 0 && errno == EINTR)) {   // the page or the browser went
+                (void)webSocketSend(c, sock, CURLWS_CLOSE, ws::closePayload(1001, {}));
+                return;
+            }
+            if (got > 0) from_browser.feed(std::string_view(buf, static_cast<size_t>(got)));
+        }
+    }
+}
+
 void networkLoop() {
     openCookies();
     CURLM* multi = curl_multi_init();
@@ -1016,6 +1267,10 @@ int main() {
         std::memcpy(&req, m.payload_, sizeof(req));
         req.url_[sizeof(req.url_) - 1] = '\0';
         std::string url(req.url_);
+        if ((req.flags_ & shared::kFetchWebSocket) && (req.flags_ & shared::kFetchWeb)) {
+            if (res->second.isValid()) std::thread(webSocketSession, std::move(res->second)).detach();
+            continue;
+        }
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
         job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);

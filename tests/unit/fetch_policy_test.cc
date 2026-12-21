@@ -299,3 +299,63 @@ TEST(UserServers, WhatAPublicNameMustNotLeadTo) {
     loop6.sin6_addr = in6addr_loopback;
     EXPECT_TRUE(fp::isPrivateAddress(reinterpret_cast<const struct sockaddr*>(&loop6)));
 }
+
+// A page's WebSocket: ws and wss stand for http and https, with the same addresses allowed.
+TEST(FetchPolicyWebSocket, SchemesAndAddresses) {
+    EXPECT_EQ(fp::webSocketHttpUrl("wss://kr-ss1.chat.naver.com/chat"), "https://kr-ss1.chat.naver.com/chat");
+    EXPECT_EQ(fp::webSocketHttpUrl("WS://example.org:8080/x"), "http://example.org:8080/x");
+    EXPECT_EQ(fp::webSocketHttpUrl("https://example.org/"), "");
+    EXPECT_EQ(fp::webSocketHttpUrl("ftp://example.org/"), "");
+    EXPECT_TRUE(fp::webUrlAllowed(fp::webSocketHttpUrl("wss://example.org/socket")));
+    EXPECT_FALSE(fp::webUrlAllowed(fp::webSocketHttpUrl("wss://user@example.org/")));
+    EXPECT_FALSE(fp::webUrlAllowed(fp::webSocketHttpUrl("ws://example.org:22/")));
+}
+
+TEST(FetchPolicyWebSocket, OriginsAndProtocols) {
+    EXPECT_TRUE(fp::webSocketOriginAllowed("https://chzzk.naver.com"));
+    EXPECT_TRUE(fp::webSocketOriginAllowed("http://localhost:8000"));
+    EXPECT_TRUE(fp::webSocketOriginAllowed("null"));
+    EXPECT_FALSE(fp::webSocketOriginAllowed(""));
+    EXPECT_FALSE(fp::webSocketOriginAllowed("https://"));
+    EXPECT_FALSE(fp::webSocketOriginAllowed("ftp://example.org"));
+    EXPECT_FALSE(fp::webSocketOriginAllowed("https://example.org\r\nCookie: a=b"));
+    EXPECT_FALSE(fp::webSocketOriginAllowed("https://example.org/path"));
+    EXPECT_TRUE(fp::webSocketProtocolsAllowed(""));
+    EXPECT_TRUE(fp::webSocketProtocolsAllowed("chat"));
+    EXPECT_TRUE(fp::webSocketProtocolsAllowed("chat,v2.json"));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed("chat,"));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed(",chat"));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed("chat v2"));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed(std::string("chat\0x", 6)));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed("a\r\nb"));
+    EXPECT_FALSE(fp::webSocketProtocolsAllowed(std::string(fp::kMaxWebSocketProtocols + 1, 'a')));
+}
+
+// The stream between the browser and xfetch: messages whole, whatever pieces they come
+// in, and one claiming to be too long refused.
+#include "shared/web_socket_stream.h"
+
+TEST(WebSocketStream, MessagesInPieces) {
+    namespace ws = fbx::shared::web_socket;
+    const std::string bytes = ws::frame('O', "chat\n") + ws::frame('T', "hello") + ws::frame('B', std::string("\0\1", 2)) +
+                              ws::frame('C', std::string(1, '\1') + ws::closePayload(1000, "bye"));
+    ws::Reader r;
+    std::vector<std::string> got;
+    for (char c : bytes) {
+        r.feed(std::string_view(&c, 1));
+        while (auto m = r.next()) got.push_back(std::string(1, m->kind) + ":" + m->payload);
+    }
+    ASSERT_EQ(got.size(), 4u);
+    EXPECT_EQ(got[0], "O:chat\n");
+    EXPECT_EQ(got[1], "T:hello");
+    EXPECT_EQ(got[2], std::string("B:\0\1", 4));
+    EXPECT_EQ(ws::closeCode(std::string_view(got[3]).substr(3)), 1000);
+    EXPECT_EQ(got[3].substr(5), "bye");
+    EXPECT_FALSE(r.bad());
+    EXPECT_EQ(ws::closePayload(0, std::string(200, 'x')).size(), 2 + ws::kMaxReason);
+
+    ws::Reader small(8);
+    small.feed(ws::frame('T', "too long a message"));
+    EXPECT_FALSE(small.next().has_value());
+    EXPECT_TRUE(small.bad());
+}
