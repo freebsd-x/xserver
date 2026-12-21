@@ -43,3 +43,21 @@ TEST(AudioSinks, UnitOfId) {
     EXPECT_EQ(unitOfId("bogus"), UINT32_MAX);
     EXPECT_EQ(unitOfId("pcm"), UINT32_MAX);        // no digits
 }
+
+TEST(AudioSinks, ShortNames) {
+    using namespace fbx::xserver::audio;
+    const auto sinks = parseSndstat(
+        "Installed devices:\n"
+        "pcm0: <ATI R6xx (HDMI)> (play)\n"
+        "pcm1: <Cirrus Logic CS4206 (Internal Analog 4.0/2.0)> (play/rec) default\n"
+        "pcm2: <Cirrus Logic CS4206 (Analog)> (play/rec)\n"
+        "pcm3: <USB audio> (play)\n"
+        "pcm4: <Other Chip (Analog)> (play)\n");
+    const auto n = shortNames(sinks);
+    ASSERT_EQ(n.size(), 5u);
+    EXPECT_EQ(n[0], "HDMI");
+    EXPECT_EQ(n[1], "Internal Analog 4.0/2.0");
+    EXPECT_EQ(n[2], "Cirrus Logic CS4206 (Analog)");   // (two would read "Analog")
+    EXPECT_EQ(n[3], "USB audio");
+    EXPECT_EQ(n[4], "Other Chip (Analog)");
+}

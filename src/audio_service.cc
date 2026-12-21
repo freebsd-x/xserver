@@ -1,6 +1,7 @@
 #include "xserver/audio_service.h"
 #include "xserver/bluetooth_audio.h"
 #include "xserver/mic_input.h"
+#include "xserver/audio_sinks.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
@@ -9,6 +10,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <cstdio>
 #include <unistd.h>
 #include <fcntl.h>
@@ -168,30 +170,24 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
         return devices;
     }
 
-    // Probe /dev/dsp, /dev/dsp0 .. /dev/dsp3
-    int flags = capture ? O_RDONLY : O_WRONLY;
-    static const char* paths[] = {
-        "/dev/dsp", "/dev/dsp0", "/dev/dsp1", "/dev/dsp2", nullptr
-    };
+    // The outputs FreeBSD has (/dev/sndstat), by what each is ("HDMI", "Internal
+    // Analog 4.0/2.0"); the system's default one ticked while no other was chosen.
     int found = 0;
-    for (int i = 0; paths[i]; ++i) {
-        int fd = ::open(paths[i], flags | O_NONBLOCK);
-        if (fd < 0) continue;
-        ::close(fd);
-
-        shared::AudioDevice dev{};
-        std::strncpy(dev.path_, paths[i], sizeof(dev.path_) - 1);
-        if (i == 0)
-            std::snprintf(dev.name_, sizeof(dev.name_),
-                          capture ? "Default Input" : "Default Output");
-        else
-            std::snprintf(dev.name_, sizeof(dev.name_),
-                          capture ? "Capture Device %d" : "Audio Output %d", i);
-        dev.channels_  = 2;
-        dev.is_default_ = (default_sink_path_ == paths[i] ||
-                           (default_sink_path_ == "/dev/dsp" && i == 0)) ? 1u : 0u;
-        devices.push_back(dev);
-        ++found;
+    {
+        std::ifstream f("/dev/sndstat");
+        const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        const auto sinks = audio::parseSndstat(text);
+        const auto names = audio::shortNames(sinks);
+        for (size_t i = 0; i < sinks.size(); ++i) {
+            const std::string path = "/dev/dsp" + std::to_string(audio::unitOfId(sinks[i].id));
+            shared::AudioDevice dev{};
+            std::strncpy(dev.path_, path.c_str(), sizeof(dev.path_) - 1);
+            std::strncpy(dev.name_, names[i].c_str(), sizeof(dev.name_) - 1);
+            dev.channels_ = 2;
+            dev.is_default_ = (default_sink_path_ == path || (default_sink_path_ == "/dev/dsp" && sinks[i].active)) ? 1u : 0u;
+            devices.push_back(dev);
+            ++found;
+        }
     }
 
     // Bluetooth headphones while they play, by their name.
@@ -559,15 +555,25 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         AudioDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        {
-            // The mix thread reads it per block, so the switch takes effect
-            // on the next one (it used to keep writing to the old device).
-            std::lock_guard<std::mutex> lock(clients_mutex_);
-            default_sink_path_ = std::string(req.path_, strnlen(req.path_, sizeof(req.path_)));
+        const std::string path(req.path_, strnlen(req.path_, sizeof(req.path_)));
+        // Only an output there is: the mix thread writes the sound to whatever this
+        // names (any file the desktop could write, before).
+        bool known = path == "/dev/dsp";
+        for (const auto& d : enumDevices(false)) known = known || path == d.path_;
+        if (!known) {
+            std::cout << "[AudioService] Default sink " << path << " refused: no such output\n";
+        } else {
+            {
+                // The mix thread reads it per block, so the switch takes effect
+                // on the next one (it used to keep writing to the old device).
+                std::lock_guard<std::mutex> lock(clients_mutex_);
+                default_sink_path_ = path;
+            }
+            std::cout << "[AudioService] Default sink → " << path << "\n";
         }
-        std::cout << "[AudioService] Default sink → " << req.path_ << "\n";
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        if (known) broadcastVolumeChanged();   // (the output lists follow)
         break;
     }
 

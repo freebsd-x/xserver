@@ -67,4 +67,21 @@ inline std::vector<AudioSink> parseSndstat(std::string_view out) {
     return v;
 }
 
+// What a person would call each one: the output's own part of its description (in
+// the last brackets: "HDMI", "Internal Analog 4.0/2.0"), the whole when there's none
+// or when two would then read the same.
+inline std::vector<std::string> shortNames(const std::vector<AudioSink>& sinks) {
+    std::vector<std::string> v;
+    for (const auto& s : sinks) {
+        const size_t open = s.name.rfind('(');
+        const bool bracketed = !s.name.empty() && s.name.back() == ')' && open != std::string::npos && open + 2 < s.name.size();
+        v.push_back(bracketed ? s.name.substr(open + 1, s.name.size() - open - 2) : s.name);
+    }
+    const std::vector<std::string> short_ = v;
+    for (size_t i = 0; i < v.size(); ++i)
+        for (size_t j = 0; j < v.size(); ++j)
+            if (i != j && short_[i] == short_[j]) { v[i] = sinks[i].name; break; }
+    return v;
+}
+
 }  // namespace fbx::xserver::audio
