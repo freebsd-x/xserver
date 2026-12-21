@@ -882,18 +882,23 @@ A, B ... stay running behind, locked, input closed, GPU quiet
   8 GB laptop, three at once by default (`xsessiond_desktops`, 1 = switching
   off). The sign-in screen says when the limit is reached.
 
-**Decisions for the user (recommended first):**
-1. Sound from a desktop behind: silent (its players pause when sent behind,
-   and new sound from it is refused), or still heard.
-2. Desktops at once: 3, or another number.
-3. Shut down while others are signed in: administrators only with the
-   warning above, or anyone at the screen.
+**Decided (2026-12-22, the recommended ones):** a desktop behind is
+silent (its players pause, new sound from it is refused); three desktops
+at once (`xsessiond_desktops`); shutting down or restarting while others
+are signed in is for administrators only, with the warning.
 
 **Steps (each tested before the next):**
 1. **xsessiond: several desktops on one seat.** The desktop list, front and
    behind, SeatDisable/SeatEnable on switching, one per person, the limit,
    power actions from the front only. Unit tests for both controllers; the
    smoke test with two made-up people, switching back and forth, one ending.
+   *Done:* SeatController's desktops behind (`sendBehind`, `bringFront`, the
+   VT held between), DesktopController's list, opcodes `ShowSignIn` (13) and
+   `SwitchTo` (14), a desktop found by its session (the compositor's sid is
+   the desktop's leader), power actions only from the front one, and
+   shutting down with others signed in for administrators. Unit-tested; the
+   switch end to end waits for step 2 (a headless desktop takes no seat
+   yet: a test seat for it comes with the e2e).
 2. **The sign-in screen switches.** `ShowSignIn`, `Sessions`, `SwitchTo`;
    "Signed in" by the names; the password unlocks the desktop it brings
    back. e2e: two people, switch, switch back, each still locked to the

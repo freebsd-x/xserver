@@ -319,3 +319,136 @@ TEST(LidState, AskedOfTheKernel) {
 }
 
 } // namespace
+
+// Switching user: desktops behind on the one VT (design §17 step 5).
+using St = SeatController::State;
+
+TEST(XsessiondSeat, SentBehindKeepsTheVtForTheNext) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    EXPECT_EQ(seat.sendBehind(7, 1000), 1);
+    EXPECT_EQ(seat.state(), St::Releasing);
+    EXPECT_EQ(seat.take(9), -EBUSY);           // (not before it's gone behind)
+    seat.onDisableAck(7);
+    EXPECT_TRUE(seat.isBehind(7));
+    EXPECT_TRUE(seat.vacant());
+    EXPECT_EQ(seat.deviceAccess(7), -EAGAIN);  // behind: no devices
+    EXPECT_EQ(seat.take(7), -EBUSY);           // ... nor the seat, but by bringFront
+    EXPECT_EQ(seat.take(9), 1);                // the sign-in screen: no new VT claim
+    EXPECT_EQ(seat.owner(), 9);
+    EXPECT_EQ(ops.calls, (V{"take 7", "disable 7", "quiesce 7"}));   // never "release": no VT switch
+}
+
+TEST(XsessiondSeat, BroughtBackInFront) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisableAck(7);
+    ASSERT_EQ(seat.take(9), 1);                // the sign-in screen
+    ASSERT_EQ(seat.hold(9, 100), 1);           // it ends for 7 to come back
+    EXPECT_EQ(seat.bringFront(7, 200), -EBUSY);   // (not while 9 is still there)
+    seat.onDisconnect(9);
+    ASSERT_TRUE(seat.vacant());
+    ops.calls.clear();
+    EXPECT_EQ(seat.bringFront(7, 300), 1);
+    EXPECT_EQ(seat.owner(), 7);
+    EXPECT_EQ(seat.state(), St::Active);
+    EXPECT_FALSE(seat.isBehind(7));
+    EXPECT_EQ(seat.deviceAccess(7), 0);
+    EXPECT_EQ(ops.calls, (V{"resume 7", "enable 7"}));
+    EXPECT_EQ(seat.bringFront(7, 400), -ESRCH);   // (not behind any more)
+}
+
+TEST(XsessiondSeat, BehindWithNoAckGoesAnyway) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 1000), 1);
+    seat.onTick(1000 + SeatController::kAckTimeoutMs);
+    EXPECT_TRUE(seat.isBehind(7));
+    EXPECT_TRUE(seat.vacant());
+}
+
+TEST(XsessiondSeat, OnlyTheOneInFrontGoesBehind) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    EXPECT_EQ(seat.sendBehind(7, 0), -EPERM);   // nobody's
+    ASSERT_EQ(seat.take(7), 1);
+    EXPECT_EQ(seat.sendBehind(8, 0), -EPERM);
+    seat.onReleaseRequest(0);                   // switched to a console
+    seat.onDisableAck(7);
+    EXPECT_EQ(seat.sendBehind(7, 0), -EAGAIN);  // not from there
+}
+
+TEST(XsessiondSeat, TheOneInFrontEndsWhileOthersWait) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisableAck(7);
+    ASSERT_EQ(seat.take(9), 1);
+    ops.calls.clear();
+    seat.onDisconnect(9);                       // crashed: no hold asked for
+    EXPECT_TRUE(seat.vacant());                 // the VT kept: the sign-in screen comes again
+    EXPECT_EQ(ops.calls, V{});                  // (no "restore": no console in between)
+    EXPECT_EQ(seat.take(10), 1);
+}
+
+TEST(XsessiondSeat, OneBehindEnds) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisableAck(7);
+    ASSERT_EQ(seat.take(9), 1);
+    seat.onDisconnect(7);                       // (signed out from behind, or crashed)
+    EXPECT_FALSE(seat.isBehind(7));
+    EXPECT_EQ(seat.owner(), 9);                 // the one in front is untouched
+    ops.calls.clear();
+    seat.onDisconnect(9);                       // nobody behind now: the console back
+    EXPECT_EQ(ops.calls, V{"restore"});
+    EXPECT_EQ(seat.state(), St::Idle);
+}
+
+TEST(XsessiondSeat, EndingOnItsWayBehind) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisconnect(7);                       // before its ack
+    EXPECT_FALSE(seat.isBehind(7));
+    EXPECT_TRUE(seat.vacant());                 // (the sign-in screen was coming anyway)
+}
+
+TEST(XsessiondSeat, NobodyComesAfterBehind) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisableAck(7);
+    ops.calls.clear();
+    seat.onTick(SeatController::kHoldMs);       // the sign-in screen never came
+    EXPECT_EQ(ops.calls, V{"restore"});
+    EXPECT_EQ(seat.state(), St::Idle);
+    EXPECT_TRUE(seat.isBehind(7));              // still there, behind
+    ops.calls.clear();
+    EXPECT_EQ(seat.bringFront(7, SeatController::kHoldMs + 1), 1);   // the VT claimed again
+    EXPECT_EQ(ops.calls, (V{"take 7", "resume 7", "enable 7"}));
+}
+
+TEST(XsessiondSeat, ConsoleSwitchWhileSomeoneIsBehind) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    ASSERT_EQ(seat.take(7), 1);
+    ASSERT_EQ(seat.sendBehind(7, 0), 1);
+    seat.onDisableAck(7);
+    ASSERT_EQ(seat.take(9), 1);
+    ops.calls.clear();
+    seat.onReleaseRequest(10);                  // Ctrl+Alt+F1 from the sign-in screen
+    seat.onDisableAck(9);
+    seat.onAcquire();                           // and back
+    EXPECT_EQ(ops.calls, (V{"disable 9", "quiesce 9", "release", "acquire", "resume 9", "enable 9"}));
+    EXPECT_TRUE(seat.isBehind(7));              // the one behind never knew
+}

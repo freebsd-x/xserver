@@ -31,8 +31,11 @@ load_rc_config $name
 # To turn it off again from the text console (Ctrl+Alt+F1):
 #   sysrc xsessiond_desktop=NO; service xsessiond restart
 : ${xsessiond_desktop:="NO"}
+# How many people may be signed in at once, each desktop left running behind
+# while someone else uses the computer (Switch user); 1 turns switching off.
+: ${xsessiond_desktops:="3"}
 xsessiond_env="XSESSIOND_COMPOSITOR=${xsessiond_compositor}"
-checkyesno xsessiond_desktop && xsessiond_env="${xsessiond_env} XSESSIOND_DESKTOP=1"
+checkyesno xsessiond_desktop && xsessiond_env="${xsessiond_env} XSESSIOND_DESKTOP=1 XSESSIOND_DESKTOPS=${xsessiond_desktops}"
 
 pidfile="/var/run/xsessiond.pid"
 procname="/usr/local/bin/xsessiond"

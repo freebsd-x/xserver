@@ -180,3 +180,162 @@ TEST(XsessiondDesktop, RuntimeDirOnlyForPlainNames) {
 }
 
 } // namespace
+
+// Switching user (design §17 step 5): desktops behind, the sign-in screen in front.
+namespace {
+class SwitchingOps : public RecordingOps {
+public:
+    bool behind_ok = true;
+    bool toBehind(const std::string& u, pid_t) override { calls.push_back("behind " + u); return behind_ok; }
+};
+
+// sam signed in and in front; the greeter was pid 100, sam's desktop 101.
+void samInFront(DesktopController& d) {
+    d.start(0);
+    ASSERT_TRUE(d.launch("sam", 1000));
+    ASSERT_TRUE(d.exited(100, false, 1200));
+    ASSERT_EQ(d.state(), S::Desktop);
+}
+}  // namespace
+
+TEST(XsessiondDesktopSwitching, SomeoneElseSignsInWhileTheFirstStays) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    EXPECT_TRUE(d.showSignIn("sam", 2000));
+    EXPECT_EQ(d.state(), S::WaitingForSeat);
+    EXPECT_EQ(d.user(), "");
+    d.seatFree(2100);                            // sam's gone behind
+    EXPECT_EQ(d.state(), S::Greeter);
+    EXPECT_EQ(d.pid(), 102);
+    EXPECT_TRUE(d.launch("alex", 3000));
+    EXPECT_TRUE(d.exited(102, false, 3100));
+    EXPECT_EQ(d.state(), S::Desktop);
+    EXPECT_EQ(d.user(), "alex");
+    EXPECT_EQ(d.users(), (std::vector<std::string>{"sam", "alex"}));
+    EXPECT_EQ(d.pidOf("sam"), 101);
+    EXPECT_EQ(d.pidOf("alex"), 103);
+    EXPECT_EQ(ops.calls, (std::vector<std::string>{"greeter", "group 100", "desktop sam", "behind sam",
+                                                   "greeter", "group 102", "desktop alex"}));
+}
+
+TEST(XsessiondDesktopSwitching, BackToTheOneBehind) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    EXPECT_FALSE(d.launch("sam", 3000));         // sam has one: SwitchTo, not a second
+    EXPECT_TRUE(d.switchTo("sam", 3000));
+    EXPECT_EQ(d.state(), S::HandingOver);
+    EXPECT_TRUE(d.exited(102, false, 3100));     // the sign-in screen ends
+    EXPECT_EQ(d.state(), S::Desktop);
+    EXPECT_EQ(d.user(), "sam");
+    EXPECT_EQ(d.frontDue(), "sam");              // the daemon brings it in front
+    EXPECT_EQ(d.pid(), 101);
+    d.frontDone(true, 3200);
+    EXPECT_EQ(d.frontDue(), "");
+    EXPECT_EQ(d.users(), std::vector<std::string>{"sam"});
+}
+
+TEST(XsessiondDesktopSwitching, SwitchToOnlySomeoneSignedIn) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    d.start(0);
+    EXPECT_FALSE(d.switchTo("sam", 10));
+    EXPECT_EQ(d.state(), S::Greeter);
+}
+
+TEST(XsessiondDesktopSwitching, TheOneBehindEndsBeforeItIsPicked) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    ASSERT_TRUE(d.switchTo("sam", 3000));
+    EXPECT_TRUE(d.exited(101, true, 3050));      // sam's desktop crashed, behind
+    EXPECT_EQ(d.state(), S::HandingOver);        // (nothing on screen changes)
+    EXPECT_TRUE(d.exited(102, false, 3100));
+    EXPECT_EQ(d.state(), S::Greeter);            // nothing to bring: signing in again
+    EXPECT_EQ(d.frontDue(), "");
+}
+
+TEST(XsessiondDesktopSwitching, ItCouldNotBeBroughtBack) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    ASSERT_TRUE(d.switchTo("sam", 3000));
+    ASSERT_TRUE(d.exited(102, false, 3100));
+    d.frontDone(false, 3200);
+    EXPECT_EQ(d.state(), S::Greeter);
+    EXPECT_EQ(d.user(), "");
+}
+
+TEST(XsessiondDesktopSwitching, OnlyTheOneInFrontSwitches) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    EXPECT_FALSE(d.showSignIn("alex", 2000));    // not alex's
+    EXPECT_FALSE(d.showSignIn("", 2000));
+    ops.behind_ok = false;
+    EXPECT_FALSE(d.showSignIn("sam", 2000));     // the seat wouldn't
+    EXPECT_EQ(d.state(), S::Desktop);
+    EXPECT_EQ(d.user(), "sam");
+}
+
+TEST(XsessiondDesktopSwitching, TheLimit) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    d.setMaxDesktops(2);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    ASSERT_TRUE(d.launch("alex", 3000));
+    ASSERT_TRUE(d.exited(102, false, 3100));
+    ASSERT_TRUE(d.showSignIn("alex", 4000));
+    d.seatFree(4100);
+    EXPECT_TRUE(d.full());
+    EXPECT_FALSE(d.launch("kim", 5000));         // two already
+    EXPECT_TRUE(d.switchTo("sam", 5000));        // but back to one is fine
+}
+
+TEST(XsessiondDesktopSwitching, SigningOutInFrontLeavesTheOthers) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    ASSERT_TRUE(d.launch("alex", 3000));
+    ASSERT_TRUE(d.exited(102, false, 3100));
+    ops.calls.clear();
+    EXPECT_TRUE(d.exited(103, false, 60'000));   // alex signs out
+    EXPECT_EQ(d.state(), S::Greeter);
+    EXPECT_EQ(d.users(), std::vector<std::string>{"sam"});
+    EXPECT_EQ(ops.calls, (std::vector<std::string>{"group 103", "end alex", "greeter"}));
+}
+
+TEST(XsessiondDesktopSwitching, StopEndsEveryone) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    ASSERT_TRUE(d.launch("alex", 3000));
+    ASSERT_TRUE(d.exited(102, false, 3100));
+    ops.calls.clear();
+    d.stop();
+    EXPECT_EQ(ops.calls, (std::vector<std::string>{"group 101", "end sam", "group 103", "end alex"}));
+    EXPECT_EQ(d.users(), std::vector<std::string>{});
+    EXPECT_EQ(d.state(), S::Off);
+}
+
+TEST(XsessiondDesktopSwitching, PidsIncludeEveryone) {
+    SwitchingOps ops;
+    DesktopController d(ops);
+    samInFront(d);
+    ASSERT_TRUE(d.showSignIn("sam", 2000));
+    d.seatFree(2100);
+    EXPECT_EQ(d.pids(), (std::vector<pid_t>{102, 101}));
+}

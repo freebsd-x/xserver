@@ -70,6 +70,7 @@
 #include <fcntl.h>
 #include <functional>
 #include <map>
+#include <memory>
 #include <poll.h>
 #include <pwd.h>
 #include <optional>
@@ -118,6 +119,7 @@ struct Session {
     bool          authed = false;
     bool          open   = false;
     char          ut_id[8] = {};
+    char          ut_line[8] = "xsess0";   // (each desktop its own: xsess0, xsess1, …)
     pid_t         leader = 0;
     // Devices leased to this connection (id → daemon-side fd). Closed on
     // CloseDevice or connection teardown. The peer holds its own SCM_RIGHTS copy.
@@ -128,7 +130,6 @@ struct Session {
     int           next_dev = 1;
 };
 
-constexpr const char* kUtLine = "xsess0";  // synthetic line for the GUI seat
 
 // Answer every PAM prompt with the connection's stored password (same shape as
 // authcheck.cc / polkit-agent-helper-1). After authentication pw is cleared, so
@@ -176,7 +177,7 @@ void utmpx_login(Session& s) {
     u.ut_type = USER_PROCESS;
     gettimeofday(&u.ut_tv, nullptr);
     std::strncpy(u.ut_user, s.user.c_str(), sizeof(u.ut_user) - 1);
-    std::strncpy(u.ut_line, kUtLine, sizeof(u.ut_line) - 1);
+    std::strncpy(u.ut_line, s.ut_line, sizeof(u.ut_line) - 1);
     std::snprintf(s.ut_id, sizeof(s.ut_id), "%x",
                   static_cast<unsigned>(s.leader & 0xffffff));
     std::strncpy(u.ut_id, s.ut_id, sizeof(u.ut_id));
@@ -189,7 +190,7 @@ void utmpx_logout(Session& s) {
     u.ut_type = DEAD_PROCESS;
     gettimeofday(&u.ut_tv, nullptr);
     std::strncpy(u.ut_id, s.ut_id, sizeof(u.ut_id));  // matched by id
-    std::strncpy(u.ut_line, kUtLine, sizeof(u.ut_line) - 1);
+    std::strncpy(u.ut_line, s.ut_line, sizeof(u.ut_line) - 1);
     u.ut_pid = s.leader;
     setutxent(); pututxline(&u); endutxent();
 }
@@ -1724,7 +1725,30 @@ std::string g_desktop_test;
 std::vector<std::string> g_desktop_test_env;  // (the test's FBX_* settings, passed on)
 std::string g_session_script = "/usr/local/libexec/freebsdx-session";
 constexpr const char* kGreeterAccount = "xgreeter";
-Session g_desk;                               // the signed-in person's PAM session
+// Each signed-in person's PAM session, from their sign-in until their desktop
+// ends (the conversation's data pointer is the Session: it mustn't move).
+struct Desk {
+    Session s;
+    struct pam_conv conv{conv_fn, nullptr};
+};
+std::map<std::string, std::unique_ptr<Desk>> g_desks;
+
+Session* deskSession(const std::string& user) {
+    const auto it = g_desks.find(user);
+    return it == g_desks.end() ? nullptr : &it->second->s;
+}
+
+// The connection a desktop's compositor holds (its session is the desktop's,
+// whose leader xsessiond started), or -1.
+std::unordered_map<int, Session>* g_sessions_for_desks = nullptr;
+int deskConnection(pid_t desk) {
+    if (desk <= 1 || !g_sessions_for_desks) return -1;
+    for (const auto& [cfd, s] : *g_sessions_for_desks) {
+        const pid_t peer = fbx::xserver::peer::pid(cfd);
+        if (peer > 0 && ::getsid(peer) == desk && !s.devices.empty()) return cfd;
+    }
+    return -1;
+}
 
 struct Who { std::string login, home, shell; uid_t uid = static_cast<uid_t>(-1); gid_t gid = 0; };
 
@@ -1848,33 +1872,47 @@ public:
         const auto w = lookup(user);
         if (!w || w->uid == 0) { std::fprintf(stderr, "xsessiond: no desktop for %s\n", user.c_str()); return -1; }
         std::vector<std::string> pam_env;
+        Session* desk = deskSession(user);
+        if (!desk) return -1;
         if (g_desktop_test.empty()) {
-            if (!g_desk.pamh) return -1;
-            (void)pam_setcred(g_desk.pamh, PAM_ESTABLISH_CRED);
-            if (pam_open_session(g_desk.pamh, 0) != PAM_SUCCESS) {
-                pam_setcred(g_desk.pamh, PAM_DELETE_CRED);
+            if (!desk->pamh) return -1;
+            (void)pam_setcred(desk->pamh, PAM_ESTABLISH_CRED);
+            if (pam_open_session(desk->pamh, 0) != PAM_SUCCESS) {
+                pam_setcred(desk->pamh, PAM_DELETE_CRED);
                 std::fprintf(stderr, "xsessiond: PAM wouldn't open %s's session\n", user.c_str());
                 return -1;
             }
-            g_desk.open = true;
-            if (char** list = pam_getenvlist(g_desk.pamh)) {
+            desk->open = true;
+            if (char** list = pam_getenvlist(desk->pamh)) {
                 for (char** e = list; *e; ++e) { pam_env.emplace_back(*e); std::free(*e); }
                 std::free(list);
             }
         }
         const pid_t pid = spawnAs(*w, false, pam_env);
         if (pid < 0) return -1;
-        g_desk.leader = pid;
-        if (g_desktop_test.empty()) utmpx_login(g_desk);
+        desk->leader = pid;
+        if (g_desktop_test.empty()) utmpx_login(*desk);
         std::fprintf(stderr, "xsessiond: %s's desktop started (pid %d)\n", user.c_str(), static_cast<int>(pid));
         return pid;
     }
 
     void endDesktop(const std::string& user) override {
-        session_close(g_desk);                     // (utmpx out, PAM session closed)
-        if (g_desk.pamh) pam_end(g_desk.pamh, PAM_SUCCESS);
-        g_desk = Session{};
+        if (Session* desk = deskSession(user)) {
+            session_close(*desk);                  // (utmpx out, PAM session closed)
+            if (desk->pamh) pam_end(desk->pamh, PAM_SUCCESS);
+            g_desks.erase(user);
+        }
         std::fprintf(stderr, "xsessiond: %s's desktop ended\n", user.c_str());
+    }
+
+    // Switch user: the desktop in front (its compositor's seat connection) behind.
+    bool toBehind(const std::string& user, pid_t pid) override {
+        const int fd = deskConnection(pid);
+        if (fd < 0 || fd != g_seat.owner()) return false;
+        if (g_seat.sendBehind(fd, now_ms()) != 1) return false;
+        revokeMedia();                             // (its phones and cameras)
+        std::fprintf(stderr, "xsessiond: %s's desktop went behind\n", user.c_str());
+        return true;
     }
 
     void endGroup(pid_t pid) override { endSessionProcesses(pid); }
@@ -1888,40 +1926,121 @@ public:
 RealDesktopOps g_desktop_ops;
 DesktopController g_desktop{g_desktop_ops};
 
-// Collect the desktop's or sign-in screen's process when it has ended.
+// Collect the sign-in screen's or a desktop's process when it has ended.
 void reapDesktop() {
-    const pid_t pid = g_desktop.pid();
-    if (pid <= 0) return;
-    int st = 0;
-    if (::waitpid(pid, &st, WNOHANG) != pid) return;
-    const bool failed = !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    if (WIFSIGNALED(st)) std::fprintf(stderr, "xsessiond: pid %d ended by signal %d\n", static_cast<int>(pid), WTERMSIG(st));
-    g_desktop.exited(pid, failed, now_ms());
+    for (const pid_t pid : g_desktop.pids()) {
+        int st = 0;
+        if (::waitpid(pid, &st, WNOHANG) != pid) continue;
+        const bool failed = !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        if (WIFSIGNALED(st)) std::fprintf(stderr, "xsessiond: pid %d ended by signal %d\n", static_cast<int>(pid), WTERMSIG(st));
+        g_desktop.exited(pid, failed, now_ms());
+    }
+}
+
+// The seat's side of switching user, each loop pass: the sign-in screen once
+// the desktop sent behind has gone; the desktop picked there once the sign-in
+// screen has.
+void switchingUser() {
+    if (g_desktop.state() == DesktopController::State::WaitingForSeat && g_seat.vacant())
+        g_desktop.seatFree(now_ms());
+    const std::string& due = g_desktop.frontDue();
+    if (due.empty() || g_seat.owner() >= 0) return;
+    const std::string who = due;
+    const int fd = deskConnection(g_desktop.pidOf(who));
+    const bool ok = fd >= 0 && g_seat.bringFront(fd, now_ms()) == 1;
+    if (ok) {
+        if (!g_held.empty()) g_held_until = now_ms() + kHeldAfterMs;   // (it repaints at once)
+        std::fprintf(stderr, "xsessiond: %s's desktop came back in front\n", who.c_str());
+    } else {
+        std::fprintf(stderr, "xsessiond: %s's desktop couldn't come back in front\n", who.c_str());
+    }
+    g_desktop.frontDone(ok, now_ms());
+}
+
+// The sign-in screen's connection (the xgreeter account's).
+bool fromSignIn(int fd) {
+    uid_t uid = static_cast<uid_t>(-1);
+    gid_t gid = 0;
+    return ::getpeereid(fd, &uid, &gid) == 0 && uid != static_cast<uid_t>(-1) && uid == greeterUid();
+}
+
+// Is this caller in the desktop in front (or the sign-in screen, when that is)?
+// Power actions come only from there: one left behind mustn't put the
+// computer to sleep under someone else.
+bool inFront(int fd) {
+    if (!g_desktop_on) return true;
+    const pid_t front = g_desktop.pid();
+    const pid_t peer = fbx::xserver::peer::pid(fd);
+    return front > 0 && peer > 0 && ::getsid(peer) == front;
+}
+
+// Anyone signed in but the caller's own desktop?
+bool othersSignedIn(int fd) {
+    const pid_t peer = fbx::xserver::peer::pid(fd);
+    const pid_t sid = peer > 0 ? ::getsid(peer) : -1;
+    for (const auto& u : g_desktop.users())
+        if (g_desktop.pidOf(u) != sid) return true;
+    return false;
+}
+
+// The lowest xsessN line no signed-in desktop has.
+void pickLine(Session& s) {
+    for (int n = 0; n < 64; ++n) {
+        char line[8];
+        std::snprintf(line, sizeof(line), "xsess%d", n);
+        bool taken = false;
+        for (const auto& [u, d] : g_desks) taken = taken || std::strcmp(d->s.ut_line, line) == 0;
+        if (!taken) { std::memcpy(s.ut_line, line, sizeof(line)); return; }
+    }
 }
 
 // LaunchSession: from the sign-in screen (the xgreeter account's), after a right
 // password on this connection. The PAM handle moves to g_desk.
 int32_t launchSession(int fd, Session& s) {
     if (!g_desktop_on) return -ENOSYS;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = 0;
-    if (::getpeereid(fd, &uid, &gid) != 0 || uid != greeterUid() || uid == static_cast<uid_t>(-1)) return -EPERM;
+    if (!fromSignIn(fd)) return -EPERM;
     if (!s.authed || s.user.empty() || (g_desktop_test.empty() && !s.pamh)) return -EACCES;
     const auto w = lookup(s.user);
     if (!w || w->uid == 0) return -EPERM;                 // (never root's desktop)
+    if (g_desktop.has(s.user)) return -EEXIST;            // (theirs is behind: SwitchTo)
+    if (g_desktop.full()) return -EUSERS;
     if (!g_desktop.launch(s.user, now_ms())) return -EBUSY;
-    g_desk = Session{};
-    g_desk.user = s.user;
-    g_desk.authed = true;
-    g_desk.pamh = s.pamh;
+    auto desk = std::make_unique<Desk>();
+    desk->s.user = s.user;
+    desk->s.authed = true;
+    desk->s.pamh = s.pamh;
+    pickLine(desk->s);
     s.pamh = nullptr;
     s.authed = false;
-    if (g_desk.pamh) {
-        static struct pam_conv conv{conv_fn, &g_desk};   // (the connection's Session goes with it)
-        (void)pam_set_item(g_desk.pamh, PAM_CONV, &conv);
+    if (desk->s.pamh) {
+        desk->conv.appdata_ptr = &desk->s;             // (the connection's Session goes with it)
+        (void)pam_set_item(desk->s.pamh, PAM_CONV, &desk->conv);
     }
-    std::fprintf(stderr, "xsessiond: signed in: %s\n", g_desk.user.c_str());
+    std::fprintf(stderr, "xsessiond: signed in: %s\n", desk->s.user.c_str());
+    g_desks[desk->s.user] = std::move(desk);
     return 1;
+}
+
+// SwitchTo: from the sign-in screen, a right password for someone whose desktop
+// is behind. Their PAM session is the one they signed in with; this one ends.
+int32_t switchToDesktop(int fd, Session& s) {
+    if (!g_desktop_on) return -ENOSYS;
+    if (!fromSignIn(fd)) return -EPERM;
+    if (!s.authed || s.user.empty()) return -EACCES;
+    if (!g_desktop.has(s.user)) return -ESRCH;
+    if (!g_desktop.switchTo(s.user, now_ms())) return -EBUSY;
+    if (s.pamh) { pam_end(s.pamh, PAM_SUCCESS); s.pamh = nullptr; }
+    s.authed = false;
+    std::fprintf(stderr, "xsessiond: switching to %s's desktop\n", s.user.c_str());
+    return 1;
+}
+
+// ShowSignIn: "Switch user" from the desktop in front, on its seat connection.
+int32_t showSignIn(int fd) {
+    if (!g_desktop_on) return -ENOSYS;
+    const std::string& front = g_desktop.user();
+    if (front.empty() || fd != g_seat.owner() || deskConnection(g_desktop.pidOf(front)) != fd) return -EPERM;
+    return g_desktop.showSignIn(front, now_ms()) ? 1 : -EAGAIN;
 }
 
 bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
@@ -1990,6 +2109,14 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
 
     case Opcode::LaunchSession:
         send_reply(fd, hdr.serial, Reply::SessionResult, launchSession(fd, s));
+        break;
+
+    case Opcode::SwitchTo:
+        send_reply(fd, hdr.serial, Reply::SessionResult, switchToDesktop(fd, s));
+        break;
+
+    case Opcode::ShowSignIn:
+        send_reply(fd, hdr.serial, Reply::SeatResult, showSignIn(fd));
         break;
 
     case Opcode::EndSession:
@@ -2107,6 +2234,21 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         uid_t peer_uid = static_cast<uid_t>(-1);
         gid_t peer_gid = 0;
         if (::getpeereid(fd, &peer_uid, &peer_gid) != 0) peer_uid = static_cast<uid_t>(-1);
+        {   // Several desktops (switching user): the machine is the front one's to run.
+            using namespace fbx::xserver::privops;
+            const bool power = verb == kPowerSuspend || verb == kPowerOff || verb == kPowerRestart || verb == kPowerProfile;
+            if (power && !inFront(fd)) {
+                std::fprintf(stderr, "xsessiond: %s refused: not from the desktop in front\n", verb.c_str());
+                send_reply(fd, hdr.serial, Reply::PrivilegedResult, -EPERM);
+                break;
+            }
+            if ((verb == kPowerOff || verb == kPowerRestart) && othersSignedIn(fd) && !isAdministrator(peer_uid)) {
+                std::fprintf(stderr, "xsessiond: %s refused: others are signed in, and uid %d isn't an administrator\n",
+                             verb.c_str(), static_cast<int>(peer_uid));
+                send_reply(fd, hdr.serial, Reply::PrivilegedResult, -ENEEDAUTH);
+                break;
+            }
+        }
         if (const auto what = fbx::xserver::privops::needsAdministrator(verb);
             !what.empty() && !isAdministrator(peer_uid)) {
             std::fprintf(stderr, "xsessiond: %s refused: uid %d isn't an administrator (only one can %.*s)\n",
@@ -2191,6 +2333,11 @@ int main() {
         g_desktop_test_env.push_back("XSESSIOND_SOCK=" + path);   // (this one, never the computer's)
     }
     if (const char* p = ::getenv("XSESSIOND_SESSION_SCRIPT"); p && p[0] == '/') g_session_script = p;
+    if (const char* p = ::getenv("XSESSIOND_DESKTOPS"); p && *p) {   // (how many at once; 1: no switching)
+        char* end = nullptr;
+        const long n = std::strtol(p, &end, 10);
+        if (end && *end == '\0' && n >= 1 && n <= 16) g_desktop.setMaxDesktops(static_cast<int>(n));
+    }
     load_allowed_compositors();
     scrub_environment();
 
@@ -2251,6 +2398,7 @@ int main() {
     // &Session as PAM's conv appdata, so the node must not move under it.
     std::unordered_map<int, Session> sessions;
     g_sessions = &sessions;   // NativeSeatOps reaches the owner's devices through it
+    g_sessions_for_desks = &sessions;
 
     // Close a connection: PAM/session teardown (utmpx logout, close leased
     // devices), drop from the map, close the fd.
@@ -2323,6 +2471,7 @@ int main() {
             return 0;
         }
         g_seat.onTick(now_ms());
+        switchingUser();
         if (g_held_until > 0 && now_ms() >= g_held_until) dropHeld();   // (the next one has drawn)
 
         // Accept new connections first.

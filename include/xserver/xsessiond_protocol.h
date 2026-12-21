@@ -90,6 +90,19 @@ enum class Opcode : uint16_t {
     // to the next one. → SeatResult 1 (the owner then leaves the display as it
     // is), or -errno (it puts the console back, as without this).
     HoldScreen   = 12,  // field1=console screen      → SeatResult
+    // ShowSignIn: "Switch user" from the desktop in front (on its seat
+    // connection; it has locked itself): it goes behind, still running, and
+    // the sign-in screen comes in front. Only with xsessiond_desktop on.
+    // → SeatResult 1, or -errno (-ENOSYS off, -EPERM not the desktop in front,
+    // -EAGAIN not now).
+    ShowSignIn   = 13,  // no fields                  → SeatResult
+    // SwitchTo: from the sign-in screen, after a right password on this
+    // connection for someone whose desktop is behind: the sign-in screen ends
+    // (HoldScreen) and that desktop comes in front, still locked. Like
+    // LaunchSession, it names no one. → SessionResult 1, or -errno (-ENOSYS,
+    // -EPERM not the sign-in screen, -EACCES no right password, -ESRCH no
+    // desktop of theirs: LaunchSession).
+    SwitchTo     = 14,  // no fields                  → SessionResult
 };
 
 enum class Reply : uint16_t {
