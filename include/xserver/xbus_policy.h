@@ -25,7 +25,7 @@ inline constexpr std::string_view kPrefix = "com.freebsdx.";
 // Services only the shell may call: they change the system or reach the root
 // broker.
 inline constexpr std::string_view kShellOnly[] = {
-        "AirplaneMode", "AppSandbox", "AudioOutput", "AutoBrightness", "BatteryDrain",
+        "AirplaneMode", "AppSandbox", "AutoBrightness", "BatteryDrain",
         "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter", "CursorSize",
         "DNS", "DataSaver", "DiskUsage", "DisplayArrange", "DisplayScale", "DnsConfig",
         "DoNotDisturb", "Dock", "Energy", "Firewall", "FocusMode", "FramePerf",

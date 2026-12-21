@@ -631,21 +631,6 @@ TEST(ServiceProtocolSizeTest, VolumePageHoldsThreeEntries) {
     EXPECT_EQ(n, 3u);
 }
 
-// Pair 48: Audio Output
-TEST(ServiceProtocolSizeTest, AudioSinkEntryIs64) {
-    EXPECT_EQ(sizeof(AudioSinkEntry), 64u);
-}
-TEST(ServiceProtocolSizeTest, AudioSinkPageFitsPayload) {
-    EXPECT_LE(sizeof(AudioSinkPage), 256u);
-}
-TEST(ServiceProtocolSizeTest, AudioSinkPageHoldsThreeEntries) {
-    constexpr size_t n = sizeof(AudioSinkPage::entries_) / sizeof(AudioSinkEntry);
-    EXPECT_EQ(n, 3u);
-}
-TEST(ServiceProtocolSizeTest, AudioSinkSelectRequestFitsPayload) {
-    EXPECT_LE(sizeof(AudioSinkSelectRequest), 256u);
-}
-
 // Pair 48: Open Network Connections
 TEST(ServiceProtocolSizeTest, ConnEntryIs64) {
     EXPECT_EQ(sizeof(ConnEntry), 64u);
@@ -744,11 +729,6 @@ TEST(ServiceProtocolOpcodeTest, MountedVolOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(MountedVolOpcode::ListVolumes), 0x01u);
 }
 
-TEST(ServiceProtocolOpcodeTest, AudioOutputOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(AudioOutputOpcode::ListSinks),     0x01u);
-    EXPECT_EQ(static_cast<uint32_t>(AudioOutputOpcode::SetActiveSink), 0x02u);
-    EXPECT_EQ(static_cast<uint32_t>(AudioOutputOpcode::SinkChanged),   0x03u);
-}
 
 TEST(ServiceProtocolOpcodeTest, NetConnOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(NetConnOpcode::ListConns), 0x01u);
@@ -1082,37 +1062,6 @@ TEST(ServiceProtocolRoundTripTest, VolumePageRoundTrip) {
     EXPECT_STREQ(pg_out.entries_[0].mount_,  "/");
     EXPECT_STREQ(pg_out.entries_[0].fstype_, "zfs");
     EXPECT_EQ(pg_out.entries_[0].readonly_,  0u);
-}
-
-TEST(ServiceProtocolRoundTripTest, AudioSinkPageRoundTrip) {
-    AudioSinkEntry e{};
-    std::strncpy(e.name_, "Built-in Speakers", sizeof(e.name_) - 1);
-    std::strncpy(e.id_,   "hdaudio0",          sizeof(e.id_)   - 1);
-    e.active_ = 1;
-
-    AudioSinkPage pg{};
-    pg.page_ = 0; pg.total_ = 1; pg.count_ = 1; pg.has_more_ = 0;
-    pg.entries_[0] = e;
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(AudioOutputOpcode::ListSinks);
-    std::strncpy(msg.service_name_, "com.freebsdx.AudioOutput",
-                 sizeof(msg.service_name_) - 1);
-    std::memcpy(msg.payload_, &pg, sizeof(pg));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    AudioSinkPage pg_out{};
-    std::memcpy(&pg_out, in.payload_, sizeof(pg_out));
-
-    EXPECT_EQ(pg_out.count_, 1u);
-    EXPECT_STREQ(pg_out.entries_[0].name_,    "Built-in Speakers");
-    EXPECT_STREQ(pg_out.entries_[0].id_,      "hdaudio0");
-    EXPECT_EQ(pg_out.entries_[0].active_,     1u);
 }
 
 TEST(ServiceProtocolRoundTripTest, ConnPageRoundTrip) {

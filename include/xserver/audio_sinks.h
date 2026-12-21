@@ -6,9 +6,9 @@
 #include <cstdint>
 #include <cctype>
 
-// Pure parser for /dev/sndstat (com.freebsdx.AudioOutput). Lists play-capable
-// pcm devices (output sinks); the "default" marker is the active sink (reflects
-// hw.snd.default_unit). Dependency-free / unit-testable.
+// Pure parser for /dev/sndstat (Audio's output list, audio_service.cc). Lists
+// play-capable pcm devices (output sinks); "default" marks the system's default one
+// (hw.snd.default_unit). Dependency-free / unit-testable.
 //
 //   pcm0: <Realtek ALC294 (Analog 2.0+HP/4ch)> (play/rec) default
 //   pcm1: <Intel Kaby Lake (HDMI/DP 8ch)> (play)

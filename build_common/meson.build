@@ -239,7 +239,6 @@ xbus_service_srcs = files(
   '../src/consent_broker.cc',
   '../src/extras_services.cc',
   '../src/battery_health_service.cc',
-  '../src/audio_output_service.cc',
   '../src/gpu_monitor_service.cc',
   '../src/frame_perf_service.cc',
   '../src/battery_drain_service.cc',

@@ -8,7 +8,6 @@ using namespace fbx::xserver::privops;
 
 TEST(PrivOps, KnownVerbs) {
     EXPECT_TRUE(knownVerb(kResolvConfWrite));
-    EXPECT_TRUE(knownVerb(kAudioDefaultUnit));
     EXPECT_FALSE(knownVerb("resolvconf.read"));
     EXPECT_FALSE(knownVerb("exec"));
     EXPECT_FALSE(knownVerb(""));
@@ -42,23 +41,6 @@ TEST(PrivOps, ResolvConfRejectsInjectionAndJunk) {
     EXPECT_FALSE(validateOp(kResolvConfWrite, "nameserver \n"));                    // empty field
     EXPECT_FALSE(validateOp(kResolvConfWrite, ""));                                 // empty body
     EXPECT_FALSE(validateOp(kResolvConfWrite, std::string(5000, 'x')));             // oversized
-}
-
-// ── audio.default_unit ──────────────────────────────────────────────────────────
-
-TEST(PrivOps, AudioUnitAcceptsSmallIntegers) {
-    EXPECT_TRUE(validateOp(kAudioDefaultUnit, "0"));
-    EXPECT_TRUE(validateOp(kAudioDefaultUnit, "1"));
-    EXPECT_TRUE(validateOp(kAudioDefaultUnit, "63"));
-    EXPECT_TRUE(validateOp(kAudioDefaultUnit, "999"));
-}
-
-TEST(PrivOps, AudioUnitRejectsNonNumericOrOversized) {
-    EXPECT_FALSE(validateOp(kAudioDefaultUnit, ""));
-    EXPECT_FALSE(validateOp(kAudioDefaultUnit, "1a"));
-    EXPECT_FALSE(validateOp(kAudioDefaultUnit, "-1"));
-    EXPECT_FALSE(validateOp(kAudioDefaultUnit, "1000"));     // 4 digits
-    EXPECT_FALSE(validateOp(kAudioDefaultUnit, "1;reboot"));
 }
 
 // ── firewall.enable ──────────────────────────────────────────────────────────
@@ -258,7 +240,7 @@ TEST(PrivOps, PowerOffAndRestartTakeNothing) {
 }
 
 TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {
-    const char* verbs[] = {kAudioDefaultUnit, kFirewallEnable, kKmodUnload, kServiceStart, kServiceStop,
+    const char* verbs[] = {kFirewallEnable, kKmodUnload, kServiceStart, kServiceStop,
                            kZfsScrub, kBeActivate, kBeDestroy, kJailRemove, kFirewallBlockIn,
                            kWlanState, kAdBlockApply, kResolvConfWrite};
     const std::string alphabet = "abcwlanpfmac_0123456789.:-/ \t\n;|&$`'\"\\*?<>()";
@@ -379,7 +361,7 @@ TEST(PrivOps, WhatOnlyAnAdministratorMayDo) {
         EXPECT_FALSE(needsAdministrator(v).empty()) << v;
     // The person's at the screen, as on a laptop.
     for (const char* v : {kPowerSuspend, kPowerOff, kPowerRestart, kPowerProfile, kWlanState, kWifiSave,
-                          kWifiForget, kWifiAuto, kVpnUp, kVpnDown, kAudioDefaultUnit, kUsbEject, kMediaGrant,
+                          kWifiForget, kWifiAuto, kVpnUp, kVpnDown, kUsbEject, kMediaGrant,
                           kDiskMount, kDiskUnmount, kDiskFormat, kZfsSnapshot, kUpdateCheck,
                           kAccountPicture, kAccountName, kAccountPassword})
         EXPECT_TRUE(needsAdministrator(v).empty()) << v;

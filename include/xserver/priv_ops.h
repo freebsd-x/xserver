@@ -18,7 +18,6 @@ namespace fbx::xserver::privops {
 
 // Allowlisted verbs. Anything not here is rejected.
 inline constexpr const char* kResolvConfWrite  = "resolvconf.write";   // arg = resolv.conf body
-inline constexpr const char* kAudioDefaultUnit = "audio.default_unit"; // arg = pcm unit number
 inline constexpr const char* kFirewallEnable   = "firewall.enable";    // arg = "1" (enable) / "0" (disable)
 inline constexpr const char* kKmodUnload       = "kmod.unload";        // arg = module name
 inline constexpr const char* kServiceStart     = "service.start";      // arg = rc script name
@@ -58,7 +57,7 @@ inline constexpr const char* kAccountAdd       = "account.add";        // arg = 
 inline constexpr const char* kAccountRemove    = "account.remove";     // arg = "login:0|1" (1: their files go too)
 
 inline bool knownVerb(std::string_view v) noexcept {
-    return v == kResolvConfWrite || v == kAudioDefaultUnit ||
+    return v == kResolvConfWrite ||
            v == kFirewallEnable  || v == kKmodUnload ||
            v == kServiceStart    || v == kServiceStop ||
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
@@ -189,12 +188,6 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
             std::string_view ns = line.substr(kNs.size());
             if (ns.empty() || !dnsresolver::validField(ns)) return false;
         }
-        return true;
-    }
-    if (verb == kAudioDefaultUnit) {
-        // A small decimal pcm unit (1–3 digits), nothing else.
-        if (arg.empty() || arg.size() > 3) return false;
-        for (char c : arg) if (c < '0' || c > '9') return false;
         return true;
     }
     if (verb == kFirewallEnable) {

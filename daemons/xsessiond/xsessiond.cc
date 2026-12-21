@@ -1076,12 +1076,6 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         ::close(wfd);
         return (w == static_cast<ssize_t>(arg.size())) ? 0 : -EIO;
     }
-    if (verb == kAudioDefaultUnit) {
-        int unit = ::atoi(arg.c_str());
-        if (::sysctlbyname("hw.snd.default_unit", nullptr, nullptr, &unit, sizeof(unit)) != 0)
-            return -errno;
-        return 0;
-    }
     if (verb == kFirewallEnable) {
         // FIXED argv — the (validated "0"/"1") arg only selects -d / -e; it never
         // becomes part of the command line. posix_spawn, no shell. Enabling

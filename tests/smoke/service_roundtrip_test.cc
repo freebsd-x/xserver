@@ -42,7 +42,6 @@
 #include "xserver/keyboard_shortcuts_service.h"
 #include "xserver/lock_service.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/audio_output_service.h"
 #include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/battery_drain_service.h"
@@ -672,21 +671,6 @@ TEST_F(ServiceRoundtrip, EnergyListUsageFraming) {
         EXPECT_GE(ep.entries_[0].cpu_avg_pct_, ep.entries_[1].cpu_avg_pct_);
 }
 
-TEST_F(ServiceRoundtrip, AudioOutputSetActiveSinkAcks) {
-    // Broker is the unreachable stub here → the handler falls back and still
-    // acks. Verifies the SetActiveSink reply framing on the broker-wired path.
-    auto p = makePipe();
-    AudioSinkSelectRequest req{};
-    std::strncpy(req.id_, "pcm1", sizeof(req.id_) - 1);
-    XBusMessage set = makeReq("com.freebsdx.AudioOutput",
-                              static_cast<uint32_t>(AudioOutputOpcode::SetActiveSink),
-                              0x6a000002, &req, sizeof(req));
-    AudioOutputService::handleMessage(set, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.AudioOutput",
-                                static_cast<uint32_t>(AudioOutputOpcode::SetActiveSink), 0x6a000002);
-    EXPECT_EQ(rep.transaction_id_, 0x6a000002u);          // acked
-}
-
 // ── KeyboardBacklight: enabled + brightness toggle, clamps 0–100 ──────────────
 
 TEST_F(ServiceRoundtrip, KbdBacklightEnableAndBrightnessClamp) {
@@ -1018,30 +1002,6 @@ TEST_F(ServiceRoundtrip, GpuMonitorGetStatsFraming) {
     std::memcpy(&st, rep.payload_, sizeof(st));
     EXPECT_NE(st.name_[0], '\0');       // always a name (real via pciconf, or "Unknown GPU")
     EXPECT_LE(st.util_pct_, 100u);
-}
-
-// ── AudioOutput: ListSinks returns a well-framed AudioSinkPage ────────────────
-// Reads real /dev/sndstat; at most one sink is active (the default).
-
-TEST_F(ServiceRoundtrip, AudioOutputListSinksFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.AudioOutput",
-                              static_cast<uint32_t>(AudioOutputOpcode::ListSinks),
-                              0x6a000001, &page, sizeof(page));
-    AudioOutputService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.AudioOutput",
-                                static_cast<uint32_t>(AudioOutputOpcode::ListSinks), 0x6a000001);
-    AudioSinkPage sp{};
-    std::memcpy(&sp, rep.payload_, sizeof(sp));
-    EXPECT_EQ(sp.page_, 0u);
-    EXPECT_EQ(sp.count_, std::min<uint32_t>(sp.total_, 3u));
-    uint32_t active = 0;
-    for (uint32_t i = 0; i < sp.count_; ++i) {
-        EXPECT_NE(sp.entries_[i].id_[0], '\0');     // every sink carries an id
-        active += sp.entries_[i].active_ ? 1u : 0u;
-    }
-    EXPECT_LE(active, 1u);                           // at most one default on page 0
 }
 
 // ── BatteryHealth: real wear data + persisted optimized-charging toggle ───────

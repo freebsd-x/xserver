@@ -82,7 +82,6 @@
 #include "xserver/desktop_services.h"
 #include "xserver/extras_services.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/audio_output_service.h"
 #include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/battery_drain_service.h"
@@ -1600,10 +1599,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.BatteryHealth") == 0) {
         BatteryHealthService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.AudioOutput") == 0) {
-        AudioOutputService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.License") == 0) {
