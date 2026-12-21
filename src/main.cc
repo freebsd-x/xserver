@@ -5,6 +5,7 @@
 #include "xserver/compositor_state.h"
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
+#include "xserver/lid_state.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
@@ -1669,6 +1670,9 @@ int main(int argc, char** argv) {
                                      + std::to_string(asleep % 60) + " s)");
                 else
                     fbx::event::info("Back on the desktop's console");
+                // The lid may have been opened (or shut) meanwhile, with nobody told:
+                // while it's thought shut, every key and touch is ignored.
+                IdleService::setLid(lid::closed().value_or(false));
                 (void)IdleService::noteInput("coming back to this VT");
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();
