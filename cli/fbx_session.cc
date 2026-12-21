@@ -12,6 +12,7 @@
 // job, an assistant) under screen(1) and reattach afterwards (`screen -r`).
 
 #include "shared/protocol.h"
+#include "xserver/desktop_socket.h"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -36,8 +37,8 @@ int main(int argc, char** argv) {
     using Op = fbx::shared::DesktopSessionOpcode;
     msg.opcode_ = static_cast<uint32_t>(what == "restart" ? Op::Restart : what == "sign-out" ? Op::SignOut : Op::Stop);
 
-    const char* path = std::getenv("XBUS_SOCKET");
-    if (!path || !*path) path = "/tmp/freebsdx.sock";
+    const std::string sock_path = fbx::xserver::desktopSocket();   // (your own desktop's)
+    const char* path = sock_path.c_str();
     const int s = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
     if (s < 0) return 1;
     sockaddr_un addr{};

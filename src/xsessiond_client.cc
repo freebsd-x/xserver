@@ -164,6 +164,12 @@ XsessiondSession::~XsessiondSession() { end(); }
 
 // ── Privilege broker (phase 3) ──────────────────────────────────────────────────
 
+namespace {
+void (*g_on_needs_admin)(std::string_view) = nullptr;
+}
+
+void setOnNeedsAdministrator(void (*fn)(std::string_view verb)) noexcept { g_on_needs_admin = fn; }
+
 int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb.empty() || verb.size() > kMaxField || arg.size() > kMaxField)
         return kBrokerUnreachable;   // malformed → treat as unavailable; caller falls back
@@ -177,6 +183,7 @@ int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept {
         return kBrokerUnreachable;
     int32_t res = xsessiond_recv(fd, Reply::PrivilegedResult);
     if (res == kReplyError) return kBrokerUnreachable;
+    if (res == kNeedsAdministrator && g_on_needs_admin) g_on_needs_admin(verb);
     return res;   // 0 ok, or a negative errno from the daemon
 }
 

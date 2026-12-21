@@ -137,6 +137,35 @@ inline bool protectedModule(std::string_view name) noexcept {
 
 // True only when `verb` is known AND `arg` is safe for it. This is the gate the
 // daemon honours before doing anything as root.
+// Each person's own desktop (xsessiond-design §17): what only an administrator
+// (in wheel) may do, said as "Only an administrator can …". The rest is the
+// person's at the screen, as on a laptop: sleep, restart, shut down, Wi-Fi,
+// VPNs already there, sound, power mode, their own USB sticks, phones, home
+// snapshots, picture, name and password, looking for an update. Empty: anyone.
+inline std::string_view needsAdministrator(std::string_view verb) noexcept {
+    struct Need { const char* verb; const char* what; };
+    static constexpr Need kNeeds[] = {
+        {kUpdateInstall,   "install updates"},
+        {kResolvConfWrite, "change the DNS servers"},
+        {kFirewallEnable,  "turn the firewall on or off"},
+        {kFirewallBlockIn, "change the firewall"},
+        {kAdBlockApply,    "block ads for the whole computer"},
+        {kKmodUnload,      "unload a driver"},
+        {kServiceStart,    "start a system service"},
+        {kServiceStop,     "stop a system service"},
+        {kZfsScrub,        "check a ZFS pool"},
+        {kBeActivate,      "change the boot environment"},
+        {kBeDestroy,       "delete a boot environment"},
+        {kJailRemove,      "remove a jail"},
+        {kVpnImport,       "add a VPN"},
+        {kAccountAdd,      "add an account"},
+        {kAccountRemove,   "remove an account"},
+    };
+    for (const auto& n : kNeeds)
+        if (verb == n.verb) return n.what;
+    return {};
+}
+
 inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kAccountPicture)  return accounts::validPictureArg(arg);
     if (verb == kAccountName)     return accounts::validFullName(arg);

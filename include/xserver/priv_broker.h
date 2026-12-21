@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerrno>
 #include <string_view>
 
 namespace fbx::xserver {
@@ -18,5 +19,13 @@ inline constexpr const char* kNoRootHelper = "FreeBSD-X's system service (xsessi
 // failure, or kBrokerUnreachable if the daemon isn't running. Definition in
 // xsessiond_client.cc (unprivileged compositor side).
 int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept;
+
+// What xsessiond answers when only an administrator may (privops::needsAdministrator)
+// and the person at this desktop isn't one.
+inline constexpr int kNeedsAdministrator = -ENEEDAUTH;
+
+// Called (from runPrivilegedOp) when that's the answer, with the verb: the
+// compositor tells the person to ask an administrator.
+void setOnNeedsAdministrator(void (*fn)(std::string_view verb)) noexcept;
 
 }  // namespace fbx::xserver

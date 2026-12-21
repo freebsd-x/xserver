@@ -940,6 +940,16 @@ int runPw(const std::vector<std::string>& args, const std::string* input = nullp
     return rc;
 }
 
+// In wheel (its own members, or gid 0 as a primary group): the root actions
+// privops::needsAdministrator names are theirs alone. root is.
+bool isAdministrator(uid_t uid) {
+    if (uid == 0) return true;
+    if (uid == static_cast<uid_t>(-1)) return false;
+    const auto all = everyone();
+    const acc::Person* me = acc::byUid(all, uid);
+    return me && acc::isAdmin(me->login, acc::admins(slurp(etcDir() + "/group"), all));
+}
+
 // Is this the caller's password? PAM, or crypt(3) on the made-up accounts.
 bool passwordRight(const std::string& login, std::string_view password) {
     std::string pw(password);
@@ -2023,6 +2033,13 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         uid_t peer_uid = static_cast<uid_t>(-1);
         gid_t peer_gid = 0;
         if (::getpeereid(fd, &peer_uid, &peer_gid) != 0) peer_uid = static_cast<uid_t>(-1);
+        if (const auto what = fbx::xserver::privops::needsAdministrator(verb);
+            !what.empty() && !isAdministrator(peer_uid)) {
+            std::fprintf(stderr, "xsessiond: %s refused: uid %d isn't an administrator (only one can %.*s)\n",
+                         verb.c_str(), static_cast<int>(peer_uid), static_cast<int>(what.size()), what.data());
+            send_reply(fd, hdr.serial, Reply::PrivilegedResult, -ENEEDAUTH);
+            break;
+        }
         if (verb == fbx::xserver::privops::kUsbEject) {
             runBeside(fd, hdr.serial, [&] { return ejectUsb(arg, peer_uid); });
             break;

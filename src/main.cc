@@ -550,6 +550,20 @@ int main(int argc, char** argv) {
 
     // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
+    // A root action only an administrator may do, asked by someone who isn't one.
+    setOnNeedsAdministrator([](std::string_view verb) {
+        const auto what = privops::needsAdministrator(verb);
+        shared::NotificationPayload n{};
+        n.timeout_ms_ = 8000;
+        std::strncpy(n.title_, "Ask an administrator", sizeof(n.title_) - 1);
+        const std::string msg = "Only an administrator of this computer can " +
+                                std::string(what.empty() ? std::string_view("do that") : what) + ".";
+        std::strncpy(n.message_, msg.c_str(), sizeof(n.message_) - 1);
+        std::strncpy(n.app_name_, "System", sizeof(n.app_name_) - 1);
+        NotificationService::post(n);
+        fbx::event::warn("Refused, not an administrator: " + std::string(verb));
+    });
+
     if (sign_in_only)
         LoginService::setHandOver([&loop] {
             fbx::event::info("Sign-in screen done: handed over to xsessiond");

@@ -401,8 +401,12 @@ int main(int argc, char** argv) {
         check("account.remove, their files kept", runPrivilegedOp("account.remove", "jo:0") == 0);
         check("...gone, their home kept", line("jo").empty() && ::stat((accts + "/home/jo").c_str(), &st) == 0);
         { std::ofstream g(accts + "/etc/group"); g << "wheel:*:0:root\nsam:*:" << sam_uid << ":\n"; }
-        check("not an administrator: adding refused (-EPERM)", runPrivilegedOp("account.add", "kim:0:Kim\nx") == -EPERM);
+        check("not an administrator: adding refused (-ENEEDAUTH)", runPrivilegedOp("account.add", "kim:0:Kim\nx") == -ENEEDAUTH);
         check("...nor anyone added", line("kim").empty());
+        check("...nor updates installed", runPrivilegedOp("update.install", "1") == -ENEEDAUTH);
+        check("...nor the firewall turned off", runPrivilegedOp("firewall.enable", "0") == -ENEEDAUTH);
+        check("...but shutting down is theirs", runPrivilegedOp("power.off", "1") == 0);
+        check("...and their own name", runPrivilegedOp("account.name", "Sam Lee") == 0);
     }
 
     // --- Saved Wi-Fi networks and USB drives -------------------------------------

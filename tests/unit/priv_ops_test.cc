@@ -372,6 +372,21 @@ TEST(PrivOps, WhoMayRemoveWhom) {
     EXPECT_EQ(acc::mayRemove(alex, "sam", all, admins), acc::Refusal::NotAdmin);
 }
 
+TEST(PrivOps, WhatOnlyAnAdministratorMayDo) {
+    for (const char* v : {kUpdateInstall, kResolvConfWrite, kFirewallEnable, kFirewallBlockIn, kAdBlockApply,
+                          kKmodUnload, kServiceStart, kServiceStop, kZfsScrub, kBeActivate, kBeDestroy,
+                          kJailRemove, kVpnImport, kAccountAdd, kAccountRemove})
+        EXPECT_FALSE(needsAdministrator(v).empty()) << v;
+    // The person's at the screen, as on a laptop.
+    for (const char* v : {kPowerSuspend, kPowerOff, kPowerRestart, kPowerProfile, kWlanState, kWifiSave,
+                          kWifiForget, kWifiAuto, kVpnUp, kVpnDown, kAudioDefaultUnit, kUsbEject, kMediaGrant,
+                          kDiskMount, kDiskUnmount, kDiskFormat, kZfsSnapshot, kUpdateCheck,
+                          kAccountPicture, kAccountName, kAccountPassword})
+        EXPECT_TRUE(needsAdministrator(v).empty()) << v;
+    EXPECT_EQ(needsAdministrator(kUpdateInstall), "install updates");
+    EXPECT_TRUE(needsAdministrator("no.such").empty());
+}
+
 TEST(PrivOps, AccountCommandLinesAreFixed) {
     const acc::NewPerson p{"alex", true, "Alex Kim", "secret"};
     const auto a = acc::addArgv({}, p);

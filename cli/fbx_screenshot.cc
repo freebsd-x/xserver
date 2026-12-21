@@ -8,6 +8,7 @@
 // compositor's xserver/dev_capture.h.
 
 #include "shared/protocol.h"
+#include "xserver/desktop_socket.h"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -80,8 +81,8 @@ int main(int argc, char** argv) {
     msg.opcode_ = static_cast<uint32_t>(fbx::shared::ScreenshotOpcode::Capture);
     std::memcpy(msg.payload_, &req, sizeof(req));
 
-    const char* sock = std::getenv("XBUS_SOCKET");
-    if (!sock || !*sock) sock = "/tmp/freebsdx.sock";
+    const std::string sock_path = fbx::xserver::desktopSocket();   // (your own desktop's)
+    const char* sock = sock_path.c_str();
     const int s = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
     if (s < 0) return 1;
     sockaddr_un addr{};

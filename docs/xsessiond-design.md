@@ -806,7 +806,12 @@ exit 75 (fbx-session restart) → the same user's desktop again, no greeter
 3. **Sign-out** back to the greeter; restart (exit 75) back to the same
    desktop; crash-loop stop.
 4. **Root actions for administrators only**, "Ask an administrator"
-   elsewhere.
+   elsewhere. *Done:* `privops::needsAdministrator` names them (updates,
+   DNS, firewall, ad-block, services, drivers, boot environments, ZFS scrub,
+   jails, a new VPN, adding/removing accounts); xsessiond answers
+   `-ENEEDAUTH` to anyone not in wheel, and the compositor shows "Ask an
+   administrator". Commands run from outside a desktop (`fbx-session`,
+   `fbx-screenshot`) find the caller's own (`desktop_socket.h`).
 5. Later: switching user without signing out (a second session on its own
    VT, the seat moved between them: §6).
 
