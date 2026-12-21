@@ -2,6 +2,8 @@
 
 #include "xserver/audio_service.h"
 #include "xserver/drm_device.h"
+#include "xserver/mic_input.h"
+#include "xserver/privacy_service.h"
 #include "xserver/peer_identity.h"
 #include "xserver/spawn_util.h"
 
@@ -13,10 +15,8 @@
 #include <ctime>
 #include <fcntl.h>
 #include <iostream>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/soundcard.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -44,11 +44,21 @@ const Window* windowOf(const WindowStack& stack, uint32_t id) noexcept {
     return nullptr;
 }
 
-UniqueFd openMicrophone(uint32_t rate) {
-    UniqueFd fd(::open("/dev/dsp", O_RDONLY | O_NONBLOCK | O_CLOEXEC));
-    int format = AFMT_S16_LE, channels = 2, speed = static_cast<int>(rate);
-    if (!fd || ::ioctl(fd.get(), SNDCTL_DSP_SETFMT, &format) != 0 || format != AFMT_S16_LE || ::ioctl(fd.get(), SNDCTL_DSP_CHANNELS, &channels) != 0 || channels != 2 ||
-        ::ioctl(fd.get(), SNDCTL_DSP_SPEED, &speed) != 0 || std::abs(speed - static_cast<int>(rate)) > static_cast<int>(rate) / 100) return {};
+// The desktop's microphone (mic_input.h): the input in use, a headset's too, stereo at
+// `rate`; muted with MicMute; it ends (xrecord goes on without it) when the microphone
+// is blocked or the headset goes. Empty, and why, if it can't be had.
+UniqueFd openMicrophone(uint32_t rate, std::string& why) {
+    if (PrivacyService::micBlocked()) { why = "The microphone is blocked in Privacy settings."; return {}; }
+    shared::AudioInputRequest req{};
+    req.sample_rate_ = rate;
+    req.channels_ = 2;
+    UniqueFd fd;
+    const auto r = mic::open(req, "Screen recording", fd);
+    if (r.status_ != static_cast<uint32_t>(shared::AudioInputStatus::Ok) || !fd || r.sample_rate_ != rate || r.channels_ != 2) {
+        why = "The microphone couldn't be opened.";
+        return {};
+    }
+    (void)::fcntl(fd.get(), F_SETFL, ::fcntl(fd.get(), F_GETFL) | O_NONBLOCK);   // (xrecord polls it)
     return fd;
 }
 
@@ -166,7 +176,8 @@ void Recorder::start(const CaptureWhat& what, VulkanCompositor& comp, const Wind
     const auto size = record::videoSize(part->w, part->h);
     const uint32_t rate = what.sound_ || what.microphone_ ? AudioService::getInstance().sampleRate() : 0;
     UniqueFd microphone;
-    if (what.microphone_ && !(microphone = openMicrophone(rate))) return refuse("There's no microphone, or something else is using it.");
+    std::string why;
+    if (what.microphone_ && !(microphone = openMicrophone(rate, why))) return refuse(why);
 
     const uint32_t slot = width * height * 4;
     const size_t all = static_cast<size_t>(slot) * record::kSlots;
