@@ -74,6 +74,7 @@ extern bool g_composing_secure;
 extern std::atomic<uint64_t> g_secure_frames;
 extern std::atomic<bool> g_last_shown_secure;
 extern std::atomic<bool> g_redraw_asked;
+extern std::atomic<bool> g_assistant_asked;
 void noteShown() noexcept;
 extern std::chrono::steady_clock::time_point g_flip_issued;
 void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept;

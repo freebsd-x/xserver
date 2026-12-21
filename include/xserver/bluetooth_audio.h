@@ -8,6 +8,7 @@
 // disconnects or the stream ends, back to the output before.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,11 @@ void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connec
 // The outputs playing now: path and the device's name (for the output lists).
 struct Playing { std::string path, name; };
 [[nodiscard]] std::vector<Playing> playing();
+
+// A headset's voice-recognition button pressed (on its own thread): set once, by main.
+void onVoiceButton(std::function<void()> f);
+// The listen it began ended: those headsets are told (+BVRA: 0).
+void voiceRecognitionOff();
 
 // End every stream (shutdown).
 void stopAll();

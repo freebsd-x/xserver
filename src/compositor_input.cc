@@ -361,6 +361,13 @@ void endSwitcher() {
     SendSwitcherEnd();
 }
 
+void assistantListen() {
+    InputMessage listen{};
+    listen.type_ = InputEventType::AssistantListen;
+    if (g_surface_clients.contains(999u))
+        (void)g_surface_clients[999u]->sendMessage({reinterpret_cast<const uint8_t*>(&listen), sizeof(listen)});
+}
+
 // One input event from libinput or injected (VNC, the headless harness):
 // shortcuts, focus, pointer routing, delivery to the right surface.
 void handleInput(CompositorContext& c, shared::InputMessage& msg) {
@@ -893,10 +900,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     if (shortcuts::enabled(shortcuts::kAssistant) && msg.modifiers_ & 8 && !(msg.modifiers_ & 1)
         && msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0 && msg.value_a_ == 35 /* KEY_H */) {
         std::cout << "[xserver] Super+H: the Assistant, listening\n";
-        InputMessage listen{};
-        listen.type_ = InputEventType::AssistantListen;
-        if (g_surface_clients.contains(999u))
-            (void)g_surface_clients[999u]->sendMessage({reinterpret_cast<const uint8_t*>(&listen), sizeof(listen)});
+        assistantListen();
         return;
     }
 

@@ -220,6 +220,7 @@ bool g_composing_secure = false;            // the frame being composed is
 std::atomic<uint64_t> g_secure_frames{0};
 std::atomic<bool> g_last_shown_secure{false};
 std::atomic<bool> g_redraw_asked{false};    // from another thread
+std::atomic<bool> g_assistant_asked{false}; // a headset's button: the Assistant, listening
 void noteShown() noexcept {
     g_last_shown_secure = g_composing_secure;
     if (g_composing_secure) ++g_secure_frames;

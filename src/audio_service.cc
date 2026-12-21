@@ -540,6 +540,11 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         break;
     }
 
+    case AudioOpcode::VoiceRecognitionOff:
+        bluetoothaudio::voiceRecognitionOff();
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        break;
+
     case AudioOpcode::SetDefaultSource: {
         AudioDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));

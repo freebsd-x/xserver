@@ -1,6 +1,7 @@
 #include <cstdio>
 #include "xserver/mic_input.h"
 #include "xserver/compositor_loop.h"
+#include "xserver/bluetooth_audio.h"
 #include "xserver/compositor_state.h"
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
@@ -894,6 +895,7 @@ int main(int argc, char** argv) {
     });
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); mic::setMuted(muted); });
+    bluetoothaudio::onVoiceButton([] { g_assistant_asked = true; g_redraw_asked = true; });   // (wakes the loop's next frame)
     NotifScheduleService::setExtraHold([] { return PresentationService::isActive() || GameModeService::isOn(); });
     // Logout: tear down the desktop process group (xshell + its apps) but keep
     // the compositor + seat alive, end the login session, and return to the

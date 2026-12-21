@@ -403,6 +403,11 @@ void renderTick(CompositorContext& c) {
     // Locked or unlocked since the last frame: drawn now, not at the next safety redraw
     // (the desktop stayed up for half a second).
     if (g_redraw_asked.exchange(false)) g_scene_dirty = true;
+    // A headset's voice-recognition button (bluetooth_audio): as Super+H, unless locked.
+    if (g_assistant_asked.exchange(false)) {
+        if (LockService::isLocked()) std::cout << "[xserver] a headset's button: locked, the Assistant not opened\n";
+        else { std::cout << "[xserver] a headset's button: the Assistant, listening\n"; assistantListen(); }
+    }
     static bool drawn_locked = false;
     if (LockService::isLocked() != drawn_locked) {
         drawn_locked = !drawn_locked;

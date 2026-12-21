@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -37,6 +38,8 @@ std::map<std::string, Sink> g_sinks;          // by path
 // input in mic_input's list once its handshake is done.
 std::mutex g_hf_mutex;
 std::map<std::string, std::shared_ptr<hfp::Gateway>> g_gateways;   // by path
+std::set<std::string> g_listening;    // headsets whose button began the Assistant's listen
+std::function<void()> g_voice_button;
 
 std::string pathOf(const hci::BdAddr& a) {
     std::string p = "bt:";
@@ -155,6 +158,13 @@ void startHandsFree(const hci::BdAddr& a, const std::string& name) {
                                 [weak] { if (auto g = weak.lock()) g->wantVoice(false); }});
             } else if (e.kind == hfp::Event::VoiceRecognition) {
                 std::cout << "[BluetoothAudio] " << path << ": its button (voice recognition " << (e.value ? "on" : "off") << ")\n";
+                std::function<void()> button;
+                {
+                    std::lock_guard l(g_hf_mutex);
+                    if (e.value) { g_listening.insert(path); button = g_voice_button; }
+                    else g_listening.erase(path);
+                }
+                if (button) button();   // (the Assistant, listening; off: its listen ends by itself)
             } else if (e.kind == hfp::Event::Battery) {
                 std::cout << "[BluetoothAudio] " << path << ": battery " << e.value << "%\n";
             }
@@ -195,6 +205,7 @@ void stopHandsFree(const hci::BdAddr& a) {
     std::shared_ptr<hfp::Gateway> gw;
     {
         std::lock_guard lk(g_hf_mutex);
+        g_listening.erase(path);
         auto it = g_gateways.find(path);
         if (it == g_gateways.end()) return;
         gw = std::move(it->second);
@@ -276,6 +287,22 @@ void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connec
         stop(a);
         stopHandsFree(a);
     }
+}
+
+void onVoiceButton(std::function<void()> f) {
+    std::lock_guard lk(g_hf_mutex);
+    g_voice_button = std::move(f);
+}
+
+void voiceRecognitionOff() {
+    std::vector<std::shared_ptr<hfp::Gateway>> told;
+    {
+        std::lock_guard lk(g_hf_mutex);
+        for (const auto& path : g_listening)
+            if (auto it = g_gateways.find(path); it != g_gateways.end()) told.push_back(it->second);
+        g_listening.clear();
+    }
+    for (auto& gw : told) gw->voiceRecognition(false);
 }
 
 int outputFd(const std::string& path) {
