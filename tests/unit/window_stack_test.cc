@@ -53,6 +53,21 @@ TEST_F(WindowStackTest, AddWindowAppearsInOutput) {
     EXPECT_FLOAT_EQ(stack_.getWindows()[0].size_.height_, 600.0f);
 }
 
+TEST_F(WindowStackTest, WhatHangsOnAWindow) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addWindow(2, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addSubsurface(10, 1, 5, 5);                 // 1's menu
+    stack_.addWindow(20, VK_NULL_HANDLE, 300.0f, 200.0f);
+    stack_.setToplevelParent(20, 1);                  // 1's dialog
+    stack_.addSubsurface(21, 20, 5, 5);               // the dialog's menu
+    stack_.addSubsurface(30, 2, 5, 5);                // 2's own
+    auto a = stack_.attachedTo(1);
+    std::ranges::sort(a);
+    EXPECT_EQ(a, (std::vector<uint32_t>{10, 20, 21}));
+    EXPECT_EQ(stack_.attachedTo(2), (std::vector<uint32_t>{30}));
+    EXPECT_TRUE(stack_.attachedTo(10).empty());
+}
+
 TEST_F(WindowStackTest, RemoveWindowDisappearsFromOutput) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
     stack_.removeWindow(1);

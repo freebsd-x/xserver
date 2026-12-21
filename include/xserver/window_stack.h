@@ -899,6 +899,25 @@ public:
             for (auto& w : ws.windows_) w.app_.clear();
     }
 
+    // What hangs on a window: its subsurfaces (menus, popups) and the windows it's the
+    // parent of (dialogs), and theirs, nearest first. They go when it goes.
+    [[nodiscard]] std::vector<uint32_t> attachedTo(uint32_t surface_id) const {
+        std::vector<uint32_t> out;
+        std::vector<uint32_t> todo{surface_id};
+        while (!todo.empty()) {
+            const uint32_t p = todo.back();
+            todo.pop_back();
+            for (const auto& ws : workspaces_)
+                for (const auto& w : ws.windows_)
+                    if (w.surface_id_ != surface_id && std::ranges::find(out, w.surface_id_) == out.end() &&
+                        ((w.is_subsurface_ && w.parent_id_ == p) || w.toplevel_parent_id_ == p)) {
+                        out.push_back(w.surface_id_);
+                        todo.push_back(w.surface_id_);
+                    }
+        }
+        return out;
+    }
+
     void removeWindow(uint32_t surface_id) noexcept {
         std::cout << "[window_stack] Removing Window ID: " << surface_id << "\n";
         if (surface_id == kDesktopId) lifts_.clear();           // (a new desktop starts with none)

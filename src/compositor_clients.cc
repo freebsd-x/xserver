@@ -548,20 +548,31 @@ void acceptClient(CompositorContext& c) {
                     g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
                 } else if (r->status_ == RenderMessageStatus::SurfaceClosed) {
                     g_scene_dirty = true;  // a window went away
-                    g_close_requests.forget(r->surface_id_);
+                    // With it, what hangs on it (its menus, its dialogs) that's the same
+                    // app's: an app that goes on running left them on the screen.
+                    std::vector<uint32_t> gone{r->surface_id_};
+                    const auto owner_it = g_surface_clients.find(r->surface_id_);
+                    const auto owner = owner_it != g_surface_clients.end() ? owner_it->second : c_sock;
+                    for (uint32_t id : window_stack.attachedTo(r->surface_id_))
+                        if (const auto it = g_surface_clients.find(id); it != g_surface_clients.end() && it->second == owner)
+                            gone.push_back(id);
                     // Keys that were going to a menu go back to its window.
                     uint32_t parent = 0;
                     for (const auto& w : window_stack.getWindows())
                         if (w.surface_id_ == r->surface_id_ && w.is_subsurface_) parent = w.parent_id_;
-                    window_stack.removeWindow(r->surface_id_);
-                    if (focused_surface == r->surface_id_)
+                    for (auto it = gone.rbegin(); it != gone.rend(); ++it) {   // (the farthest first)
+                        const uint32_t id = *it;
+                        g_close_requests.forget(id);
+                        window_stack.removeWindow(id);
+                        releaseSurfaceImages(comp.get(), id);
+                        g_releases.forget(id);
+                        g_surface_clients.erase(id);
+                        g_subsurface_ids.erase(id);
+                        g_layer_surface_ids.erase(id);
+                    }
+                    if (std::ranges::find(gone, focused_surface) != gone.end())
                         focused_surface = g_surface_clients.contains(parent) ? parent : 999u;
                     RebuildAndBroadcastWindowList(&window_stack);
-                    releaseSurfaceImages(comp.get(), r->surface_id_);
-                    g_releases.forget(r->surface_id_);
-                    if (g_surface_clients.contains(r->surface_id_)) g_surface_clients.erase(r->surface_id_);
-                    g_subsurface_ids.erase(r->surface_id_);
-                    g_layer_surface_ids.erase(r->surface_id_);
                 }
             }
         });
