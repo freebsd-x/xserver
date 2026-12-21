@@ -103,12 +103,19 @@ struct Media {
     uint32_t last_ts = 0;
     bool frames_ok = true;
 };
-Media readMedia(int fd, std::chrono::milliseconds for_how_long) {
+// What comes in `for_how_long`; or, given `quiet`, until nothing has come for that long
+// once something has (then `for_how_long` is only the limit): a stream paced in real time
+// takes longer than its length when the machine is busy (a parallel test run: 299 frames
+// of 344 came in a fixed 1.5 s).
+Media readMedia(int fd, std::chrono::milliseconds for_how_long, std::chrono::milliseconds quiet = {}) {
     Media m;
     const auto end = std::chrono::steady_clock::now() + for_how_long;
+    auto last = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() < end) {
+        if (quiet.count() && m.packets && std::chrono::steady_clock::now() - last > quiet) break;
         pollfd p{fd, POLLIN, 0};
         if (::poll(&p, 1, 20) <= 0) continue;
+        last = std::chrono::steady_clock::now();
         uint8_t b[2048];
         const ssize_t n = ::recv(fd, b, sizeof(b), 0);
         if (n < 13) continue;
@@ -157,7 +164,7 @@ TEST(A2dpSource, StreamsSuspendsResumesCloses) {
     ASSERT_GE(media, 0);
 
     std::thread writer([&] { writeTone(src.pcmFd(), 44100, 1.0); });
-    const Media m = readMedia(media, 1500ms);
+    const Media m = readMedia(media, 8000ms, 1000ms);
     writer.join();
     EXPECT_TRUE(m.frames_ok);
     // 1 s at 44.1 kHz is 344 frames of 128; whole packets of 7 only (49 of them).
@@ -196,7 +203,7 @@ TEST(A2dpSource, Resamples48k) {
     for (int i = 0; i < 300 && src.state() != A2dpSource::State::Streaming; ++i) std::this_thread::sleep_for(10ms);
     ASSERT_EQ(src.state(), A2dpSource::State::Streaming);
     std::thread writer([&] { writeTone(src.pcmFd(), 48000, 1.0); });
-    const Media m = readMedia(sink.fd(1), 1500ms);
+    const Media m = readMedia(sink.fd(1), 8000ms, 1000ms);
     writer.join();
     EXPECT_TRUE(m.frames_ok);
     EXPECT_GE(m.frames, 336);                       // ≈ 44100 / 128 = 344, less what's left over
