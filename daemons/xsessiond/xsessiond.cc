@@ -24,6 +24,7 @@
 
 #include "xserver/xsessiond_protocol.h"
 #include "xserver/xsessiond_seat.h"
+#include "xserver/xsessiond_desktop.h"
 #include "xserver/priv_ops.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
@@ -64,6 +65,7 @@
 #include <fstream>
 #include <mutex>
 #include <iterator>
+#include <login_cap.h>
 #include <fcntl.h>
 #include <functional>
 #include <map>
@@ -1287,8 +1289,8 @@ int g_sig_pipe[2] = {-1, -1};   // [0] read in the poll loop, [1] written by han
 
 void on_vt_signal(int sig) {
     const int saved = errno;
-    // R = release the VT, A = it's ours again, T = stop (SIGTERM/SIGINT).
-    const char c = sig == SIGUSR1 ? 'R' : sig == SIGUSR2 ? 'A' : 'T';
+    // R = release the VT, A = it's ours again, C = a child ended, T = stop (SIGTERM/SIGINT).
+    const char c = sig == SIGUSR1 ? 'R' : sig == SIGUSR2 ? 'A' : sig == SIGCHLD ? 'C' : 'T';
     (void)!::write(g_sig_pipe[1], &c, 1);
     errno = saved;
 }
@@ -1640,6 +1642,223 @@ static bool peer_allowed(int fd) {
     return false;
 }
 
+
+// ── Each person's own desktop (docs/xsessiond-design.md §17) ──
+// With xsessiond_desktop="YES", xsessiond starts the sign-in screen itself, as
+// the xgreeter account; a right password there starts that person's desktop as
+// them (their uid, groups, login class, environment, folder), and signing out
+// brings the sign-in screen back. The PAM session the sign-in opened is
+// xsessiond's from then on (not the greeter's connection's) until that desktop
+// ends. Both run through freebsdx-session (its log, restart on 75, software
+// rendering on 76).
+
+bool g_desktop_on = false;                    // XSESSIOND_DESKTOP=1
+// Tests (XSESSIOND_DESKTOP_TEST=<folder>, with XSESSIOND_ACCOUNTS): the made-up
+// accounts' passwords by crypt(3) instead of PAM, nobody's uid changed (all
+// run as xsessiond's own user), headless compositors, their folders under it.
+std::string g_desktop_test;
+std::vector<std::string> g_desktop_test_env;  // (the test's FBX_* settings, passed on)
+std::string g_session_script = "/usr/local/libexec/freebsdx-session";
+constexpr const char* kGreeterAccount = "xgreeter";
+Session g_desk;                               // the signed-in person's PAM session
+
+struct Who { std::string login, home, shell; uid_t uid = static_cast<uid_t>(-1); gid_t gid = 0; };
+
+std::optional<Who> lookup(const std::string& login) {
+    if (!g_desktop_test.empty()) {
+        for (const auto& p : everyone())
+            if (p.login == login) return Who{p.login, p.home, p.shell, p.uid, p.gid};
+        return std::nullopt;
+    }
+    const passwd* pw = ::getpwnam(login.c_str());
+    if (!pw) return std::nullopt;
+    return Who{pw->pw_name, pw->pw_dir ? pw->pw_dir : "/", pw->pw_shell ? pw->pw_shell : "", pw->pw_uid, pw->pw_gid};
+}
+
+uid_t greeterUid() {
+    const auto w = lookup(kGreeterAccount);
+    return w ? w->uid : static_cast<uid_t>(-1);
+}
+
+// The desktop to run: the first listed compositor that's there.
+std::string compositorPath() {
+    for (const auto& c : g_allowed_compositors)
+        if (::access(c.c_str(), X_OK) == 0) return c;
+    return {};
+}
+
+// /var/run/xdg/<login>: theirs, 0700; made if it isn't there, never removed
+// (other things of theirs keep sockets in it too). Empty if it can't be had.
+std::string runtimeDirFor(const Who& w) {
+    const std::string root = g_desktop_test.empty() ? "/var/run/xdg" : g_desktop_test + "/xdg";
+    (void)::mkdir(root.c_str(), 0711);
+    const std::string dir = runtimeDir(root, w.login);
+    if (dir.empty()) return {};
+    const bool made = ::mkdir(dir.c_str(), 0700) == 0;
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return {};
+    if (!g_desktop_test.empty()) return dir;
+    if (st.st_uid != w.uid) {
+        if (!made || ::chown(dir.c_str(), w.uid, w.gid) != 0) {
+            std::fprintf(stderr, "xsessiond: %s isn't %s's\n", dir.c_str(), w.login.c_str());
+            return {};
+        }
+    }
+    return dir;
+}
+
+// Start freebsdx-session as `w`, in a session of its own. Its pid, or -1.
+pid_t spawnAs(const Who& w, bool greeter, const std::vector<std::string>& pam_env) {
+    const std::string compositor = compositorPath();
+    const std::string dir = runtimeDirFor(w);
+    if (compositor.empty() || dir.empty()) {
+        std::fprintf(stderr, "xsessiond: no %s to start\n", compositor.empty() ? "desktop program" : "runtime folder");
+        return -1;
+    }
+    const bool test = !g_desktop_test.empty();
+    std::vector<std::string> env = desktopEnvironment(w.login, w.home, w.shell, dir, pam_env);
+    if (test) {
+        env.push_back("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin");
+        for (const auto& kv : g_desktop_test_env) env.push_back(kv);
+    }
+    std::vector<std::string> args{"freebsdx-session", compositor};
+    if (test) args.push_back("--headless");
+    args.push_back(greeter ? "--sign-in-only" : "--session");
+    std::vector<char*> argv, envp;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    for (auto& kv : env) envp.push_back(kv.data());
+    envp.push_back(nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid < 0) { std::perror("xsessiond: fork"); return -1; }
+    if (pid > 0) return pid;
+    // The child: what xsessiond changed for itself, put back; then the person.
+    ::setsid();
+    for (int sig : {SIGPIPE, SIGIO, SIGUSR1, SIGUSR2, SIGTERM, SIGINT, SIGCHLD}) ::signal(sig, SIG_DFL);
+    sigset_t none;
+    sigemptyset(&none);
+    ::sigprocmask(SIG_SETMASK, &none, nullptr);
+    if (const int nul = ::open("/dev/null", O_RDWR); nul >= 0) { ::dup2(nul, STDIN_FILENO); if (nul > 2) ::close(nul); }
+    ::closefrom(3);
+    environ = envp.data();
+    if (!test) {
+        const passwd* pw = ::getpwnam(w.login.c_str());
+        // uid, gid, groups, login class (limits, umask, PATH, locale, its environment), setlogin.
+        if (!pw || ::setusercontext(nullptr, pw, pw->pw_uid, LOGIN_SETALL) != 0 || (::getuid() == 0 && pw->pw_uid != 0))
+            ::_exit(126);
+    }
+    if (::chdir(w.home.c_str()) != 0) (void)!::chdir("/");
+    ::execv(g_session_script.c_str(), argv.data());
+    ::_exit(127);
+}
+
+// Every process still in the session `sid` led: asked to end (the desktop's apps
+// are in process groups of their own, but not in sessions of their own).
+void endSessionProcesses(pid_t sid) {
+    if (sid <= 1) return;
+    (void)::killpg(sid, SIGTERM);
+    int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC};
+    size_t len = 0;
+    if (::sysctl(mib, 3, nullptr, &len, nullptr, 0) != 0 || len == 0) return;
+    std::vector<kinfo_proc> procs(len / sizeof(kinfo_proc) + 16);
+    len = procs.size() * sizeof(kinfo_proc);
+    if (::sysctl(mib, 3, procs.data(), &len, nullptr, 0) != 0) return;
+    procs.resize(len / sizeof(kinfo_proc));
+    for (const auto& kp : procs)
+        if (kp.ki_sid == sid && kp.ki_pid != sid && kp.ki_pid > 1) (void)::kill(kp.ki_pid, SIGTERM);
+}
+
+class RealDesktopOps final : public DesktopOps {
+public:
+    pid_t startGreeter() override {
+        const auto w = lookup(kGreeterAccount);
+        if (!w) { std::fprintf(stderr, "xsessiond: no %s account (the package makes it)\n", kGreeterAccount); return -1; }
+        const pid_t pid = spawnAs(*w, true, {});
+        if (pid > 0) std::fprintf(stderr, "xsessiond: the sign-in screen started (pid %d)\n", static_cast<int>(pid));
+        return pid;
+    }
+
+    pid_t startDesktop(const std::string& user) override {
+        const auto w = lookup(user);
+        if (!w || w->uid == 0) { std::fprintf(stderr, "xsessiond: no desktop for %s\n", user.c_str()); return -1; }
+        std::vector<std::string> pam_env;
+        if (g_desktop_test.empty()) {
+            if (!g_desk.pamh) return -1;
+            (void)pam_setcred(g_desk.pamh, PAM_ESTABLISH_CRED);
+            if (pam_open_session(g_desk.pamh, 0) != PAM_SUCCESS) {
+                pam_setcred(g_desk.pamh, PAM_DELETE_CRED);
+                std::fprintf(stderr, "xsessiond: PAM wouldn't open %s's session\n", user.c_str());
+                return -1;
+            }
+            g_desk.open = true;
+            if (char** list = pam_getenvlist(g_desk.pamh)) {
+                for (char** e = list; *e; ++e) { pam_env.emplace_back(*e); std::free(*e); }
+                std::free(list);
+            }
+        }
+        const pid_t pid = spawnAs(*w, false, pam_env);
+        if (pid < 0) return -1;
+        g_desk.leader = pid;
+        if (g_desktop_test.empty()) utmpx_login(g_desk);
+        std::fprintf(stderr, "xsessiond: %s's desktop started (pid %d)\n", user.c_str(), static_cast<int>(pid));
+        return pid;
+    }
+
+    void endDesktop(const std::string& user) override {
+        session_close(g_desk);                     // (utmpx out, PAM session closed)
+        if (g_desk.pamh) pam_end(g_desk.pamh, PAM_SUCCESS);
+        g_desk = Session{};
+        std::fprintf(stderr, "xsessiond: %s's desktop ended\n", user.c_str());
+    }
+
+    void endGroup(pid_t pid) override { endSessionProcesses(pid); }
+
+    void gaveUp(const std::string& why) override {
+        std::fprintf(stderr, "xsessiond: not starting it again: %s. The text console is left to "
+                             "sign in on (Ctrl+Alt+F1); `service xsessiond restart` tries again\n", why.c_str());
+    }
+};
+
+RealDesktopOps g_desktop_ops;
+DesktopController g_desktop{g_desktop_ops};
+
+// Collect the desktop's or sign-in screen's process when it has ended.
+void reapDesktop() {
+    const pid_t pid = g_desktop.pid();
+    if (pid <= 0) return;
+    int st = 0;
+    if (::waitpid(pid, &st, WNOHANG) != pid) return;
+    const bool failed = !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (WIFSIGNALED(st)) std::fprintf(stderr, "xsessiond: pid %d ended by signal %d\n", static_cast<int>(pid), WTERMSIG(st));
+    g_desktop.exited(pid, failed, now_ms());
+}
+
+// LaunchSession: from the sign-in screen (the xgreeter account's), after a right
+// password on this connection. The PAM handle moves to g_desk.
+int32_t launchSession(int fd, Session& s) {
+    if (!g_desktop_on) return -ENOSYS;
+    uid_t uid = static_cast<uid_t>(-1);
+    gid_t gid = 0;
+    if (::getpeereid(fd, &uid, &gid) != 0 || uid != greeterUid() || uid == static_cast<uid_t>(-1)) return -EPERM;
+    if (!s.authed || s.user.empty() || (g_desktop_test.empty() && !s.pamh)) return -EACCES;
+    const auto w = lookup(s.user);
+    if (!w || w->uid == 0) return -EPERM;                 // (never root's desktop)
+    if (!g_desktop.launch(s.user, now_ms())) return -EBUSY;
+    g_desk = Session{};
+    g_desk.user = s.user;
+    g_desk.authed = true;
+    g_desk.pamh = s.pamh;
+    s.pamh = nullptr;
+    s.authed = false;
+    if (g_desk.pamh) {
+        static struct pam_conv conv{conv_fn, &g_desk};   // (the connection's Session goes with it)
+        (void)pam_set_item(g_desk.pamh, PAM_CONV, &conv);
+    }
+    std::fprintf(stderr, "xsessiond: signed in: %s\n", g_desk.user.c_str());
+    return 1;
+}
+
 bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     if (n < sizeof(RequestHeader)) return false;
 
@@ -1678,7 +1897,12 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         std::string user(reinterpret_cast<const char*>(p), hdr.field1_len);
         std::string pass(reinterpret_cast<const char*>(p + hdr.field1_len),
                          hdr.field2_len);
-        bool ok = !user.empty() && session_authenticate(s, user, pass);
+        bool ok = false;
+        if (g_desktop_test.empty()) ok = !user.empty() && session_authenticate(s, user, pass);
+        else if (!user.empty() && passwordRight(user, pass)) {   // (tests: crypt(3), made-up accounts)
+            s.user = user;
+            s.authed = ok = true;
+        }
         // Scrub the secret from our scratch buffer promptly.
         std::memset(pass.data(), 0, pass.size());
         send_reply(fd, hdr.serial, Reply::AuthResult, ok ? 1 : 0);
@@ -1698,6 +1922,10 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         send_reply(fd, hdr.serial, Reply::SessionResult, ok ? 1 : 0);
         break;
     }
+
+    case Opcode::LaunchSession:
+        send_reply(fd, hdr.serial, Reply::SessionResult, launchSession(fd, s));
+        break;
 
     case Opcode::EndSession:
         session_close(s);
@@ -1863,6 +2091,15 @@ int main() {
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
     if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;
     if (const char* p = ::getenv("XSESSIOND_ACCOUNTS"); p && p[0] == '/') g_accounts_test = p;   // (tests: made-up accounts)   // (tests: never the real one)
+    if (const char* p = ::getenv("XSESSIOND_DESKTOP"); p && std::strcmp(p, "1") == 0) g_desktop_on = true;
+    if (const char* p = ::getenv("XSESSIOND_DESKTOP_TEST"); p && p[0] == '/' && !g_accounts_test.empty()) {
+        g_desktop_test = p;
+        g_desktop_on = true;
+        for (char** e = environ; e && *e; ++e)
+            if (std::strncmp(*e, "FBX_", 4) == 0) g_desktop_test_env.emplace_back(*e);
+        g_desktop_test_env.push_back("XSESSIOND_SOCK=" + path);   // (this one, never the computer's)
+    }
+    if (const char* p = ::getenv("XSESSIOND_SESSION_SCRIPT"); p && p[0] == '/') g_session_script = p;
     load_allowed_compositors();
     scrub_environment();
 
@@ -1889,6 +2126,9 @@ int main() {
         // loop too, so the console is handed back instead of left raw.
         ::sigaction(SIGTERM, &sa, nullptr);
         ::sigaction(SIGINT, &sa, nullptr);
+        // The sign-in screen and desktops it starts (§17) are collected in the loop.
+        sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+        ::sigaction(SIGCHLD, &sa, nullptr);
     }
 
     int lfd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -1913,6 +2153,7 @@ int main() {
     ::chmod(path.c_str(), 0666);
 
     if (::listen(lfd, 16) != 0) { std::perror("xsessiond: listen"); return 1; }
+    if (g_desktop_on) g_desktop.start(now_ms());
 
     // fd → per-connection Session. unordered_map keeps element *addresses* stable
     // across insert/rehash, which matters: session_authenticate() stashes
@@ -1945,7 +2186,12 @@ int main() {
 
         // Sleep until something happens — or until a switch away that's
         // waiting for the compositor's DisableAck runs out of patience.
-        if (::poll(pfds.data(), pfds.size(), g_seat.pollTimeoutMs(now_ms())) < 0) {
+        int timeout = g_seat.pollTimeoutMs(now_ms());
+        if (const int64_t due = g_desktop.due(); due >= 0) {
+            const int wait = static_cast<int>(std::max<int64_t>(0, due - now_ms()));
+            timeout = timeout < 0 ? wait : std::min(timeout, wait);
+        }
+        if (::poll(pfds.data(), pfds.size(), timeout) < 0) {
             if (errno == EINTR) continue;
             std::perror("xsessiond: poll");
             continue;
@@ -1962,14 +2208,18 @@ int main() {
                 for (ssize_t j = 0; j < k; ++j) {
                     if (sig[j] == 'R')      g_seat.onReleaseRequest(now_ms());
                     else if (sig[j] == 'A') g_seat.onAcquire();
+                    else if (sig[j] == 'C') {}            // (reapDesktop, below)
                     else                    stopping = true;
                 }
         }
+        reapDesktop();
+        g_desktop.tick(now_ms());
         if (stopping) {
             // End every session (PAM, utmpx logout, our device copies — the
             // compositor keeps its own), then give the console back. A running
             // compositor notices the closed socket and grabs the keyboard itself.
             std::fprintf(stderr, "xsessiond: stopping\n");
+            g_desktop.stop();                          // (the desktop's session closed)
             for (auto& [cfd, s] : sessions) { session_teardown(s); ::close(cfd); }
             sessions.clear();
             g_seat.shutdown();

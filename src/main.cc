@@ -443,6 +443,10 @@ static void restoreConsoleKeyboard() noexcept {
     LOG_INFO("VT keyboard restored (KDSKBMODE)");
 }
 
+// --session: this desktop is a person's own, started by xsessiond (design §17):
+// signing out ends it, and xsessiond brings the sign-in screen back.
+static bool g_own_session = false;
+
 int main(int argc, char** argv) {
     // Unbuffer stdout so shutdown/teardown progress is written to a redirected
     // log immediately. Otherwise, when stdout is a file, buffered std::cout
@@ -454,6 +458,7 @@ int main(int argc, char** argv) {
     bool     virtual_boot = false;
     bool     headless     = false;
     bool     with_shell   = false;
+    bool     sign_in_only = false;
     // Dev/testing: boot straight to the desktop, skipping the login greeter.
     // Enabled by --no-greeter or FREEBSDX_SKIP_GREETER=1 (=0 disables).
     const char* sg_env = std::getenv("FREEBSDX_SKIP_GREETER");
@@ -466,6 +471,11 @@ int main(int argc, char** argv) {
         if (arg == "--no-input")  enable_input = false;
         if (arg == "--virtual")   virtual_boot = true;
         if (arg == "--no-greeter") skip_greeter = true;
+        // Started by xsessiond (design §17): the sign-in screen only, which ends
+        // once someone's password is right (xsessiond then starts their desktop);
+        // or that person's desktop, which ends when they sign out.
+        if (arg == "--sign-in-only") { sign_in_only = true; skip_greeter = false; }
+        if (arg == "--session") { g_own_session = true; skip_greeter = true; }
         if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
         if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); WeatherService::offline(); fbx::xserver::wpa::readsOnly(); ::setenv("FBX_NO_SYSLOG", "1", 1); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
@@ -540,6 +550,13 @@ int main(int argc, char** argv) {
 
     // fbx-session stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
+    if (sign_in_only)
+        LoginService::setHandOver([&loop] {
+            fbx::event::info("Sign-in screen done: handed over to xsessiond");
+            g_exit_code = 0;
+            loop->stop();
+        });
+
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
         fbx::event::info(restart ? "Desktop restart asked for (fbx-session restart)" : "Desktop stop asked for (fbx-session stop)");
         g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
@@ -902,6 +919,12 @@ int main(int argc, char** argv) {
     // greeter. Reuses the same pgroup-signal teardown as shutdown (fire-and-
     // forget — never blocks; see shutdown_children).
     SessionService::init([]() {
+        if (g_own_session) {          // (xsessiond's: signing out ends this desktop)
+            LoginService::endSession();
+            g_exit_code = 0;
+            if (g_loop) g_loop->stop();
+            return;
+        }
         g_shell_due.reset();
         g_shell_watch.end();
         g_shell_frozen.reset();

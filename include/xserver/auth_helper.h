@@ -8,6 +8,12 @@ namespace fbx::xserver {
 // xsessiond_client.cc.
 int authViaXsessiond(const char* user, const char* password) noexcept;
 
+// The sign-in screen xsessiond started (--sign-in-only, design §17): check the
+// password and, if it's right, ask xsessiond to start that person's desktop as
+// them (LaunchSession) once this compositor has ended. 1 handed over, 0 the
+// password is wrong or xsessiond refused, -1 xsessiond isn't reachable.
+int launchViaXsessiond(const char* user, const char* password) noexcept;
+
 // Full password check for `service`: tries xsessiond (root daemon), then
 // in-process PAM (only works if the compositor runs as root, i.e. dev). The old
 // setuid xauthcheck helper is gone: xsessiond superseded it, and an installed

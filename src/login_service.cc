@@ -34,6 +34,7 @@ std::mutex                  LoginService::state_mutex_;
 std::weak_ptr<IpcSocket>    LoginService::greeter_client_;
 pid_t                       LoginService::greeter_pid_ = -1;
 std::function<void()>       LoginService::shell_spawner_;
+std::function<void()>       LoginService::hand_over_;
 std::unique_ptr<XsessiondSession> LoginService::active_session_;
 
 void LoginService::setShellSpawner(std::function<void()> fn) noexcept {
@@ -264,7 +265,10 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         auto gate = throttle.check(saved_user, now);
         bool ok = false;
         if (gate.allowed) {
-            ok = pamAuthenticate(req.username_, req.password_);
+            // The sign-in screen of xsessiond's: the password checked by it, and
+            // the desktop started by it (as that person), not here.
+            ok = hand_over_ ? launchViaXsessiond(req.username_, req.password_) == 1
+                            : pamAuthenticate(req.username_, req.password_);
             if (ok) throttle.recordSuccess(saved_user);
             else    throttle.recordFailure(saved_user, now);
             SecurityEventsService::record(ok ? "login" : "fail", saved_user, "local", ok);
@@ -283,7 +287,7 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // utmpx) while we still hold the password. Kept alive for the desktop
         // session's lifetime; null if the daemon isn't running, in which case
         // login proceeds exactly as before (just without login accounting).
-        if (ok) {
+        if (ok && !hand_over_) {
             active_session_ = XsessiondSession::open(saved_user, req.password_, getpid());
         }
 
@@ -303,7 +307,11 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(resp.payload_, &result, sizeof(result));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
-        if (ok) startSession(saved_user);
+        if (ok && hand_over_) {
+            std::cout << "[LoginService] " << saved_user << " signed in: their desktop is xsessiond's to start\n";
+            fbx::event::info(std::string("Signed in: ") + saved_user + " (their own desktop)");
+            hand_over_();
+        } else if (ok) startSession(saved_user);
         else std::cout << "[LoginService] Authentication failed for: " << saved_user << "\n";
         break;
     }

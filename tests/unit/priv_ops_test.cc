@@ -375,7 +375,9 @@ TEST(PrivOps, WhoMayRemoveWhom) {
 TEST(PrivOps, AccountCommandLinesAreFixed) {
     const acc::NewPerson p{"alex", true, "Alex Kim", "secret"};
     const auto a = acc::addArgv({}, p);
-    EXPECT_EQ(a, (std::vector<std::string>{"pw", "useradd", "-n", "alex", "-m", "-c", "Alex Kim", "-s", "sh", "-G", "wheel", "-h", "0"}));
+    EXPECT_EQ(a, (std::vector<std::string>{"pw", "useradd", "-n", "alex", "-m", "-c", "Alex Kim", "-s", "sh", "-G", "wheel,video", "-h", "0"}));
+    EXPECT_EQ(acc::addArgv({}, {"jo", false, "Jo", "x"}),
+              (std::vector<std::string>{"pw", "useradd", "-n", "jo", "-m", "-c", "Jo", "-s", "sh", "-G", "video", "-h", "0"}));
     for (const auto& s : a) EXPECT_EQ(s.find("secret"), std::string::npos);   // (the password goes on standard input)
     EXPECT_EQ(acc::removeArgv({"/t/etc", "/t/home"}, "alex", true),
               (std::vector<std::string>{"pw", "-V", "/t/etc", "userdel", "-n", "alex", "-r"}));

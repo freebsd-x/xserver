@@ -16,6 +16,10 @@ public:
     /// Called once from main.cc after compositor initialises.
     /// shell_spawner is called (once) after successful auth to launch xshell.
     static void setShellSpawner(std::function<void()> fn) noexcept;
+    // The sign-in screen xsessiond started (--sign-in-only): a right password
+    // hands over to xsessiond, which starts that person's desktop as them, and
+    // then `fn` ends this compositor. (No shell is started here.)
+    static void setHandOver(std::function<void()> fn) noexcept { hand_over_ = std::move(fn); }
 
     /// Spawn the greeter (xlogin).  Called instead of spawn_shell() at startup.
     static void spawnGreeter() noexcept;
@@ -46,6 +50,7 @@ private:
     static std::weak_ptr<IpcSocket>     greeter_client_;
     static pid_t                        greeter_pid_;
     static std::function<void()>        shell_spawner_;
+    static std::function<void()>        hand_over_;
     // Best-effort xsessiond session, held for the desktop session's lifetime so
     // the daemon records the login (utmpx / PAM session). Null when the daemon
     // isn't available — login still proceeds. Closed on process exit.

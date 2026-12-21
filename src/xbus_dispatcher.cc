@@ -61,6 +61,7 @@
 #include "xserver/app_sandbox_service.h"
 #include "xserver/locale_service.h"
 #include "xserver/session_service.h"
+#include "shared/event_log.h"
 #include "xserver/netconn_service.h"
 #include "xserver/netstat_service.h"
 #include "xserver/sysinfo_service.h"
@@ -889,6 +890,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (restart || msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Stop)) {
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             if (session_end_cb_) session_end_cb_(restart);
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::SignOut)) {
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            fbx::event::info("Sign out asked for");
+            SessionService::signOut();
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {

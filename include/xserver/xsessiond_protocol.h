@@ -73,6 +73,14 @@ enum class Opcode : uint16_t {
     // kernel doesn't act on those keys itself, so the compositor asks. Only the
     // seat owner may. field1 = 4-byte n (host order). → SeatResult 0 / -errno.
     SwitchVt     = 10,  // field1=vt number           → SeatResult
+    // LaunchSession: the sign-in screen (run by xsessiond as xgreeter, §17 of
+    // the design) hands over to the person whose password was right on this
+    // connection: xsessiond takes their PAM session and starts their desktop,
+    // as them, once the sign-in screen has ended. Only from the xgreeter
+    // account, only with xsessiond_desktop on. No fields. → SessionResult 1,
+    // or -errno (-ENOSYS off, -EPERM not the sign-in screen, -EACCES no right
+    // password first, -EBUSY not signing in now).
+    LaunchSession = 11, // no fields                  → SessionResult
 };
 
 enum class Reply : uint16_t {

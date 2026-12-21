@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
         m << "root:*:0:0::0:0:Charlie &:/root:/bin/sh\n"
           << "sam:" << (hash ? hash : "*") << ":" << sam_uid << ":" << sam_uid << "::0:0:Sam Lee:" << sam_home << ":/bin/sh\n";
         std::ofstream g(accts + "/etc/group");
-        g << "wheel:*:0:root,sam\nsam:*:" << sam_uid << ":\n";
+        g << "wheel:*:0:root,sam\nvideo:*:44:\nsam:*:" << sam_uid << ":\n";
     }
     ::chmod((accts + "/etc/master.passwd").c_str(), 0600);
     {
@@ -381,6 +381,7 @@ int main(int argc, char** argv) {
         check("a system name refused", runPrivilegedOp("account.add", "root:1:Root\nx") == -EINVAL);
         check("an administrator added", runPrivilegedOp("account.add", "jo:1:Jo\njo-secret") == 0);
         check("...is one", file(accts + "/etc/group").find("wheel:*:0:root,sam,jo") != std::string::npos);
+        check("...each in video (the GPU)", file(accts + "/etc/group").find("video:*:44:alex,jo") != std::string::npos);
         const std::string pic = sam_home + "/.config/freebsd-x/account-picture";
         check("account.picture with none chosen (-ENOENT)", runPrivilegedOp("account.picture", "1") == -ENOENT);
         { std::ofstream f(pic); f << "not a picture at all"; }

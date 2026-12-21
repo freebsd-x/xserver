@@ -101,6 +101,28 @@ int authViaXsessiond(const char* user, const char* password) noexcept {
     return res == 1 ? 1 : 0;
 }
 
+int launchViaXsessiond(const char* user, const char* password) noexcept {
+    if (!user || !*user) return 0;
+    const std::string user_s = user;
+    std::string pass_s = password ? password : "";
+    if (user_s.size() > kMaxField || pass_s.size() > kMaxField) return 0;
+
+    int fd = xsessiond_connect();
+    if (fd < 0) return -1;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+
+    const bool sent = xsessiond_send(fd, Opcode::Authenticate, 1, user_s, pass_s);
+    std::fill(pass_s.begin(), pass_s.end(), '\0'); pass_s.clear();
+    if (!sent) return -1;
+    const int32_t auth = xsessiond_recv(fd, Reply::AuthResult);
+    if (auth == kReplyError) return -1;
+    if (auth != 1) return 0;
+    if (!xsessiond_send(fd, Opcode::LaunchSession, 2, {}, {})) return -1;
+    const int32_t r = xsessiond_recv(fd, Reply::SessionResult);
+    if (r != 1) std::fprintf(stderr, "[auth] xsessiond won't start %s's desktop (%d)\n", user, r);
+    return r == 1 ? 1 : 0;
+}
+
 // ── XsessiondSession ──────────────────────────────────────────────────────────────
 
 std::unique_ptr<XsessiondSession> XsessiondSession::open(const char* user,

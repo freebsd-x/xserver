@@ -735,8 +735,9 @@ disks, USB and accounts (`caller_uid`, `acc::isAdmin`), `--no-greeter`, and
 boot → rc.d xsessiond (root), xsessiond_desktop="YES"
      → picks a free VT, opens its ttyv, setsid + TIOCSCTTY
      → fork: setusercontext(xgreeter), exec freebsdx --greeter-only
-greeter (uid xgreeter) → Authenticate{user,pass} → ok + a one-time ticket
-        → StartSession{ticket} → xsessiond remembers it, the greeter exits
+greeter (uid xgreeter) → Authenticate{user,pass} → ok
+        → LaunchSession (same connection) → xsessiond takes the PAM handle,
+          the greeter exits
 xsessiond → greeter gone, seat free
           → fork: pam_open_session, utmpx, setusercontext(LOGIN_SETALL) for
             the user, chdir HOME, a clean environment (HOME, USER, LOGNAME,
@@ -749,11 +750,16 @@ sign out → the user's freebsdx exits → pam_close_session, utmpx out,
 exit 75 (fbx-session restart) → the same user's desktop again, no greeter
 ```
 
-- **The ticket.** StartSession names no user: only the ticket an
-  Authenticate on the same connection gave, valid once and for 30 s. A greeter
-  can't start a session for someone whose password it didn't have.
+- **No ticket needed.** LaunchSession names no user: it takes the PAM handle
+  a right Authenticate left on the same connection (moved to xsessiond, the
+  connection keeps nothing), once, and only while the sign-in screen is up. A
+  greeter can't start a session for someone whose password it didn't have.
 - **`xgreeter`.** A system account the package makes (`pw useradd`, nologin,
-  home `/var/db/xgreeter`, no groups). The greeter needs no rights of its own:
+  home `/var/db/xgreeter`, a uid under 1000, group `video`).
+- **`video`.** The GPU's nodes are `root:video 0660` and Mesa opens the
+  render node itself, so the sign-in screen and every person need `video`:
+  Accounts puts each person it adds in it (and administrators in `wheel`).
+  People made before need `pw groupmod video -m <login>`. The greeter needs no rights of its own:
   devices come through xsessiond, and the user list and pictures are read as
   they are now (pictures in homes that aren't world-readable: xsessiond hands
   them over, as for Accounts).
@@ -779,7 +785,8 @@ exit 75 (fbx-session restart) → the same user's desktop again, no greeter
 ### Single-user assumptions to clear first
 - `/tmp/freebsdx.sock`, the fallback in 63 places, must not be the place two
   sessions meet: each session's socket is under its own `XDG_RUNTIME_DIR`,
-  which xsessiond makes (0700, the user's) and removes at sign-out.
+  which xsessiond makes if it isn't there (0700, the user's) and never
+  removes (other things of theirs keep sockets in it).
 - Per-user state already under `$HOME` (`~/.config/freebsdx`, `~/.freebsdx`,
   `~/.local/state/freebsdx`) is fine. Machine-wide state the compositor writes
   (Wi-Fi, time, update stamps) goes through xsessiond instead.

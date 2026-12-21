@@ -3,6 +3,8 @@
 //   fbx-session stop       the desktop shuts down (back to the console)
 //   fbx-session restart    it shuts down and fbx-startx starts it again, with
 //                          whatever out/ now holds (after a build)
+//   fbx-session sign-out   as the Start menu's Sign Out: your own desktop ends,
+//                          and the sign-in screen comes back
 //
 // Works in a Terminal on the desktop or from the console it was started on. The
 // compositor takes this from this binary only (it checks who's asking). Programs
@@ -23,15 +25,16 @@
 
 int main(int argc, char** argv) {
     const std::string_view what = argc == 2 ? argv[1] : "";
-    if (what != "stop" && what != "restart") {
-        std::fprintf(stderr, "usage: fbx-session stop|restart\n");
+    if (what != "stop" && what != "restart" && what != "sign-out") {
+        std::fprintf(stderr, "usage: fbx-session stop|restart|sign-out\n");
         return 2;
     }
     fbx::shared::XBusMessage msg{};
     msg.magic_ = fbx::shared::XBUS_MAGIC;
     msg.transaction_id_ = 1;
     std::strncpy(msg.service_name_, "com.freebsdx.Session", sizeof(msg.service_name_) - 1);
-    msg.opcode_ = static_cast<uint32_t>(what == "restart" ? fbx::shared::DesktopSessionOpcode::Restart : fbx::shared::DesktopSessionOpcode::Stop);
+    using Op = fbx::shared::DesktopSessionOpcode;
+    msg.opcode_ = static_cast<uint32_t>(what == "restart" ? Op::Restart : what == "sign-out" ? Op::SignOut : Op::Stop);
 
     const char* path = std::getenv("XBUS_SOCKET");
     if (!path || !*path) path = "/tmp/freebsdx.sock";
@@ -59,6 +62,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fbx-session: the desktop didn't take it (is this out/fbx-session?)\n");
         return 1;
     }
-    std::printf("%s\n", what == "restart" ? "Restarting the desktop..." : "Stopping the desktop...");
+    std::printf("%s\n", what == "restart" ? "Restarting the desktop..." : what == "sign-out" ? "Signing out..." : "Stopping the desktop...");
     return 0;
 }

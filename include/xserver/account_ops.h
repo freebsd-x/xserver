@@ -223,7 +223,10 @@ inline std::vector<std::string> addArgv(const Where& w, const NewPerson& p) {
     a.emplace_back("-s");
     a.emplace_back("sh");                           // (pw finds it in /bin)
     if (!w.homes.empty()) { a.emplace_back("-b"); a.push_back(w.homes); }
-    if (p.admin) { a.emplace_back("-G"); a.emplace_back("wheel"); }
+    // video: the GPU's nodes are root:video 0660, and each person's desktop runs as
+    // them (xsessiond_desktop); wheel: an administrator.
+    a.emplace_back("-G");
+    a.emplace_back(p.admin ? "wheel,video" : "video");
     a.emplace_back("-h"); a.emplace_back("0");      // the password, on its standard input
     return a;
 }

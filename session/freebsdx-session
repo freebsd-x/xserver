@@ -1,0 +1,57 @@
+#!/bin/sh
+# freebsdx-session COMPOSITOR ARGS... — one person's desktop, or the sign-in
+# screen, as xsessiond starts them (docs/xsessiond-design.md §17).
+#
+# Run by xsessiond, already as that person (their uid, groups, login class,
+# environment and home folder; XBUS_SOCKET in their XDG_RUNTIME_DIR). Not for
+# running by hand: fbx-startx is for that.
+#
+# What fbx-startx does for a desktop, without the console's part: the log in
+# the state folder, timed by xlogd (freebsdx.log, the five before kept), the
+# desktop started again on 75 (fbx-session restart) and in software on 76 (the
+# GPU stopped). Ends with the compositor's own status; xsessiond then brings
+# the sign-in screen back.
+
+[ $# -ge 1 ] || { echo "usage: freebsdx-session COMPOSITOR [ARGS...]" >&2; exit 2; }
+FREEBSDX="$1"
+shift
+BIN_DIR="$(dirname "$FREEBSDX")"
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
+mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+
+# An installed desktop finds its apps in <prefix>/share/freebsdx/apps from
+# anywhere; a build folder's from the source tree's root.
+if [ -d "$BIN_DIR/../share/freebsdx/apps" ]; then
+    cd "$HOME" 2>/dev/null || cd /
+else
+    cd "$BIN_DIR/.." || exit 1
+fi
+
+XLOGD="$BIN_DIR/xlogd"
+[ -x "$XLOGD" ] || XLOGD="$(command -v xlogd 2>/dev/null || true)"
+
+while :; do
+    LOG_FIFO="$LOG_DIR/.freebsdx.log.pipe"
+    rm -f "$LOG_FIFO"
+    if [ -n "$XLOGD" ] && [ -x "$XLOGD" ] && mkfifo -m 600 "$LOG_FIFO"; then
+        export FBX_XLOGD_SESSION=1
+        "$XLOGD" -k 5 "$LOG_DIR/freebsdx.log" < "$LOG_FIFO" &
+        "$FREEBSDX" "$@" > "$LOG_FIFO" 2>&1
+        RC=$?
+    else
+        unset FBX_XLOGD_SESSION
+        [ -s "$LOG_DIR/freebsdx.log" ] && mv -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.1"
+        "$FREEBSDX" "$@" > "$LOG_DIR/freebsdx.log" 2>&1
+        RC=$?
+    fi
+    wait                           # (xlogd, once it has written the last lines)
+    rm -f "$LOG_FIFO"
+    case "$RC" in
+    75) continue ;;                # fbx-session restart: the same person's desktop again
+    76) cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
+        export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
+        continue ;;                # the GPU stopped: on without it
+    esac
+    exit "$RC"
+done
