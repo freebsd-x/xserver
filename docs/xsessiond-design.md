@@ -821,8 +821,84 @@ exit 75 (xsession restart) → the same user's desktop again, no greeter
    `-ENEEDAUTH` to anyone not in wheel, and the compositor shows "Ask an
    administrator". Commands run from outside a desktop (`xsession`,
    `xscreenshot`) find the caller's own (`desktop_socket.h`).
-5. Later: switching user without signing out (a second session on its own
-   VT, the seat moved between them: §6).
+5. Switching user without signing out: every desktop on the one VT, the
+   seat moved between them by xsessiond (planned below, "Step 5").
 
 Steps 1–3 need the user's install and a live try (rc.d, root, the real
 VT); each is first proven headless with the test hooks.
+
+### Step 5: switching user without signing out (plan, 2026-12-22)
+
+As on Windows and macOS: Start > Switch user (or the lock screen's Switch
+user) locks this desktop and brings up the sign-in screen. Someone else signs
+in and gets their own desktop; the first one stays open behind, apps and all.
+Choosing that person again on the sign-in screen, with their password, brings
+their desktop back as they left it.
+
+**One VT, several desktops.** Every desktop stays on VT 9. xsessiond moves
+the screen between them itself; it doesn't give each its own VT. A VT switch
+goes through the text console (the flash step 3 removed), and Ctrl+Alt+F9
+would then mean someone different each time. The kernel's VT stays as it is:
+Ctrl+Alt+F1 still goes to the console from whichever desktop is in front,
+and back.
+
+```
+front desktop A ── Switch user ─▶ A locks itself, asks ShowSignIn
+xsessiond: SeatDisable to A (as for a VT switch: A drops input, stops
+           drawing; xsessiond drops A's DRM master, revokes its input)
+         → starts the sign-in screen, which takes the seat (front)
+sign-in: Authenticate{B} ok
+  B has no desktop → LaunchSession: B's desktop starts, takes the seat
+  B has one        → SwitchTo: sign-in ends (HoldScreen), xsessiond
+                     SeatEnable's B's (master + input back; it repaints,
+                     still locked, and the password just typed unlocks it)
+A, B ... stay running behind, locked, input closed, GPU quiet
+```
+
+- **Nothing new for a desktop behind.** Being sent behind is the VT-away
+  path every compositor has (SeatDisable/SeatEnable, §16): input closed,
+  no drawing, timers kept. Coming in front is the VT-return path (mode set
+  again, full repaint) with the lock screen already up.
+- **xsessiond keeps a list.** DesktopController holds up to N desktops, one
+  per person (signing in again goes to the one you have), each with its own
+  pid, PAM handle, utmpx line (`xsess0`, `xsess1`, …), runtime dir and crash
+  count. SeatController keeps one front owner and the others Inactive; the
+  sign-in screen is a short-lived owner like any other.
+- **Who's signed in.** The sign-in screen asks xsessiond (`Sessions`) and
+  marks those people "Signed in"; nothing else learns who's on the machine.
+  `SwitchTo` names no one: like LaunchSession it acts for whoever just
+  authenticated on that connection.
+- **Only the front desktop runs the machine.** xsessiond refuses power
+  actions (sleep, shut down, restart, lid policy, brightness) from a desktop
+  that isn't in front, so one left behind can't put the computer to sleep
+  under someone else. Its own idle and battery timers stop while it's behind.
+- **Shut down / restart with others signed in:** administrators only, with
+  "Ahin is still signed in. Their unsaved work will be lost." (Signing
+  yourself out never touches the others.)
+- **Ending.** Signing out, Ctrl+Alt+Esc or a crash ends only that desktop;
+  the sign-in screen comes up in front and the others stay. `xsession
+  sign-out` and `xscreenshot` already find the caller's own desktop.
+- **Memory.** Each desktop is a compositor, a shell and its apps: on the
+  8 GB laptop, three at once by default (`xsessiond_desktops`, 1 = switching
+  off). The sign-in screen says when the limit is reached.
+
+**Decisions for the user (recommended first):**
+1. Sound from a desktop behind: silent (its players pause when sent behind,
+   and new sound from it is refused), or still heard.
+2. Desktops at once: 3, or another number.
+3. Shut down while others are signed in: administrators only with the
+   warning above, or anyone at the screen.
+
+**Steps (each tested before the next):**
+1. **xsessiond: several desktops on one seat.** The desktop list, front and
+   behind, SeatDisable/SeatEnable on switching, one per person, the limit,
+   power actions from the front only. Unit tests for both controllers; the
+   smoke test with two made-up people, switching back and forth, one ending.
+2. **The sign-in screen switches.** `ShowSignIn`, `Sessions`, `SwitchTo`;
+   "Signed in" by the names; the password unlocks the desktop it brings
+   back. e2e: two people, switch, switch back, each still locked to the
+   other.
+3. **The desktop's side.** Start > Switch user and the lock screen's button;
+   timers and sound behind; the shut-down warning. e2e for each.
+4. **A package for a live try** on the laptop with two people (needs the
+   install and a restart).
