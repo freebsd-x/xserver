@@ -44,11 +44,16 @@ void deliver(const std::string& path, std::span<const int16_t> mono, uint32_t ra
 shared::AudioInputReply open(const shared::AudioInputRequest& req, const std::string& app, UniqueFd& out) noexcept;
 
 // The inputs to list (ListSources): the built-in one first, then headsets'.
-struct Listed { std::string path, name; bool is_default; };
+// is_default: the one recordings come from now; chosen: the user's choice (not
+// automatic).
+struct Listed { std::string path, name; bool is_default; bool chosen = false; };
 [[nodiscard]] std::vector<Listed> inputs() noexcept;
 
 // The input chosen ("" = automatic: the newest headset's, else the built-in one).
 void setDefault(const std::string& path) noexcept;
+// Called (on whichever thread) when the inputs or the choice change: an input comes or
+// goes, or one is chosen. Set once, at start.
+void onChanged(std::function<void()> f) noexcept;
 [[nodiscard]] std::string defaultPath() noexcept;
 
 // Muted (MicMute): recordings get silence. Blocked (Privacy): every recording ends.

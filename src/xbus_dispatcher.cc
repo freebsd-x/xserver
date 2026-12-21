@@ -847,11 +847,15 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // OpenInput (the microphone, through the desktop) is gated the same way.
         const bool opens = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::OpenInput);
         const bool chooses = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::SetDefaultSource);
-        const Gate mic = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::ListSources) || opens
+        const bool lists = msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::ListSources);
+        // Settings lists the inputs and chooses one (its Microphone row) without being
+        // asked about the microphone: it records nothing.
+        const bool settings_app = (lists || chooses) && !client->isTrusted() && peer::isOneOf(client->fd(), {"settings"});
+        const Gate mic = (lists && !settings_app) || opens
                        ? gatePermission(client, *msg, PermissionStore::Microphone, "microphone") : Gate::Allow;
         if (mic == Gate::Held) {
             // waiting for the user's answer — replayed then
-        } else if (chooses && !client->isTrusted()) {
+        } else if (chooses && !client->isTrusted() && !settings_app) {
             // Which input everyone records from is the user's (Settings), not an app's.
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});
         } else if (mic == Gate::Deny) {

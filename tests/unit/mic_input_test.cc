@@ -171,6 +171,25 @@ TEST(MicInput, AHeadsetIsUsedWhileItsThere) {
     EXPECT_EQ(mic::inputs().size(), 1u);
 }
 
+TEST(MicInput, ChangesAreTold) {
+    fresh();
+    std::atomic<int> told{0};
+    mic::onChanged([&] { ++told; });
+    Headset h;
+    mic::addSource(h.source());
+    EXPECT_EQ(told.load(), 1);
+    EXPECT_FALSE(mic::inputs()[1].chosen);           // (used, automatically)
+    EXPECT_TRUE(mic::inputs()[1].is_default);
+    mic::setDefault("/dev/dsp");
+    EXPECT_EQ(told.load(), 2);
+    EXPECT_TRUE(mic::inputs()[0].chosen);
+    EXPECT_TRUE(mic::inputs()[0].is_default);
+    EXPECT_FALSE(mic::inputs()[1].is_default);
+    mic::removeSource("bt:84ac6044106d");
+    EXPECT_EQ(told.load(), 3);
+    mic::onChanged({});
+}
+
 TEST(MicInput, ChoosingAndFailing) {
     fresh();
     Headset h;

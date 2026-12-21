@@ -59,6 +59,7 @@ void AudioService::writeMixerVolume(int level) noexcept {
 // ── DSP init / shutdown ───────────────────────────────────────────────────────
 
 bool AudioService::init() noexcept {
+    mic::onChanged([this] { broadcastVolumeChanged(); });   // (inputs came, went, or were chosen: Settings follows)
     if (running_) return true;
 
     dsp_fd_ = ::open(silent_ ? "/dev/null" : default_sink_path_.c_str(), O_WRONLY | O_NONBLOCK);
@@ -161,7 +162,7 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
             std::strncpy(dev.path_, in.path.c_str(), sizeof(dev.path_) - 1);
             std::strncpy(dev.name_, in.name.c_str(), sizeof(dev.name_) - 1);
             dev.channels_ = 1;
-            dev.is_default_ = in.is_default ? 1u : 0u;
+            dev.is_default_ = (in.is_default ? 1u : 0u) | (in.chosen ? 2u : 0u);
             devices.push_back(dev);
         }
         return devices;
@@ -549,8 +550,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         AudioDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
-        mic::setDefault(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));
-        broadcastVolumeChanged();   // (the device lists changed)
+        mic::setDefault(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));   // (it tells: onChanged)
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

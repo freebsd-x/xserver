@@ -49,9 +49,18 @@ struct State {
     std::atomic<int> builtin_running{0};
     std::atomic<bool> muted{false};
     std::atomic<bool> silent{false};
+    std::function<void()> changed;
 };
 
+
 State& state() { static State s; return s; }
+
+void tellChanged() {
+    State& s = state();
+    std::function<void()> f;
+    { std::lock_guard l(s.m); f = s.changed; }
+    if (f) f();
+}
 
 // What automatic means now: the newest headset's, else the built-in one. (s.m held)
 std::string defaultLocked(const State& s) {
@@ -165,10 +174,13 @@ void Resampler::convert(std::span<const int16_t> in, std::vector<int16_t>& out) 
 
 void addSource(Source src) noexcept {
     State& s = state();
-    std::lock_guard l(s.m);
-    std::erase_if(s.sources, [&](const Source& o) { return o.path == src.path; });
-    std::cout << "[mic] input " << src.name << " (" << src.path << ") there\n";
-    s.sources.push_back(std::move(src));
+    {
+        std::lock_guard l(s.m);
+        std::erase_if(s.sources, [&](const Source& o) { return o.path == src.path; });
+        std::cout << "[mic] input " << src.name << " (" << src.path << ") there\n";
+        s.sources.push_back(std::move(src));
+    }
+    tellChanged();
 }
 
 void removeSource(const std::string& path) noexcept {
@@ -182,6 +194,7 @@ void removeSource(const std::string& path) noexcept {
     }
     if (stop) stop();
     std::cout << "[mic] input " << path << " gone\n";
+    tellChanged();
 }
 
 void deliver(const std::string& path, std::span<const int16_t> mono, uint32_t rate) noexcept {
@@ -256,8 +269,8 @@ std::vector<Listed> inputs() noexcept {
     State& s = state();
     std::lock_guard l(s.m);
     const std::string def = defaultLocked(s);
-    std::vector<Listed> v{{kBuiltinPath, kBuiltinName, def == kBuiltinPath}};
-    for (const auto& src : s.sources) v.push_back({src.path, src.name, def == src.path});
+    std::vector<Listed> v{{kBuiltinPath, kBuiltinName, def == kBuiltinPath, s.chosen == kBuiltinPath}};
+    for (const auto& src : s.sources) v.push_back({src.path, src.name, def == src.path, s.chosen == src.path});
     return v;
 }
 
@@ -276,6 +289,13 @@ void setDefault(const std::string& path) noexcept {
         for (const auto& p : paths) if (auto stop = stopIfUnusedLocked(s, p)) stops.push_back(std::move(stop));
     }
     for (auto& stop : stops) stop();
+    tellChanged();
+}
+
+void onChanged(std::function<void()> f) noexcept {
+    State& s = state();
+    std::lock_guard l(s.m);
+    s.changed = std::move(f);
 }
 
 std::string defaultPath() noexcept {
