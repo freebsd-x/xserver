@@ -218,6 +218,7 @@ inline std::vector<std::string> addArgv(const Where& w, const NewPerson& p) {
     for (std::string_view s : {"useradd", "-n"}) a.emplace_back(s);
     a.emplace_back(p.login);
     a.emplace_back("-m");
+    a.emplace_back("-M"); a.emplace_back("0700");   // their files are theirs alone (pw's default is 0755)
     a.emplace_back("-c");
     a.emplace_back(p.full_name);
     a.emplace_back("-s");
