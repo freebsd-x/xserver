@@ -1742,15 +1742,27 @@ int main(int argc, char** argv) {
     // Drain a possibly-pending page flip so the restore modeset isn't -EBUSY.
     if (g_flip_pending) drainDrmEvents(drm_ptr, 100);
 
+    // Signed in or out, with xsessiond starting the next one: it keeps the VT and
+    // our last frame until that has drawn its own. (Not when stopped by a signal,
+    // or starting again in the same session: the console then, as ever.)
+    const bool held = g_native_vt && drm_ptr && g_exit_code == 0 && g_stop_signal == 0
+                      && (sign_in_only || g_own_session) && g_native_vt->holdScreen(drm_ptr->consoleScreens());
+    if (held) {
+        std::cout << "[teardown] the screen stays as it is for the next one\n" << std::flush;
+        drm_ptr->leaveOnScreen();
+    }
+
     // Put the console's framebuffer back on screen ourselves, before our
     // framebuffers are freed (freeing the one on screen would blank it first).
     // The kernel doesn't do this when we close the device.
-    if (drm_ptr) drm_ptr->restoreSavedCrtcs();
-    releaseFbCache(drm_ptr);
+    if (drm_ptr && !held) {
+        drm_ptr->restoreSavedCrtcs();
+        releaseFbCache(drm_ptr);
+    }
 
     // Restore the saved console CRTC and drop DRM master. ~DrmDevice's per-device
     // closeDevice is now a no-op (beginShutdown), so this does not block.
-    std::cout << "[teardown] restoring console (CRTC + drop master)...\n" << std::flush;
+    if (!held) std::cout << "[teardown] restoring console (CRTC + drop master)...\n" << std::flush;
     drm.reset();
 
     // Close the seat: dropping the xsessiond connection ends our device leases

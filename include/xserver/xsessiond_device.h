@@ -74,6 +74,12 @@ public:
     // Switch to VT n (1-based), for Ctrl+Alt+Fn. Only after takeSeat().
     std::expected<void, std::error_code> switchVt(int n) noexcept;
 
+    // About to end with another compositor to follow: xsessiond keeps the VT and
+    // our last frame on screen for it. `console`: what the text console had there
+    // (formatConsoleScreens). true: leave the display alone. false: put the
+    // console back. Waits a second at most.
+    bool holdScreen(const std::string& console) noexcept;
+
     // Whether a SeatDisable/SeatEnable read while waiting for a reply is still
     // to be handled (dispatch() handles it). The event loop polls this, since
     // the socket won't read as ready for an event already taken off it.

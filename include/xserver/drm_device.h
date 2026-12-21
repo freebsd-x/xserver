@@ -191,9 +191,16 @@ public:
     // state instead of a black/frozen last-frame. Idempotent.
     void restoreSavedCrtcs() noexcept;
 
+    // For handing the screen to the next compositor (HoldScreen): what the
+    // console had on each CRTC, and leaving our last frame up, with nothing
+    // restored or freed (xsessiond keeps the device open; call before ending).
+    [[nodiscard]] std::string consoleScreens() const;
+    void leaveOnScreen() noexcept;
+
 private:
     std::expected<void, std::error_code> enableAtomic() noexcept;
     void buildOutputAssignments(drmModeRes* res) noexcept;
+    void clearColour() noexcept;     // every CRTC's CTM off
 
     // Original CRTC scanout state captured before the first modeset, so it can
     // be reinstated on shutdown. Owns the drmModeCrtc* (freed on restore).
@@ -203,6 +210,9 @@ private:
         drmModeCrtc* crtc{nullptr};
     };
     std::vector<SavedCrtc> saved_crtcs_;
+    bool left_ = false;              // leaveOnScreen()
+    // The compositor before us' last frame, by CRTC: shown until our first one.
+    std::map<uint32_t, uint32_t> handed_;
 
     // Copy scanout's buffers, per output: one on screen, one to copy into.
     struct DumbFrame {

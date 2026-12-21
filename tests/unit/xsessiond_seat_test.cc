@@ -2,12 +2,15 @@
 // switch handshake, the ack timeout, ownership, and giving the console back.
 // The daemon end-to-end (real signals, real socket) is in xsessiond_smoke_test.
 
+#include "xserver/console_screen.h"
+#include "xserver/lid_state.h"
 #include "xserver/xsessiond_seat.h"
 
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
 
+using namespace fbx::xserver;
 using namespace fbx::xserver::xsessiond;
 
 namespace {
@@ -223,6 +226,96 @@ TEST(XsessiondSeat, DisconnectWhileSwitchedAway) {
     EXPECT_EQ(ops.calls, V{"restore"});
     seat.onAcquire();                                  // no owner now: ignored
     EXPECT_EQ(ops.calls, V{"restore"});
+}
+
+TEST(XsessiondSeat, HeldForTheNextOneNoConsoleBetween) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    EXPECT_EQ(seat.hold(8, 1000), -EPERM);             // not the owner
+    EXPECT_FALSE(seat.holding(7));
+    EXPECT_EQ(seat.hold(7, 1000), 1);
+    EXPECT_TRUE(seat.holding(7));
+    ops.calls.clear();
+    seat.onDisconnect(7);
+    EXPECT_EQ(seat.state(), SeatController::State::Held);
+    EXPECT_EQ(seat.owner(), -1);
+    EXPECT_EQ(seat.pollTimeoutMs(2000), 9000);
+    EXPECT_EQ(seat.take(9), 1);
+    EXPECT_TRUE(ops.calls.empty());                    // the VT never let go, nor claimed again
+    EXPECT_EQ(seat.pollTimeoutMs(2000), -1);
+    seat.onTick(60'000);
+    seat.onDisconnect(9);                              // that one crashed: the console
+    EXPECT_EQ(ops.calls, V{"restore"});
+}
+
+TEST(XsessiondSeat, HeldAndNobodyComes) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.hold(7, 1000);
+    ops.calls.clear();
+    seat.onDisconnect(7);
+    seat.onTick(10'999);
+    EXPECT_TRUE(ops.calls.empty());
+    seat.onTick(11'000);
+    EXPECT_EQ(ops.calls, V{"restore"});
+    EXPECT_EQ(seat.state(), SeatController::State::Idle);
+    EXPECT_EQ(seat.take(8), 1);
+    EXPECT_EQ(ops.calls, (V{"restore", "take 8"}));
+}
+
+TEST(XsessiondSeat, HeldThenSwitchedAwayOrStopped) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.hold(7, 0);
+    seat.onDisconnect(7);
+    ops.calls.clear();
+    seat.onReleaseRequest(100);
+    EXPECT_EQ(ops.calls, (V{"release", "restore"}));
+    seat.take(8);
+    seat.hold(8, 0);
+    seat.onDisconnect(8);
+    ops.calls.clear();
+    seat.shutdown();
+    EXPECT_EQ(ops.calls, V{"restore"});
+}
+
+TEST(XsessiondSeat, HoldAskedForAndNeverEnded) {
+    RecordingOps ops;
+    SeatController seat(ops);
+    seat.take(7);
+    seat.hold(7, 0);
+    seat.onTick(10'000);
+    EXPECT_FALSE(seat.holding(7));
+    EXPECT_EQ(seat.state(), SeatController::State::Active);
+    ops.calls.clear();
+    seat.onDisconnect(7);
+    EXPECT_EQ(ops.calls, V{"restore"});
+    seat.take(8);                                      // not while it's switched away
+    seat.onReleaseRequest(0);
+    EXPECT_EQ(seat.hold(8, 0), -EAGAIN);
+}
+
+TEST(ConsoleScreens, ThereAndBack) {
+    ConsoleScreen on{21, 23, 97, 0, 4, true, {}};
+    for (size_t i = 0; i < on.mode.size(); ++i) on.mode[i] = static_cast<uint8_t>(i * 7);
+    const std::vector<ConsoleScreen> all{on, ConsoleScreen{40, 41, 0, 0, 0, false, {}}};
+    const std::string t = formatConsoleScreens(all);
+    ASSERT_TRUE(parseConsoleScreens(t));
+    EXPECT_EQ(*parseConsoleScreens(t), all);
+    EXPECT_TRUE(parseConsoleScreens("")->empty());
+    for (const char* bad : {"21.23.97.0.0.", "0.1.1.0.0.;", "21.23.97.0.;", "21.23.97.0.0.zz;", "a.1.1.0.0.;", "21.23.-1.0.0.;", ";"})
+        EXPECT_FALSE(parseConsoleScreens(bad)) << bad;
+    std::string hexed = t;
+    hexed[t.find(';') - 1] = 'g';
+    EXPECT_FALSE(parseConsoleScreens(hexed));
+}
+
+TEST(LidState, AskedOfTheKernel) {
+    EXPECT_FALSE(lid::closed("dev.no_such_lid.0.state"));   // no lid: nothing to say
+    EXPECT_EQ(lid::closed("kern.osreldate"), false);        // (not 0: open)
 }
 
 } // namespace

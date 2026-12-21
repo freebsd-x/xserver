@@ -639,6 +639,18 @@ int main(int argc, char** argv) {
         auto next = XsessiondDeviceManager::create();
         check("seat: the next compositor can take the seat", next && (*next)->takeSeat());
         check("seat: ... and the VT is claimed again", count_line("take") == 2);
+
+        // Handing the screen over (HoldScreen): the VT stays taken in between.
+        check("hold: nonsense is refused", next && !(*next)->holdScreen("nonsense"));
+        auto shown = next ? (*next)->openDevice(cardfile) : std::unexpected(std::make_error_code(std::errc::io_error));
+        check("hold: the owner asks for it", next && (*next)->holdScreen("21.23.97.0.0.;"));
+        next = std::unexpected(std::make_error_code(std::errc::io_error));
+        auto after = XsessiondDeviceManager::create();
+        check("hold: the next compositor takes the seat", after && (*after)->takeSeat());
+        check("hold: no console in between", count_line("restore") == 1 && count_line("take") == 2);
+        check("hold: ... and it opens the display", after && (*after)->openDevice(cardfile).has_value());
+        after = std::unexpected(std::make_error_code(std::errc::io_error));
+        check("hold: that one ending gives the console back", wait_line("restore", 2, 2000));
     }
 
     // --- Liveness ---------------------------------------------------------------

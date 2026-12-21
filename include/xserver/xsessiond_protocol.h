@@ -81,6 +81,15 @@ enum class Opcode : uint16_t {
     // or -errno (-ENOSYS off, -EPERM not the sign-in screen, -EACCES no right
     // password first, -EBUSY not signing in now).
     LaunchSession = 11, // no fields                  → SessionResult
+    // HoldScreen: the seat's owner is about to end and another compositor will
+    // follow (the sign-in screen handing over, or a desktop signed out of): keep
+    // the VT and what is on the screen until it takes the seat, instead of the
+    // text console in between. Only with xsessiond_desktop on, only from the
+    // owner, with its VT in front. If nobody follows in kHoldMs the console
+    // comes back. field1 = the console's own screen (console_screen.h), passed
+    // to the next one. → SeatResult 1 (the owner then leaves the display as it
+    // is), or -errno (it puts the console back, as without this).
+    HoldScreen   = 12,  // field1=console screen      → SeatResult
 };
 
 enum class Reply : uint16_t {
@@ -99,7 +108,7 @@ enum class Reply : uint16_t {
     SeatEnable    = 7,  // serial = 0, result = 0 (push)
     // Privilege broker: result = 0 on success, or a negative errno-ish code.
     PrivilegedResult = 8,
-    // TakeSeat / SwitchVt reply — see those opcodes.
+    // TakeSeat / SwitchVt / HoldScreen reply — see those opcodes.
     SeatResult    = 9,
     Error         = 0xFFFF, // result = negative errno-ish code
 };

@@ -17,7 +17,9 @@
 //            → acknowledge, give DRM master back, push SeatEnable
 //
 // When the owner's connection closes — a clean exit or a crash — the console
-// is put back (text mode, normal keyboard, automatic switching).
+// is put back (text mode, normal keyboard, automatic switching). Unless it asked
+// for the screen to be held for the compositor that follows (hold): then the VT
+// stays ours, with no owner, until that one takes it or kHoldMs is up.
 
 #include "xserver/xsessiond_protocol.h"
 
@@ -66,8 +68,9 @@ public:
 
 class SeatController {
 public:
-    enum class State { Idle, Active, Releasing, Inactive };
+    enum class State { Idle, Active, Releasing, Inactive, Held };
     static constexpr int64_t kAckTimeoutMs = 2000;
+    static constexpr int64_t kHoldMs = 10'000;   // to end, and the next to start
 
     explicit SeatController(SeatOps& ops) noexcept : ops_(ops) {}
 
@@ -79,14 +82,30 @@ public:
     int32_t take(int fd) noexcept {
         if (owner_ == fd) return 1;
         if (owner_ >= 0) return -EBUSY;
-        if (!ops_.takeVt(fd)) return -EIO;
+        hold_ = false;
+        if (state_ != State::Held && !ops_.takeVt(fd)) return -EIO;   // (held: it's ours already)
         owner_ = fd;
         state_ = State::Active;
         return 1;
     }
 
+    // HoldScreen from connection fd: keep the VT for the next owner once this
+    // one has gone. 1 or a negative errno.
+    int32_t hold(int fd, int64_t now_ms) noexcept {
+        if (fd != owner_ || owner_ < 0) return -EPERM;
+        if (state_ != State::Active) return -EAGAIN;
+        hold_ = true;
+        hold_until_ms_ = now_ms + kHoldMs;
+        return 1;
+    }
+    // Will the screen be kept when fd's connection closes?
+    [[nodiscard]] bool holding(int fd) const noexcept {
+        return hold_ && fd == owner_ && state_ == State::Active;
+    }
+
     // The kernel wants the VT (someone switched away).
     void onReleaseRequest(int64_t now_ms) noexcept {
+        if (state_ == State::Held) { ops_.allowRelease(); letGo(); return; }
         if (state_ != State::Active) return;
         if (ops_.push(owner_, Reply::SeatDisable)) {
             state_ = State::Releasing;
@@ -104,12 +123,16 @@ public:
     // Called every loop pass: a release whose ack never came goes ahead anyway.
     void onTick(int64_t now_ms) noexcept {
         if (state_ == State::Releasing && now_ms >= deadline_ms_) finishRelease();
+        if (hold_ && now_ms >= hold_until_ms_) {
+            hold_ = false;                          // (it asked, and never ended)
+            if (state_ == State::Held) letGo();     // nobody came
+        }
     }
 
     // How long the event loop may sleep (ms), or -1 for no deadline.
     [[nodiscard]] int pollTimeoutMs(int64_t now_ms) const noexcept {
-        if (state_ != State::Releasing) return -1;
-        int64_t left = deadline_ms_ - now_ms;
+        if (state_ != State::Releasing && !hold_) return -1;
+        int64_t left = (state_ == State::Releasing ? deadline_ms_ : hold_until_ms_) - now_ms;
         return left <= 0 ? 0 : static_cast<int>(left);
     }
 
@@ -127,15 +150,18 @@ public:
     // daemon closes the connection's devices first, so the display is the
     // console's again by the time the VT goes back to text mode.
     void onDisconnect(int fd) noexcept {
-        if (fd != owner_) return;
+        if (fd != owner_ || owner_ < 0) return;
+        if (holding(fd)) { owner_ = -1; state_ = State::Held; return; }
         if (state_ == State::Releasing) ops_.allowRelease();   // don't strand the switch
-        ops_.restoreVt();
-        owner_ = -1;
-        state_ = State::Idle;
+        letGo();
     }
 
     // The daemon is stopping: hand the console back as if the owner had gone.
-    void shutdown() noexcept { if (owner_ >= 0) onDisconnect(owner_); }
+    void shutdown() noexcept {
+        hold_ = false;
+        if (state_ == State::Held) letGo();
+        else if (owner_ >= 0) onDisconnect(owner_);
+    }
 
     // SwitchVt from connection fd. Only the owner may switch.
     int32_t switchTo(int fd, int n) noexcept {
@@ -154,6 +180,14 @@ public:
     }
 
 private:
+    // The console back, and nobody's seat.
+    void letGo() noexcept {
+        ops_.restoreVt();
+        owner_ = -1;
+        hold_ = false;
+        state_ = State::Idle;
+    }
+
     void finishRelease() noexcept {
         ops_.quiesceDevices(owner_);
         ops_.allowRelease();
@@ -164,6 +198,8 @@ private:
     State    state_ = State::Idle;
     int      owner_ = -1;
     int64_t  deadline_ms_ = 0;
+    bool     hold_ = false;           // asked for, or Held
+    int64_t  hold_until_ms_ = 0;
 };
 
 } // namespace fbx::xserver::xsessiond

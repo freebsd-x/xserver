@@ -1,5 +1,6 @@
 #include "xserver/drm_device.h"
 #include <poll.h>
+#include "xserver/console_screen.h"
 #include "xserver/cursor_glyphs.h"
 #include "xserver/seat_manager.h"
 #include <iostream>
@@ -9,6 +10,7 @@
 #include <functional>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <libdrm/drm_fourcc.h>
@@ -44,6 +46,10 @@ DrmDevice::DrmDevice(UniqueFd fd, ISeatManager* seat_manager, int device_id) noe
 }
 
 DrmDevice::~DrmDevice() noexcept {
+    if (left_) {                     // the last frame stays: only master goes
+        (void)drmDropMaster(fd_.get());
+        return;
+    }
     // Release cursor dumb buffer
     if (cursor_.mapped && cursor_.mapped != MAP_FAILED) {
         munmap(cursor_.mapped, kCursorSize * cursor_.pitch);
@@ -75,7 +81,27 @@ DrmDevice::~DrmDevice() noexcept {
     }
 }
 
-void DrmDevice::restoreSavedCrtcs() noexcept {
+std::string DrmDevice::consoleScreens() const {
+    static_assert(sizeof(drmModeModeInfo) == ConsoleScreen::kModeBytes);
+    std::vector<ConsoleScreen> all;
+    for (const auto& s : saved_crtcs_) {
+        if (!s.crtc) continue;
+        ConsoleScreen c{s.crtc_id, s.connector_id, s.crtc->buffer_id, s.crtc->x, s.crtc->y, s.crtc->mode_valid != 0, {}};
+        if (c.on) std::memcpy(c.mode.data(), &s.crtc->mode, c.mode.size());
+        all.push_back(c);
+    }
+    return formatConsoleScreens(all);
+}
+
+void DrmDevice::leaveOnScreen() noexcept {
+    clearColour();
+    for (auto& s : saved_crtcs_)
+        if (s.crtc) drmModeFreeCrtc(s.crtc);
+    saved_crtcs_.clear();
+    left_ = true;
+}
+
+void DrmDevice::clearColour() noexcept {
     // Reset any colour transform we applied (NightLight warm tint / ColorFilter)
     // before handing the seat back — drmModeSetCrtc restores the scanout mode and
     // framebuffer but NOT the CRTC's CTM, so without this the text console is left
@@ -91,7 +117,10 @@ void DrmDevice::restoreSavedCrtcs() noexcept {
             drmModeAtomicFree(req);
         }
     }
+}
 
+void DrmDevice::restoreSavedCrtcs() noexcept {
+    clearColour();
     for (auto& s : saved_crtcs_) {
         if (!s.crtc) continue;
         // drmModeSetCrtc reprograms the CRTC with the saved mode + framebuffer
@@ -275,8 +304,25 @@ void DrmDevice::buildOutputAssignments(drmModeRes* res) noexcept {
         for (const auto& s : saved_crtcs_)
             if (s.crtc_id == chosen_crtc_id) { already_saved = true; break; }
         if (!already_saved) {
-            if (drmModeCrtc* prev = drmModeGetCrtc(fd_.get(), chosen_crtc_id))
-                saved_crtcs_.push_back({chosen_crtc_id, conn_obj.id_, prev});
+            if (drmModeCrtc* prev = drmModeGetCrtc(fd_.get(), chosen_crtc_id)) {
+                uint32_t conn = conn_obj.id_;
+                // Handed the screen by another compositor: its frame is up, not
+                // the console's, which came with it.
+                const char* passed = std::getenv(kConsoleScreenEnv);
+                if (const auto console = parseConsoleScreens(passed ? passed : ""))
+                    for (const auto& c : *console) {
+                        if (c.crtc != chosen_crtc_id) continue;
+                        if (prev->mode_valid && prev->buffer_id != 0 && prev->buffer_id != c.fb)
+                            handed_[chosen_crtc_id] = prev->buffer_id;
+                        conn = c.connector;
+                        prev->buffer_id = c.fb;
+                        prev->x = c.x;
+                        prev->y = c.y;
+                        prev->mode_valid = c.on ? 1 : 0;
+                        if (c.on) std::memcpy(&prev->mode, c.mode.data(), c.mode.size());
+                    }
+                saved_crtcs_.push_back({chosen_crtc_id, conn, prev});
+            }
         }
 
         std::cout << "[xserver] Output " << (outputs_.size() - 1)
@@ -511,6 +557,10 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
         if (auto t = copyTarget(oi)) first_fb = (*t)->frames[(*t)->next ^ 1].fb_id;
         else std::cerr << "[xserver] Output " << oi << ": no buffers for a first picture: "
                        << t.error().message() << "\n";
+        // Handed the screen: what's on it stays till we have drawn (once; if it
+        // won't do, another size say, ours then).
+        uint32_t kept_fb = 0;
+        if (auto h = handed_.find(out.crtc_id); h != handed_.end()) { kept_fb = h->second; handed_.erase(h); }
         // Create mode blob from the connector's preferred mode.
         uint32_t mode_blob_id = 0;
         drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);
@@ -540,8 +590,9 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
             if (conn_obj_ptr)
                 drmModeAtomicAddProperty(req, out.connector_id,
                     getPropertyId(*conn_obj_ptr, "CRTC_ID"), out.crtc_id);
-            if (first_fb != 0)
-                addPlaneProps(req, out, first_fb);
+            const uint32_t show = kept_fb != 0 ? kept_fb : first_fb;
+            if (show != 0)
+                addPlaneProps(req, out, show);
             else
                 drmModeAtomicAddProperty(req, out.plane_id,
                     getPropertyId(planes_[out.plane_index], "CRTC_ID"), out.crtc_id);
@@ -549,6 +600,7 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
             // commitAtomic frees req internally — safe because we reallocate each loop
             success = commitAtomic(req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
             if (success) break;
+            if (kept_fb != 0 && errno != EBUSY) { kept_fb = 0; continue; }
             if (errno == EBUSY || errno == EINVAL) {
                 std::cerr << "[xserver] Output " << enabled
                           << " sync backoff attempt " << (attempt + 1) << "...\n";

@@ -25,6 +25,7 @@
 #include "xserver/xsessiond_protocol.h"
 #include "xserver/xsessiond_seat.h"
 #include "xserver/xsessiond_desktop.h"
+#include "xserver/console_screen.h"
 #include "xserver/priv_ops.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
@@ -85,6 +86,8 @@ extern char** environ;
 namespace {
 
 using namespace fbx::xserver::xsessiond;
+using fbx::xserver::ConsoleScreen;
+using fbx::xserver::parseConsoleScreens;
 
 // Device-node allowlist (phase 2a). A brokered OpenDevice may only hand out fds
 // for real seat devices, never arbitrary files — the path is realpath()'d and
@@ -1335,6 +1338,62 @@ int peer_vt(int fd) {
     return vtFromTtyName(name);
 }
 
+// The screen held between two compositors (HoldScreen). The display device the
+// last one had stays open here, and with it its last frame: closed, the kernel
+// would blank the display. Let go a little after the next one has the seat.
+constexpr int64_t kHeldAfterMs = 5000;
+std::vector<int> g_held;             // the devices
+int64_t g_held_until = 0;            // 0: until someone takes the seat
+std::string g_console_screen;        // what the console had (console_screen.h)
+
+void dropHeld() {
+    for (int fd : g_held) ::close(fd);
+    g_held.clear();
+    g_held_until = 0;
+}
+
+// Keep the ending compositor's display devices (master was theirs to give up;
+// if it hasn't, it is now, or the next one couldn't have it).
+void keepScreen(Session& s) {
+    dropHeld();
+    for (auto it = s.devices.begin(); it != s.devices.end();) {
+        if (s.kinds[it->first] != 'd') { ++it; continue; }
+        (void)::ioctl(it->second, kDrmDropMaster, 0);
+        g_held.push_back(it->second);
+        s.kinds.erase(it->first);
+        it = s.devices.erase(it);
+    }
+}
+
+// Nobody followed: the console's own framebuffer back on the display, through
+// the held device (the last compositor left that to us), and that closed.
+void consoleOnScreen() {
+    struct ModeCrtc {                // drm_mode.h's drm_mode_crtc
+        uint64_t connectors;
+        uint32_t count, crtc, fb, x, y, gamma, mode_valid;
+        uint8_t  mode[ConsoleScreen::kModeBytes];
+    };
+    static_assert(sizeof(ModeCrtc) == 104);
+    constexpr unsigned long kSetCrtc = _IOWR('d', 0xA2, ModeCrtc);
+    const auto screens = parseConsoleScreens(g_console_screen);
+    for (int fd : g_held) {
+        if (!screens || ::ioctl(fd, kDrmSetMaster, 0) != 0) continue;
+        for (const auto& s : *screens) {
+            uint32_t connector = s.connector;
+            ModeCrtc m{};
+            m.crtc = s.crtc; m.fb = s.fb; m.x = s.x; m.y = s.y;
+            if (s.on) {
+                m.connectors = reinterpret_cast<uintptr_t>(&connector);
+                m.count = m.mode_valid = 1;
+                std::memcpy(m.mode, s.mode.data(), s.mode.size());
+            }
+            if (::ioctl(fd, kSetCrtc, &m) != 0) std::perror("xsessiond: the console's screen back");
+        }
+        (void)::ioctl(fd, kDrmDropMaster, 0);
+    }
+    dropHeld();
+}
+
 class NativeSeatOps final : public SeatOps {
 public:
     bool takeVt(int owner_fd) override {
@@ -1451,6 +1510,7 @@ private:
 public:
 
     void restoreVt() override {
+        if (!g_held.empty()) consoleOnScreen();
         if (!g_fake_vt_log.empty()) { fake_log("restore"); return; }
         if (vt_fd_ < 0) return;
         (void)::ioctl(vt_fd_, KDSKBMODE, saved_kbmode_ == K_CODE ? K_XLATE : saved_kbmode_);
@@ -1721,6 +1781,7 @@ pid_t spawnAs(const Who& w, bool greeter, const std::vector<std::string>& pam_en
     }
     const bool test = !g_desktop_test.empty();
     std::vector<std::string> env = desktopEnvironment(w.login, w.home, w.shell, dir, pam_env);
+    if (!g_console_screen.empty()) env.push_back(std::string(fbx::xserver::kConsoleScreenEnv) + "=" + g_console_screen);
     if (test) {
         env.push_back("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin");
         for (const auto& kv : g_desktop_test_env) env.push_back(kv);
@@ -1936,6 +1997,24 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         send_reply(fd, hdr.serial, Reply::SessionResult, 1);
         break;
 
+    case Opcode::HoldScreen: {
+        // (The seat's fake console, in tests, has no desktops of ours to follow.)
+        const auto st = g_desktop.state();
+        const bool follows = !g_fake_vt_log.empty() || st == DesktopController::State::HandingOver ||
+                             st == DesktopController::State::Desktop;
+        int32_t res = -EINVAL;
+        if (!follows) res = -ENOSYS;
+        else if (hdr.field1_len <= kMaxField && sizeof(RequestHeader) + hdr.field1_len <= n) {
+            std::string screen(reinterpret_cast<const char*>(buf + sizeof(RequestHeader)), hdr.field1_len);
+            if (parseConsoleScreens(screen)) {
+                res = g_seat.hold(fd, now_ms());
+                if (res == 1) g_console_screen = std::move(screen);
+            }
+        }
+        send_reply(fd, hdr.serial, Reply::SeatResult, res);
+        break;
+    }
+
     case Opcode::OpenDevice: {
         if (hdr.field1_len == 0 || hdr.field1_len > kMaxField ||
             sizeof(RequestHeader) + hdr.field1_len > n) {
@@ -1990,6 +2069,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
 
     case Opcode::TakeSeat:
         send_reply(fd, hdr.serial, Reply::SeatResult, g_seat.take(fd));
+        if (!g_held.empty() && g_seat.owner() == fd && g_held_until == 0) g_held_until = now_ms() + kHeldAfterMs;
         break;
 
     case Opcode::SwitchVt: {
@@ -2176,6 +2256,7 @@ int main() {
     // devices), drop from the map, close the fd.
     auto drop = [&](int fd) {
         if (auto it = sessions.find(fd); it != sessions.end()) {
+            if (g_seat.holding(fd)) keepScreen(it->second);
             session_teardown(it->second);          // devices closed first...
             sessions.erase(it);
         }
@@ -2200,6 +2281,10 @@ int main() {
         int timeout = g_seat.pollTimeoutMs(now_ms());
         if (const int64_t due = g_desktop.due(); due >= 0) {
             const int wait = static_cast<int>(std::max<int64_t>(0, due - now_ms()));
+            timeout = timeout < 0 ? wait : std::min(timeout, wait);
+        }
+        if (g_held_until > 0) {
+            const int wait = static_cast<int>(std::max<int64_t>(0, g_held_until - now_ms()));
             timeout = timeout < 0 ? wait : std::min(timeout, wait);
         }
         if (::poll(pfds.data(), pfds.size(), timeout) < 0) {
@@ -2238,6 +2323,7 @@ int main() {
             return 0;
         }
         g_seat.onTick(now_ms());
+        if (g_held_until > 0 && now_ms() >= g_held_until) dropHeld();   // (the next one has drawn)
 
         // Accept new connections first.
         if (pfds[0].revents & POLLIN) {

@@ -7,6 +7,7 @@
 #include "xserver/xsessiond_protocol.h"
 
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <cerrno>
 #include <cstdlib>
@@ -225,6 +226,14 @@ std::expected<void, std::error_code> XsessiondDeviceManager::switchVt(int n) noe
     if (res == kReplyError) return std::unexpected(std::make_error_code(std::errc::io_error));
     if (res < 0) return std::unexpected(std::error_code(-res, std::generic_category()));
     return {};
+}
+
+bool XsessiondDeviceManager::holdScreen(const std::string& console) noexcept {
+    if (console.size() > kMaxField) return false;
+    const struct timeval most{1, 0};           // (we're ending: a stuck daemon mustn't stop us)
+    (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof(most));
+    return send_request(fd_, Opcode::HoldScreen, 6, console) &&
+           recv_reply(fd_, Reply::SeatResult, pending_) == 1;
 }
 
 void XsessiondDeviceManager::handleActivation(uint16_t reply) noexcept {

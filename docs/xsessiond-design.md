@@ -760,9 +760,18 @@ exit 75 (xsession restart) → the same user's desktop again, no greeter
   render node itself, so the sign-in screen and every person need `video`:
   Accounts puts each person it adds in it (and administrators in `wheel`).
   People made before need `pw groupmod video -m <login>`. The greeter needs no rights of its own:
-  devices come through xsessiond, and the user list and pictures are read as
-  they are now (pictures in homes that aren't world-readable: xsessiond hands
-  them over, as for Accounts).
+  devices come through xsessiond, and the pictures are xsessiond's own copies
+  in `/var/db/freebsd-x/faces`, so homes needn't be readable.
+- **No console in between.** A compositor ending because someone signed in or
+  out asks for `HoldScreen` first: xsessiond keeps the VT, and the display
+  device open with the last frame on it, until the next one has taken the seat
+  and drawn (it keeps that frame up till then). What the console had on the
+  display goes along (`FBX_CONSOLE_SCREEN`), so the last to end can put it
+  back. If none follows in 10 s, xsessiond puts it back itself. Crashes,
+  signals and Ctrl+Alt+Esc bring the console up as before.
+- **Private homes.** Accounts makes each home 0700 (`pw useradd -M 0700`);
+  pw's default, 0755, lets every person read the others' files. Homes made
+  before need `chmod 700` once.
 - **One seat owner.** xsessiond already lets one compositor hold the seat. A
   session's compositor may take it only if xsessiond started it (its pid) or
   it is the same uid; the greeter's TakeSeat is refused while a session holds
