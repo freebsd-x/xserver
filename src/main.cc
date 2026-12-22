@@ -547,8 +547,9 @@ int main(int argc, char** argv) {
     LOG_INFO("Starting freebsdx master server...");
 
     // Each app's data where it's kept now (shared/app_data.h): what was scattered in
-    // the home folder is moved, once, before anything opens it.
-    fbx::shared::appdata::moveOld();
+    // the home folder is moved, once, before anything opens it. (Where an old copy was
+    // still there beside the new one, what was kept is said in the log.)
+    for (const auto& told : fbx::shared::appdata::moveOld()) fbx::event::info("App data: " + told);
 
     // Dump a backtrace to the log + the desktop folder's crashes on a fatal fault, then
     // re-raise for a core. Installed before anything else can crash.

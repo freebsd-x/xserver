@@ -1,9 +1,10 @@
 // Each app's data folder (shared/app_data.h): where it is, and the old files moved
-// into it once, never over what's there.
+// into it once; where both are there, nothing lost.
 #include "shared/app_data.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -72,12 +73,53 @@ TEST_F(AppData, OldFilesAreMovedOnce) {
     EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme"), "dark");
 }
 
-TEST_F(AppData, WhatIsThereAlreadyIsNeverOverwritten) {
+// (Where both are there: a program from before the move kept writing the old place.)
+TEST_F(AppData, ANewerOldCopyIsUsedAndTheOneItReplacesKept) {
     put(".local/share/freebsdx/desktop/theme", "new");
+    put(".freebsdx-theme", "newer");
+    const auto past = fs::last_write_time(home_ / ".freebsdx-theme") - std::chrono::hours(1);
+    fs::last_write_time(home_ / ".local/share/freebsdx/desktop/theme", past);
+    const auto told = appdata::moveOld();
+    EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme"), "newer");
+    EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme.bak"), "new");
+    EXPECT_FALSE(fs::exists(home_ / ".freebsdx-theme"));
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_NE(told[0].find("theme.bak"), std::string::npos) << told[0];
+}
+
+TEST_F(AppData, AnOlderOldCopyIsKeptBesideAndNothingReplaced) {
     put(".freebsdx-theme", "old");
-    appdata::moveOld();
+    put(".local/share/freebsdx/desktop/theme", "new");
+    const auto past = fs::last_write_time(home_ / ".local/share/freebsdx/desktop/theme") - std::chrono::hours(1);
+    fs::last_write_time(home_ / ".freebsdx-theme", past);
+    put(".local/share/freebsdx/desktop/theme.left", "an earlier one");   // (not over it either)
+    const auto told = appdata::moveOld();
     EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme"), "new");
-    EXPECT_EQ(read(home_ / ".freebsdx-theme"), "old");          // (left as it was)
+    EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme.left"), "an earlier one");
+    EXPECT_EQ(read(home_ / ".local/share/freebsdx/desktop/theme.left2"), "old");
+    EXPECT_FALSE(fs::exists(home_ / ".freebsdx-theme"));
+    EXPECT_EQ(told.size(), 1u);
+}
+
+TEST_F(AppData, FoldersAreMergedFileByFileAndTheSameIsJustRemoved) {
+    // The Browser's: tabs newer in the old place, history the same, a file only there.
+    const fs::path now = home_ / ".local/share/freebsdx/com.freebsdx.browser/browser";
+    put(".local/share/freebsdx/com.freebsdx.browser/browser/session", "tabs");
+    put(".local/share/freebsdx/com.freebsdx.browser/browser/history", "same");
+    fs::last_write_time(now / "session", fs::last_write_time(now / "session") - std::chrono::hours(1));
+    put(".freebsdx/browser/session", "more tabs");
+    put(".freebsdx/browser/history", "same");
+    put(".freebsdx/browser/only-here", "x");
+    const auto told = appdata::moveOld();
+    EXPECT_EQ(read(now / "session"), "more tabs");
+    EXPECT_EQ(read(now / "session.bak"), "tabs");
+    EXPECT_EQ(read(now / "history"), "same");
+    EXPECT_FALSE(fs::exists(now / "history.bak"));
+    EXPECT_FALSE(fs::exists(now / "history.left"));
+    EXPECT_EQ(read(now / "only-here"), "x");
+    EXPECT_FALSE(fs::exists(home_ / ".freebsdx"));               // (all of it settled: gone)
+    EXPECT_EQ(told.size(), 1u);                                   // (only the tabs needed saying)
+    EXPECT_TRUE(appdata::moveOld().empty());                     // (again: nothing to do)
 }
 
 TEST_F(AppData, AskingForOneMovesItsOldOneFirst) {
