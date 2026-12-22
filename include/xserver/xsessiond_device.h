@@ -83,6 +83,9 @@ public:
     // Switching user: this desktop (in front, locked) goes behind and the
     // sign-in screen comes. 1, or a negative errno (-EPERM not in front, …).
     int32_t showSignIn() noexcept;
+    // How many other people have a desktop open (to warn before shutting down),
+    // or a negative errno (-ENOSYS: one desktop at a time here).
+    int32_t othersSignedIn() noexcept;
     // Called when this desktop comes back in front because its owner signed in
     // again at the sign-in screen (after the SeatEnable): it may unlock.
     void setOnFront(ActivationFn on_front) noexcept { on_front_ = std::move(on_front); }

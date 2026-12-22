@@ -2124,6 +2124,16 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         send_reply(fd, hdr.serial, Reply::SeatResult, showSignIn(fd));
         break;
 
+    case Opcode::Others: {
+        if (!g_desktop_on) { send_reply(fd, hdr.serial, Reply::SeatResult, -ENOSYS); break; }
+        const pid_t peer = fbx::xserver::peer::pid(fd);
+        const pid_t sid = peer > 0 ? ::getsid(peer) : -1;
+        int mine = 0, others = 0;
+        for (const auto& u : g_desktop.users()) ++(g_desktop.pidOf(u) == sid ? mine : others);
+        send_reply(fd, hdr.serial, Reply::SeatResult, mine ? others : -EPERM);
+        break;
+    }
+
     case Opcode::Sessions: {
         // Who's signed in is the sign-in screen's to know, nobody else's.
         if (!g_desktop_on || !fromSignIn(fd)) { send_reply(fd, hdr.serial, Reply::Error, -EPERM); break; }

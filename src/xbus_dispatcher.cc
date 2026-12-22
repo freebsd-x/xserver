@@ -237,8 +237,9 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return from({"taskmanager"});
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands
         return from({"terminal"});
-    if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only
-        return from({"xsession"});
+    if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only; switching
+        return from({"xsession"}) ||       // user also from the lock screen's button
+               ((is(DesktopSessionOpcode::SwitchUser) || is(DesktopSessionOpcode::Info)) && from({"lockscreen"}));
     if (svc == "com.freebsdx.AppManager")
         return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
                from({"appmanager"});
@@ -912,6 +913,13 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Switch user asked for");
             SessionService::switchUser();
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Info)) {
+            const auto [can, others] = SessionService::info();
+            shared::DesktopSessionInfo info{};
+            info.can_switch_ = can ? 1u : 0u;
+            info.others_ = others;
+            std::memcpy(response.payload_, &info, sizeof(info));
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {

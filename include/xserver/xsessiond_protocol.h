@@ -107,6 +107,9 @@ enum class Opcode : uint16_t {
     // screen to mark them. Only from the sign-in screen. → Sessions: result =
     // how many bytes follow the header, the logins one a line; or Error.
     Sessions     = 15,  // no fields                  → Sessions
+    // Others: how many other people have a desktop open, for a desktop to warn
+    // before shutting down. Only from a desktop. → SeatResult: the count, or -EPERM.
+    Others       = 16,  // no fields                  → SeatResult
 };
 
 enum class Reply : uint16_t {

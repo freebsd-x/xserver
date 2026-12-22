@@ -7,6 +7,8 @@
 //                          and the sign-in screen comes back
 //   xsession switch-user   your desktop locks and stays open behind; the
 //                          sign-in screen comes, for someone else (or you again)
+//   xsession who        whether this desktop can switch user, and how many
+//                          others are signed in
 //
 // Works in a Terminal on the desktop or from the console it was started on. The
 // compositor takes this from this binary only (it checks who's asking). Programs
@@ -28,8 +30,8 @@
 
 int main(int argc, char** argv) {
     const std::string_view what = argc == 2 ? argv[1] : "";
-    if (what != "stop" && what != "restart" && what != "sign-out" && what != "switch-user") {
-        std::fprintf(stderr, "usage: xsession stop|restart|sign-out|switch-user\n");
+    if (what != "stop" && what != "restart" && what != "sign-out" && what != "switch-user" && what != "who") {
+        std::fprintf(stderr, "usage: xsession stop|restart|sign-out|switch-user|who\n");
         return 2;
     }
     fbx::shared::XBusMessage msg{};
@@ -38,7 +40,7 @@ int main(int argc, char** argv) {
     std::strncpy(msg.service_name_, "com.freebsdx.Session", sizeof(msg.service_name_) - 1);
     using Op = fbx::shared::DesktopSessionOpcode;
     msg.opcode_ = static_cast<uint32_t>(what == "restart" ? Op::Restart : what == "sign-out" ? Op::SignOut :
-                                        what == "switch-user" ? Op::SwitchUser : Op::Stop);
+                                        what == "switch-user" ? Op::SwitchUser : what == "who" ? Op::Info : Op::Stop);
 
     const std::string sock_path = fbx::xserver::desktopSocket();   // (your own desktop's)
     const char* path = sock_path.c_str();
@@ -65,6 +67,12 @@ int main(int argc, char** argv) {
     if (!answered) {
         std::fprintf(stderr, "xsession: the desktop didn't take it (is this out/xsession?)\n");
         return 1;
+    }
+    if (what == "who") {
+        fbx::shared::DesktopSessionInfo info{};
+        std::memcpy(&info, reply.payload_, sizeof(info));
+        std::printf("Switch user: %s\nOthers signed in: %u\n", info.can_switch_ ? "yes" : "no", info.others_);
+        return 0;
     }
     std::printf("%s\n", what == "restart" ? "Restarting the desktop..." : what == "sign-out" ? "Signing out..." :
                         what == "switch-user" ? "Switching user..." : "Stopping the desktop...");

@@ -358,7 +358,7 @@ void AudioService::audioThreadLoop() noexcept {
         }
 
         for (auto& [path, o] : outputs) {
-            if (!o.used) continue;
+            if (!o.used || behind_) continue;
             o.equalizer.process(o.mix.data(), mix_frames);
             if (MonoAudioService::isEnabled()) monoMix(o.mix.data(), mix_frames, MonoAudioService::balance());
             for (size_t i = 0; i < mix_frames * 2; ++i)

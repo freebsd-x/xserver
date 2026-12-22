@@ -460,8 +460,17 @@ static void switchUserTick() {
     }
     g_switch_due = false;
     const int32_t r = g_native_vt ? g_native_vt->showSignIn() : -ENODEV;
-    if (r == 1) fbx::event::info("Switched user: this desktop is open behind, locked");
-    else fbx::event::warn("Switch user refused by xsessiond (" + std::to_string(r) + ")");
+    if (r == 1) {
+        fbx::event::info("Switched user: this desktop is open behind, locked");
+        // Behind: nothing heard (players paused), and no dimming, locking or
+        // sleeping on its timers: the desktop in front has the machine.
+        SessionService::setBehind(true);
+        AudioService::getInstance().setBehind(true);
+        MediaPlayerService::broadcastMediaKey(1);   // (pause)
+        fbx::event::info("Behind: sound off, players paused, idle and battery timers stopped");
+    } else {
+        fbx::event::warn("Switch user refused by xsessiond (" + std::to_string(r) + ")");
+    }
 }
 // A headless desktop xsessiond started in a test takes a pretend seat (FBX_TEST_SEAT:
 // a scratch device it may open), so switching user can be tried without a screen.
@@ -990,6 +999,11 @@ int main(int argc, char** argv) {
         g_switch_since = std::chrono::steady_clock::now();
         g_switch_due = true;
         g_redraw_asked = true;
+    });
+    SessionService::setInfo([] {
+        if (!g_own_session || !g_native_vt) return std::pair<bool, uint32_t>{false, 0};
+        const int32_t n = g_native_vt->othersSignedIn();
+        return n < 0 ? std::pair<bool, uint32_t>{false, 0} : std::pair<bool, uint32_t>{true, static_cast<uint32_t>(n)};
     });
     SessionService::init([]() {
         if (g_own_session) {          // (xsessiond's: signing out ends this desktop)
@@ -1702,6 +1716,9 @@ int main(int argc, char** argv) {
         // Back in front because its owner signed in again at the sign-in screen
         // (xsessiond checked the password there): no second password here.
         g_native_vt->setOnFront([] {
+            SessionService::setBehind(false);
+            AudioService::getInstance().setBehind(false);
+            (void)IdleService::noteInput("back in front");
             LockService::unlock("signed in again at the sign-in screen");
             fbx::event::info("Back in front: signed in again at the sign-in screen");
             g_scene_dirty = g_show_whole = true;

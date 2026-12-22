@@ -914,5 +914,12 @@ are signed in is for administrators only, with the warning.
    people, a limit of two, a wrong password, signing out of one.
 3. **The desktop's side.** Start > Switch user and the lock screen's button;
    timers and sound behind; the shut-down warning. e2e for each.
+   *Done:* Start > Switch user and the lock screen's Switch user, shown
+   when `DesktopSessionOpcode::Info` says the desktop can (xsessiond's
+   `Others`, 16, counts who else is signed in). Behind, the mixer writes
+   nothing (streams run on, clocked), players get a pause, and the idle
+   and battery timers stop; back in front they start again. Restart and
+   Shut Down say "Someone else is signed in: unsaved work is lost".
+   `xsession who` prints both; e2e `switch-user` checks them.
 4. **A package for a live try** on the laptop with two people (needs the
    install and a restart).

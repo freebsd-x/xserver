@@ -27,6 +27,9 @@ public:
     // Every stream is mixed and clocked as ever (so video keeps time) but
     // written to /dev/null, and the volume lives here only. Before init().
     void setSilent() noexcept { silent_ = true; }
+    // Behind (switching user): streams play on, mixed and clocked, but nothing
+    // is written to a device, so nothing from here is heard.
+    void setBehind(bool b) noexcept { behind_ = b; }
 
     // Master volume (0-100) via /dev/mixer SOUND_MIXER_WRITE_VOL.
     void setMasterVolume(int level) noexcept;
@@ -103,6 +106,7 @@ private:
     std::atomic<int>  master_vol_{80}; // 0-100, mirrors /dev/mixer
     std::atomic<bool> muted_{false};
     std::atomic<bool> silent_{false};
+    std::atomic<bool> behind_{false};
     std::mutex            eq_mutex_;
     eq::Gains             eq_gains_{};
     std::atomic<uint32_t> eq_version_{0};

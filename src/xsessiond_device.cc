@@ -243,6 +243,12 @@ int32_t XsessiondDeviceManager::showSignIn() noexcept {
     return r == kReplyError ? -EIO : r;
 }
 
+int32_t XsessiondDeviceManager::othersSignedIn() noexcept {
+    if (!send_request(fd_, Opcode::Others, 8, {})) return -EIO;
+    const int32_t r = recv_reply(fd_, Reply::SeatResult, pending_);
+    return r == kReplyError ? -EIO : r;
+}
+
 void XsessiondDeviceManager::handleActivation(uint16_t reply) noexcept {
     switch (static_cast<Reply>(reply)) {
     case Reply::SeatDisable:

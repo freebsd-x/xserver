@@ -3,6 +3,9 @@
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
 #include <functional>
+#include <atomic>
+#include <cstdint>
+#include <utility>
 #include <memory>
 
 namespace fbx::xserver {
@@ -21,6 +24,13 @@ public:
     // Switch user (design §17 step 5): lock, then this desktop goes behind.
     static void setSwitchUser(std::function<void()> fn) noexcept { switch_cb_ = std::move(fn); }
     static void switchUser() noexcept { if (switch_cb_) switch_cb_(); }
+    // Whether this desktop can switch user, and how many others are signed in.
+    static void setInfo(std::function<std::pair<bool, uint32_t>()> fn) noexcept { info_cb_ = std::move(fn); }
+    static std::pair<bool, uint32_t> info() noexcept { return info_cb_ ? info_cb_() : std::pair<bool, uint32_t>{false, 0}; }
+    // Behind (switched away from, still running): silent, and its idle and
+    // battery timers stopped; the desktop in front does those.
+    static void setBehind(bool b) noexcept { behind_ = b; }
+    [[nodiscard]] static bool behind() noexcept { return behind_; }
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 
@@ -30,6 +40,8 @@ private:
 
     static std::function<void()> logout_cb_;
     static inline std::function<void()> switch_cb_;
+    static inline std::function<std::pair<bool, uint32_t>()> info_cb_;
+    static inline std::atomic<bool> behind_{false};
 };
 
 }  // namespace fbx::xserver

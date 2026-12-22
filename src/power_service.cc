@@ -1,4 +1,5 @@
 #include "xserver/power_service.h"
+#include "xserver/session_service.h"
 #include "xserver/backlight_service.h"
 #include "xserver/config_service.h"
 #include "xserver/sleep_service.h"
@@ -121,6 +122,7 @@ shared::PowerState PowerService::getPowerState() noexcept {
 
 // Nearly empty on battery: said, then (a minute later, still unplugged) locked and asleep.
 void PowerService::batteryTick() noexcept {
+    if (SessionService::behind()) return;   // (the desktop in front puts it to sleep)
     const Reading r = read();
     if (!r.present) return;
     std::chrono::seconds grace = battery::kCriticalGrace;

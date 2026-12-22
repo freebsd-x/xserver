@@ -1,4 +1,5 @@
 #include "xserver/idle_service.h"
+#include "xserver/session_service.h"
 #include "xserver/config_service.h"
 #include "xserver/lock_service.h"
 #include "xserver/power_service.h"
@@ -102,6 +103,8 @@ void IdleService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) n
 }
 
 void IdleService::tick() noexcept {
+    // Behind (switching user): the desktop in front dims, locks and sleeps.
+    if (SessionService::behind()) { g_last_input = Clock::now(); return; }
     const bool locked = LockService::isLocked();
     if (locked && !g_was_locked) g_locked_at = Clock::now();
     g_was_locked = locked;
