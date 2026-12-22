@@ -25,6 +25,18 @@ struct InstalledApp {
 // Sorted by name. A user's bundle can't take an identifier a system one has,
 // nor one under kReservedIdPrefix: those are the system's apps'.
 [[nodiscard]] std::vector<InstalledApp> installedApps() noexcept;
+// Every bundle, those that can't be used too, with why (Settings > Apps): the
+// same rules as installedApps(), which is those with no problem.
+struct CheckedApp {
+    InstalledApp app;
+    std::string folder;    // the bundle's path
+    std::string version;
+    std::string problem;   // "" = it can be used; else said plainly
+};
+[[nodiscard]] std::vector<CheckedApp> checkedApps() noexcept;
+// The person's apps folder, and the system's (both as AppPermsService has them).
+[[nodiscard]] std::string userAppsDir() noexcept;
+[[nodiscard]] std::string systemAppsDir() noexcept;
 inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
 
 // The installed app whose binary the peer on `fd` is running, by executable —

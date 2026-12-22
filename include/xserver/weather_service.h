@@ -19,6 +19,8 @@ public:
     static void offline() noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
+    // Its place and its reports forgotten (the Weather app was reset).
+    static void forget() noexcept;
 
 private:
     static bool          fetchAndStore() noexcept;

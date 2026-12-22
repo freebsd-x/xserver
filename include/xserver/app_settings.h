@@ -27,6 +27,8 @@ public:
     // installed and started again (back()).
     void forget(const std::string& app);
     void back(const std::string& app) { gone_.erase(app); }
+    // Its file, and how big it is (Settings > Apps).
+    [[nodiscard]] std::string fileOf(const std::string& app) const { return goodApp(app) ? file(app) : std::string(); }
     // Every app's; how many had any.
     uint32_t reset();
 

@@ -243,9 +243,12 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only; switching
         return from({"xsession"}) ||       // user also from the lock screen's button
                ((is(DesktopSessionOpcode::SwitchUser) || is(DesktopSessionOpcode::Info)) && from({"lockscreen"}));
-    if (svc == "com.freebsdx.AppManager")
-        return !(is(AppManagerOpcode::Install) || is(AppManagerOpcode::Uninstall)) ||
-               from({"appmanager"});
+    if (svc == "com.freebsdx.AppManager")   // (Settings > Apps lists, resets and uninstalls)
+        return is(AppManagerOpcode::Install) ? from({"appmanager"})
+             : is(AppManagerOpcode::Uninstall) || is(AppManagerOpcode::Reset) || is(AppManagerOpcode::ListAll) ||
+                       is(AppManagerOpcode::OpenData)
+                   ? from({"appmanager", "settings"})
+                   : true;
     if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
         return is(AppSettingsOpcode::Shown) ? false : !is(AppSettingsOpcode::ResetAll) || from({"settings"});
     if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
@@ -546,6 +549,17 @@ void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client) {
         if (is_bridge) g_present_feedback_client = client;
     }
     if (is_bridge) ClipboardService::greetBridge();
+}
+
+std::vector<pid_t> PidsOfApp(const std::string& id) noexcept {
+    std::vector<pid_t> out;
+    if (id.empty()) return out;
+    std::lock_guard<std::mutex> lock(g_clients_mutex);
+    for (const auto& weak : g_active_clients)
+        if (auto client = weak.lock(); client && verifiedAppId(client->fd()) == id)
+            if (const pid_t p = peer::pid(client->fd()); p > 1 && p != ::getpid()
+                && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    return out;
 }
 
 void FlushUnsentToClients() noexcept {
@@ -1166,6 +1180,29 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         };
 
+        // Settings > Apps: an app's data folder, in Files (the shell starts it there).
+        if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::OpenData)) {
+            shared::AppIdentifierRequest req{};
+            std::memcpy(&req, msg->payload_, sizeof(req));
+            const std::string id = wireString(req.identifier_);
+            int32_t result = -ENOENT;
+            if (fbx::shared::appdata::fits(id)) {
+                const std::string dir = fbx::shared::appdata::dataDir(id);
+                shared::XBusMessage to{};
+                std::strncpy(to.service_name_, "com.freebsdx.Shell", sizeof(to.service_name_) - 1);
+                to.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::LaunchWithFile);
+                shared::ShellLaunchRequest launch{};
+                std::strncpy(launch.app_id_, "com.freebsdx.files", sizeof(launch.app_id_) - 1);
+                if (dir.size() < sizeof(launch.file_path_)) {
+                    std::memcpy(launch.file_path_, dir.data(), dir.size());
+                    std::memcpy(to.payload_, &launch, sizeof(launch));
+                    result = SendToShell(to) ? 0 : -ESRCH;
+                } else result = -ENAMETOOLONG;
+            }
+            shared::AppDone done{};
+            done.result_ = result;
+            respond(done);
+        } else
         if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerCatalogOpcode::UpdateCatalog)) {
             std::thread([]() {
                 try {

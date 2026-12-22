@@ -1,6 +1,8 @@
 #pragma once
 
 #include "shared/protocol.h"
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -28,6 +30,15 @@ public:
     // Defaults to "./apps"; overridden at startup from main.cc.
     static void setAppsDir(const std::string& dir) noexcept;
     [[nodiscard]] static const std::string& appsDir() noexcept;
+
+    // What the desktop's own services keep of the app `id` in memory, read again after
+    // its data was deleted (Reset; Uninstall with its data): Notes', Calendar's…
+    static void onReset(const std::string& id, std::function<void()> reread) noexcept;
+    // The app closed (if it's open) and what it keeps deleted: its data and cache
+    // folders, its settings; then what the services had of it read again. 0, or -errno.
+    static int wipe(const std::string& id) noexcept;
+    // How big a file, or a folder and all in it, is (0 if it isn't there).
+    [[nodiscard]] static uint64_t bytesOf(const std::string& path) noexcept;
 
     // Handle a com.freebsdx.AppManager XBus message.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,

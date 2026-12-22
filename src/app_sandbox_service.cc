@@ -56,6 +56,14 @@ void AppSandboxService::setPermission(const std::string& app, PermissionStore::C
     BroadcastXBusMessage(bcast);
 }
 
+void AppSandboxService::forgetApp(const std::string& app) noexcept {
+    store().forget(app);
+    shared::XBusMessage bcast{};
+    std::strncpy(bcast.service_name_, "com.freebsdx.AppSandbox", sizeof(bcast.service_name_) - 1);
+    bcast.opcode_ = static_cast<uint32_t>(shared::AppSandboxOpcode::PermsChanged);
+    BroadcastXBusMessage(bcast);
+}
+
 void AppSandboxService::sendPage(IpcSocket* client, uint32_t tid, uint32_t page) noexcept {
     const auto apps = store().list();
     shared::AppSandboxPage pg{};

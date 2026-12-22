@@ -125,34 +125,67 @@ eq::Gains gainsOf(const shared::AudioEqConfig& c) {
 
 }  // namespace
 
-std::vector<InstalledApp> installedApps() noexcept {
-    std::vector<InstalledApp> out;
-    const std::string user = g_apps_dir ? g_apps_dir() : "./apps";
-    const std::string sys = g_system_apps_dir.empty() ? user : g_system_apps_dir;
+std::string userAppsDir() noexcept { return g_apps_dir ? g_apps_dir() : "./apps"; }
+std::string systemAppsDir() noexcept { return g_system_apps_dir.empty() ? userAppsDir() : g_system_apps_dir; }
+
+std::vector<CheckedApp> checkedApps() noexcept {
+    std::vector<CheckedApp> out;
+    const std::string user = userAppsDir(), sys = systemAppsDir();
+    const auto taken = [&](const std::string& id) {
+        return std::any_of(out.begin(), out.end(), [&](const CheckedApp& o) { return o.problem.empty() && o.app.id == id; });
+    };
     auto scan = [&](const std::string& dir, bool system) {
         std::error_code ec;
-        for (const auto& de : std::filesystem::directory_iterator(dir, ec)) {
-            if (de.path().extension() != ".xapp") continue;
-            auto json = readFile((de.path() / "manifest.json").string());
-            if (!json) continue;
-            InstalledApp a{desktop::jsonString(*json, "identifier"), desktop::jsonString(*json, "name"), {}, {}, system, {}};
-            if (!system) a.hosts = fetch_policy::appHosts(mini_json::array(*json, "network"));
-            a.user_servers = desktop::jsonString(*json, "servers") == "user";
-            std::string exe = desktop::jsonString(*json, "executable");
-            if (!exe.empty()) a.exec = std::filesystem::absolute(de.path() / exe, ec).string();
-            a.base = exe.empty() ? de.path().stem().string() : std::filesystem::path(exe).filename().string();
-            for (char& c : a.base) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (a.id.empty() || a.id.size() >= 32 || a.name.empty()) continue;
-            if (!system && (a.id.rfind(kReservedIdPrefix, 0) == 0 ||
-                            std::any_of(out.begin(), out.end(), [&](const InstalledApp& o) { return o.id == a.id; })))
-                continue;   // the system's identifier: not the user's bundle's to claim
-            out.push_back(std::move(a));
+        std::vector<std::filesystem::path> bundles;
+        for (const auto& de : std::filesystem::directory_iterator(dir, ec))
+            if (de.path().extension() == ".xapp") bundles.push_back(de.path());
+        std::sort(bundles.begin(), bundles.end());                 // (the same one first each time)
+        for (const auto& b : bundles) {
+            CheckedApp c;
+            c.folder = b.string();
+            c.app.system = system;
+            const auto json = readFile((b / "manifest.json").string());
+            if (!json) {
+                c.app.name = b.stem().string();
+                c.problem = "Its manifest is missing or can't be read";
+                out.push_back(std::move(c));
+                continue;
+            }
+            c.app.id = desktop::jsonString(*json, "identifier");
+            c.app.name = desktop::jsonString(*json, "name");
+            c.version = desktop::jsonString(*json, "version");
+            if (!system) c.app.hosts = fetch_policy::appHosts(mini_json::array(*json, "network"));
+            c.app.user_servers = desktop::jsonString(*json, "servers") == "user";
+            const std::string exe = desktop::jsonString(*json, "executable");
+            if (!exe.empty()) c.app.exec = std::filesystem::absolute(b / exe, ec).string();
+            c.app.base = exe.empty() ? b.stem().string() : std::filesystem::path(exe).filename().string();
+            for (char& ch : c.app.base) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            const auto runs = [](const std::string& f) { return !f.empty() && ::access(f.c_str(), X_OK) == 0 && std::filesystem::is_regular_file(f); };
+            const std::string& own = peer::ownDirectory();
+            const bool program = runs(c.app.exec) ||
+                                 (system && (runs(own + c.app.base) || runs(own + c.app.base + "_app")));
+            if (c.app.name.empty()) c.app.name = b.stem().string();
+            if (desktop::jsonString(*json, "name").empty()) c.problem = "Its manifest gives it no name";
+            else if (c.app.id.empty()) c.problem = "Its manifest gives it no identifier";
+            else if (c.app.id.size() >= 32) c.problem = "Its identifier is too long (31 letters at most)";
+            else if (!system && c.app.id.rfind(kReservedIdPrefix, 0) == 0)
+                c.problem = "Its identifier is one only the system's apps may have";
+            else if (taken(c.app.id)) c.problem = "Another app already has its identifier";
+            else if (!program) c.problem = "Its program is missing or can't be run";
+            out.push_back(std::move(c));
         }
     };
     scan(sys, true);
     std::error_code ec;
     if (user != sys && !std::filesystem::equivalent(user, sys, ec)) scan(user, false);
-    std::sort(out.begin(), out.end(), [](const InstalledApp& a, const InstalledApp& b) { return a.name < b.name; });
+    std::sort(out.begin(), out.end(), [](const CheckedApp& a, const CheckedApp& b) { return a.app.name < b.app.name; });
+    return out;
+}
+
+std::vector<InstalledApp> installedApps() noexcept {
+    std::vector<InstalledApp> out;
+    for (auto& c : checkedApps())
+        if (c.problem.empty()) out.push_back(std::move(c.app));
     return out;
 }
 

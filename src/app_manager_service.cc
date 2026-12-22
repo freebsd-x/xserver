@@ -11,6 +11,14 @@
 #include "xserver/mime_service.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/shell_util.h"
+#include "xserver/app_sandbox_service.h"
+#include "xserver/desktop_services.h"
+#include "xserver/safe_store.h"
+#include "shared/event_log.h"
+#include <csignal>
+#include <map>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -161,6 +169,61 @@ static shared::AppInfo makeAppInfo(const fs::path& bundle_dir,
     return info;
 }
 
+// ─── What each app keeps (shared/app_data.h) ──────────────────────────────────
+
+namespace {
+
+std::map<std::string, std::vector<std::function<void()>>>& rereads() {
+    static std::map<std::string, std::vector<std::function<void()>>> r;
+    return r;
+}
+
+// Its processes asked to end, and made to if they don't within a second and a half.
+// (The desktop waits: Reset is what the person just chose, and apps end at once.)
+void closeApp(const std::string& id) {
+    const auto pids = PidsOfApp(id);
+    for (const pid_t p : pids) ::kill(p, SIGTERM);
+    for (int i = 0; i < 30; ++i) {
+        if (std::none_of(pids.begin(), pids.end(), [](pid_t p) { return ::kill(p, 0) == 0; })) return;
+        ::usleep(50'000);
+    }
+    for (const pid_t p : pids) ::kill(p, SIGKILL);
+}
+
+}  // namespace
+
+void AppManagerService::onReset(const std::string& id, std::function<void()> reread) noexcept {
+    rereads()[id].push_back(std::move(reread));
+}
+
+uint64_t AppManagerService::bytesOf(const std::string& path) noexcept {
+    std::error_code ec;
+    if (path.empty()) return 0;
+    const auto st = fs::symlink_status(path, ec);
+    if (ec) return 0;
+    if (fs::is_regular_file(st)) return fs::file_size(path, ec);
+    if (!fs::is_directory(st)) return 0;
+    uint64_t total = 0;
+    for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && !it->is_symlink(ec)) total += it->file_size(ec);
+    return total;
+}
+
+int AppManagerService::wipe(const std::string& id) noexcept {
+    namespace appdata = fbx::shared::appdata;
+    if (!appdata::fits(id) || id == appdata::kDesktop) return -EINVAL;
+    closeApp(id);
+    (void)safestore::flush(3000);                  // (nothing of it still to be written after)
+    std::error_code ec;
+    fs::remove_all(appdata::dirOf(id, false), ec);
+    fs::remove_all(appdata::dirOf(id, true), ec);
+    AppSettingsService::store().forget(id);
+    AppSettingsService::store().back(id);          // (it may keep settings again, as new)
+    if (const auto it = rereads().find(id); it != rereads().end())
+        for (const auto& f : it->second) f();
+    return 0;
+}
+
 // ─── AppManagerService ────────────────────────────────────────────────────────
 
 void AppManagerService::setAppsDir(const std::string& dir) noexcept {
@@ -205,16 +268,11 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         uint32_t requested_page = 0;
         std::memcpy(&requested_page, msg.payload_, sizeof(requested_page));
 
-        // Enumerate installed bundles
+        // Every app that can be used: the system's and the person's (checkedApps,
+        // the one list; its own folder alone left out the built-in apps).
         std::vector<fs::path> bundles;
-        try {
-            if (fs::exists(apps_dir_)) {
-                for (const auto& e : fs::directory_iterator(apps_dir_)) {
-                    if (e.is_directory() && e.path().extension() == ".xapp")
-                        bundles.push_back(e.path());
-                }
-            }
-        } catch (...) {}
+        for (const auto& c : checkedApps())
+            if (c.problem.empty()) bundles.emplace_back(c.folder);
 
         uint32_t total = static_cast<uint32_t>(bundles.size());
 
@@ -408,9 +466,11 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     // ── Uninstall ────────────────────────────────────────────────────────────
     case AppManagerOpcode::Uninstall: {
-        AppIdentifierRequest req{};
+        AppUninstallRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         std::string target_id(req.identifier_, strnlen(req.identifier_, sizeof(req.identifier_)));
+        const std::string folder(req.folder_, strnlen(req.folder_, sizeof(req.folder_)));
+        const bool delete_data = req.delete_data_ == 1;
 
         // Acknowledge
         uint32_t ack = 1;
@@ -422,20 +482,29 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         bool found = false;
         try {
-            if (fs::exists(apps_dir_)) {
-                for (const auto& e : fs::directory_iterator(apps_dir_)) {
-                    if (!e.is_directory() || e.path().extension() != ".xapp") continue;
-                    auto meta = readManifest(e.path());
-                    if (!meta.valid || meta.identifier != target_id) continue;
-
-                    broadcastProgress(target_id, 50, 0, "Removing " + meta.name + "…");
-                    fs::remove_all(e.path());
-                    AppSettingsService::store().forget(target_id);
-                    broadcastProgress(target_id, 100, 1,
-                        meta.name + " uninstalled.");
-                    found = true;
-                    break;
+            // Only the person's own (never the system's), by its identifier, or a
+            // broken one by its folder's name.
+            for (const auto& c : checkedApps()) {
+                if (c.app.system) continue;
+                const fs::path at(c.folder);
+                const bool it = folder.empty() ? (!target_id.empty() && c.problem.empty() && c.app.id == target_id)
+                                               : at.filename().string() == folder;
+                if (!it || at.parent_path() != fs::path(apps_dir_)) continue;
+                const std::string name = c.app.name;
+                broadcastProgress(target_id, 50, 0, "Removing " + name + "…");
+                if (c.problem.empty()) closeApp(c.app.id);
+                fs::remove_all(at);
+                if (c.problem.empty()) {
+                    if (delete_data) {                     // (kept, it's there if it's installed again)
+                        (void)wipe(c.app.id);
+                        AppSandboxService::forgetApp(c.app.id);
+                        AppSettingsService::store().forget(c.app.id);
+                    }
                 }
+                fbx::event::info("Uninstalled " + name + (delete_data ? ", its data too" : ", its data kept"));
+                broadcastProgress(target_id, 100, 1, name + " uninstalled.");
+                found = true;
+                break;
             }
         } catch (const std::exception& ex) {
             broadcastProgress(target_id, 0, 2,
@@ -446,6 +515,55 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (!found)
             broadcastProgress(target_id, 0, 2,
                 "App not found: " + target_id);
+        break;
+    }
+
+    // ── ListAll (Settings > Apps) ────────────────────────────────────────────
+    case AppManagerOpcode::ListAll: {
+        uint32_t page = 0;
+        std::memcpy(&page, msg.payload_, sizeof(page));
+        const auto all = checkedApps();
+        AppEntry e{};
+        e.total_ = static_cast<uint32_t>(all.size());
+        if (page < all.size()) {
+            namespace appdata = fbx::shared::appdata;
+            const CheckedApp& c = all[page];
+            e.page_ = page;
+            e.has_more_ = page + 1 < all.size() ? 1 : 0;
+            e.kind_ = static_cast<uint8_t>(!c.problem.empty() ? AppKind::Broken : c.app.system ? AppKind::System : AppKind::Mine);
+            const bool has_id = c.problem.empty() && appdata::fits(c.app.id);
+            e.running_ = has_id && !PidsOfApp(c.app.id).empty() ? 1 : 0;
+            std::strncpy(e.identifier_, c.app.id.size() < sizeof(e.identifier_) ? c.app.id.c_str() : "", sizeof(e.identifier_) - 1);
+            std::strncpy(e.name_, c.app.name.c_str(), sizeof(e.name_) - 1);
+            std::strncpy(e.version_, c.version.c_str(), sizeof(e.version_) - 1);
+            if (has_id) {
+                e.data_bytes_ = bytesOf(appdata::dirOf(c.app.id, false));
+                e.cache_bytes_ = bytesOf(appdata::dirOf(c.app.id, true));
+                e.settings_bytes_ = bytesOf(AppSettingsService::store().fileOf(c.app.id));
+            }
+            std::strncpy(e.problem_, c.problem.c_str(), sizeof(e.problem_) - 1);
+            const std::string folder = fs::path(c.folder).filename().string();
+            std::strncpy(e.folder_, folder.size() < sizeof(e.folder_) ? folder.c_str() : "", sizeof(e.folder_) - 1);
+        }
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &e, sizeof(e));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        break;
+    }
+
+    // ── Reset ────────────────────────────────────────────────────────────────
+    case AppManagerOpcode::Reset: {
+        AppIdentifierRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        const std::string id(req.identifier_, strnlen(req.identifier_, sizeof(req.identifier_)));
+        AppDone done{};
+        const auto all = checkedApps();
+        const auto it = std::find_if(all.begin(), all.end(), [&](const CheckedApp& c) { return c.problem.empty() && c.app.id == id; });
+        done.result_ = it == all.end() ? -ENOENT : wipe(id);
+        if (done.result_ == 0) fbx::event::info("Reset " + it->app.name + ": what it kept is deleted");
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &done, sizeof(done));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 

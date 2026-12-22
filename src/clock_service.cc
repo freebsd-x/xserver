@@ -70,6 +70,7 @@ ClockReply no(const std::string& why) { ClockReply r{}; put(r.text_, why); retur
 }  // namespace
 
 void ClockService::init() noexcept try {
+    g_clock = {};                                   // (again, after a reset: as new)
     const auto text = safestore::load(path(), "", {});
     const bool none = text && text->empty();
     g_readable = none || (text && g_clock.read(*text, std::time(nullptr)));

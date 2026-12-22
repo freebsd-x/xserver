@@ -33,6 +33,9 @@ public:
     static void setPermission(const std::string& app, PermissionStore::Capability cap,
                               bool allowed) noexcept;
 
+    // Every decision about `app` undone (uninstalled with its data).
+    static void forgetApp(const std::string& app) noexcept;
+
 private:
     static void sendPage(IpcSocket* client, uint32_t tid, uint32_t page) noexcept;
     static PermissionStore& store() noexcept;

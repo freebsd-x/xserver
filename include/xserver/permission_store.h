@@ -43,6 +43,8 @@ public:
         std::array<bool, kNumCaps> allowed;
     };
     std::vector<AppPerms> list() const noexcept;   // sorted by app id
+    // Every decision about `app` undone (it's uninstalled, its data with it), and persisted.
+    void forget(const std::string& app) noexcept;
 
     // Persistence. path defaults to the desktop folder's app-permissions.
     void load(const std::string& path = "") noexcept;

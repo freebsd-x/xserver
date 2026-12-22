@@ -2,8 +2,12 @@
 
 #include "shared/protocol.h"
 #include "xserver/unique_fd.h"
+#include <sys/types.h>
+
 #include <memory>
 #include <span>
+#include <string>
+#include <vector>
 #include <optional>
 #include <functional>
 
@@ -64,6 +68,8 @@ void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client);
 void FlushUnsentToClients() noexcept;
 void InjectInputAction(const shared::InputMessage& input_msg);
 void BroadcastXBusMessage(const shared::XBusMessage& msg);
+// The processes of the app `id` (by what they run: verifiedAppId) that are connected.
+[[nodiscard]] std::vector<pid_t> PidsOfApp(const std::string& id) noexcept;
 void SendPresentFeedback(const shared::PresentFeedback& fb);
 void BroadcastWorkspaceChanged(uint32_t index) noexcept;
 void SendSwitcherAt(uint32_t surface_id);

@@ -208,6 +208,14 @@ void WeatherService::init() noexcept {
     std::thread([]() { WeatherService::backgroundThread(); }).detach();
 }
 
+void WeatherService::forget() noexcept {
+    std::lock_guard lk(mutex_);
+    city_ = "auto";
+    has_data_ = false;
+    current_ = {};
+    forecast_.clear();
+}
+
 void WeatherService::handleMessage(const XBusMessage& msg,
                                    std::shared_ptr<IpcSocket> client) noexcept {
     auto op = static_cast<WeatherOpcode>(msg.opcode_);

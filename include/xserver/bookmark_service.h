@@ -12,6 +12,8 @@ class BookmarkService {
 public:
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
+    // Read again from the disk when next asked (the Browser was reset).
+    static void forget() noexcept { bookmarks_.clear(); loaded_ = false; }
 
 private:
     struct Bookmark { std::string title; std::string url; };

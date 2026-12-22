@@ -98,6 +98,7 @@
 #include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
+#include "xserver/bookmark_service.h"
 #include "xserver/wpa_ctrl.h"
 #include "xserver/disk_service.h"
 #include "xserver/sticks_service.h"
@@ -883,6 +884,14 @@ int main(int argc, char** argv) {
         if (in) in->setPointerConfig(speed, accel, tap);
     }, [in = input.get(), test = headless && std::getenv("FBX_TEST_TOUCHPAD")] { return in ? in->hasTouchpad() : test; });
     AppPermsService::init([] { return AppManagerService::appsDir(); });
+    // What the services keep of an app in memory, read again once its data's deleted
+    // (Settings > Apps > Reset, or uninstalled with its data).
+    AppManagerService::onReset("com.freebsdx.notes", [] { NotesService::init(); });
+    AppManagerService::onReset("com.freebsdx.calendar", [] { CalendarService::init(); });
+    AppManagerService::onReset("com.freebsdx.contacts", [] { ContactsService::init(); });
+    AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
+    AppManagerService::onReset("com.freebsdx.weather", [] { WeatherService::forget(); });
+    AppManagerService::onReset("com.freebsdx.browser", [] { WebDataService::init(); BookmarkService::forget(); });
     // Per-app output routing (com.freebsdx.AudioRouting) → the audio mixer.
     AudioRoutingService::init({
         [] {
@@ -1652,22 +1661,21 @@ int main(int argc, char** argv) {
     // tree's apps/ (fbx-startx starts it from the tree's root), where
     // AppManager installs too.
     {
+        // (From a build folder too, the person's apps are their own folder's, never the
+        // tree's apps/: uninstalling one there must not delete a system app's source.)
         const std::string& own = peer::ownDirectory();
         const std::string sys = own.empty() ? std::string() : own + "../share/freebsdx/apps";
+        const std::string user = fbx::shared::appdata::dataRoot() + "/apps";
         if (!sys.empty() && fsn::exists(sys)) {
-            const char* home = std::getenv("HOME");
-            const char* data = std::getenv("XDG_DATA_HOME");
-            const std::string user = data && *data ? std::string(data) + "/freebsdx/apps"
-                                   : std::string(home ? home : "") + "/.local/share/freebsdx/apps";
             MimeService::loadFromAppsDir(sys);
-            MimeService::loadFromAppsDir(user);
-            AppManagerService::setAppsDir(user);
             AppPermsService::setSystemAppsDir(sys);
         } else {
-            MimeService::loadFromAppsDir("./apps");
-            MimeService::loadFromAppsDir("../apps");
-            AppManagerService::setAppsDir(fsn::exists("./apps") ? "./apps" : "../apps");
+            const std::string tree = fsn::exists("./apps") ? "./apps" : "../apps";
+            MimeService::loadFromAppsDir(tree);
+            AppPermsService::setSystemAppsDir(tree);
         }
+        MimeService::loadFromAppsDir(user);
+        AppManagerService::setAppsDir(user);
     }
 
     // In headless mode clients (tests, CI tools) connect directly;

@@ -44,6 +44,14 @@ bool PermissionStore::set(const std::string& app, Capability cap, bool allowed) 
     return true;
 }
 
+void PermissionStore::forget(const std::string& app) noexcept {
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!apps_.erase(app)) return;
+    }
+    (void)save();
+}
+
 std::vector<PermissionStore::AppPerms> PermissionStore::list() const noexcept {
     std::lock_guard<std::mutex> lk(mutex_);
     std::vector<AppPerms> out;
