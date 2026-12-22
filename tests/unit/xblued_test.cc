@@ -2,6 +2,7 @@
 // state machine + device database (xblued_adapter.h), against a recording
 // HciIo. The daemon end-to-end (socket, fake controller) is xblued_smoke_test.
 
+#include <algorithm>
 #include "xserver/hci.h"
 #include "xserver/xblued_adapter.h"
 
@@ -469,6 +470,54 @@ TEST(XbluedPairing, ConnectKeepsTheKey) {
     EXPECT_EQ(*h.ad.devices().at(kA).link_key, testKey());
     EXPECT_EQ(h.ad.connect(kA, 0), 0);                          // already: nothing to do
     EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::SetConnectionEncryption);
+}
+
+// Off ends the earbuds' link (not just the scans), and on calls them back.
+TEST(XbluedPairing, OffAndOnCallsTheEarbudsBack) {
+    Harness h;
+    Device known;
+    known.addr = kA;
+    known.cod = 0x240404;                                       // audio: headset
+    known.link_key = testKey();
+    known.key_type = 4;
+    h.ad.addKnown(known);
+    h.up();
+    ASSERT_EQ(h.ad.connect(kA, 0), 0);
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 3), 0);
+    ack(h);
+    h.ad.onPacket(addrEvent(hci::ev::LinkKeyRequest, kA), 0);
+    ack(h);
+    h.ad.onPacket(handleEvent(hci::ev::AuthenticationComplete, 3), 0);
+    ack(h);
+    h.io.sent.clear();
+
+    EXPECT_EQ(h.ad.setPowered(false, 0), 0);
+    ASSERT_FALSE(h.io.sent.empty());
+    EXPECT_EQ(opcodeOf(h.io.sent.front()), hci::op::Disconnect);
+    ack(h);
+    h.ad.onPacket(handleEvent(hci::ev::DisconnectionComplete, 3, 0, {0x16}), 0);
+    ack(h);
+    EXPECT_FALSE(h.ad.devices().at(kA).connected);
+
+    h.io.sent.clear();
+    EXPECT_EQ(h.ad.setPowered(true, 0), 0);
+    ack(h);
+    const auto ops = h.io.opcodes();
+    EXPECT_NE(std::find(ops.begin(), ops.end(), hci::op::CreateConnection), ops.end());
+    EXPECT_TRUE(h.ad.pairing());
+
+    // Off and on again with nothing linked: nothing is called.
+    Harness g;
+    g.ad.addKnown(known);
+    g.up();
+    EXPECT_EQ(g.ad.setPowered(false, 0), 0);
+    ack(g);
+    g.io.sent.clear();
+    EXPECT_EQ(g.ad.setPowered(true, 0), 0);
+    ack(g);
+    const auto none = g.io.opcodes();
+    EXPECT_EQ(std::find(none.begin(), none.end(), hci::op::CreateConnection), none.end());
 }
 
 // The earbuds were paired with a phone since and forgot us: our key gets "PIN or

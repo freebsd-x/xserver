@@ -132,11 +132,35 @@ public:
         powered_ = on;
         if (!on && discovering_) enqueue(hci::inquiryCancel());
         names_todo_.clear();
+        if (!on) {
+            // Off ends the links too (scans alone off, earbuds stayed on until they
+            // gave up by themselves), and remembers which to call back when it's on:
+            // the paired ones, sound devices first.
+            rejoin_.clear();
+            for (const auto& [a, d] : devices_) {
+                if (!d.handle) continue;
+                if (d.paired && d.link_key) rejoin_.insert(isAudio(d) ? rejoin_.begin() : rejoin_.end(), a);
+                enqueue(hci::disconnect(*d.handle));
+            }
+        }
         enqueue(hci::writeScanEnable(scanMode()));
+        // On: the one it was playing to, or the first of them, is called back, as a
+        // phone does. (Most earbuds don't call back by themselves once let go.)
+        if (on && !rejoin_.empty() && !pairing_) {
+            const hci::BdAddr a = rejoin_.front();
+            rejoin_.clear();
+            if (const auto it = devices_.find(a); it != devices_.end() && it->second.paired && !it->second.handle) {
+                pump(now);
+                changed();
+                pair(a, now, false);
+                return 0;
+            }
+        }
         pump(now);
         changed();
         return 0;
     }
+    [[nodiscard]] static bool isAudio(const Device& d) { return (d.cod >> 8 & 0x1f) == 0x04; }
 
     int32_t startDiscovery(int64_t now) {
         if (!present_) return -ENODEV;
@@ -582,6 +606,7 @@ private:
     int64_t name_deadline_ = 0;
     std::map<hci::BdAddr, Device> devices_;
     std::optional<Pairing> pairing_;
+    std::vector<hci::BdAddr> rejoin_;           // linked when it was turned off
 };
 
 // ── Device database ─────────────────────────────────────────────────────────
