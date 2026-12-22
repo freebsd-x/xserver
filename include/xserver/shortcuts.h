@@ -7,7 +7,7 @@
 // The desktop's global keyboard shortcuts, as handled by InputManager and the
 // compositor's key path. com.freebsdx.KeyboardShortcuts lists them and can
 // switch any off; each handler checks enabled() so a disabled shortcut's keys
-// go to the focused app instead. (Ctrl+Alt+Esc emergency exit and the media/
+// go to the focused app instead. (Ctrl+Alt+Esc force quit, Ctrl+Alt+Del and the media/
 // brightness keys aren't listed and can't be disabled.)
 namespace fbx::xserver::shortcuts {
 

@@ -1,6 +1,8 @@
 #include "xserver/input_manager.h"
 #include "xserver/gesture_service.h"
 #include "xserver/shortcuts.h"
+#include "shared/event_log.h"
+#include <chrono>
 #include <iostream>
 #include <algorithm>
 #include <cerrno>
@@ -594,11 +596,21 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
     if (super_tap_.key(key, pressed, modifiers_ & ~8u, SuperTap::Clock::now()) && shortcuts::enabled(shortcuts::kLauncher))
         messages.push_back({ .type_ = shared::InputEventType::LauncherToggle });
 
-    // EMERGENCY EXIT: Ctrl+Alt+Esc
-    if (key == 1 && state == LIBINPUT_KEY_STATE_PRESSED
-        && (modifiers_ & 2) && (modifiers_ & 4)) {
-        std::cout << "[input_manager] Emergency shutdown (Ctrl+Alt+Esc). Sending SIGTERM...\n";
-        kill(getpid(), SIGTERM);
+    // EMERGENCY EXIT: Ctrl+Alt+Esc. The first press asks (the shell's menu, if
+    // the shell still runs); a second one within 5 s quits, asked or not, so a
+    // desktop that's stuck can still be ended. Ctrl+Alt+Del: the shell's menu
+    // of Lock, Switch user, Sign out and Task Manager. Neither goes to the app.
+    if ((key == 1 || key == 111) && pressed && (modifiers_ & 2) && (modifiers_ & 4)) {
+        static std::chrono::steady_clock::time_point asked{};
+        const auto now = std::chrono::steady_clock::now();
+        if (key == 1 && asked != std::chrono::steady_clock::time_point{} && now - asked < std::chrono::seconds(5)) {
+            fbx::event::info("Force quit: Ctrl+Alt+Esc pressed twice");
+            kill(getpid(), SIGTERM);
+            return;
+        }
+        if (key == 1) asked = now;
+        messages.push_back({.type_ = shared::InputEventType::SecureMenu, .value_a_ = key == 1 ? 1 : 0, .value_b_ = 0, .modifiers_ = modifiers_});
+        return;
     }
 
     // DASHBOARD TOGGLE: Super + C (Keycode 46)
