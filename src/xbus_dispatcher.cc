@@ -278,12 +278,15 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         std::memcpy(&a, m.payload_, sizeof(a));
         return from({"clock"}) || ((is(ClockOpcode::Ringing) || (is(ClockOpcode::Act) && (a.action_ == ClockAction::Snooze || a.action_ == ClockAction::Stop))) && from({"lockscreen"}));
     }
+    // The user's events and the people they know: the apps that are for them, not
+    // any app that asks (on phones and macOS an app is asked about before it gets
+    // either). The Assistant reads the days and adds what the user asked for, after
+    // asking them; Mail finds an address by name as one is typed.
     if (svc == "com.freebsdx.Calendar")
-        return !(is(CalendarOpcode::ImportIcs) || is(CalendarOpcode::ExportIcs) || is(CalendarOpcode::EventsIn)) ||
-               from({"calendar"});         // (EventsIn has people's birthdays in it)
+        return from({"calendar"}) ||
+               ((is(CalendarOpcode::ListEvents) || is(CalendarOpcode::AddEvent)) && from({"assistant"}));
     if (svc == "com.freebsdx.Contacts")
-        return !(is(ContactsOpcode::ImportVCard) || is(ContactsOpcode::ExportVCard) || is(ContactsOpcode::ListAll)) ||
-               from({"contacts"});
+        return from({"contacts"}) || (is(ContactsOpcode::Search) && from({"mail"}));
     if (svc == "com.freebsdx.Wallpaper")       // decodes the file it's given, and changes the desktop
         return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::GetWorkspaceWallpaper) ||
                from({"settings"});
