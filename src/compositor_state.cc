@@ -2,6 +2,8 @@
 // in main.cc (review #8).
 
 #include "xserver/compositor_state.h"
+#include "shared/event_log.h"
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -332,7 +334,19 @@ void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::func
     g_waiting_swaps.push_back(std::move(s));
 }
 
+// When the desktop's process began: the taskbar's first frame is timed from it.
+static const auto g_process_start = std::chrono::steady_clock::now();
+
 void noteDrawn(uint32_t surface_id, float w, float h) noexcept {
+    // The taskbar's first frame, once: how long a start takes to a usable desktop (the
+    // roadmap's "under 1 s", which the startup-time e2e holds it to).
+    static bool taskbar_told = false;
+    if (surface_id == shared::kShellSurfaceId && !taskbar_told) {
+        taskbar_told = true;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - g_process_start).count();
+        fbx::event::info("Taskbar drawn " + std::to_string(ms) + " ms after the desktop started");
+    }
     g_drawn_size[surface_id] = {w, h};
     if (g_drawn_size.size() > 4096) g_drawn_size.clear();   // (ids gone; each is told again)
     doSwaps([&](const WaitingSwap& s) { return s.new_id == surface_id && ready(s); });
