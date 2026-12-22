@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "shared/app_data.h"
 #include "xserver/mic_input.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/bluetooth_audio.h"
@@ -544,7 +545,11 @@ int main(int argc, char** argv) {
     Logger::init("freebsdx");
     LOG_INFO("Starting freebsdx master server...");
 
-    // Dump a backtrace to the log + ~/.freebsdx/crashes on a fatal fault, then
+    // Each app's data where it's kept now (shared/app_data.h): what was scattered in
+    // the home folder is moved, once, before anything opens it.
+    fbx::shared::appdata::moveOld();
+
+    // Dump a backtrace to the log + the desktop folder's crashes on a fatal fault, then
     // re-raise for a core. Installed before anything else can crash.
     installCrashHandler("freebsdx");
 

@@ -1,4 +1,5 @@
 #include "xserver/keychain_service.h"
+#include "shared/app_data.h"
 #include "shared/logger.h"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -44,8 +45,8 @@ static std::vector<uint8_t> fromHex(const std::string& s) {
 // ─── Init ─────────────────────────────────────────────────────────────────────
 void KeychainService::init() noexcept {
     const char* home = std::getenv("HOME");
-    keychain_path_ = home ? std::string(home) + "/.freebsdx-keychain"
-                          : "/tmp/.freebsdx-keychain";
+    (void)home;
+    keychain_path_ = fbx::shared::appdata::desktop("keychain");
     LOG_INFO("KeychainService: ready (com.freebsdx.Keychain) path={}", keychain_path_);
 }
 

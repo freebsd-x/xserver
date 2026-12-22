@@ -1,4 +1,5 @@
 #include "xserver/security_events_service.h"
+#include "shared/app_data.h"
 #include "shared/logger.h"
 
 #include <algorithm>
@@ -26,11 +27,7 @@ void setField(char* dst, size_t cap, const std::string& s) {
 }  // namespace
 
 void SecurityEventsService::init() noexcept {
-    const char* home = std::getenv("HOME");
-    std::string base = home ? std::string(home) + "/.freebsdx" : "/tmp/.freebsdx";
-    std::error_code ec;
-    fs::create_directories(base, ec);
-    log_path_ = base + "/security-events";
+    log_path_ = fbx::shared::appdata::desktop("security-events");
     loadFromDisk();
     LOG_INFO("SecurityEventsService: ready ({} events)", events_.size());
 }

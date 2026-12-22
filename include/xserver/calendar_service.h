@@ -12,7 +12,7 @@
 
 namespace fbx::xserver {
 
-// com.freebsdx.Calendar — the user's events. On disk: ~/.freebsdx/calendar.
+// com.freebsdx.Calendar — the user's events. On disk: the Calendar data folder (shared/app_data.h).
 // (Until 2026 it was ~/.freebsdx-calendar, read once and left there.)
 class CalendarService {
 public:

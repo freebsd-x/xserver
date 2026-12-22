@@ -7,6 +7,7 @@
 // read-only anonymous shared-memory fd. It only moves bytes: decoding (PNG,
 // JSON) stays in the sandboxed app.
 #include "shared/logger.h"
+#include "shared/app_data.h"
 #include "shared/protocol.h"
 #include "shared/web_socket_stream.h"
 #include "xserver/crash_handler.h"
@@ -1228,9 +1229,8 @@ int main() {
         fs::path dir = fs::path(home) / ".cache" / "freebsdx" / "fetch";
         fs::create_directories(dir, ec);
         if (!ec) g_cache_dir = dir;
-        const fs::path data = fs::path(home) / ".local" / "share" / "freebsdx";
-        fs::create_directories(data, ec);
-        if (!ec) g_cookie_file = data / "cookies.txt";
+        fbx::shared::appdata::moveOld(fbx::shared::appdata::kDesktop);   // (cookies.txt was one up)
+        g_cookie_file = fbx::shared::appdata::desktop("cookies.txt");
     }
 
     const char* path = std::getenv("XBUS_SOCKET");

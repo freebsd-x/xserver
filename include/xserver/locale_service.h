@@ -9,7 +9,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.Locale — the language of the desktop's words (one of
-// kDesktopLocales). Kept in ~/.freebsdx-locale; the shell is started with it as
+// kDesktopLocales). Kept in the desktop folder's locale; the shell is started with it as
 // FBX_LOCALE (and the apps it opens have it from there); a change is broadcast
 // (LocaleChanged): the shell starts again in it, an app takes it as it next opens.
 //   GetLocale     → LocaleState

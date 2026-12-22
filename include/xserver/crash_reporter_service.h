@@ -7,7 +7,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.CrashReporter — serves the crash spool written by the crash
-// handler (~/.freebsdx/crashes/<proc>-<pid>.crash) to the shell's Crash Reports
+// handler (the desktop folder's crashes/ (shared/app_data.h) <proc>-<pid>.crash) to the shell's Crash Reports
 // panel. Stateless: each request re-scans the spool directory.
 //   ListReports  (uint32_t page)        → CrashReportPage (3 per page)
 //   DeleteReport (CrashDeleteRequest)   → removes one .crash file (no reply)

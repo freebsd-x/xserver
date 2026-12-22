@@ -11,7 +11,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.Notes — the user's notes: pinned ones first, coloured, searched through.
-// On disk: ~/.freebsdx/notes/<id>.note, a file each, so a save writes only the note
+// On disk: the Notes data folder, notes/<id>.note, a file each, so a save writes only the note
 // changed. (Until 2026 it was ~/.freebsdx-notes, read once and left there.)
 class NotesService {
 public:

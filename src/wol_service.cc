@@ -1,4 +1,5 @@
 #include "xserver/wol_service.h"
+#include "shared/app_data.h"
 #include "xserver/net_wol.h"
 #include "shared/logger.h"
 
@@ -20,7 +21,8 @@ namespace fbx::xserver {
 namespace {
 std::string targetsPath() {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx-wol";
+    (void)home;
+    return fbx::shared::appdata::desktop("wake-on-lan");
 }
 
 std::vector<std::pair<std::string, std::string>> loadTargets() {

@@ -1,4 +1,5 @@
 #include "xserver/peer_identity.h"
+#include "shared/app_data.h"
 #include "xserver/vulkan_compositor.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/window_decorator.h"
@@ -1927,8 +1928,11 @@ static std::string pipelineCachePath(VkPhysicalDevice dev) {
     vkGetPhysicalDeviceProperties(dev, &props);
     char id[32];
     std::snprintf(id, sizeof(id), "-%04x-%04x", props.vendorID, props.deviceID);
-    const char* home = std::getenv("HOME");
-    return (home ? std::string(home) + "/.freebsdx-vk-cache" : std::string("/tmp/freebsdx-vk-cache")) + id;
+    // (Where it was, in the home folder, until 2026-12: moved, once.)
+    const std::string now = fbx::shared::appdata::cache(fbx::shared::appdata::kDesktop, std::string("vk-cache") + id),
+                      was = fbx::shared::appdata::home() + "/.freebsdx-vk-cache" + id;
+    if (::access(now.c_str(), F_OK) != 0 && ::access(was.c_str(), F_OK) == 0) (void)std::rename(was.c_str(), now.c_str());
+    return now;
 }
 
 void VulkanCompositor::loadPipelineCache() noexcept {

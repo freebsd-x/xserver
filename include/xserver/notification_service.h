@@ -1,7 +1,7 @@
 #pragma once
 // com.freebsdx.Notification — what programs tell the user. Each goes to the desktop alone
 // (who writes to the user is nobody else's business), which shows it for a moment and keeps
-// it in its list until it's cleared; the list is in ~/.freebsdx/notifications.
+// it in its list until it's cleared; the list is in the desktop folder's notifications.
 
 #include "shared/protocol.h"
 #include <memory>

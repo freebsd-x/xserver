@@ -1,4 +1,5 @@
 #include "xserver/clipboard_history_service.h"
+#include "shared/app_data.h"
 #include "xserver/clipboard_service.h"
 #include "shared/logger.h"
 #include <algorithm>
@@ -50,8 +51,8 @@ static std::string pipeEsc(const std::string& s) {
 // ─── Init ─────────────────────────────────────────────────────────────────────
 void ClipboardHistoryService::init() noexcept {
     const char* home = std::getenv("HOME");
-    history_path_ = home ? std::string(home) + "/.freebsdx-clipboard-history"
-                         : "/tmp/.freebsdx-clipboard-history";
+    (void)home;
+    history_path_ = fbx::shared::appdata::desktop("clipboard-history");
     loadFromDisk();
     LOG_INFO("ClipboardHistoryService: ready ({} entries)", items_.size());
 }

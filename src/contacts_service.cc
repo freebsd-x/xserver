@@ -1,4 +1,5 @@
 #include "xserver/contacts_service.h"
+#include "shared/app_data.h"
 #include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -73,7 +74,7 @@ void ContactsService::init() noexcept try {
     std::lock_guard lk(mutex_);
     items_.clear();
     next_id_ = 1;
-    const std::string path = safestore::folder() + "/contacts";
+    const std::string path = fbx::shared::appdata::data("com.freebsdx.contacts", "contacts");
     const auto text = safestore::load(path, userfiles::homeDir() + "/.freebsdx-contacts", converted);
     path_ = text ? path : "";
     for (const Fields& f : readRecords(text.value_or(""))) {

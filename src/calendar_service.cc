@@ -1,4 +1,5 @@
 #include "xserver/calendar_service.h"
+#include "shared/app_data.h"
 #include "xserver/contacts_service.h"
 #include "xserver/notification_service.h"
 #include "xserver/peer_identity.h"
@@ -104,7 +105,7 @@ void tidy(Event& e) {
 void CalendarService::load() {
     if (loaded_) return;
     loaded_ = true;
-    const std::string path = safestore::folder() + "/calendar";
+    const std::string path = fbx::shared::appdata::data("com.freebsdx.calendar", "calendar");
     const auto text = safestore::load(path, userfiles::homeDir() + "/.freebsdx-calendar", converted);
     path_ = text ? path : "";
     for (const Fields& f : readRecords(text.value_or(""))) {

@@ -1,4 +1,5 @@
 #include "xserver/wire_string.h"
+#include "shared/app_data.h"
 #include "xserver/fs_noexcept.h"
 #include "xserver/mini_json.h"
 #include "xserver/fetch_broker.h"
@@ -27,7 +28,6 @@ namespace fbx::xserver {
 // ─── Catalog statics ──────────────────────────────────────────────────────────
 
 static constexpr const char* kCatalogUrl       = "https://pkg.freebsd-x.org/catalog.json";
-[[maybe_unused]] static constexpr const char* kCatalogCachePath = "/.freebsdx-catalog.json"; // relative to $HOME
 
 struct CatalogEntry {
     std::string identifier;
@@ -46,9 +46,7 @@ static std::time_t               g_catalog_ts{0};
 // JSON scanning of manifests / the catalog: xserver/mini_json.h.
 
 static void loadCatalogFromDisk() noexcept {
-    const char* home = std::getenv("HOME");
-    if (!home) return;
-    fs::path cache = fs::path(home) / ".freebsdx-catalog.json";
+    const fs::path cache = fbx::shared::appdata::cache(fbx::shared::appdata::kDesktop, "catalog.json");
     if (!fsn::exists(cache)) return;
 
     std::ifstream f(cache);
@@ -495,7 +493,7 @@ shared::AppManagerCatalogState AppManagerService::updateCatalog() noexcept {
     const char* home = std::getenv("HOME");
     if (!home) { st.error_ = 1; std::strncpy(st.error_msg_, "HOME not set", 12); return st; }
 
-    fs::path cache = fs::path(home) / ".freebsdx-catalog.json";
+    const fs::path cache = fbx::shared::appdata::cache(fbx::shared::appdata::kDesktop, "catalog.json");
 
     // Through xfetch, capped so a missing repo/DNS never stalls the caller.
     const bool fetched = FetchBroker::fetchToFile(kCatalogUrl, cache.string(), std::chrono::seconds(20));

@@ -10,7 +10,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.WebData — the Browser's bookmarks and history (web_data.h), for the
-// browser and xwebview only. On disk: ~/.freebsdx/browser/bookmarks and history, each
+// browser and xwebview only. On disk: the Browser's data folder, browser/bookmarks and history, each
 // written whole beside the old one (safe_store.h).
 class WebDataService {
 public:

@@ -12,7 +12,7 @@ namespace fbx::xserver {
 // Per-app capability grants for the runtime permission system. Keyed by app
 // identifier (SecurityContextInfo.app_id_, e.g. "com.freebsdx.Camera"); each app
 // has one bit per capability. Grants are set by the user (AppSandbox settings
-// panel) and persisted to ~/.freebsdx/app-permissions so they survive restarts.
+// panel) and persisted to the desktop folder's app-permissions so they survive restarts.
 //
 // The dispatcher consults isAllowed() before letting a *sandboxed* app use a
 // sensitive capability. Default policy when an app has no stored decision is per
@@ -44,7 +44,7 @@ public:
     };
     std::vector<AppPerms> list() const noexcept;   // sorted by app id
 
-    // Persistence. path defaults to ~/.freebsdx/app-permissions.
+    // Persistence. path defaults to the desktop folder's app-permissions.
     void load(const std::string& path = "") noexcept;
     bool save() const noexcept;
 

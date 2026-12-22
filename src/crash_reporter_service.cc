@@ -1,4 +1,5 @@
 #include "xserver/crash_reporter_service.h"
+#include "shared/app_data.h"
 #include "shared/logger.h"
 
 #include <algorithm>
@@ -26,7 +27,8 @@ struct Rec {
 
 std::string spoolDir() {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx/crashes";
+    (void)home;
+    return fbx::shared::appdata::desktop("crashes");
 }
 
 // Stable per-file id so DeleteReport(report_id) can find the file again.

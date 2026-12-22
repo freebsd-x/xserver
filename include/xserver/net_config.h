@@ -77,7 +77,7 @@ inline std::string resolvConfFor(uint32_t mode, std::string_view custom_ip) noex
 
 // ── Proxy ─────────────────────────────────────────────────────────────────────
 
-// Serialize a ProxyConfig to a key=value blob for ~/.freebsdx/proxy.
+// Serialize a ProxyConfig to a key=value blob for the desktop folder's proxy.
 inline std::string serializeProxy(const shared::ProxyConfig& p) noexcept {
     std::string s;
     s += "mode="       + std::to_string(p.mode_)       + "\n";

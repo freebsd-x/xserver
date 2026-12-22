@@ -1,4 +1,5 @@
 #include "xserver/locale_service.h"
+#include "shared/app_data.h"
 #include "shared/logger.h"
 
 #include <cstdlib>
@@ -24,7 +25,8 @@ std::string LocaleService::supported(std::string_view wanted) noexcept {
 
 std::string LocaleService::path() noexcept {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx-locale";
+    (void)home;
+    return fbx::shared::appdata::desktop("locale");
 }
 
 void LocaleService::init() noexcept {

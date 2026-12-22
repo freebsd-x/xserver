@@ -1,4 +1,5 @@
 #include "xserver/wire_string.h"
+#include "shared/app_data.h"
 #include "xserver/proxy_service.h"
 #include "xserver/net_config.h"
 #include "shared/logger.h"
@@ -16,7 +17,8 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 namespace {
 std::string statePath() {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx-proxy";
+    (void)home;
+    return fbx::shared::appdata::desktop("proxy");
 }
 
 shared::ProxyConfig load() {

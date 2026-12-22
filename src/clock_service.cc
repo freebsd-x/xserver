@@ -1,4 +1,5 @@
 #include "xserver/clock_service.h"
+#include "shared/app_data.h"
 
 #include "shared/logger.h"
 #include "xserver/clock_rules.h"
@@ -26,7 +27,7 @@ constexpr const char* kName = "com.freebsdx.Clock";
 clockrules::Clock g_clock;
 bool g_readable = true;                 // not: what's on the disk isn't written over
 
-std::string path() { return safestore::folder() + "/clock"; }
+std::string path() { return fbx::shared::appdata::data("com.freebsdx.clock", "clock"); }
 
 template <size_t N>
 void put(char (&to)[N], const std::string& s) {

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "shared/app_data.h"
 #include <deque>
 #include <vector>
 #include <fcntl.h>
@@ -363,7 +364,7 @@ std::vector<KeptTab>    g_kept_tabs;
 std::deque<std::string> g_closed_tabs;
 
 std::string sessionPath() {
-    const std::string dir = safestore::folder() + "/browser";
+    const std::string dir = fbx::shared::appdata::data("com.freebsdx.browser", "browser");
     ::mkdir(dir.c_str(), 0700);
     return dir + "/session";
 }

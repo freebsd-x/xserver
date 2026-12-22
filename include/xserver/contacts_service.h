@@ -10,7 +10,7 @@
 
 namespace fbx::xserver {
 
-// com.freebsdx.Contacts — the user's address book. On disk: ~/.freebsdx/contacts.
+// com.freebsdx.Contacts — the user's address book. On disk: the Contacts data folder (shared/app_data.h).
 // (Until 2026 it was ~/.freebsdx-contacts, read once and left there.)
 class ContactsService {
 public:

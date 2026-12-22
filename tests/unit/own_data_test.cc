@@ -69,7 +69,7 @@ struct OwnData : ::testing::Test {
         EXPECT_TRUE(safestore::flush(5000));
         ASSERT_EQ(home.rfind("/tmp/own-data-", 0), 0u);
         fs::permissions(home, fs::perms::owner_all);
-        if (fs::exists(home + "/.freebsdx/notes")) fs::permissions(home + "/.freebsdx/notes", fs::perms::owner_all);
+        if (fs::exists(home + "/.local/share/freebsdx/com.freebsdx.notes/notes")) fs::permissions(home + "/.local/share/freebsdx/com.freebsdx.notes/notes", fs::perms::owner_all);
         fs::remove_all(home);
     }
     void restart() {
@@ -163,7 +163,7 @@ TEST_F(OwnData, ALongNoteIsKeptWhole) {
     const auto r = notes(NotesOpcode::Add, 0u, writeAll<Note>({n}));
     ASSERT_EQ(r.success_, 1u);
     // It's on the disk when that's said.
-    EXPECT_EQ(noteFrom(readRecords(slurp(home + "/.freebsdx/notes/" + std::to_string(r.id_) + ".note")).at(0)).body, n.body);
+    EXPECT_EQ(noteFrom(readRecords(slurp(home + "/.local/share/freebsdx/com.freebsdx.notes/notes/" + std::to_string(r.id_) + ".note")).at(0)).body, n.body);
     EXPECT_EQ(note(r.id_).body, n.body);
     restart();
     EXPECT_EQ(note(r.id_).body, n.body);
@@ -216,29 +216,29 @@ TEST_F(OwnData, EarlierNotesAreConvertedAndLeft) {
 
 TEST_F(OwnData, WhatCantBeReadIsntWrittenOver) {
     if (::getuid() == 0) GTEST_SKIP();
-    fs::create_directories(home + "/.freebsdx");
-    spill(home + "/.freebsdx/contacts", "+\nid=1\nfirst=Kept\n");
-    ::chmod((home + "/.freebsdx/contacts").c_str(), 0);
-    fs::create_directories(home + "/.freebsdx/notes");
-    spill(home + "/.freebsdx/notes/4.note", "garbage");
+    fs::create_directories(home + "/.local/share/freebsdx/com.freebsdx.contacts");
+    spill(home + "/.local/share/freebsdx/com.freebsdx.contacts/contacts", "+\nid=1\nfirst=Kept\n");
+    ::chmod((home + "/.local/share/freebsdx/com.freebsdx.contacts/contacts").c_str(), 0);
+    fs::create_directories(home + "/.local/share/freebsdx/com.freebsdx.notes/notes");
+    spill(home + "/.local/share/freebsdx/com.freebsdx.notes/notes/4.note", "garbage");
     restart();
     EXPECT_EQ(people(ContactsOpcode::Add, 0u, "+\nfirst=New\n").success_, 0u);
     EXPECT_EQ(notes(NotesOpcode::Add, 0u, "+\ntitle=x\n").id_, 5u);
-    ::chmod((home + "/.freebsdx/contacts").c_str(), 0600);
-    EXPECT_EQ(slurp(home + "/.freebsdx/contacts"), "+\nid=1\nfirst=Kept\n");
-    EXPECT_EQ(slurp(home + "/.freebsdx/notes/4.note"), "garbage");
+    ::chmod((home + "/.local/share/freebsdx/com.freebsdx.contacts/contacts").c_str(), 0600);
+    EXPECT_EQ(slurp(home + "/.local/share/freebsdx/com.freebsdx.contacts/contacts"), "+\nid=1\nfirst=Kept\n");
+    EXPECT_EQ(slurp(home + "/.local/share/freebsdx/com.freebsdx.notes/notes/4.note"), "garbage");
 }
 
 TEST_F(OwnData, AFailedSaveIsSaidAndTheOldFileStays) {
     if (::getuid() == 0) GTEST_SKIP();
     restart();
     const uint32_t a = notes(NotesOpcode::Add, 0u, "+\ntitle=a\nbody=old\n").id_;
-    fs::permissions(home + "/.freebsdx/notes", fs::perms::owner_read | fs::perms::owner_exec);
+    fs::permissions(home + "/.local/share/freebsdx/com.freebsdx.notes/notes", fs::perms::owner_read | fs::perms::owner_exec);
     EXPECT_EQ(notes(NotesOpcode::Update, 0u, "+\nid=" + std::to_string(a) + "\nbody=new\n").success_, 0u);
-    EXPECT_NE(slurp(home + "/.freebsdx/notes/" + std::to_string(a) + ".note").find("body=old"), std::string::npos);
-    fs::permissions(home + "/.freebsdx/notes", fs::perms::owner_all);
+    EXPECT_NE(slurp(home + "/.local/share/freebsdx/com.freebsdx.notes/notes/" + std::to_string(a) + ".note").find("body=old"), std::string::npos);
+    fs::permissions(home + "/.local/share/freebsdx/com.freebsdx.notes/notes", fs::perms::owner_all);
     EXPECT_EQ(notes(NotesOpcode::Update, 0u, "+\nid=" + std::to_string(a) + "\nbody=new\n").success_, 1u);
-    EXPECT_EQ(std::distance(fs::directory_iterator(home + "/.freebsdx/notes"), {}), 1);    // nothing left lying about
+    EXPECT_EQ(std::distance(fs::directory_iterator(home + "/.local/share/freebsdx/com.freebsdx.notes/notes"), {}), 1);    // nothing left lying about
 }
 
 TEST_F(OwnData, ManySavesOfOneFileEndWithTheLast) {
@@ -473,5 +473,5 @@ TEST_F(OwnData, NonsenseIsRefused) {
     events(CalendarOpcode::EventsIn, CalendarDays{INT32_MAX, INT32_MIN, {}});
     EXPECT_EQ(people(ContactsOpcode::Add).success_, 0u);
     EXPECT_EQ(notes(NotesOpcode::Add).success_, 0u);
-    EXPECT_FALSE(fs::exists(home + "/.freebsdx/calendar"));
+    EXPECT_FALSE(fs::exists(home + "/.local/share/freebsdx/com.freebsdx.calendar/calendar"));
 }

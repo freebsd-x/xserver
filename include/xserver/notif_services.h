@@ -10,7 +10,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.NotifSchedule — quiet hours (notif_parse.h), persisted in
-// ~/.freebsdx-notifsched. Together with the DoNotDisturb toggle it decides
+// the desktop folder's notifsched. Together with the DoNotDisturb toggle it decides
 // whether NotificationService shows a notification now or holds it until the
 // quiet time ends.
 class NotifScheduleService {

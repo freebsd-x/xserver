@@ -1,4 +1,5 @@
 #include "xserver/bookmark_service.h"
+#include "shared/app_data.h"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -14,7 +15,8 @@ bool                  BookmarkService::loaded_ = false;
 std::string BookmarkService::bookmarksPath() noexcept {
     const char* home = getenv("HOME");
     if (!home) home = "/tmp";
-    return std::string(home) + "/.freebsdx-bookmarks";
+    (void)home;
+    return fbx::shared::appdata::data("com.freebsdx.browser", "bookmarks");
 }
 
 void BookmarkService::load() noexcept {

@@ -1,6 +1,6 @@
 #pragma once
 // com.freebsdx.Clock — alarms and timers (protocol/clock.h; the rules: clock_rules.h), kept
-// in ~/.freebsdx/clock. All on the event loop. They ring whatever Do Not Disturb says: that's
+// in the Clock's data folder (shared/app_data.h). All on the event loop. They ring whatever Do Not Disturb says: that's
 // what they're for.
 
 #include "shared/protocol.h"

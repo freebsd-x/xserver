@@ -5,6 +5,7 @@
 // and the 3-day forecast from the JSON response.
 
 #include "xserver/fetch_broker.h"
+#include "shared/app_data.h"
 #include "xserver/weather_service.h"
 #include "xserver/weather_parse.h"
 #include "xserver/weather_reports.h"
@@ -85,7 +86,7 @@ static std::atomic<bool> g_offline{false};
 // Through xfetch (fetch_policy.h allows the compositor wttr.in): no network in the
 // compositor itself.
 static xserver::WeatherReports& reports() {
-    static xserver::WeatherReports r(xserver::safestore::folder() + "/weather", [](const std::string& url) {
+    static xserver::WeatherReports r(fbx::shared::appdata::cache("com.freebsdx.weather", "reports"), [](const std::string& url) {
         if (g_offline) return std::string{};   // (what's on the disk, if anything)
         auto f = xserver::FetchBroker::fetchBlocking(url, std::chrono::seconds(30));
         return f.ok() ? std::move(f.body) : std::string{};
@@ -190,7 +191,8 @@ void WeatherService::backgroundThread() noexcept {
 
 void WeatherService::init() noexcept {
     const char* home = getenv("HOME");
-    config_path_ = home ? std::string(home) + "/.freebsdx-weather" : "/tmp/.freebsdx-weather";
+    (void)home;
+    config_path_ = fbx::shared::appdata::data("com.freebsdx.weather", "places");
 
     // Load saved city
     std::ifstream ifs(config_path_);

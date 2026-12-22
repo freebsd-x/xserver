@@ -1,4 +1,5 @@
 #include "xserver/notes_service.h"
+#include "shared/app_data.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 #include "xserver/user_files.h"
@@ -74,7 +75,7 @@ std::vector<Note> oldNotes(const std::string& text) {
 
 void NotesService::load() {
     namespace fs = std::filesystem;
-    const std::string dir = safestore::folder() + "/notes", old = userfiles::homeDir() + "/.freebsdx-notes";
+    const std::string dir = fbx::shared::appdata::data("com.freebsdx.notes", "notes"), old = userfiles::homeDir() + "/.freebsdx-notes";
     std::error_code ec;
     if (!fs::exists(dir, ec) && !ec) {
         // All of them in a folder beside it first: half of them must not look like all.

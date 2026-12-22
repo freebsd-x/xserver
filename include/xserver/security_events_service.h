@@ -11,7 +11,7 @@ namespace fbx::xserver {
 
 // com.freebsdx.Security — audit log of security-relevant events (auth failures,
 // lockouts, and successful logins). Records go into a capped in-memory ring that
-// is persisted to ~/.freebsdx/security-events so the audit trail survives a
+// is persisted to the desktop folder's security-events so the audit trail survives a
 // compositor restart. The login greeter and screen locker call record() on each
 // authentication decision; the shell's Security panel lists them.
 //   ListEvents (uint32_t page) → SecurityEventPage (3 per page, newest first)

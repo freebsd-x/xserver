@@ -1,4 +1,5 @@
 #include "xserver/permission_store.h"
+#include "shared/app_data.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -12,7 +13,8 @@ namespace fbx::xserver {
 std::string PermissionStore::resolvePath(const std::string& path) const {
     if (!path.empty()) return path;
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx/app-permissions";
+    (void)home;
+    return fbx::shared::appdata::desktop("app-permissions");
 }
 
 bool PermissionStore::decided(const std::string& app, Capability cap) const noexcept {

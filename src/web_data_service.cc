@@ -1,4 +1,5 @@
 #include "xserver/web_data_service.h"
+#include "shared/app_data.h"
 #include "xserver/peer_identity.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -56,7 +57,7 @@ void WebDataService::init() noexcept try {
     bookmarks_.clear();
     history_.clear();
     dir_.clear();
-    const std::string dir = safestore::folder() + "/browser";
+    const std::string dir = fbx::shared::appdata::data("com.freebsdx.browser", "browser");
     if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
         LOG_ERROR("WebData: {} couldn't be made; nothing will be saved", dir);
         return;

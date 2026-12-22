@@ -9,7 +9,7 @@
 namespace fbx::xserver {
 
 // com.freebsdx.Keychain
-// AES-256-CBC encrypted credential store backed by ~/.freebsdx-keychain.
+// AES-256-CBC encrypted credential store backed by the desktop folder's keychain.
 // PBKDF2-HMAC-SHA256 derives the session key from the master password;
 // the key is held only in compositor memory and cleared on Lock.
 //
@@ -57,7 +57,7 @@ private:
     static std::vector<Item> items_;
     static bool              unlocked_;
     static uint8_t           session_key_[32]; // zeroed on Lock
-    static std::string       keychain_path_;   // ~/.freebsdx-keychain
+    static std::string       keychain_path_;   // the desktop folder's keychain
 };
 
 } // namespace fbx::xserver

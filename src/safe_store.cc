@@ -1,4 +1,5 @@
 #include "xserver/safe_store.h"
+#include "shared/app_data.h"
 #include "xserver/user_files.h"
 #include "shared/logger.h"
 
@@ -96,9 +97,7 @@ bool flush(int milliseconds) {
 }
 
 std::string folder() {
-    const std::string dir = userfiles::homeDir() + "/.freebsdx";
-    ::mkdir(dir.c_str(), 0700);
-    return dir;
+    return fbx::shared::appdata::dataDir(fbx::shared::appdata::kDesktop);   // (each app's: shared/app_data.h)
 }
 
 std::optional<std::string> load(const std::string& path, const std::string& old_path,

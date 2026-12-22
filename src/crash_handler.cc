@@ -1,4 +1,5 @@
 #include "xserver/crash_handler.h"
+#include "shared/app_data.h"
 
 #include <execinfo.h>
 #include <fcntl.h>
@@ -92,12 +93,10 @@ void installCrashHandler(const char* proc_name) noexcept {
     // Build the spool path once, here (not in the handler).
     const char* home = getenv("HOME");
     if (home && *home) {
-        char lvl1[PATH_MAX];
+        const std::string spool = fbx::shared::appdata::desktop("crashes");
         char dir[PATH_MAX];
-        if (std::snprintf(lvl1, sizeof(lvl1), "%s/.freebsdx", home) > 0 &&
-            std::snprintf(dir,  sizeof(dir),  "%s/.freebsdx/crashes", home) > 0) {
-            mkdir(lvl1, 0700);   // ignore EEXIST
-            mkdir(dir,  0700);
+        if (std::snprintf(dir, sizeof(dir), "%s", spool.c_str()) > 0) {
+            mkdir(dir, 0700);
             if (std::snprintf(g_crash_path, sizeof(g_crash_path), "%s/%s-%d.crash",
                               dir, proc_name ? proc_name : "freebsdx",
                               static_cast<int>(getpid())) > 0)

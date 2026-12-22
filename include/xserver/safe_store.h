@@ -19,7 +19,7 @@ void remove(std::string path, std::function<void(bool ok)> done = {});
 bool flush(int milliseconds);
 
 // ~/.freebsdx, made if it isn't there.
-std::string folder();
+std::string folder();   // the desktop's own folder (each app's: shared/app_data.h)
 
 // What's kept in `path`. If it isn't there yet but `old_path` (an earlier version's file)
 // is, that one's text goes through `convert` and is saved to `path`; the old file stays.

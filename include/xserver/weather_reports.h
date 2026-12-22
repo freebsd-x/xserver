@@ -1,5 +1,5 @@
 #pragma once
-// wttr.in's reports, the last one of each place kept on disk (~/.freebsdx/weather): what's
+// wttr.in's reports, the last one of each place kept on disk (the Weather cache folder): what's
 // shown with no connection, and without asking twice within half an hour.
 
 #include <cstdint>

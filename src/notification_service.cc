@@ -1,4 +1,5 @@
 #include "xserver/notification_service.h"
+#include "shared/app_data.h"
 
 #include "shared/logger.h"
 #include "shared/personal_data.h"
@@ -31,7 +32,7 @@ NoticeBook g_book;
 bool       g_readable = true;       // not: what's on the disk isn't written over
 size_t     g_quietly = 0;           // how many came during this quiet time
 
-std::string path() { return safestore::folder() + "/notifications"; }
+std::string path() { return fbx::shared::appdata::desktop("notifications"); }
 
 void tell(NotificationOpcode op, const void* payload = nullptr, size_t size = 0) {
     XBusMessage m{};

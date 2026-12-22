@@ -1,4 +1,5 @@
 #include "xserver/dns_service.h"
+#include "shared/app_data.h"
 #include "xserver/net_config.h"
 #include "shared/logger.h"
 
@@ -15,7 +16,8 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 namespace {
 std::string statePath() {
     const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.freebsdx-dns";
+    (void)home;
+    return fbx::shared::appdata::desktop("dns");
 }
 std::string readFile(const char* path) {
     std::ifstream f(path);

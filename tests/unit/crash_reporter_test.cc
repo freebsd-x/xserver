@@ -1,7 +1,7 @@
 // Unit tests for CrashReporterService — serves the crash spool over XBus.
 //
 // Drives handleMessage() against a SEQPACKET socketpair with an isolated temp
-// $HOME/.freebsdx/crashes, and reads back the reply. Verifies the reply is a
+// the desktop folder's crashes (shared/app_data.h), and reads back the reply. Verifies the reply is a
 // full 300-byte envelope with the request's transaction id echoed (so the
 // client's Call callback matches), paging over the CrashReportPage, and that
 // DeleteReport/ClearAll remove spool files.

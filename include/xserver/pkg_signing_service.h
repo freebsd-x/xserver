@@ -10,8 +10,8 @@ class IpcSocket;
 
 // PkgSigningService — trust store management and .xpkg signature verification.
 //
-// Trust store  : ~/.freebsdx-pkg-trust/keys/  (one .pub/.asc per key)
-// Policy file  : ~/.freebsdx-pkg-trust/policy
+// Trust store  : the desktop folder's package-trust/keys/  (one .pub/.asc per key)
+// Policy file  : the desktop folder's package-trust/policy
 // Sidecar files: <pkg>.xpkg.minisig  (minisign) or  <pkg>.xpkg.sig  (GPG detached)
 //
 // AppManagerService calls VerifyPackage() before installing any .xpkg archive.
@@ -34,8 +34,8 @@ public:
                                const shared::XBusMessage& msg) noexcept;
 
 private:
-    static std::string trustDir() noexcept;   // ~/.freebsdx-pkg-trust
-    static std::string keysDir()  noexcept;   // ~/.freebsdx-pkg-trust/keys
+    static std::string trustDir() noexcept;   // the desktop folder's package-trust
+    static std::string keysDir()  noexcept;   // the desktop folder's package-trust/keys
     static void broadcastChanged() noexcept;
 };
 

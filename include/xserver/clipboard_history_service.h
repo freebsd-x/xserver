@@ -10,7 +10,7 @@ namespace fbx::xserver {
 
 // com.freebsdx.ClipboardHistory
 // Records every ClipboardService SetClipboard call into a capped ring buffer.
-// Pinned entries are exempt from eviction. Persists to ~/.freebsdx-clipboard-history.
+// Pinned entries are exempt from eviction. Persists to the desktop folder's clipboard-history.
 class ClipboardHistoryService {
 public:
     static void init() noexcept;

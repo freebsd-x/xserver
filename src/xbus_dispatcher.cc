@@ -1,4 +1,5 @@
 #include "xserver/mic_input.h"
+#include "shared/app_data.h"
 #include "xserver/shell_input_region.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/peer_identity.h"
@@ -508,14 +509,12 @@ static std::vector<std::weak_ptr<IpcSocket>> g_active_clients;
 static std::mutex g_clients_mutex;
 // Dark by default: the shell and the apps are designed dark, and themed text
 // (the light theme's dark text) was invisible on them. A saved choice
-// (~/.freebsdx-theme, LoadTheme) still wins.
+// (the desktop folder's theme, LoadTheme) still wins.
 static bool g_dark_mode  = true;
 static int  g_accent_idx = 0; // 0=Blue, 1=Purple, 2=Orange
 
 static std::string GetThemeConfigPath() {
-    const char* home = std::getenv("HOME");
-    if (!home) home = "/tmp";
-    return std::string(home) + "/.freebsdx-theme";
+    return fbx::shared::appdata::desktop("theme");
 }
 
 void LoadTheme() {

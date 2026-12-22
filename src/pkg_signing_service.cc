@@ -1,4 +1,5 @@
 #include "xserver/fs_noexcept.h"
+#include "shared/app_data.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -24,8 +25,8 @@ using namespace shared;
 
 std::string PkgSigningService::trustDir() noexcept {
     const char* home = std::getenv("HOME");
-    return home ? std::string(home) + "/.freebsdx-pkg-trust"
-                : "/tmp/.freebsdx-pkg-trust";
+    (void)home;
+    return fbx::shared::appdata::desktop("package-trust");
 }
 
 std::string PkgSigningService::keysDir() noexcept {
