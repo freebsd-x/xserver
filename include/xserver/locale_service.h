@@ -4,15 +4,14 @@
 #include "xserver/ipc_socket.h"
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace fbx::xserver {
 
-// com.freebsdx.Locale — system language/locale for the session. Persists the
-// chosen locale to ~/.freebsdx-locale and broadcasts LocaleChanged so running
-// apps re-load their message catalogs live. (The protocol envisages writing
-// /etc/profile.d/locale.sh too, but the compositor is unprivileged; system-wide
-// export is a privileged-helper follow-up. Newly launched apps read the user
-// file via GetLocale on startup.)
+// com.freebsdx.Locale — the language of the desktop's words (one of
+// kDesktopLocales). Kept in ~/.freebsdx-locale; the shell is started with it as
+// FBX_LOCALE (and the apps it opens have it from there); a change is broadcast
+// (LocaleChanged): the shell starts again in it, an app takes it as it next opens.
 //   GetLocale     → LocaleState
 //   SetLocale(req)→ persist + broadcast LocaleChanged
 class LocaleService {
@@ -22,6 +21,8 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 
     static std::string currentLocale() noexcept;
+    // The one of kDesktopLocales meant ("ko" → "ko_KR.UTF-8"), or "" for none.
+    static std::string supported(std::string_view wanted) noexcept;
 
 private:
     static shared::LocaleState buildState() noexcept;

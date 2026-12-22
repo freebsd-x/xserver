@@ -11,6 +11,17 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 
 std::string LocaleService::locale_ = "en_US.UTF-8";
 
+std::string LocaleService::supported(std::string_view wanted) noexcept {
+    for (const char* l : shared::kDesktopLocales)
+        if (wanted == l) return l;
+    // Another way of saying one ("ko_KR.eucKR", "ko"), or one there isn't: by its language.
+    for (const char* l : shared::kDesktopLocales)
+        if (wanted.size() >= 2 && std::string_view(l).substr(0, 2) == wanted.substr(0, 2) &&
+            (wanted.size() == 2 || wanted[2] == '_' || wanted[2] == '.'))
+            return l;
+    return {};
+}
+
 std::string LocaleService::path() noexcept {
     const char* home = std::getenv("HOME");
     return std::string(home ? home : "/tmp") + "/.freebsdx-locale";
@@ -24,6 +35,9 @@ void LocaleService::init() noexcept {
     } else if (const char* lang = std::getenv("LANG"); lang && *lang) {
         locale_ = lang;   // fall back to the environment on first run
     }
+    // (C.UTF-8, or one we have no words for: English.)
+    locale_ = supported(locale_);
+    if (locale_.empty()) locale_ = shared::kDesktopLocales[0];
     LOG_INFO("LocaleService: locale = {}", locale_);
 }
 
@@ -76,8 +90,13 @@ void LocaleService::handleMessage(const shared::XBusMessage& msg,
         shared::LocaleSetRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.locale_[sizeof(req.locale_) - 1] = '\0';
-        if (req.locale_[0] == '\0') break;
-        locale_ = req.locale_;
+        const std::string wanted = supported(req.locale_);
+        if (wanted.empty()) {
+            LOG_WARN("LocaleService: there are no words for \"{}\"", req.locale_);
+            break;
+        }
+        if (wanted == locale_) break;
+        locale_ = wanted;
         if (std::ofstream f(path()); f.is_open()) f << locale_ << '\n';
         LOG_INFO("LocaleService: locale set to {}", locale_);
         // Broadcast so running apps re-load catalogs (transaction_id_ 0).

@@ -249,7 +249,9 @@ static void start_shell(bool again) {
     // The shell next to this binary (the same build or install), the one the
     // trust check accepts; libraries come from its RUNPATH, not the cwd.
     const std::string shell = spawn::firstExecutable({peer::ownDirectory() + "xshell", "/usr/local/bin/xshell"});
-    spawn::Options opt{.env = {{"XBUS_SOCKET", kSocketPath}}, .stdout_path = shellLog()};
+    // In the desktop's language: it, and the apps it opens, have their words in it.
+    spawn::Options opt{.env = {{"XBUS_SOCKET", kSocketPath}, {"FBX_LOCALE", LocaleService::currentLocale()}},
+                       .stdout_path = shellLog()};
     g_shell_pid = -1;
     if (again) {
         opt.env.emplace_back("FBX_SHELL_AGAIN", "1");   // (the session goes on: nothing is opened anew)
@@ -340,6 +342,12 @@ static void tend_shell() {
         }
         g_shell_watch.end();
         const bool froze = std::exchange(g_shell_frozen, std::nullopt).has_value();
+        if (!froze && r > 0 && WIFEXITED(status) && WEXITSTATUS(status) == shared::kShellExitForLanguage) {
+            // Told of another language: started again in it, at once (not a crash).
+            fbx::event::info("The shell starts again in " + LocaleService::currentLocale());
+            start_shell(true);
+            return;
+        }
         const std::string how = froze ? "froze, and was stopped" : r < 0 ? "ended"
             : WIFSIGNALED(status) ? std::string("crashed: ") + strsignal(WTERMSIG(status))
                                   : "ended with status " + std::to_string(WEXITSTATUS(status));

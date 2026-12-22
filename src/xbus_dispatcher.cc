@@ -228,6 +228,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return is(VpnOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.Bluetooth")
         return is(BluetoothOpcode::GetState) || is(BluetoothOpcode::ListDevices) || from({"settings"});
+    if (svc == "com.freebsdx.Locale")         // the desktop's language: the user's, in Settings
+        return is(LocaleOpcode::GetLocale) || from({"settings"});
     if (svc == "com.freebsdx.Seat")
         return !is(SeatOpcode::AssignOutput) || from({"settings"});
     if (svc == "com.freebsdx.Disk")
