@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 namespace fbx::xserver {
 
 // Try the xsessiond daemon (phase 1 of the unified seat/session daemon — see
@@ -13,6 +16,12 @@ int authViaXsessiond(const char* user, const char* password) noexcept;
 // them (LaunchSession) once this compositor has ended. 1 handed over, 0 the
 // password is wrong or xsessiond refused, -1 xsessiond isn't reachable.
 int launchViaXsessiond(const char* user, const char* password) noexcept;
+// launchViaXsessiond's answer when the password was right but as many people
+// are signed in as may be (xsessiond_desktops): nobody's desktop started.
+inline constexpr int kTooManySignedIn = 2;
+// Who has a desktop open (switching user), for the sign-in screen only; empty
+// if xsessiond won't say.
+std::vector<std::string> signedInViaXsessiond() noexcept;
 
 // Full password check for `service`: tries xsessiond (root daemon), then
 // in-process PAM (only works if the compositor runs as root, i.e. dev). The old

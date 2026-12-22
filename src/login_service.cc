@@ -123,6 +123,8 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
         users.push_back({u, u});
     }
 
+    // Who has a desktop open behind (switching user): the sign-in screen marks them.
+    const std::vector<std::string> signed_in = hand_over_ ? signedInViaXsessiond() : std::vector<std::string>{};
     uint32_t total = static_cast<uint32_t>(users.size());
     for (uint32_t i = 0; i < total; ++i) {
         XBusMessage resp{};
@@ -135,6 +137,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
         pg.valid_ = 1;
         std::strncpy(pg.username_,     users[i].username.c_str(), sizeof(pg.username_) - 1);
         std::strncpy(pg.display_name_, users[i].display.c_str(),  sizeof(pg.display_name_) - 1);
+        pg.signed_in_ = std::ranges::find(signed_in, users[i].username) != signed_in.end() ? 1 : 0;
         std::memcpy(resp.payload_, &pg, sizeof(pg));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
     }
@@ -263,16 +266,18 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         auto& throttle = AuthThrottle::global();
         const auto now = std::chrono::steady_clock::now();
         auto gate = throttle.check(saved_user, now);
-        bool ok = false;
+        bool ok = false, too_many = false;
         if (gate.allowed) {
             // The sign-in screen of xsessiond's: the password checked by it, and
             // the desktop started by it (as that person), not here.
-            ok = hand_over_ ? launchViaXsessiond(req.username_, req.password_) == 1
-                            : pamAuthenticate(req.username_, req.password_);
-            if (ok) throttle.recordSuccess(saved_user);
+            const int launched = hand_over_ ? launchViaXsessiond(req.username_, req.password_) : 0;
+            too_many = launched == kTooManySignedIn;
+            ok = hand_over_ ? launched == 1 : pamAuthenticate(req.username_, req.password_);
+            if (ok || too_many) throttle.recordSuccess(saved_user);   // (the password was right)
             else    throttle.recordFailure(saved_user, now);
             SecurityEventsService::record(ok ? "login" : "fail", saved_user, "local", ok);
-            if (!ok) fbx::event::warn(std::string("Sign-in refused for ") + saved_user + ": wrong password");
+            if (too_many) fbx::event::warn(std::string("No desktop for ") + saved_user + ": as many are signed in as may be");
+            else if (!ok) fbx::event::warn(std::string("Sign-in refused for ") + saved_user + ": wrong password");
         } else {
             fbx::event::warn(std::string("Sign-in refused for ") + saved_user
                              + (gate.locked_out ? ": locked out for a while" : ": too many tries, wait a moment"));
@@ -295,6 +300,7 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         LoginAuthResult result{};
         result.success_ = ok ? 1u : 0u;
+        result.too_many_ = too_many ? 1u : 0u;
         if (ok) std::strncpy(result.username_, saved_user, sizeof(result.username_) - 1);
         // Refused: how long till the next try is taken (also after a wrong password).
         if (const auto next = gate.allowed && !ok ? throttle.check(saved_user, now) : gate; !ok && !next.allowed) {

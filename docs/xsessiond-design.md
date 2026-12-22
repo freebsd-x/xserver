@@ -903,6 +903,15 @@ are signed in is for administrators only, with the warning.
    "Signed in" by the names; the password unlocks the desktop it brings
    back. e2e: two people, switch, switch back, each still locked to the
    other.
+   *Done:* `Sessions` (15, the sign-in screen only) marks who is signed
+   in (`LoginUsersPage::signed_in_`); LaunchSession answered -EEXIST is
+   followed by `SwitchTo`, -EUSERS says "As many people are signed in as
+   can be" (`LoginAuthResult::too_many_`). A desktop brought back gets a
+   `SeatFront` push after SeatEnable and unlocks. `xsession switch-user`
+   (DesktopSessionOpcode::SwitchUser) locks, then, once a locked frame is
+   up, sends `ShowSignIn`. A headless desktop takes a test seat
+   (FBX_TEST_SEAT), so e2e `switch-user` runs it all: three made-up
+   people, a limit of two, a wrong password, signing out of one.
 3. **The desktop's side.** Start > Switch user and the lock screen's button;
    timers and sound behind; the shut-down warning. e2e for each.
 4. **A package for a live try** on the laptop with two people (needs the

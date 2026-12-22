@@ -905,6 +905,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Sign out asked for");
             SessionService::signOut();
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::SwitchUser)) {
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            fbx::event::info("Switch user asked for");
+            SessionService::switchUser();
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {

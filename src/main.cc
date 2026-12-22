@@ -448,6 +448,26 @@ static void restoreConsoleKeyboard() noexcept {
 // signing out ends it, and xsessiond brings the sign-in screen back.
 static bool g_own_session = false;
 
+// Switch user (design §17 step 5): locked first, then (once a locked frame is up,
+// or 2 s on) this desktop asks xsessiond to go behind.
+static std::atomic<bool> g_switch_due{false};
+static std::chrono::steady_clock::time_point g_switch_since;
+static void switchUserTick() {
+    if (!g_switch_due) return;
+    if (!g_last_shown_secure && std::chrono::steady_clock::now() - g_switch_since < std::chrono::seconds(2)) {
+        g_redraw_asked = true;
+        return;
+    }
+    g_switch_due = false;
+    const int32_t r = g_native_vt ? g_native_vt->showSignIn() : -ENODEV;
+    if (r == 1) fbx::event::info("Switched user: this desktop is open behind, locked");
+    else fbx::event::warn("Switch user refused by xsessiond (" + std::to_string(r) + ")");
+}
+// A headless desktop xsessiond started in a test takes a pretend seat (FBX_TEST_SEAT:
+// a scratch device it may open), so switching user can be tried without a screen.
+static std::unique_ptr<XsessiondDeviceManager> g_test_seat;
+static std::vector<SeatDevice> g_test_seat_devices;
+
 int main(int argc, char** argv) {
     // Unbuffer stdout so shutdown/teardown progress is written to a redirected
     // log immediately. Otherwise, when stdout is a file, buffered std::cout
@@ -797,6 +817,20 @@ int main(int argc, char** argv) {
     } else {
         if (virtual_boot) LOG_INFO("VIRTUAL BOOT active. Bypassing hardware ignition.");
         else LOG_INFO("Headless mode active. Bypassing hardware ignition.");
+        if (const char* dev = std::getenv("FBX_TEST_SEAT"); headless && dev && dev[0] == '/') {
+            if (auto br = XsessiondDeviceManager::create(); br && (*br)->takeSeat()) {
+                if (auto d = (*br)->openDevice(dev); d) g_test_seat_devices.push_back(std::move(*d));
+                g_test_seat = std::move(*br);
+                g_native_vt = g_test_seat.get();
+                (void)loop->addFd(g_test_seat->getFd(), [s = g_test_seat.get()]() { (void)s->dispatch(); });
+                (void)loop->addTimer(6, 50, [s = g_test_seat.get()]() {
+                    if (s->hasPendingActivation()) (void)s->dispatch();
+                });
+                LOG_INFO("[seat] a test seat from xsessiond (headless)");
+            } else {
+                LOG_WARN("[seat] FBX_TEST_SEAT: xsessiond gave no seat");
+            }
+        }
     }
 
     window_stack.setScreenSize(static_cast<float>(screen_w), static_cast<float>(screen_h));
@@ -946,6 +980,17 @@ int main(int argc, char** argv) {
     // the compositor + seat alive, end the login session, and return to the
     // greeter. Reuses the same pgroup-signal teardown as shutdown (fire-and-
     // forget — never blocks; see shutdown_children).
+    SessionService::setSwitchUser([] {
+        if (!g_own_session || !g_native_vt) {
+            fbx::event::warn("Switch user: only a desktop xsessiond started can (xsessiond_desktop)");
+            return;
+        }
+        if (g_switch_due) return;
+        LockService::lock("switching user");
+        g_switch_since = std::chrono::steady_clock::now();
+        g_switch_due = true;
+        g_redraw_asked = true;
+    });
     SessionService::init([]() {
         if (g_own_session) {          // (xsessiond's: signing out ends this desktop)
             LoginService::endSession();
@@ -1523,6 +1568,7 @@ int main(int argc, char** argv) {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
         swapsOverdue();
         renderTick(ctx);
+        switchUserTick();
     });
 
     if (input) {
@@ -1653,6 +1699,13 @@ int main(int argc, char** argv) {
     // Back: the console used the display meanwhile, so set the mode again, then
     // cursor, colour pipeline, input, and a full repaint.
     if (g_native_vt) {
+        // Back in front because its owner signed in again at the sign-in screen
+        // (xsessiond checked the password there): no second password here.
+        g_native_vt->setOnFront([] {
+            LockService::unlock("signed in again at the sign-in screen");
+            fbx::event::info("Back in front: signed in again at the sign-in screen");
+            g_scene_dirty = g_show_whole = true;
+        });
         g_native_vt->setActivationHandlers(
             [&input]() {
                 g_seat_active = false;
@@ -1686,7 +1739,7 @@ int main(int argc, char** argv) {
                 }
                 // The lid may have been opened (or shut) meanwhile, with nobody told:
                 // while it's thought shut, every key and touch is ignored.
-                IdleService::setLid(lid::closed().value_or(false));
+                if (!g_headless) IdleService::setLid(lid::closed().value_or(false));   // (not a test's: the machine's lid)
                 (void)IdleService::noteInput("coming back to this VT");
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();

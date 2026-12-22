@@ -80,6 +80,13 @@ public:
     // console back. Waits a second at most.
     bool holdScreen(const std::string& console) noexcept;
 
+    // Switching user: this desktop (in front, locked) goes behind and the
+    // sign-in screen comes. 1, or a negative errno (-EPERM not in front, …).
+    int32_t showSignIn() noexcept;
+    // Called when this desktop comes back in front because its owner signed in
+    // again at the sign-in screen (after the SeatEnable): it may unlock.
+    void setOnFront(ActivationFn on_front) noexcept { on_front_ = std::move(on_front); }
+
     // Whether a SeatDisable/SeatEnable read while waiting for a reply is still
     // to be handled (dispatch() handles it). The event loop polls this, since
     // the socket won't read as ready for an event already taken off it.
@@ -91,6 +98,7 @@ private:
     int          fd_;
     ActivationFn on_disable_;
     ActivationFn on_enable_;
+    ActivationFn on_front_;
     // Activation pushes that arrived ahead of a synchronous reply, in order.
     bool refused_ = false;
     std::vector<uint16_t> pending_;

@@ -118,9 +118,39 @@ int launchViaXsessiond(const char* user, const char* password) noexcept {
     if (auth == kReplyError) return -1;
     if (auth != 1) return 0;
     if (!xsessiond_send(fd, Opcode::LaunchSession, 2, {}, {})) return -1;
-    const int32_t r = xsessiond_recv(fd, Reply::SessionResult);
+    int32_t r = xsessiond_recv(fd, Reply::SessionResult);
+    if (r == -EEXIST) {                 // theirs is open, behind: that one comes back
+        if (!xsessiond_send(fd, Opcode::SwitchTo, 3, {}, {})) return -1;
+        r = xsessiond_recv(fd, Reply::SessionResult);
+    }
+    if (r == -EUSERS) {
+        std::fprintf(stderr, "[auth] as many are signed in as may be: no desktop for %s\n", user);
+        return kTooManySignedIn;
+    }
     if (r != 1) std::fprintf(stderr, "[auth] xsessiond won't start %s's desktop (%d)\n", user, r);
     return r == 1 ? 1 : 0;
+}
+
+std::vector<std::string> signedInViaXsessiond() noexcept {
+    std::vector<std::string> who;
+    const int fd = xsessiond_connect();
+    if (fd < 0) return who;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+    if (!xsessiond_send(fd, Opcode::Sessions, 4, {}, {})) return who;
+    char buf[sizeof(ReplyHeader) + kMaxField];
+    const ssize_t r = ::recv(fd, buf, sizeof(buf), 0);
+    if (r < static_cast<ssize_t>(sizeof(ReplyHeader))) return who;
+    ReplyHeader rep{};
+    std::memcpy(&rep, buf, sizeof(rep));
+    if (rep.magic != kMagic || rep.version != kVersion || rep.reply != static_cast<uint16_t>(Reply::Sessions) ||
+        rep.result < 0 || static_cast<size_t>(rep.result) > static_cast<size_t>(r) - sizeof(rep))
+        return who;
+    try {
+        std::string_view names(buf + sizeof(rep), static_cast<size_t>(rep.result));
+        for (size_t at; (at = names.find('\n')) != std::string_view::npos; names.remove_prefix(at + 1))
+            if (at > 0) who.emplace_back(names.substr(0, at));
+    } catch (...) {}
+    return who;
 }
 
 // ── XsessiondSession ──────────────────────────────────────────────────────────────

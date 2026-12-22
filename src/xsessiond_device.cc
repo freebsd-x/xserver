@@ -67,7 +67,8 @@ bool send_request(int fd, Opcode op, uint32_t serial, const std::string& f1) noe
 bool is_push(const ReplyHeader& rep) noexcept {
     return rep.serial == kPushSerial &&
            (rep.reply == static_cast<uint16_t>(Reply::SeatDisable) ||
-            rep.reply == static_cast<uint16_t>(Reply::SeatEnable));
+            rep.reply == static_cast<uint16_t>(Reply::SeatEnable) ||
+            rep.reply == static_cast<uint16_t>(Reply::SeatFront));
 }
 
 // Receive a plain reply datagram (no ancillary fd). Returns result or a
@@ -236,6 +237,12 @@ bool XsessiondDeviceManager::holdScreen(const std::string& console) noexcept {
            recv_reply(fd_, Reply::SeatResult, pending_) == 1;
 }
 
+int32_t XsessiondDeviceManager::showSignIn() noexcept {
+    if (!send_request(fd_, Opcode::ShowSignIn, 7, {})) return -EIO;
+    const int32_t r = recv_reply(fd_, Reply::SeatResult, pending_);
+    return r == kReplyError ? -EIO : r;
+}
+
 void XsessiondDeviceManager::handleActivation(uint16_t reply) noexcept {
     switch (static_cast<Reply>(reply)) {
     case Reply::SeatDisable:
@@ -246,6 +253,9 @@ void XsessiondDeviceManager::handleActivation(uint16_t reply) noexcept {
         break;
     case Reply::SeatEnable:
         if (on_enable_) on_enable_();
+        break;
+    case Reply::SeatFront:
+        if (on_front_) on_front_();
         break;
     default:
         break;   // ignore stray synchronous replies

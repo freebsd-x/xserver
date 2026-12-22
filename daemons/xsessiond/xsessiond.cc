@@ -1950,6 +1950,11 @@ void switchingUser() {
     const bool ok = fd >= 0 && g_seat.bringFront(fd, now_ms()) == 1;
     if (ok) {
         if (!g_held.empty()) g_held_until = now_ms() + kHeldAfterMs;   // (it repaints at once)
+        // Its owner's password was right at the sign-in screen: it may unlock.
+        ReplyHeader h{};
+        h.magic = kMagic; h.version = kVersion;
+        h.reply = static_cast<uint16_t>(Reply::SeatFront); h.serial = kPushSerial; h.result = 0;
+        (void)::send(fd, &h, sizeof(h), MSG_NOSIGNAL | MSG_EOR);
         std::fprintf(stderr, "xsessiond: %s's desktop came back in front\n", who.c_str());
     } else {
         std::fprintf(stderr, "xsessiond: %s's desktop couldn't come back in front\n", who.c_str());
@@ -2118,6 +2123,22 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     case Opcode::ShowSignIn:
         send_reply(fd, hdr.serial, Reply::SeatResult, showSignIn(fd));
         break;
+
+    case Opcode::Sessions: {
+        // Who's signed in is the sign-in screen's to know, nobody else's.
+        if (!g_desktop_on || !fromSignIn(fd)) { send_reply(fd, hdr.serial, Reply::Error, -EPERM); break; }
+        std::string names;
+        for (const auto& u : g_desktop.users()) names += u + "\n";
+        if (names.size() > kMaxField) names.resize(kMaxField);
+        ReplyHeader h{};
+        h.magic = kMagic; h.version = kVersion;
+        h.reply = static_cast<uint16_t>(Reply::Sessions); h.serial = hdr.serial;
+        h.result = static_cast<int32_t>(names.size());
+        std::string out(reinterpret_cast<const char*>(&h), sizeof(h));
+        out += names;
+        (void)::send(fd, out.data(), out.size(), MSG_NOSIGNAL | MSG_EOR);
+        break;
+    }
 
     case Opcode::EndSession:
         session_close(s);
@@ -2511,5 +2532,8 @@ int main() {
             }
             ::explicit_bzero(buf, sizeof(buf));         // a password, or a network's key
         }
+        // What this pass's messages and closed connections freed (an ack, the
+        // sign-in screen gone): acted on now, not at the next wake-up.
+        switchingUser();
     }
 }

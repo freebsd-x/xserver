@@ -103,6 +103,10 @@ enum class Opcode : uint16_t {
     // -EPERM not the sign-in screen, -EACCES no right password, -ESRCH no
     // desktop of theirs: LaunchSession).
     SwitchTo     = 14,  // no fields                  → SessionResult
+    // Sessions: who is signed in (each with a desktop open), for the sign-in
+    // screen to mark them. Only from the sign-in screen. → Sessions: result =
+    // how many bytes follow the header, the logins one a line; or Error.
+    Sessions     = 15,  // no fields                  → Sessions
 };
 
 enum class Reply : uint16_t {
@@ -121,6 +125,12 @@ enum class Reply : uint16_t {
     SeatEnable    = 7,  // serial = 0, result = 0 (push)
     // Privilege broker: result = 0 on success, or a negative errno-ish code.
     PrivilegedResult = 8,
+    // Sessions reply: result = the bytes of logins (one a line) after the header.
+    Sessions      = 10,
+    // Push, after SeatEnable: this desktop came back in front because its
+    // owner signed in again at the sign-in screen (their password was checked
+    // there), so it may unlock. serial = 0, result = 0.
+    SeatFront     = 11,
     // TakeSeat / SwitchVt / HoldScreen reply — see those opcodes.
     SeatResult    = 9,
     Error         = 0xFFFF, // result = negative errno-ish code
