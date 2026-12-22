@@ -74,7 +74,9 @@ private:
     void writeMixerVolume(int level) noexcept;
     void broadcastVolumeChanged() noexcept;
 
-    std::vector<shared::AudioDevice> enumDevices(bool capture) noexcept;
+    // The devices to list; `kinds`, if given, gets what each is (its icon), in step.
+    std::vector<shared::AudioDevice> enumDevices(bool capture,
+                                                 std::vector<shared::AudioDeviceKind>* kinds = nullptr) noexcept;
 
     struct AudioClient {
         uint32_t    sample_rate_;

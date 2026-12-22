@@ -44,20 +44,45 @@ TEST(AudioSinks, UnitOfId) {
     EXPECT_EQ(unitOfId("pcm"), UINT32_MAX);        // no digits
 }
 
-TEST(AudioSinks, ShortNames) {
+TEST(AudioSinks, Names) {
     using namespace fbx::xserver::audio;
+    using K = fbx::shared::AudioDeviceKind;
+    // This iMac's (the CS4206's outputs: speakers, the green jack, optical) and others'.
     const auto sinks = parseSndstat(
         "Installed devices:\n"
         "pcm0: <ATI R6xx (HDMI)> (play)\n"
         "pcm1: <Cirrus Logic CS4206 (Internal Analog 4.0/2.0)> (play/rec) default\n"
         "pcm2: <Cirrus Logic CS4206 (Analog)> (play/rec)\n"
-        "pcm3: <USB audio> (play)\n"
-        "pcm4: <Other Chip (Analog)> (play)\n");
-    const auto n = shortNames(sinks);
-    ASSERT_EQ(n.size(), 5u);
-    EXPECT_EQ(n[0], "HDMI");
-    EXPECT_EQ(n[1], "Internal Analog 4.0/2.0");
-    EXPECT_EQ(n[2], "Cirrus Logic CS4206 (Analog)");   // (two would read "Analog")
-    EXPECT_EQ(n[3], "USB audio");
-    EXPECT_EQ(n[4], "Other Chip (Analog)");
+        "pcm3: <Cirrus Logic CS4206 (Digital)> (play/rec)\n"
+        "pcm4: <USB audio> (play)\n"
+        "pcm5: <Other Chip (Analog)> (play)\n");
+    const auto n = names(sinks);
+    ASSERT_EQ(n.size(), 6u);
+    EXPECT_EQ(n[0].name, "HDMI");         EXPECT_EQ(n[0].kind, K::Hdmi);
+    EXPECT_EQ(n[1].name, "Speakers");     EXPECT_EQ(n[1].kind, K::Speakers);
+    EXPECT_EQ(n[2].name, "Headphones");   EXPECT_EQ(n[2].kind, K::Headphones);
+    EXPECT_EQ(n[3].name, "Digital Out");  EXPECT_EQ(n[3].kind, K::Digital);
+    EXPECT_EQ(n[4].name, "USB audio");    EXPECT_EQ(n[4].kind, K::Unknown);
+    EXPECT_EQ(n[5].name, "Headphones 2"); EXPECT_EQ(n[5].kind, K::Headphones);
+}
+
+TEST(AudioSinks, DescribeTheDriversWords) {
+    using namespace fbx::xserver::audio;
+    using K = fbx::shared::AudioDeviceKind;
+    // A laptop's: speakers that hand over to the headphone jack.
+    EXPECT_EQ(describe("Realtek ALC294 (Analog 2.0+HP/4ch)").name, "Speakers / Headphones");
+    EXPECT_EQ(describe("Realtek ALC294 (Analog 2.0+HP/4ch)").kind, K::Speakers);
+    EXPECT_EQ(describe("Realtek ALC269 (Internal Analog 2.0+HP/2.0)").name, "Speakers / Headphones");
+    EXPECT_EQ(describe("Intel Kaby Lake (HDMI/DP 8ch)").name, "HDMI");
+    EXPECT_EQ(describe("Intel Kaby Lake (HDMI/DP 8ch)").kind, K::Hdmi);
+    EXPECT_EQ(describe("Intel Tiger Lake (DisplayPort 8ch)").name, "DisplayPort");
+    EXPECT_EQ(describe("Realtek ALC892 (Rear Analog 5.1/2.0)").name, "Line Out");
+    EXPECT_EQ(describe("Realtek ALC892 (Rear Analog 5.1/2.0)").kind, K::LineOut);
+    EXPECT_EQ(describe("Realtek ALC892 (Front Analog)").name, "Headphones");
+    EXPECT_EQ(describe("Realtek ALC892 (Rear Digital)").name, "Digital Out");
+    EXPECT_EQ(describe("Realtek ALC892 (Top Analog)").name, "Top Jack");
+    // Not the driver's words: kept as they are.
+    EXPECT_EQ(describe("Logitech USB Headset").name, "Logitech USB Headset");
+    EXPECT_EQ(describe("Some Chip (Mystery 2ch)").name, "Mystery 2ch");
+    EXPECT_EQ(describe("").name, "");
 }

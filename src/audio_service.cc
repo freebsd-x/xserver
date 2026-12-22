@@ -149,8 +149,12 @@ void AudioService::broadcastVolumeChanged() noexcept {
 
 // ── Device enumeration ────────────────────────────────────────────────────────
 
-std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcept {
+std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture,
+                                                           std::vector<shared::AudioDeviceKind>* kinds) noexcept {
     std::vector<shared::AudioDevice> devices;
+    using K = shared::AudioDeviceKind;
+    std::vector<K> kind_of;
+    if (kinds) kinds->clear();
 
     // Privacy: a global mic block hides all capture (input) devices, so no app can
     // discover a source to record from. Output devices are unaffected.
@@ -166,26 +170,29 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
             dev.channels_ = 1;
             dev.is_default_ = (in.is_default ? 1u : 0u) | (in.chosen ? 2u : 0u);
             devices.push_back(dev);
+            kind_of.push_back(in.path.rfind("bt:", 0) == 0 ? K::Bluetooth : K::Microphone);
         }
+        if (kinds) *kinds = std::move(kind_of);
         return devices;
     }
 
-    // The outputs FreeBSD has (/dev/sndstat), by what each is ("HDMI", "Internal
-    // Analog 4.0/2.0"); the system's default one ticked while no other was chosen.
+    // The outputs FreeBSD has (/dev/sndstat), by what each is ("Speakers",
+    // "Headphones", "HDMI"); the system's default one ticked while no other was chosen.
     int found = 0;
     {
         std::ifstream f("/dev/sndstat");
         const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         const auto sinks = audio::parseSndstat(text);
-        const auto names = audio::shortNames(sinks);
+        const auto names = audio::names(sinks);
         for (size_t i = 0; i < sinks.size(); ++i) {
             const std::string path = "/dev/dsp" + std::to_string(audio::unitOfId(sinks[i].id));
             shared::AudioDevice dev{};
             std::strncpy(dev.path_, path.c_str(), sizeof(dev.path_) - 1);
-            std::strncpy(dev.name_, names[i].c_str(), sizeof(dev.name_) - 1);
+            std::strncpy(dev.name_, names[i].name.c_str(), sizeof(dev.name_) - 1);
             dev.channels_ = 2;
             dev.is_default_ = (default_sink_path_ == path || (default_sink_path_ == "/dev/dsp" && sinks[i].active)) ? 1u : 0u;
             devices.push_back(dev);
+            kind_of.push_back(names[i].kind);
             ++found;
         }
     }
@@ -199,6 +206,7 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
             dev.channels_ = 2;
             dev.is_default_ = default_sink_path_ == p.path ? 1u : 0u;
             devices.push_back(dev);
+            kind_of.push_back(K::Bluetooth);
             ++found;
         }
 
@@ -211,7 +219,9 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture) noexcep
         dev.channels_   = 2;
         dev.is_default_ = 1;
         devices.push_back(dev);
+        kind_of.push_back(capture ? K::Microphone : K::Unknown);
     }
+    if (kinds) *kinds = std::move(kind_of);
     return devices;
 }
 
@@ -504,7 +514,8 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case AudioOpcode::ListSinks:
     case AudioOpcode::ListSources: {
         bool capture = (static_cast<AudioOpcode>(msg.opcode_) == AudioOpcode::ListSources);
-        auto devs = enumDevices(capture);
+        std::vector<AudioDeviceKind> kinds;
+        auto devs = enumDevices(capture, &kinds);
         uint32_t page = 0;
         std::memcpy(&page, msg.payload_, sizeof(page));
         AudioDevicePage pg{};
@@ -513,6 +524,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (page < devs.size()) {
             pg.valid_    = 1;
             pg.device_   = devs[page];
+            pg.kind_     = static_cast<uint32_t>(page < kinds.size() ? kinds[page] : AudioDeviceKind::Unknown);
             pg.has_more_ = (page + 1 < devs.size()) ? 1u : 0u;
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));

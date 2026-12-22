@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cctype>
 
+#include "shared/protocol/audio.h"
+
 // Pure parser for /dev/sndstat (Audio's output list, audio_service.cc). Lists
 // play-capable pcm devices (output sinks); "default" marks the system's default one
 // (hw.snd.default_unit). Dependency-free / unit-testable.
@@ -67,20 +69,58 @@ inline std::vector<AudioSink> parseSndstat(std::string_view out) {
     return v;
 }
 
-// What a person would call each one: the output's own part of its description (in
-// the last brackets: "HDMI", "Internal Analog 4.0/2.0"), the whole when there's none
-// or when two would then read the same.
-inline std::vector<std::string> shortNames(const std::vector<AudioSink>& sinks) {
-    std::vector<std::string> v;
-    for (const auto& s : sinks) {
-        const size_t open = s.name.rfind('(');
-        const bool bracketed = !s.name.empty() && s.name.back() == ')' && open != std::string::npos && open + 2 < s.name.size();
-        v.push_back(bracketed ? s.name.substr(open + 1, s.name.size() - open - 2) : s.name);
+// What a person would call each one, and what kind of thing it is (its icon).
+// FreeBSD's sound driver describes an output "<codec> (<where> <connector> <channels>)",
+// e.g. "Cirrus Logic CS4206 (Internal Analog 4.0/2.0)": where is Internal, Front, Rear…
+// (or left out), the connector Analog, Digital, HDMI or DisplayPort, and "+HP" in the
+// channels says the speakers' output also feeds the headphone jack. A description
+// without those (a USB device's own name) is kept as it is.
+struct Named {
+    std::string            name;
+    shared::AudioDeviceKind kind = shared::AudioDeviceKind::Unknown;
+};
+
+inline Named describe(const std::string& desc) {
+    using K = shared::AudioDeviceKind;
+    const size_t open = desc.rfind('(');
+    if (desc.empty() || desc.back() != ')' || open == std::string::npos || open + 2 >= desc.size())
+        return {desc, K::Unknown};
+    const std::string inner = desc.substr(open + 1, desc.size() - open - 2);
+    std::vector<std::string> words;
+    for (size_t k = 0; k < inner.size();) {
+        size_t e = inner.find(' ', k);
+        if (e == std::string::npos) e = inner.size();
+        if (e > k) words.push_back(inner.substr(k, e - k));
+        k = e + 1;
     }
-    const std::vector<std::string> short_ = v;
-    for (size_t i = 0; i < v.size(); ++i)
-        for (size_t j = 0; j < v.size(); ++j)
-            if (i != j && short_[i] == short_[j]) { v[i] = sinks[i].name; break; }
+    auto has = [&](std::string_view w) {
+        for (const auto& x : words) if (x == w || x.rfind(std::string(w) + "/", 0) == 0) return true;
+        return false;
+    };
+    if (has("HDMI"))                    return {"HDMI", K::Hdmi};
+    if (has("DisplayPort") || has("DP")) return {"DisplayPort", K::Hdmi};
+    if (has("Digital"))                 return {"Digital Out", K::Digital};
+    if (!has("Analog"))                 return {inner, K::Unknown};
+    const bool hp = inner.find("+HP") != std::string::npos;
+    const std::string where = words.front() == "Analog" ? std::string{} : words.front();
+    if (where == "Internal" || (where.empty() && hp))
+        return {hp ? "Speakers / Headphones" : "Speakers", K::Speakers};
+    if (where.empty() || where == "Front") return {"Headphones", K::Headphones};
+    if (where == "Rear")                   return {"Line Out", K::LineOut};
+    return {where + " Jack", K::LineOut};
+}
+
+// Every output's, in order; two that would read the same are told apart by number
+// ("Headphones", "Headphones 2").
+inline std::vector<Named> names(const std::vector<AudioSink>& sinks) {
+    std::vector<Named> v;
+    for (const auto& s : sinks) v.push_back(describe(s.name));
+    const std::vector<Named> plain = v;
+    for (size_t i = 0; i < v.size(); ++i) {
+        int nth = 1;
+        for (size_t j = 0; j < i; ++j) if (plain[j].name == plain[i].name) ++nth;
+        if (nth > 1) v[i].name += " " + std::to_string(nth);
+    }
     return v;
 }
 
