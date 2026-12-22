@@ -4,6 +4,7 @@
 #include "xserver/contacts_service.h"
 #include "xserver/notes_service.h"
 #include "xserver/notification_service.h"
+#include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 
@@ -390,6 +391,76 @@ TEST_F(OwnData, RemindersComeOnceEachTime) {
     EXPECT_EQ(r[0].due, at(kDec1 + 14, 9, 50));
     ::unsetenv("TZ");
     ::tzset();
+}
+
+TEST_F(OwnData, AReminderAtTheTimeOfTheEvent) {
+    ::setenv("TZ", "Asia/Seoul", 1);
+    ::tzset();
+    restart();
+    CalendarEvent c{};
+    c.year_ = 2026, c.month_ = 12, c.day_ = 1, c.hour_ = 17, c.end_hour_ = 17, c.end_minute_ = 30;
+    c.flags_ = kCalendarRemindAtStart;
+    std::strcpy(c.title_, "Call Mom");
+    ASSERT_EQ(events(CalendarOpcode::AddEvent, c).ok_, 1u);
+    const auto at = [](int day, int h, int m) { return static_cast<std::time_t>(day) * 86400 + (h - 9) * 3600 + m * 60; };
+    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 16, 50), at(kDec1, 16, 59)).empty());
+    const auto n = CalendarService::dueBetween(at(kDec1, 16, 59), at(kDec1, 17, 0));
+    ASSERT_EQ(n.size(), 1u);
+    EXPECT_EQ(n[0].title, "Now: Call Mom");
+    const auto r = CalendarService::reminders(at(kDec1, 12, 0));
+    ASSERT_EQ(r.size(), 1u);
+    EXPECT_EQ(r[0].due, r[0].start);
+    // Listed as such, kept as such, and in a calendar file as an alarm at the start.
+    CalendarListRequest q{};
+    q.year_ = 2026, q.month_ = 12;
+    EXPECT_EQ(ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q).flags_, kCalendarRemindAtStart);
+    restart();
+    EXPECT_EQ(ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q).flags_, kCalendarRemindAtStart);
+    events(CalendarOpcode::ExportIcs);
+    EXPECT_NE(came.find("TRIGGER:PT0M"), std::string::npos) << came;
+    EXPECT_TRUE(formats::readIcs(came).events.at(0).remind_at_start);
+    // Minutes before win over it: one reminder an event.
+    c.reminder_min_ = 5;
+    ASSERT_EQ(events(CalendarOpcode::AddEvent, c).ok_, 1u);
+    q.page_ = 1;
+    EXPECT_EQ(ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q).flags_, 0u);
+    ::unsetenv("TZ");
+    ::tzset();
+}
+
+TEST_F(OwnData, TheAssistantDeletesOnlyWhatItAdded) {
+    restart();
+    const auto was = CalendarService::isAssistant;
+    bool assistant = false;
+    static bool* g_assistant;
+    g_assistant = &assistant;
+    CalendarService::isAssistant = [](const IpcSocket&) { return *g_assistant; };
+    Event e = weekly("Dentist", kDec1);
+    e.repeat = Repeat::Never;
+    e.by_assistant = true;                                     // (said by the app: not believed)
+    const uint32_t users = add(e);
+    assistant = true;
+    e.title = "Call Mom";
+    const uint32_t its = add(e);
+    CalendarListRequest q{};
+    q.year_ = 2026, q.month_ = 12;
+    EXPECT_EQ(ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q).flags_, 0u);
+    q.page_ = 1;
+    EXPECT_EQ(ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q).flags_, kCalendarByAssistant);
+    // Changed in Calendar, it's still the Assistant's.
+    assistant = false;
+    e.title = "Call Mom and Dad";
+    ASSERT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{its, 0, 0, {}}, writeAll<Event>({e})).ok_, 1u);
+    restart();
+    assistant = true;
+    EXPECT_EQ(events(CalendarOpcode::DeleteEvent, CalendarChange{users, 0, 0, {}}).ok_, 0u);
+    EXPECT_EQ(shown(kDec1, kDec1), "12-01 Dentist, 12-01 Call Mom and Dad");
+    EXPECT_EQ(events(CalendarOpcode::DeleteEvent, CalendarChange{its, 0, 0, {}}).ok_, 1u);
+    EXPECT_EQ(shown(kDec1, kDec1), "12-01 Dentist");
+    // The user's own go only by Calendar.
+    assistant = false;
+    EXPECT_EQ(events(CalendarOpcode::DeleteEvent, CalendarChange{users, 0, 0, {}}).ok_, 1u);
+    CalendarService::isAssistant = was;
 }
 
 TEST_F(OwnData, NonsenseIsRefused) {

@@ -338,6 +338,7 @@ Ics readIcs(std::string_view text) {
                     if (const When w = whenFrom(d, p.param("TZID")); w.day != kNoDay) skipped.push_back(w.day);
             } else if (p.name == "TRIGGER" && !e.reminder) {
                 if (const auto m = minutesOf(trimmed(p.value)); m && *m < 0) e.reminder = static_cast<int>(std::min<long long>(-*m, kMostReminder));
+                else if (m && *m == 0) e.remind_at_start = true;
             }
         }
         if (replaces.day != kNoDay && !e.uid.empty()) {
@@ -421,11 +422,11 @@ std::string writeIcs(const std::vector<Event>& events) {
             line(out, r);
             for (const int d : e.skipped) line(out, e.all_day ? "EXDATE;VALUE=DATE:" + date(d) : "EXDATE:" + at(d, e.start));
         }
-        if (e.reminder) {
+        if (reminds(e)) {
             line(out, "BEGIN:VALARM");
             line(out, "ACTION:DISPLAY");
             line(out, "DESCRIPTION:" + escaped(e.title));
-            line(out, "TRIGGER:-PT" + std::to_string(e.reminder) + "M");
+            line(out, e.reminder ? "TRIGGER:-PT" + std::to_string(e.reminder) + "M" : std::string("TRIGGER:PT0M"));
             line(out, "END:VALARM");
         }
         line(out, "END:VEVENT");

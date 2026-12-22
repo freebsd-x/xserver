@@ -1,6 +1,7 @@
 #include "xserver/calendar_service.h"
 #include "xserver/contacts_service.h"
 #include "xserver/notification_service.h"
+#include "xserver/peer_identity.h"
 #include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -27,6 +28,9 @@ std::vector<Event> CalendarService::events_;
 bool               CalendarService::loaded_ = false;
 uint32_t           CalendarService::next_id_ = 1;
 std::string        CalendarService::path_;
+bool (*CalendarService::isAssistant)(const IpcSocket&) = [](const IpcSocket& c) {
+    return !c.isTrusted() && peer::isOneOf(c.fd(), {"assistant"});
+};
 
 namespace {
 
@@ -91,6 +95,8 @@ void tidy(Event& e) {
         e.skipped.clear();
     } else if (e.until != kNoDay) e.until = std::max(e.until, e.day);
     e.birthday = false;
+    if (e.reminder) e.remind_at_start = false;      // (one reminder an event)
+    e.by_assistant = false;                         // (the compositor's to say, below)
 }
 
 }  // namespace
@@ -145,6 +151,7 @@ bool CalendarService::change(const shared::CalendarChange& c, const Event* to, u
             Event one = *to;
             one.repeat = Repeat::Never;
             tidy(one);
+            one.by_assistant = it->by_assistant;
             one.id = id = next_id_++;
             one.uid = newUid();
             events_.push_back(std::move(one));
@@ -166,6 +173,7 @@ bool CalendarService::change(const shared::CalendarChange& c, const Event* to, u
         if (by) moveSeries(e, by);
     }
     tidy(e);
+    e.by_assistant = it->by_assistant;
     *it = std::move(e);
     return true;
 }
@@ -231,12 +239,14 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
             e.start = std::min<int>(c.hour_, 23) * 60 + std::min<int>(c.minute_, 59);
             e.end = std::min<int>(c.end_hour_, 23) * 60 + std::min<int>(c.end_minute_, 59);
             e.reminder = std::min<int>(c.reminder_min_, kMostReminder);
+            e.remind_at_start = !e.reminder && (c.flags_ & shared::kCalendarRemindAtStart);
             e.all_day = c.all_day_ != 0;
             e.title.assign(c.title_, ::strnlen(c.title_, sizeof(c.title_)));
             e.notes.assign(c.description_, ::strnlen(c.description_, sizeof(c.description_)));
             e.place.assign(c.location_, ::strnlen(c.location_, sizeof(c.location_)));
         }
         tidy(e);
+        e.by_assistant = isAssistant(*client);
         const uint32_t id = e.id = next_id_++;
         e.uid = newUid();
         events_.push_back(std::move(e));
@@ -250,6 +260,9 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
         const bool update = msg.opcode_ == static_cast<uint32_t>(CalendarOpcode::UpdateEvent);
         const auto to = update ? eventIn() : std::nullopt;
         uint32_t id = 0;
+        // The Assistant deletes only what it added (and changes nothing).
+        const bool its_own = std::any_of(events_.begin(), events_.end(), [&](const Event& e) { return e.id == c.id_ && e.by_assistant; });
+        if (!update && !its_own && isAssistant(*client)) { sendReply(client, msg, shared::CalendarSaved{}); break; }
         if ((update && !to) || !change(c, to ? &*to : nullptr, id)) sendReply(client, msg, shared::CalendarSaved{});
         else save(msg, client, {id, 0, {}});
         break;
@@ -298,6 +311,8 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
             page.end_minute_ = static_cast<uint8_t>(e.end % 60);
             page.reminder_min_ = static_cast<uint16_t>(e.reminder);
             page.all_day_ = e.all_day;
+            page.flags_ = static_cast<uint8_t>((e.remind_at_start ? shared::kCalendarRemindAtStart : 0) |
+                                               (e.by_assistant ? shared::kCalendarByAssistant : 0));
             put(page.title_, e.title);
             put(page.description_, e.notes);
             put(page.location_, e.place);
@@ -347,7 +362,7 @@ std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t sin
     load();
     const int today = dayAt(now);
     for (const Event& e : events_) {
-        if (!e.reminder) continue;
+        if (!reminds(e)) continue;
         const int ahead = e.reminder / 1440 + 1;
         for (const int d : occurrences(e, dayAt(since) - 1, today + ahead)) {
             const std::time_t start = timeOf(d, e.all_day ? 0 : e.start), due = start - static_cast<std::time_t>(e.reminder) * 60;
@@ -393,7 +408,7 @@ std::vector<CalendarService::ReminderInfo> CalendarService::reminders(std::time_
     load();
     std::vector<ReminderInfo> out;
     for (const Event& e : events_) {
-        if (!e.reminder) continue;
+        if (!reminds(e)) continue;
         // (One that doesn't repeat is always there: "done" is remembered as long as it is.)
         const bool again = e.repeat != Repeat::Never;
         for (const int d : again ? occurrences(e, dayAt(now) - 2, dayAt(now) + 8 + e.reminder / 1440) : std::vector<int>{e.day}) {

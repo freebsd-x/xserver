@@ -38,6 +38,10 @@ public:
     };
     static std::vector<ReminderInfo> reminders(std::time_t now) noexcept;
 
+    // Whether the one calling is the built-in Assistant: what it adds is marked as its own,
+    // and only those it may delete. (A test puts its own in.)
+    static bool (*isAssistant)(const IpcSocket& client);
+
 private:
     using Event = shared::personal::Event;
     struct OnDay { int day; const Event* event; };
