@@ -26,16 +26,33 @@ namespace fbx::xserver::hfp {
 // to the next; read a byte off it changes by thousands. Decided on the first stretch
 // that isn't silence, and looked at again on each later one (a byte lost on the way
 // would move it).
+//
+// Then the byte order, once, after a second of speech. Big-endian samples read a byte in
+// as little-endian come out nearly right (each high byte with its neighbour's low one),
+// so that alone can't tell "a byte in" from "the other order"; the exact reading is the
+// smoother of the two by a little (its second differences: 5% at full level, many times
+// at a speaking one). The choice is logged with both, as it says which the adapter does.
 class SampleAligner {
 public:
     // Bytes in, samples out (appended).
     void feed(std::span<const uint8_t> bytes, std::vector<int16_t>& out);
     [[nodiscard]] int offset() const noexcept { return offset_; }   // 0 or 1: bytes dropped, mod 2
+    [[nodiscard]] bool bigEndian() const noexcept { return big_; }
+    [[nodiscard]] bool orderDecided() const noexcept { return order_decided_; }
 private:
+    [[nodiscard]] int sampleAt(size_t i, bool big) const noexcept {
+        return big ? static_cast<int16_t>(pending_[i] << 8 | pending_[i + 1])
+                   : static_cast<int16_t>(pending_[i] | pending_[i + 1] << 8);
+    }
     [[nodiscard]] bool shiftWanted() const;
+    void judgeOrder();
     std::vector<uint8_t> pending_;   // bytes not given out yet, from a sample's start
     int offset_ = 0;
     bool decided_ = false;
+    bool big_ = false;               // the samples' byte order, as read now
+    bool order_decided_ = false;
+    double own_ = 0, twin_ = 0;      // summed second differences: as read now, and the other order a byte on
+    size_t judged_ = 0;              // samples of speech they're summed over
 };
 
 class Gateway {

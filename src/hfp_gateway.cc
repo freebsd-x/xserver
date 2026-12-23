@@ -15,6 +15,7 @@ namespace {
 
 constexpr size_t kJudgeBytes = 1600;      // 0.1 s at 8 kHz, 16-bit
 constexpr double kSilence = 64.0;         // a mean step below this isn't speech to judge by
+constexpr size_t kOrderSamples = 8000;    // 1 s of speech to tell the byte order by
 
 void sendAll(int fd, const std::string& s) {
     size_t off = 0;
@@ -36,9 +37,7 @@ bool SampleAligner::shiftWanted() const {
     size_t count[2] = {0, 0};
     for (size_t o = 0; o < 2; ++o)
         for (size_t i = o + 2; i + 1 < pending_.size(); i += 2) {
-            const int a = static_cast<int16_t>(pending_[i - 2] | pending_[i - 1] << 8);
-            const int b = static_cast<int16_t>(pending_[i] | pending_[i + 1] << 8);
-            step[o] += std::abs(b - a);
+            step[o] += std::abs(sampleAt(i, big_) - sampleAt(i - 2, big_));
             ++count[o];
         }
     for (int o = 0; o < 2; ++o) if (count[o]) step[o] /= static_cast<double>(count[o]);
@@ -48,12 +47,35 @@ bool SampleAligner::shiftWanted() const {
     return decided_ ? step[1] * 3 < step[0] : step[1] < step[0];
 }
 
+void SampleAligner::judgeOrder() {
+    // As read now (from byte 0), and the twin: the other order from byte 1.
+    for (size_t o = 0; o < 2; ++o) {
+        const bool big = o ? !big_ : big_;
+        double& sum = o ? twin_ : own_;
+        for (size_t i = o + 4; i + 1 < pending_.size(); i += 2)
+            sum += std::abs(sampleAt(i, big) - 2 * sampleAt(i - 2, big) + sampleAt(i - 4, big));
+    }
+    judged_ += pending_.size() / 2;
+    if (judged_ < kOrderSamples) return;
+    order_decided_ = true;
+    const bool other = twin_ < own_;
+    if (other) {
+        pending_.erase(pending_.begin());
+        offset_ ^= 1;
+        big_ = !big_;
+    }
+    const double mine = other ? twin_ : own_, theirs = other ? own_ : twin_;
+    std::cout << "[hfp] Voice samples: " << (big_ ? "big" : "little") << "-endian, from byte " << offset_
+              << " (the other order a byte on is " << static_cast<int>(mine > 0 ? 100.0 * (theirs - mine) / mine : 0.0)
+              << "% rougher)\n";
+}
+
 void SampleAligner::feed(std::span<const uint8_t> bytes, std::vector<int16_t>& out) {
     pending_.insert(pending_.end(), bytes.begin(), bytes.end());
     if (pending_.size() < kJudgeBytes) return;
     const bool loud = [&] {
         for (size_t i = 0; i + 1 < pending_.size(); i += 2)
-            if (std::abs(static_cast<int16_t>(pending_[i] | pending_[i + 1] << 8)) > 256) return true;
+            if (std::abs(sampleAt(i, big_)) > 256) return true;
         return false;
     }();
     if (shiftWanted()) {
@@ -61,8 +83,9 @@ void SampleAligner::feed(std::span<const uint8_t> bytes, std::vector<int16_t>& o
         offset_ ^= 1;
     }
     if (loud) decided_ = true;
+    if (loud && !order_decided_) judgeOrder();
     size_t i = 0;
-    for (; i + 1 < pending_.size(); i += 2) out.push_back(static_cast<int16_t>(pending_[i] | pending_[i + 1] << 8));
+    for (; i + 1 < pending_.size(); i += 2) out.push_back(static_cast<int16_t>(sampleAt(i, big_)));
     pending_.erase(pending_.begin(), pending_.begin() + static_cast<long>(i));
 }
 

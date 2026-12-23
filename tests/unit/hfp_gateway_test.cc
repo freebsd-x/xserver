@@ -16,16 +16,34 @@ using namespace fbx::xserver::hfp;
 
 namespace {
 
-// Speech-like: a sum of tones, as 16-bit LE bytes.
-std::vector<uint8_t> voiceBytes(size_t samples, double amp = 8000) {
+// Speech-like: a sum of tones.
+int16_t voiceAt(size_t i, double amp = 8000) {
+    const double t = double(i) / 8000.0;
+    return int16_t(amp * (0.6 * std::sin(2 * M_PI * 220 * t) + 0.4 * std::sin(2 * M_PI * 530 * t)));
+}
+
+// As 16-bit bytes, little-endian (or big).
+std::vector<uint8_t> voiceBytes(size_t samples, double amp = 8000, bool big = false) {
     std::vector<uint8_t> b;
     for (size_t i = 0; i < samples; ++i) {
-        const double t = double(i) / 8000.0;
-        const auto v = int16_t(amp * (0.6 * std::sin(2 * M_PI * 220 * t) + 0.4 * std::sin(2 * M_PI * 530 * t)));
-        b.push_back(uint8_t(v & 0xFF));
-        b.push_back(uint8_t(uint16_t(v) >> 8));
+        const auto v = uint16_t(voiceAt(i, amp));
+        b.push_back(uint8_t(big ? v >> 8 : v & 0xFF));
+        b.push_back(uint8_t(big ? v & 0xFF : v >> 8));
     }
     return b;
+}
+
+// The last `n` samples out are exactly what was sent there (sample i out is sample
+// i + d sent, d the whole samples the dropped bytes made; the aligner keeps the
+// stream's last bytes till more come).
+bool endsExactly(const std::vector<int16_t>& out, size_t sent, double amp, size_t n = 2000) {
+    if (out.size() < n || out.size() > sent) return false;
+    for (size_t d = 0; d <= 2; ++d) {
+        bool all = true;
+        for (size_t i = out.size() - n; i < out.size() && all; ++i) all = out[i] == voiceAt(i + d, amp);
+        if (all) return true;
+    }
+    return false;
 }
 
 double roughness(const std::vector<int16_t>& s, size_t from) {
@@ -78,6 +96,54 @@ TEST(SampleAligner, ALostByteLaterIsFollowed) {
     SampleAligner a;
     const auto out = run(a, bytes);
     EXPECT_LT(roughness(out, 4400), 1500.0);           // (after it, read right again)
+}
+
+TEST(SampleAligner, LittleEndianIsKept) {
+    SampleAligner a;
+    const auto out = run(a, voiceBytes(16000));
+    EXPECT_TRUE(a.orderDecided());
+    EXPECT_FALSE(a.bigEndian());
+    EXPECT_EQ(a.offset(), 0);
+    EXPECT_TRUE(endsExactly(out, 16000, 8000));
+}
+
+TEST(SampleAligner, BigEndianIsReadExactly) {
+    // Read a byte in as little-endian it is nearly right: told apart by the second
+    // differences, and then every sample is as it was sent.
+    for (const double amp : {800.0, 8000.0, 20000.0}) {
+        SampleAligner a;
+        const auto out = run(a, voiceBytes(16000, amp, /*big=*/true));
+        EXPECT_TRUE(a.orderDecided()) << amp;
+        EXPECT_TRUE(a.bigEndian()) << amp;
+        EXPECT_EQ(a.offset(), 0) << amp;
+        EXPECT_TRUE(endsExactly(out, 16000, amp)) << amp;
+    }
+}
+
+TEST(SampleAligner, BigEndianAByteInIsReadExactly) {
+    auto bytes = voiceBytes(16000, 8000, /*big=*/true);
+    bytes.insert(bytes.begin(), uint8_t(0x5A));
+    SampleAligner a;
+    const auto out = run(a, bytes);
+    EXPECT_TRUE(a.bigEndian());
+    EXPECT_EQ(a.offset(), 1);
+    EXPECT_TRUE(endsExactly(out, 16000, 8000));
+}
+
+TEST(SampleAligner, LittleEndianAByteInIsReadExactly) {
+    auto bytes = voiceBytes(16000);
+    bytes.insert(bytes.begin(), uint8_t(0x5A));
+    SampleAligner a;
+    const auto out = run(a, bytes);
+    EXPECT_FALSE(a.bigEndian());
+    EXPECT_EQ(a.offset(), 1);
+    EXPECT_TRUE(endsExactly(out, 16000, 8000));
+}
+
+TEST(SampleAligner, QuietIsntJudgedForOrder) {
+    SampleAligner a;
+    run(a, std::vector<uint8_t>(32000, 0));   // 2 s of silence
+    EXPECT_FALSE(a.orderDecided());
 }
 
 namespace {
