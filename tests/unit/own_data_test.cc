@@ -463,6 +463,63 @@ TEST_F(OwnData, TheAssistantDeletesOnlyWhatItAdded) {
     CalendarService::isAssistant = was;
 }
 
+TEST_F(OwnData, TheAssistantMovesOnlyItsOwnReminders) {
+    ::setenv("TZ", "Asia/Seoul", 1);
+    ::tzset();
+    restart();
+    const auto was = CalendarService::isAssistant;
+    static bool* g_assistant;
+    bool assistant = false;
+    g_assistant = &assistant;
+    CalendarService::isAssistant = [](const IpcSocket&) { return *g_assistant; };
+    Event users = weekly("Dentist", kDec1);
+    users.repeat = Repeat::Never;
+    const uint32_t dentist = add(users);
+    Event series = weekly("Class", kDec1);
+    const uint32_t classes = add(series);
+    assistant = true;
+    Event milk = weekly("Buy milk", kDec1);
+    milk.repeat = Repeat::Never;
+    milk.start = 9 * 60, milk.end = 9 * 60 + 15;
+    milk.remind_at_start = true;
+    const uint32_t its = add(milk);
+    // Added in Calendar to the Assistant's reminder: notes and a place.
+    assistant = false;
+    milk.notes = "the oat one";
+    milk.place = "Corner shop";
+    ASSERT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{its, 0, kDec1, {}}, writeAll<Event>({milk})).ok_, 1u);
+    assistant = true;
+
+    // Not its own: the user's event, and anything it didn't add, stay.
+    Event moved = users;
+    moved.day = kDec1 + 2;
+    EXPECT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{dentist, 0, kDec1, {}}, writeAll<Event>({moved})).ok_, 0u);
+    moved = series;
+    moved.day = kDec1 + 2;
+    EXPECT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{classes, 0, kDec1, {}}, writeAll<Event>({moved})).ok_, 0u);
+    EXPECT_EQ(shown(kDec1 + 2, kDec1 + 2), "");
+
+    // Its own moves: the day and time it sends, and nothing else of what it sends.
+    Event to;
+    to.title = "Something else";
+    to.notes = "";
+    to.day = kDec1 + 1;
+    to.start = 15 * 60, to.end = 15 * 60 + 15;
+    ASSERT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{its, 0, kDec1, {}}, writeAll<Event>({to})).ok_, 1u);
+    EXPECT_EQ(shown(kDec1, kDec1), "12-01 Dentist, 12-01 Class");
+    EXPECT_EQ(shown(kDec1 + 1, kDec1 + 1), "12-02 Buy milk");
+    events(CalendarOpcode::EventsIn, CalendarDays{kDec1 + 1, kDec1 + 1, {}});
+    const Event now = eventFrom(readRecords(came).at(0));
+    EXPECT_EQ(now.notes, "the oat one");
+    EXPECT_EQ(now.place, "Corner shop");
+    EXPECT_TRUE(now.by_assistant);
+    EXPECT_TRUE(now.remind_at_start);
+    const auto at = [](int day, int h, int m) { return static_cast<std::time_t>(day) * 86400 + (h - 9) * 3600 + m * 60; };
+    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 8, 59), at(kDec1, 9, 1)).empty());
+    EXPECT_EQ(CalendarService::dueBetween(at(kDec1 + 1, 14, 59), at(kDec1 + 1, 15, 0)).size(), 1u);
+    CalendarService::isAssistant = was;
+}
+
 TEST_F(OwnData, NonsenseIsRefused) {
     restart();
     for (const std::string& with : {std::string("x"), std::string("+\n"), std::string("+\nday=2026-13-01\n"), std::string(200 << 10, '+')}) {

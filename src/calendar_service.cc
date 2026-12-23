@@ -259,11 +259,26 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
         shared::CalendarChange c{};
         std::memcpy(&c, msg.payload_, sizeof(c));
         const bool update = msg.opcode_ == static_cast<uint32_t>(CalendarOpcode::UpdateEvent);
-        const auto to = update ? eventIn() : std::nullopt;
+        auto to = update ? eventIn() : std::nullopt;
         uint32_t id = 0;
-        // The Assistant deletes only what it added (and changes nothing).
-        const bool its_own = std::any_of(events_.begin(), events_.end(), [&](const Event& e) { return e.id == c.id_ && e.by_assistant; });
-        if (!update && !its_own && isAssistant(*client)) { sendReply(client, msg, shared::CalendarSaved{}); break; }
+        // The Assistant changes and deletes only what it added, and a change is a move:
+        // the day, start and end it sends; the rest (title, notes, place, reminder …)
+        // stays as it was, since it sees them only cut short. Its reminders never
+        // repeat, so a repeating one isn't moved by it.
+        if (isAssistant(*client)) {
+            const auto it = std::find_if(events_.begin(), events_.end(), [&](const Event& e) { return e.id == c.id_; });
+            if (it == events_.end() || !it->by_assistant || (update && it->repeat != Repeat::Never)) {
+                sendReply(client, msg, shared::CalendarSaved{});
+                break;
+            }
+            if (to) {
+                Event moved = *it;
+                moved.day = to->day;
+                moved.start = to->start;
+                moved.end = to->end;
+                to = std::move(moved);
+            }
+        }
         if ((update && !to) || !change(c, to ? &*to : nullptr, id)) sendReply(client, msg, shared::CalendarSaved{});
         else save(msg, client, {id, 0, {}});
         break;

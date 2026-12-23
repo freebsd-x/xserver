@@ -288,11 +288,11 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     // The user's events and the people they know: the apps that are for them, not
     // any app that asks (on phones and macOS an app is asked about before it gets
     // either). The Assistant reads the days and adds what the user asked for, after
-    // asking them, and deletes only what it added; Mail finds an address by name as one is typed.
+    // asking them, and moves or deletes only what it added; Mail finds an address by name as one is typed.
     if (svc == "com.freebsdx.Calendar")
         return from({"calendar"}) ||
-               ((is(CalendarOpcode::ListEvents) || is(CalendarOpcode::AddEvent) ||
-               is(CalendarOpcode::DeleteEvent)) && from({"assistant"}));   // (only what it added: CalendarService)
+               ((is(CalendarOpcode::ListEvents) || is(CalendarOpcode::AddEvent) || is(CalendarOpcode::UpdateEvent) ||
+               is(CalendarOpcode::DeleteEvent)) && from({"assistant"}));   // (only what it added, a move only: CalendarService)
     if (svc == "com.freebsdx.Contacts")
         return from({"contacts"}) || (is(ContactsOpcode::Search) && from({"mail"}));
     if (svc == "com.freebsdx.Wallpaper")       // decodes the file it's given, and changes the desktop
