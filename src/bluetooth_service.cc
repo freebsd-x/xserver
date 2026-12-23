@@ -103,6 +103,20 @@ void startXbluedEvents() {
                                 bluetoothaudio::deviceChanged(d.addr, d.cod, d.flags & xblued::kDevPaired,
                                                               d.flags & xblued::kDevConnected,
                                                               std::string(d.name, strnlen(d.name, sizeof(d.name))));
+                        } else if (kind == xblued::Reply::AdapterChanged && m->payload.size() == sizeof(xblued::AdapterInfo)) {
+                            // Power on or off, a scan begun or over: Settings shows "Scanning…" by it.
+                            xblued::AdapterInfo a{};
+                            std::memcpy(&a, m->payload.data(), sizeof(a));
+                            shared::BluetoothState st{};
+                            st.present_  = a.present;
+                            st.enabled_  = a.present && a.powered;
+                            st.scanning_ = a.discovering;
+                            shared::XBusMessage b{};
+                            b.magic_ = shared::XBUS_MAGIC;
+                            std::strncpy(b.service_name_, "com.freebsdx.Bluetooth", sizeof(b.service_name_) - 1);
+                            b.opcode_ = static_cast<uint32_t>(shared::BluetoothOpcode::StateChanged);
+                            std::memcpy(b.payload_, &st, sizeof(st));
+                            BroadcastXBusMessage(b);
                         } else if (kind == xblued::Reply::PairingDone && m->payload.size() == 6) {
                             hci::BdAddr a;
                             std::memcpy(a.b.data(), m->payload.data(), 6);
