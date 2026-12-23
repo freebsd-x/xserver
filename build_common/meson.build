@@ -154,6 +154,7 @@ compositor_core_srcs += xrender_icons
 
 # ── All XBus services ──────────────────────────────────────────────────────────
 xbus_service_srcs = files(
+  '../../../sdk/xkit/src/translator.cc',   # (the compositor's own words: LocaleService)
   '../src/xbus_dispatcher.cc',
   '../src/audio_service.cc',
   '../src/storage_service.cc',

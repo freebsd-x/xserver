@@ -21,6 +21,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/spawn_util.h"
 #include "xserver/accessibility_service.h"
+#include "xkit/translator.h"
 #include "xserver/scrolldir_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
@@ -298,7 +299,7 @@ void renderTick(CompositorContext& c) {
             if (!title.empty() && (focused_surface != spoken_surface || title != spoken_title)) {
                 spoken_surface = focused_surface;
                 spoken_title = title;
-                AccessibilityService::BroadcastAnnounce(focused_surface, title + ", window");
+                AccessibilityService::BroadcastAnnounce(focused_surface, xkit::trf("{0}, window", {title}));
             }
         }
     }

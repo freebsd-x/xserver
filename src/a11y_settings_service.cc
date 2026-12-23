@@ -1,6 +1,7 @@
 #include "xserver/a11y_settings_service.h"
 #include "xserver/config_service.h"
 #include "xserver/speech.h"
+#include "xkit/translator.h"
 #include "xserver/reduce_motion_service.h"
 #include <cstring>
 #include <cstdlib>
@@ -73,7 +74,7 @@ void bcast(const shared::AccessibilityQuickSettings& s) {
 void setReader(bool on) {
     const bool was = cfgU("a11y.screen_reader", 0) != 0;
     ConfigService::set("a11y.screen_reader", on ? "1" : "0");
-    if (on != was) speech::say(on ? "Screen reader on" : "Screen reader off", /*even_if_off=*/true);
+    if (on != was) speech::say(on ? xkit::tr("Screen reader on") : xkit::tr("Screen reader off"), /*even_if_off=*/true);
 }
 }  // namespace
 void A11ySettingsService::handleMessage(const shared::XBusMessage& msg,

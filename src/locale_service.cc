@@ -1,6 +1,7 @@
 #include "xserver/locale_service.h"
 #include "shared/app_data.h"
 #include "shared/logger.h"
+#include "xkit/translator.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,8 @@ void LocaleService::init() noexcept {
     locale_ = supported(locale_);
     if (locale_.empty()) locale_ = shared::kDesktopLocales[0];
     LOG_INFO("LocaleService: locale = {}", locale_);
+    // (The compositor's own words, the screen reader's "…, window", in it too.)
+    xkit::Translator::global().setLocale(locale_);
 }
 
 std::string LocaleService::currentLocale() noexcept { return locale_; }
@@ -101,6 +104,7 @@ void LocaleService::handleMessage(const shared::XBusMessage& msg,
         locale_ = wanted;
         if (std::ofstream f(path()); f.is_open()) f << locale_ << '\n';
         LOG_INFO("LocaleService: locale set to {}", locale_);
+        xkit::Translator::global().setLocale(locale_);
         // Broadcast so running apps re-load catalogs (transaction_id_ 0).
         shared::XBusMessage bcast{};
         std::strncpy(bcast.service_name_, "com.freebsdx.Locale",
