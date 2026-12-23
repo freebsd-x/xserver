@@ -36,7 +36,17 @@ struct FakeSink {
 
     int open() {
         int sv[2];
-        if (::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) return -1;
+        // Datagrams, as L2CAP keeps them: FreeBSD's SEQPACKET socketpair hands a reader
+        // that's behind several packets in one read, which looked like garbled sound.
+        if (::socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0) return -1;
+        // Room for a whole second of packets (about 32 KB): the tests write a second
+        // at once, and the source drops what a full socket can't take, as it should.
+        // A slow machine reading behind must not look like lost sound.
+        for (const int fd : sv) {
+            const int room = 256 * 1024;
+            (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
+            (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
+        }
         std::lock_guard lk(m);
         ours.push_back(sv[0]);
         theirs.push_back(sv[1]);
