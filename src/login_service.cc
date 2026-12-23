@@ -1,6 +1,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/xbus_socket_path.h"
 #include "xserver/login_service.h"
+#include "xserver/locale_service.h"
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
 #include "xserver/auth_throttle.h"
@@ -184,7 +185,7 @@ void LoginService::spawnGreeter() noexcept {
     // login screen missing — spawn_util.h). The greeter next to this binary.
     greeter_pid_ = spawn::start(
         spawn::firstExecutable({peer::ownDirectory() + "xlogin", "/usr/local/bin/xlogin"}), "xlogin", {},
-        {.env = {{"XBUS_SOCKET", xbusSocket()}}});
+        {.env = {{"XBUS_SOCKET", xbusSocket()}, {"FBX_LOCALE", LocaleService::currentLocale()}}});   // (in the desktop's language)
     if (greeter_pid_ < 0) {
         // No greeter binary: straight to the shell (dev workflow without xlogin).
         std::cerr << "[LoginService] no xlogin greeter found — starting the shell directly\n";
