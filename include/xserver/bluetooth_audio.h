@@ -29,6 +29,12 @@ void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connec
 struct Playing { std::string path, name; };
 [[nodiscard]] std::vector<Playing> playing();
 
+// Its volume (AVRCP): true while the headphones at `path` turn the sound down
+// themselves (absolute volume), so AudioService sends them full level; and our
+// volume, told to them whenever it changes (AudioService, on any thread).
+[[nodiscard]] bool setsOwnVolume(const std::string& path);
+void volumeChanged(int percent);
+
 // A headset's voice-recognition button pressed (on its own thread): set once, by main.
 void onVoiceButton(std::function<void()> f);
 // The listen it began ended: those headsets are told (+BVRA: 0).

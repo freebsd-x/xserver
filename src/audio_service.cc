@@ -145,6 +145,8 @@ void AudioService::broadcastVolumeChanged() noexcept {
     std::strncpy(vs.sink_path_, default_sink_path_.c_str(), sizeof(vs.sink_path_) - 1);
     std::memcpy(bcast.payload_, &vs, sizeof(vs));
     BroadcastXBusMessage(bcast);
+    // Headphones that set their own volume are told it (muted: silent here, theirs kept).
+    if (!muted_.load()) bluetoothaudio::volumeChanged(master_vol_.load());
 }
 
 // ── Device enumeration ────────────────────────────────────────────────────────
@@ -257,6 +259,7 @@ void AudioService::audioThreadLoop() noexcept {
         int                  fd = -1;
         bool                 owned = true;    // the default fd belongs to init()
         bool                 used = false;
+        bool                 own_volume = false;   // headphones that turn it down themselves
         eq::Equalizer        equalizer;
         std::vector<int32_t> mix;
     };
@@ -284,6 +287,7 @@ void AudioService::audioThreadLoop() noexcept {
         for (auto& [path, o] : outputs) {
             if (eq_changed) o.equalizer.configure(eq_gains, static_cast<double>(dsp_sample_rate_));
             o.used = false;
+            o.own_volume = bluetoothaudio::isBluetoothPath(path) && bluetoothaudio::setsOwnVolume(path);
             std::fill(o.mix.begin(), o.mix.end(), 0);
         }
 
@@ -327,7 +331,10 @@ void AudioService::audioThreadLoop() noexcept {
                 if (o->fd < 0) continue;
                 o->used = true;
 
-                float stream_scale = global_scale *
+                // (Headphones that set their own volume get it at full level: told
+                // the volume, they turn it down themselves. Muted is still silent.)
+                const float out_scale = o->own_volume ? (muted_ ? 0.0f : 1.0f) : global_scale;
+                float stream_scale = out_scale *
                                      static_cast<float>(client->volume_) / 100.0f;
 
                 const size_t head = client->clocked_ ? sizeof(shared::AudioRingHeader) : 0;
