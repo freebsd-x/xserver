@@ -986,14 +986,15 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             };
             tell(pointer_over, 0);
             tell(target, target);
-            // The shell is told it's gone too: what it shows while pointed at goes as well.
-            if (pointer_over == 999u)
-                if (const auto it = g_surface_clients.find(999u); it != g_surface_clients.end() && it->second) {
-                    shared::InputMessage gone{};
-                    gone.type_ = InputEventType::MouseMove;
-                    gone.value_a_ = gone.value_b_ = -1;
-                    (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&gone), sizeof(gone)});
-                }
+            // The window it left is told it's gone (a move to -1,-1): what it shows while
+            // pointed at goes, a button's hover as well. (The bridge was told above.)
+            if (const auto it = g_surface_clients.find(pointer_over);
+                it != g_surface_clients.end() && it->second && !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) {
+                shared::InputMessage gone{};
+                gone.type_ = InputEventType::MouseMove;
+                gone.value_a_ = gone.value_b_ = -1;
+                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&gone), sizeof(gone)});
+            }
             pointer_over = target;
         }
         if (g_surface_clients.contains(target)) {
