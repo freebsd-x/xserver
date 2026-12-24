@@ -262,12 +262,12 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
         auto to = update ? eventIn() : std::nullopt;
         uint32_t id = 0;
         // The Assistant changes and deletes only what it added, and a change is a move:
-        // the day, start and end it sends; the rest (title, notes, place, reminder …)
-        // stays as it was, since it sees them only cut short. Its reminders never
-        // repeat, so a repeating one isn't moved by it.
+        // the day, start and end it sends; the rest (title, notes, place, reminder, how
+        // it repeats …) stays as it was, since it sees them only cut short. A repeating
+        // one moves as Calendar's would: that day alone (only_day_) or the whole series.
         if (isAssistant(*client)) {
             const auto it = std::find_if(events_.begin(), events_.end(), [&](const Event& e) { return e.id == c.id_; });
-            if (it == events_.end() || !it->by_assistant || (update && it->repeat != Repeat::Never)) {
+            if (it == events_.end() || !it->by_assistant) {
                 sendReply(client, msg, shared::CalendarSaved{});
                 break;
             }
@@ -328,8 +328,10 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
             page.reminder_min_ = static_cast<uint16_t>(e.reminder);
             page.all_day_ = e.all_day;
             page.flags_ = static_cast<uint8_t>((e.remind_at_start ? shared::kCalendarRemindAtStart : 0) |
-                                               (e.by_assistant ? shared::kCalendarByAssistant : 0));
+                                               (e.by_assistant ? shared::kCalendarByAssistant : 0) |
+                                               (e.repeat != Repeat::Never ? shared::kCalendarRepeats : 0));
             put(page.title_, e.title);
+            put(page.repeat_, repeatText(e));
             put(page.description_, e.notes);
             put(page.location_, e.place);
         }

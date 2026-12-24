@@ -520,6 +520,53 @@ TEST_F(OwnData, TheAssistantMovesOnlyItsOwnReminders) {
     CalendarService::isAssistant = was;
 }
 
+TEST_F(OwnData, TheAssistantMovesItsOwnRepeatingReminders) {
+    restart();
+    const auto was = CalendarService::isAssistant;
+    static bool* g_assistant;
+    bool assistant = true;
+    g_assistant = &assistant;
+    CalendarService::isAssistant = [](const IpcSocket&) { return *g_assistant; };
+    Event weekly_one = weekly("Stand-up", kDec1);              // Tuesdays: 12-01, 08, 15, 22, 29
+    weekly_one.notes = "room 4";
+    const uint32_t its = add(weekly_one);
+    // The list says it repeats, and how.
+    CalendarListRequest q{};
+    q.year_ = 2026, q.month_ = 12;
+    const auto first = ask<CalendarEventPage>("com.freebsdx.Calendar", CalendarOpcode::ListEvents, q);
+    EXPECT_EQ(first.total_, 5u);
+    EXPECT_EQ(first.flags_, kCalendarByAssistant | kCalendarRepeats);
+    EXPECT_STREQ(first.repeat_, "Every week");
+    EXPECT_EQ(first.event_id_, its);
+
+    // One day of it, to 10:00 that day: a one-off then, the rest as they were.
+    Event to;
+    to.title = "Something else";
+    to.day = kDec1 + 7;
+    to.start = 10 * 60, to.end = 11 * 60;
+    ASSERT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{its, 1, kDec1 + 7, {}}, writeAll<Event>({to})).ok_, 1u);
+    EXPECT_EQ(shown(kDec1, kDec31), "12-01 Stand-up, 12-08 Stand-up, 12-15 Stand-up, 12-22 Stand-up, 12-29 Stand-up");
+    events(CalendarOpcode::EventsIn, CalendarDays{kDec1 + 7, kDec1 + 7, {}});
+    const Event one = eventFrom(readRecords(came).at(0));
+    EXPECT_EQ(one.start, 10 * 60);
+    EXPECT_EQ(one.repeat, Repeat::Never);
+    EXPECT_EQ(one.notes, "room 4");
+    EXPECT_TRUE(one.by_assistant);
+
+    // The whole series, a day later: Wednesdays now, its rule and notes kept.
+    to.day = kDec1 + 15;
+    to.start = 9 * 60, to.end = 10 * 60;
+    ASSERT_EQ(events(CalendarOpcode::UpdateEvent, CalendarChange{its, 0, kDec1 + 14, {}}, writeAll<Event>({to})).ok_, 1u);
+    EXPECT_EQ(shown(kDec1, kDec31), "12-02 Stand-up, 12-08 Stand-up, 12-16 Stand-up, 12-23 Stand-up, 12-30 Stand-up");
+    events(CalendarOpcode::EventsIn, CalendarDays{kDec1 + 1, kDec1 + 1, {}});
+    const Event series = eventFrom(readRecords(came).at(0));
+    EXPECT_EQ(series.repeat, Repeat::Weekly);
+    EXPECT_EQ(series.title, "Stand-up");
+    EXPECT_EQ(series.notes, "room 4");
+    EXPECT_TRUE(series.by_assistant);
+    CalendarService::isAssistant = was;
+}
+
 TEST_F(OwnData, NonsenseIsRefused) {
     restart();
     for (const std::string& with : {std::string("x"), std::string("+\n"), std::string("+\nday=2026-13-01\n"), std::string(200 << 10, '+')}) {
