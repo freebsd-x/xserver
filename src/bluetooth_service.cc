@@ -122,6 +122,15 @@ void startXbluedEvents() {
                             std::memcpy(a.b.data(), m->payload.data(), 6);
                             std::cout << "[BluetoothService] xblued: pairing with " << a.str() << ": "
                                       << (m->hdr.result == 0 ? std::string("done") : std::strerror(-m->hdr.result)) << "\n";
+                            shared::BluetoothPairingDone done{};
+                            std::strncpy(done.addr_.str_, a.str().c_str(), sizeof(done.addr_.str_) - 1);
+                            done.result_ = m->hdr.result;
+                            shared::XBusMessage b{};
+                            b.magic_ = shared::XBUS_MAGIC;
+                            std::strncpy(b.service_name_, "com.freebsdx.Bluetooth", sizeof(b.service_name_) - 1);
+                            b.opcode_ = static_cast<uint32_t>(shared::BluetoothOpcode::PairingDone);
+                            std::memcpy(b.payload_, &done, sizeof(done));
+                            BroadcastXBusMessage(b);
                         }
                     }
                 }
