@@ -156,6 +156,8 @@ struct Window {
     struct BarSpan { float from, to; };
     std::vector<BarSpan> bar_spans_;        // where that bar takes clicks (protocol.h's BarSpans)
     std::vector<BarSpan> bar_spans_next_;   // a list still coming
+    struct BarTab { uint32_t id; BarSpan tab, cross; };
+    std::vector<BarTab> bar_tabs_, bar_tabs_next_;   // the tabs in it (protocol.h's BarTab), as those
     bool     bar_light_{false};             // it's light: dark signs on the buttons
 
     // What of its frame is above its content, and how tall its title bar is either way.
@@ -1070,6 +1072,41 @@ public:
                 w.bar_spans_next_.clear();
                 w.bar_light_ = light;
             }
+    }
+
+    // One of the tabs in its bar; with the last, they count. (id 0: there are none.)
+    void addBarTab(uint32_t surface_id, const Window::BarTab& tab, bool first, bool last, size_t most) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id || w.own_bar_ <= 0.0f) continue;
+                if (first) w.bar_tabs_next_.clear();
+                const bool sane = std::isfinite(tab.tab.from) && std::isfinite(tab.tab.to) &&
+                                  std::isfinite(tab.cross.from) && std::isfinite(tab.cross.to) &&
+                                  tab.tab.from < tab.tab.to && tab.cross.from <= tab.cross.to;
+                if (tab.id != 0 && sane && w.bar_tabs_next_.size() < most) w.bar_tabs_next_.push_back(tab);
+                if (!last) continue;
+                w.bar_tabs_ = std::move(w.bar_tabs_next_);
+                w.bar_tabs_next_.clear();
+            }
+    }
+
+    // The tab at a point of the topmost window there, and whether that's its close sign.
+    struct TabHit {
+        uint32_t surface_id{0}, tab{0};
+        bool     cross{false};
+        bool operator==(const TabHit&) const = default;
+    };
+    [[nodiscard]] std::optional<TabHit> tabHitTest(xkit::Offset at) const noexcept {
+        const auto id = bodyHitTest(at);
+        if (!id) return std::nullopt;
+        for (const auto& w : workspaces_[active_workspace_].windows_) {
+            if (w.surface_id_ != *id || w.is_subsurface_ || w.is_fullscreen_) continue;
+            const float x = at.x_ - w.position_.x_, y = at.y_ - (w.position_.y_ - w.barAbove());
+            if (y < 0.0f || y >= w.barHeight() || x >= w.size_.width_ - kButtonsWidth) return std::nullopt;
+            for (const auto& t : w.bar_tabs_)
+                if (x >= t.tab.from && x < t.tab.to) return TabHit{*id, t.id, x >= t.cross.from && x < t.cross.to};
+        }
+        return std::nullopt;
     }
 
     [[nodiscard]] bool resizes(uint32_t surface_id) const noexcept {

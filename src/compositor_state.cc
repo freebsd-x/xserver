@@ -4,6 +4,8 @@
 #include "xserver/compositor_state.h"
 #include "shared/event_log.h"
 #include <chrono>
+#include <csignal>
+#include <poll.h>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -376,6 +378,50 @@ void swapsOverdue() noexcept {
                      d == g_drawn_size.end() ? "nothing drawn yet" : ready(w) ? "ready" : "drawn, not at its size or not titled");
     }
     doSwaps([&](const WaitingSwap& s) { return now >= s.by || !g_surface_clients.contains(s.new_id); });
+}
+namespace {
+struct EndingTab {
+    std::weak_ptr<IpcSocket> socket;
+    std::chrono::steady_clock::time_point by;
+};
+std::vector<EndingTab> g_ending_tabs;
+}   // namespace
+
+void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    std::vector<uint32_t> windows;
+    for (const auto& [id, sock] : g_surface_clients)
+        if (sock == tab) windows.push_back(id);
+    for (const uint32_t id : windows) {
+        RenderMessage bye{};
+        bye.surface_id_ = id;
+        bye.status_ = RenderMessageStatus::SurfaceClosed;
+        (void)tab->sendMessage({reinterpret_cast<const uint8_t*>(&bye), sizeof(bye)});
+        window_stack.removeWindow(id);
+        if (g_focus_before_grab == id) g_focus_before_grab = 0;
+        if (focused_surface == id) focused_surface = 999;
+    }
+    g_ending_tabs.push_back({tab, std::chrono::steady_clock::now() + std::chrono::seconds(2)});
+    RebuildAndBroadcastWindowList(&window_stack);
+    g_scene_dirty = true;
+}
+
+void endsOverdue() noexcept {
+    if (g_ending_tabs.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    std::erase_if(g_ending_tabs, [now](const EndingTab& e) {
+        const auto tab = e.socket.lock();
+        if (!tab) return true;          // (it ended)
+        if (now < e.by) return false;
+        // Its connection is still open at its end: the process it was made by is there
+        // (so the pid is still that one's).
+        pollfd p{tab->fd(), 0, 0};
+        const bool gone = ::poll(&p, 1, 0) == 1 && (p.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+        if (const pid_t pid = gone ? 0 : peer::pid(tab->fd()); pid > 0) {
+            std::fprintf(stderr, "[tabs] process %d didn't end with its tab: ended\n", static_cast<int>(pid));
+            (void)::kill(pid, SIGKILL);
+        }
+        return true;
+    });
 }
 // Show the next frame whatever it holds (the display may not be showing ours).
 bool g_show_whole = true;

@@ -24,9 +24,17 @@ public:
                           std::function<void(const IpcSocket* from, const IpcSocket* to, std::function<void()> placed)> placer) noexcept;
 
     // The Browser's tabs: `shower` puts `to`'s window where `from`'s is and hides `from`'s
-    // (`since`: when it was asked for, for timing); `titler` gives a client's window title.
-    static void onTabs(std::function<void(const IpcSocket* from, const IpcSocket* to, std::chrono::steady_clock::time_point since)> shower,
-                       std::function<std::string(const IpcSocket*)> titler) noexcept;
+    // and calls `shown`, once it's done or can't be; `titler` gives a client's window title;
+    // `ender` closes a client's window and sees its process end. Called on the loop.
+    static void onTabs(std::function<void(const IpcSocket* from, const IpcSocket* to, std::function<void()> shown)> shower,
+                       std::function<std::string(const IpcSocket*)> titler,
+                       std::function<void(const std::shared_ptr<IpcSocket>&)> ender) noexcept;
+    // The user closed tab `id` of the group `shown`, the tab in front, is of. False if it's
+    // not one of several: then it's the window to close.
+    static bool closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id) noexcept;
+    // The window `shown` is in front in was closed: its other tabs, to be ended with it.
+    // They stay in the session, to come back on the next start.
+    static std::vector<std::shared_ptr<IpcSocket>> windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept;
 
     // Every com.freebsdx.Fetch message, from apps and from xfetch itself.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,

@@ -301,6 +301,14 @@ static bool askedToClose(uint32_t id) {
 // As its title bar's close button: its app is asked, or it's told and the window goes.
 void closeWindow(uint32_t id) {
     if (id == 0 || id == 999 || id == 998 || id == shared::kDesktopSurfaceId || !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
+    // A Browser window: every tab of it goes, those behind too, and their processes are
+    // seen to end, whatever their pages are doing.
+    if (const auto front = g_surface_clients[id]; front && !g_subsurface_ids.contains(id) && peer::isOneOf(front->fd(), {"browser", "xwebview"})) {
+        const auto others = FetchBroker::windowClosed(front);
+        for (const auto& tab : others) endTab(tab);
+        endTab(front);
+        return;
+    }
     RenderMessage close_msg{};
     close_msg.surface_id_ = id;
     close_msg.status_ = RenderMessageStatus::SurfaceClosed;
@@ -310,6 +318,42 @@ void closeWindow(uint32_t id) {
     if (focused_surface == id) focused_surface = 999;   // fall back to shell
     RebuildAndBroadcastWindowList(&window_stack);       // (its taskbar button stayed)
     g_scene_dirty = true;
+}
+
+// A tab's close sign, or the middle button on a tab, in a title bar a client draws itself
+// (protocol.h's BarTab): ours, as the window's own buttons are, so a page that's busy or
+// hangs can't keep its tab open. Closed on letting go where it was pressed. True: the
+// client isn't sent it.
+static bool tabCloseClick(const shared::InputMessage& msg, fbx::xkit::Offset at) noexcept {
+    static WindowStack::TabHit pressed;
+    static int button = 0;
+    constexpr int kLeft = 272, kMiddle = 274;
+    const auto under = [&]() -> std::optional<WindowStack::TabHit> {
+        const auto hit = window_stack.tabHitTest(at);
+        if (!hit || pointerTarget(at) != hit->surface_id || !(hit->cross || msg.value_a_ == kMiddle)) return std::nullopt;
+        for (const Window& w : window_stack.getWindows())
+            if (w.surface_id_ == hit->surface_id && !w.is_maximized_ && window_stack.resizeHitTest(at)) return std::nullopt;
+        return hit;
+    };
+    if (msg.value_b_ != 0) {
+        if (msg.value_a_ != kLeft && msg.value_a_ != kMiddle) return false;
+        const auto hit = under();
+        button = hit ? msg.value_a_ : 0;
+        if (!hit) return false;
+        pressed = *hit;
+        focused_surface = hit->surface_id;
+        window_stack.raiseToFocus(hit->surface_id);
+        g_scene_dirty = true;
+        return true;
+    }
+    if (button == 0 || msg.value_a_ != button) return false;
+    const bool same = under() == pressed;
+    button = 0;
+    const auto shown = g_surface_clients.find(pressed.surface_id);
+    if (!same || shown == g_surface_clients.end()) return true;
+    const auto client = shown->second;
+    if (!FetchBroker::closeTab(client, pressed.tab)) closeWindow(pressed.surface_id);   // (its only tab)
+    return true;
 }
 
 void minimizeWindow(uint32_t id) {
@@ -493,6 +537,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Mouse Button ---
     if (msg.type_ == InputEventType::MouseButton) {
         fbx::xkit::Offset mpos{cursor_x, cursor_y};
+        if (!GetDnDState().active && tabCloseClick(msg, mpos)) return;
         if (msg.value_b_ == 1) { // press
             // Window-management chrome — resize edges, title bar and
             // its close/min/max buttons — responds to the LEFT button

@@ -674,16 +674,18 @@ int main(int argc, char** argv) {
 
     // The Browser's tabs: another tab of a group shown where the one in front is; the
     // taskbar then has the group's one button, with that tab's title.
-    FetchBroker::onTabs([](const IpcSocket* from, const IpcSocket* to, std::chrono::steady_clock::time_point) {
+    FetchBroker::onTabs([](const IpcSocket* from, const IpcSocket* to, std::function<void()> shown) {
         uint32_t old_id = 0, new_id = 0;
         for (const auto& [id, sock] : g_surface_clients) {
             if (g_subsurface_ids.contains(id) || g_layer_surface_ids.contains(id)) continue;
             if (sock.get() == from && !old_id) old_id = id;
             if (sock.get() == to && !new_id) new_id = id;
         }
-        if (!old_id || !new_id) return;
-        const auto size = window_stack.takePlaceOf(new_id, old_id);
-        if (!size) return;
+        const auto size = old_id && new_id ? window_stack.takePlaceOf(new_id, old_id) : std::nullopt;
+        if (!size) {
+            if (shown) shown();
+            return;
+        }
         // Told its size, and to draw, at once; put in front once it has drawn at it (a
         // new tab hasn't drawn at all yet), the old one shown till then.
         window_stack.holdBack(new_id);
@@ -696,8 +698,11 @@ int main(int argc, char** argv) {
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
         RenderMessage draw{.surface_id_ = new_id, .status_ = RenderMessageStatus::Visibility, .width_ = 1u};
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&draw), sizeof(draw)});
-        swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id] {
-            if (!g_surface_clients.contains(new_id) || !window_stack.showTabInPlaceOf(new_id, old_id)) return;
+        swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id, shown = std::move(shown)] {
+            if (!g_surface_clients.contains(new_id) || !window_stack.showTabInPlaceOf(new_id, old_id)) {
+                if (shown) shown();
+                return;
+            }
             focused_surface = new_id;
             window_stack.raiseToFocus(new_id);
             // Each told: the one in front draws, the one behind needn't (nor run its page
@@ -709,12 +714,13 @@ int main(int argc, char** argv) {
             }
             RebuildAndBroadcastWindowList(&window_stack);
             g_scene_dirty = true;
+            if (shown) shown();
         });
     }, [](const IpcSocket* c) {
         for (const auto& [id, sock] : g_surface_clients)
             if (sock.get() == c && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return window_stack.windowTitle(id);
         return std::string{};
-    });
+    }, [](const std::shared_ptr<IpcSocket>& tab) { endTab(tab); });
 
     // HiDPI: a new scale goes to every window that draws at it (protocol.h's kScales),
     // with the logical size it's to draw at (the shell's: the screen's, which changed).
@@ -1604,6 +1610,7 @@ int main(int argc, char** argv) {
     (void)loop->addTimer(1, 16, [&ctx]() {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
         swapsOverdue();
+        endsOverdue();
         renderTick(ctx);
         switchUserTick();
     });

@@ -104,6 +104,10 @@ void handoffBeforeWindow(const void* client) noexcept;
 [[nodiscard]] bool takeHandoffBeforeWindow(const void* client) noexcept;
 // Each tick: the ones waited for too long.
 void swapsOverdue() noexcept;
+// Close a Browser tab's window and tell its process to end; endsOverdue (each tick) ends
+// one that hasn't after a while (its page's script never does).
+void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept;
+void endsOverdue() noexcept;
 extern bool g_show_whole;
 extern bool g_seat_active;
 extern XsessiondDeviceManager* g_native_vt;

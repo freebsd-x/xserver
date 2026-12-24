@@ -336,8 +336,9 @@ std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> g
 // Tabs, a process each. A group is the Browser windows shown in one place, one at
 // a time, in their order.
 std::vector<std::vector<std::weak_ptr<IpcSocket>>> g_groups;
-std::function<void(const IpcSocket*, const IpcSocket*, std::chrono::steady_clock::time_point)> g_shower;
+std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> g_shower;
 std::function<std::string(const IpcSocket*)> g_titler;
+std::function<void(const std::shared_ptr<IpcSocket>&)> g_ender;
 
 std::vector<std::weak_ptr<IpcSocket>>* groupOfLocked(const IpcSocket* c) {
     for (auto& g : g_groups) std::erase_if(g, [](const std::weak_ptr<IpcSocket>& w) { return w.expired(); });
@@ -358,10 +359,24 @@ size_t indexInGroup(const std::vector<std::weak_ptr<IpcSocket>>& g, const IpcSoc
 struct KeptTab {
     std::weak_ptr<IpcSocket> socket;
     std::string              state;     // "" for one restoring a session (not saved)
-    bool                     closed = false;
+    bool                     closed = false;   // by itself: not in the session any more
+    bool                     ending = false;   // with its window: there, but nothing it says counts
 };
 std::vector<KeptTab>    g_kept_tabs;
 std::deque<std::string> g_closed_tabs;
+
+// Each tab's id while it's open, for the Browser to name one by: the row a tab shows may
+// be older than the group (it's busy), and a place in it another tab's by now.
+uint32_t tabIdLocked(const std::shared_ptr<IpcSocket>& c) {
+    static std::vector<std::pair<std::weak_ptr<IpcSocket>, uint32_t>> ids;
+    static uint32_t last = 0;
+    std::erase_if(ids, [](const auto& e) { return e.first.expired(); });
+    for (const auto& [w, id] : ids)
+        if (w.lock() == c) return id;
+    if (++last == 0) ++last;
+    ids.emplace_back(c, last);
+    return last;
+}
 
 std::string sessionPath() {
     const std::string dir = fbx::shared::appdata::data("com.freebsdx.browser", "browser");
@@ -393,7 +408,7 @@ void saveSessionLocked() {
     std::vector<std::string> states;
     const auto add = [&](const IpcSocket* c) {
         for (const KeptTab& k : g_kept_tabs)
-            if (k.socket.lock().get() == c && !k.closed && !k.state.empty() && states.size() < tabsession::kMostTabs) states.push_back(k.state);
+            if (k.socket.lock().get() == c && !k.closed && !k.ending && !k.state.empty() && states.size() < tabsession::kMostTabs) states.push_back(k.state);
     };
     std::vector<const IpcSocket*> grouped;
     for (const auto& g : g_groups)
@@ -405,6 +420,35 @@ void saveSessionLocked() {
     for (const KeptTab& k : g_kept_tabs)
         if (auto s = k.socket.lock(); s && std::find(grouped.begin(), grouped.end(), s.get()) == grouped.end()) add(s.get());
     safestore::write(sessionPath(), tabsession::sessionFile(states));
+}
+
+// Closes the tab `id` of the group `asker` is of (FetchOpcode::TabClose), without a word
+// from its own process, which may be busy or hang.
+bool closeTabLocked(const std::shared_ptr<IpcSocket>& asker, uint32_t id) {
+    auto* g = groupOfLocked(asker.get());
+    if (!g || g->size() < 2) return false;
+    size_t i = 0;
+    std::shared_ptr<IpcSocket> tab;
+    for (; i < g->size(); ++i)
+        if (auto s = (*g)[i].lock(); s && tabIdLocked(s) == id) {
+            tab = std::move(s);
+            break;
+        }
+    if (!tab) return false;
+    const std::shared_ptr<IpcSocket> next = (*g)[i + 1 < g->size() ? i + 1 : i - 1].lock();
+    g->erase(g->begin() + static_cast<std::ptrdiff_t>(i));
+    KeptTab* kept = keptTabLocked(tab.get());
+    if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{tab, {}, false, false});
+    if (!kept->closed && !kept->state.empty()) tabsession::pushClosed(g_closed_tabs, kept->state);
+    kept->closed = true;
+    saveSessionLocked();
+    auto end = [weak = std::weak_ptr<IpcSocket>(tab)] {
+        if (auto s = weak.lock(); s && g_ender) g_ender(s);
+    };
+    // (The one in front: gone once the next has its place, not a moment of nothing.)
+    if (tab == asker && next && g_shower) g_shower(tab.get(), next.get(), std::move(end));
+    else end();
+    return true;
 }
 
 void expireHandoffsLocked() {
@@ -436,11 +480,34 @@ uint32_t nextIdLocked() {
 
 void FetchBroker::allowTestPorts() noexcept { g_test_ports_allowed = true; }
 
-void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, std::chrono::steady_clock::time_point)> shower,
-                         std::function<std::string(const IpcSocket*)> titler) noexcept {
+void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> shower,
+                         std::function<std::string(const IpcSocket*)> titler,
+                         std::function<void(const std::shared_ptr<IpcSocket>&)> ender) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     g_shower = std::move(shower);
     g_titler = std::move(titler);
+    g_ender = std::move(ender);
+}
+
+bool FetchBroker::closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return closeTabLocked(shown, id);
+}
+
+std::vector<std::shared_ptr<IpcSocket>> FetchBroker::windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::vector<std::shared_ptr<IpcSocket>> others;
+    auto* g = groupOfLocked(shown.get());
+    if (!g) return others;
+    for (const auto& w : *g)
+        if (auto s = w.lock()) {
+            KeptTab* kept = keptTabLocked(s.get());
+            if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{s, {}, false, false});
+            kept->ending = true;
+            if (s != shown) others.push_back(std::move(s));
+        }
+    g->clear();
+    return others;
 }
 
 void FetchBroker::onHandoff(std::function<bool(const shared::XBusMessage&)> launcher,
@@ -801,7 +868,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
             return;
         }
-        if (to != client && g_shower) g_shower(client.get(), to.get(), std::chrono::steady_clock::now());
+        if (to != client && g_shower) g_shower(client.get(), to.get(), nullptr);
         fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
         return;
     }
@@ -823,19 +890,23 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
 
     case O::TabList: {
-        auto* g = groupOfLocked(client.get());
-        std::string text;
-        if (!g) {
-            text = "0\n" + (g_titler ? g_titler(client.get()) : std::string{}) + "\n";
-        } else {
-            text = std::to_string(indexInGroup(*g, client.get())) + "\n";
-            for (const auto& w : *g)
-                if (auto s = w.lock()) {
-                    std::string title = g_titler ? g_titler(s.get()) : std::string{};
-                    std::replace(title.begin(), title.end(), '\n', ' ');
-                    text += title + "\n";
-                }
+        if (const KeptTab* kept = keptTabLocked(client.get()); kept && (kept->closed || kept->ending)) {
+            fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);   // (its row stays as it is till it's gone)
+            return;
         }
+        auto* g = groupOfLocked(client.get());
+        std::string ids, titles;
+        const auto add = [&](const std::shared_ptr<IpcSocket>& s) {
+            std::string title = g_titler ? g_titler(s.get()) : std::string{};
+            std::replace(title.begin(), title.end(), '\n', ' ');
+            ids += " " + std::to_string(tabIdLocked(s));
+            titles += title + "\n";
+        };
+        if (!g) add(client);
+        else
+            for (const auto& w : *g)
+                if (auto s = w.lock()) add(s);
+        const std::string text = std::to_string(g ? indexInGroup(*g, client.get()) : 0) + ids + "\n" + titles;
         UniqueFd out = textFd(text);
         shared::FetchReply r{};
         r.status_ = static_cast<int32_t>(out ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
@@ -844,8 +915,14 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return;
     }
 
+    case O::TabClose: {
+        shared::FetchRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        fail(client, msg.transaction_id_, closeTabLocked(client, req.flags_) ? shared::FetchStatus::Ok : shared::FetchStatus::BadRequest);
+        return;
+    }
+
     case O::TabState:
-    case O::TabClosed:
     case O::TabReopen:
     case O::SessionRestore: {
         if (!peer::isOneOf(client->fd(), {"xwebview", "browser"})) {
@@ -861,22 +938,13 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
                 return;
             }
-            if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{client, {}, false});
-            if (kept->closed) {
+            if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{client, {}, false, false});
+            if (kept->closed || kept->ending) {
                 fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
                 return;
             }
             kept->state = std::move(state);
             saveSessionLocked();
-            fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
-            return;
-        }
-        if (op == O::TabClosed) {
-            if (kept && !kept->closed) {
-                kept->closed = true;
-                tabsession::pushClosed(g_closed_tabs, kept->state);
-                saveSessionLocked();
-            }
             fail(client, msg.transaction_id_, shared::FetchStatus::Ok);
             return;
         }
@@ -889,10 +957,10 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         } else {
             // Only for the first tab: with others open, they're the session.
             const bool others = std::any_of(g_kept_tabs.begin(), g_kept_tabs.end(), [&](const KeptTab& k) {
-                return !k.closed && k.socket.lock().get() != client.get() && !goneTab(k);
+                return !k.closed && !k.ending && k.socket.lock().get() != client.get() && !goneTab(k);
             });
             if (!others) {
-                if (!kept) g_kept_tabs.push_back(KeptTab{client, {}, false});   // (a second start waits for this one)
+                if (!kept) g_kept_tabs.push_back(KeptTab{client, {}, false, false});   // (a second start waits for this one)
                 if (const auto file = userfiles::readFile(sessionPath())) {
                     const auto states = tabsession::readSession(*file);
                     if (!states.empty()) text = tabsession::pack(states);
@@ -935,8 +1003,8 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (!g) g = &g_groups.emplace_back(std::vector<std::weak_ptr<IpcSocket>>{from});
             g->insert(g->begin() + static_cast<std::ptrdiff_t>(indexInGroup(*g, from.get()) + 1), client);
             if (g_shower) {
-                g_shower(from.get(), client.get(), h.made);   // (in its place, the same size)
-                if (h.behind) g_shower(client.get(), from.get(), h.made);   // and the old one back in front
+                g_shower(from.get(), client.get(), nullptr);   // (in its place, the same size)
+                if (h.behind) g_shower(client.get(), from.get(), nullptr);   // and the old one back in front
             }
             shared::FetchReply done{};
             done.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);

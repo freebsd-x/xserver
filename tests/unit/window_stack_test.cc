@@ -316,6 +316,37 @@ TEST_F(WindowStackTest, OwnBarSpansTakeClicks) {
     EXPECT_EQ(stack_.hitTest({130, 110}), 1u);
 }
 
+TEST_F(WindowStackTest, TabsInAnOwnBarAreFound) {
+    using Hit = WindowStack::TabHit;
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.getWindowsMutable()[0].position_ = {100.0f, 128.0f};
+    stack_.addBarTab(1, {5, {6, 246}, {216, 238}}, true, true, 64);
+    EXPECT_EQ(stack_.tabHitTest({120, 140}), std::nullopt);     // no bar of its own
+    stack_.setOwnBar(1, 40.0f);                                 // (its frame: 100, 100)
+    stack_.addBarTab(1, {5, {6, 246}, {216, 238}}, true, false, 64);
+    EXPECT_EQ(stack_.tabHitTest({120, 110}), std::nullopt);     // not all of them yet
+    stack_.addBarTab(1, {9, {246, 5000}, {0, 0}}, false, true, 64);
+    EXPECT_EQ(stack_.tabHitTest({120, 110}), (Hit{1, 5, false}));
+    EXPECT_EQ(stack_.tabHitTest({320, 110}), (Hit{1, 5, true}));
+    EXPECT_EQ(stack_.tabHitTest({350, 110}), (Hit{1, 9, false}));   // (it shows no sign)
+    EXPECT_EQ(stack_.tabHitTest({320, 150}), std::nullopt);     // under the bar
+    EXPECT_EQ(stack_.tabHitTest({103, 110}), std::nullopt);     // before the first
+    EXPECT_EQ(stack_.tabHitTest({880, 110}), std::nullopt);     // the window's buttons, whatever it says
+    stack_.addWindow(2, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.getWindowsMutable()[1].position_ = {100.0f, 128.0f};
+    EXPECT_EQ(stack_.tabHitTest({320, 110}), std::nullopt);     // another window over it
+    stack_.raiseToFocus(1);
+    EXPECT_EQ(stack_.tabHitTest({320, 110}), (Hit{1, 5, true}));
+    stack_.addBarTab(1, {7, {NAN, 246}, {216, 238}}, true, false, 64);
+    stack_.addBarTab(1, {6, {246, 6}, {216, 238}}, false, false, 64);   // (neither is a tab)
+    stack_.addBarTab(1, {8, {6, 246}, {216, 238}}, false, false, 1);
+    stack_.addBarTab(1, {9, {246, 400}, {370, 392}}, false, true, 1);   // one at most here
+    EXPECT_EQ(stack_.tabHitTest({320, 110}), (Hit{1, 8, true}));
+    EXPECT_EQ(stack_.tabHitTest({480, 110}), std::nullopt);
+    stack_.addBarTab(1, {0, {0, 0}, {0, 0}}, true, true, 64);   // none to tell of
+    EXPECT_EQ(stack_.tabHitTest({320, 110}), std::nullopt);
+}
+
 TEST_F(WindowStackTest, OwnBarFillsTheSameFrame) {
     for (uint32_t id : {1u, 2u}) stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
     auto& ws = stack_.getWindowsMutable();

@@ -539,6 +539,11 @@ void acceptClient(CompositorContext& c) {
                     window_stack.addBarSpans(r->surface_id_, {all, all + std::min<uint32_t>(r->width_, 4)},
                                              r->stride_ == 0, r->buffer_index_ == 1, r->height_ == 1, shared::kMaxBarSpans);
                     g_scene_dirty = true;   // (its buttons' signs may be another colour)
+                } else if (r->status_ == RenderMessageStatus::BarTab) {
+                    if (!g_surface_clients.contains(r->surface_id_)) return;
+                    window_stack.addBarTab(r->surface_id_,
+                                           {r->width_, {r->damage_x_, r->damage_y_}, {r->damage_width_, r->damage_height_}},
+                                           r->stride_ == 0, r->buffer_index_ == 1, shared::kMaxBarTabs);
                 } else if (r->status_ == RenderMessageStatus::CloseRequested) {
                     g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
                 } else if (r->status_ == RenderMessageStatus::SurfaceClosed) {
