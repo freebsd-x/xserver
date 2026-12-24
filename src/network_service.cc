@@ -6,6 +6,7 @@
 #include "xserver/headless_service.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "xserver/xsessiond_protocol.h"
 #include "xserver/xbus_reply.h"
 #include "xserver/config_service.h"
 #include "xserver/async_shell.h"
@@ -39,7 +40,8 @@ std::atomic<bool> NetworkService::scanning_{false};
 
 // ── Interface helpers ─────────────────────────────────────────────────────────
 
-static std::string findActiveInterface() noexcept {
+// The first with an address, but not `but`.
+static std::string findActiveInterface(const std::string& but) noexcept {
     static const char* candidates[] = {
         "wlan0", "wlan1", "em0", "igb0", "bge0", "re0", nullptr
     };
@@ -47,6 +49,7 @@ static std::string findActiveInterface() noexcept {
     if (fd < 0) return {};
     std::string result;
     for (int i = 0; candidates[i]; ++i) {
+        if (but == candidates[i]) continue;
         struct ifreq ifr{};
         std::strncpy(ifr.ifr_name, candidates[i], IFNAMSIZ - 1);
         if (::ioctl(fd, SIOCGIFADDR, &ifr) == 0) {
@@ -74,6 +77,57 @@ static std::string findWlanInterface() noexcept {
     return {};
 }
 
+// A headless test's fake wpa_supplicant (FBX_TEST_WPA): set the first time a
+// Network call comes; then the status is the fake's too (and not this computer's).
+static bool g_test_wpa = false;
+static std::atomic<bool> g_test_down{false};   // (and whether its adapter is off)
+
+// ── The adapter itself ────────────────────────────────────────────────────────
+
+// Left the network since the adapter was last started. Leaving one can jam the driver's
+// send queue (iwm: "No buffer space available" on everything sent after joining again),
+// and only stopping the adapter empties it: so it's started afresh before the next join.
+static std::atomic<bool> g_left{false};
+// One at a time: off and on again tapped quickly end as the last tap said.
+static std::mutex g_power_mutex;
+
+static bool wlanIsUp(const std::string& wlan) noexcept {
+    if (g_test_wpa) return !g_test_down;
+    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return true;
+    struct ifreq ifr{};
+    std::strncpy(ifr.ifr_name, wlan.c_str(), IFNAMSIZ - 1);
+    const bool up = ::ioctl(fd, SIOCGIFFLAGS, &ifr) != 0 || (ifr.ifr_flags & IFF_UP) != 0;
+    ::close(fd);
+    return up;
+}
+
+// xsessiond's to do (root). A headless run asks only a test's fake one, never this computer's.
+static bool setWlanUp(const std::string& wlan, bool up) noexcept {
+    if (HeadlessService::isHeadless() && !(g_test_wpa && std::getenv(xsessiond::kSocketPathEnv))) return false;
+    const int rc = runPrivilegedOp(privops::kWlanState, wlan + (up ? ":1" : ":0"));
+    if (rc != 0)
+        LOG_WARN("Wi-Fi: can't turn {} {} ({})", wlan, up ? "on" : "off",
+                 rc == kBrokerUnreachable ? "no root helper" : "refused");
+    else if (g_test_wpa)
+        g_test_down = !up;
+    return rc == 0;
+}
+
+// Before joining: the adapter on, and started afresh if a network was left since.
+static void startAdapter(const std::string& wlan) noexcept {
+    const bool left = g_left.exchange(false);
+    if (left && wlanIsUp(wlan)) (void)setWlanUp(wlan, false);
+    if (!left && wlanIsUp(wlan)) return;
+    if (!setWlanUp(wlan, true)) return;
+    // wpa_supplicant hears of it a moment later, and refuses to join until then.
+    for (int i = 0; i < 25; ++i) {
+        const std::string st = wpa::request(wlan, "STATUS");
+        if (!st.empty() && st.find("wpa_state=INTERFACE_DISABLED") == std::string::npos) break;
+        ::usleep(200 * 1000);
+    }
+}
+
 static std::string runCmd(std::vector<std::string> args) noexcept {
     // Never block the compositor's event loop: wpa_cli/ifconfig can hang when
     // wpa_supplicant isn't responding. Return the cached output and refresh it
@@ -83,19 +137,18 @@ static std::string runCmd(std::vector<std::string> args) noexcept {
 
 // ── GetStatus ─────────────────────────────────────────────────────────────────
 
-// A headless test's fake wpa_supplicant (FBX_TEST_WPA): set the first time a
-// Network call comes; then the status is the fake's too (and not this computer's).
-static bool g_test_wpa = false;
-
-shared::NetworkStatus NetworkService::getStatus() noexcept {
+shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
     shared::NetworkStatus status{};
     std::strcpy(status.ip_address_, "0.0.0.0");
 
     // Try wpa_cli first for SSID + signal
     std::string wlan = findWlanInterface();
     status.wifi_ = wlan.empty() ? 0u : 1u;
-    if (!wlan.empty()) {
-        std::string wpa_out = g_test_wpa ? wpa::request(wlan, "STATUS") : runCmd({"wpa_cli", "-i", wlan, "status"});
+    bool off_net = false;   // Wi-Fi is off, or on no network: an address left on it says nothing
+    if (!wlan.empty() && !wlanIsUp(wlan)) {
+        off_net = true;
+    } else if (!wlan.empty()) {
+        std::string wpa_out = g_test_wpa || fresh ? wpa::request(wlan, "STATUS") : runCmd({"wpa_cli", "-i", wlan, "status"});
         std::istringstream ss(wpa_out);
         std::string line;
         while (std::getline(ss, line)) {
@@ -105,12 +158,13 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
             if (line.rfind("wpa_state=COMPLETED", 0) == 0)
                 status.is_connected_ = 1;
         }
+        off_net = !status.is_connected_ && wpa_out.find("wpa_state=") != std::string::npos;
         if (status.is_connected_)
             status.signal_strength_ = wifi::signalDbm(runCmd({"ifconfig", wlan, "list", "sta"}));
     }
 
     // IP address from ioctl
-    std::string iface = g_test_wpa ? std::string{} : findActiveInterface();
+    std::string iface = g_test_wpa ? std::string{} : findActiveInterface(off_net ? wlan : std::string{});
     int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0 && !iface.empty()) {
         struct ifreq ifr{};
@@ -144,6 +198,17 @@ shared::NetworkStatus NetworkService::getStatus() noexcept {
     return status;
 }
 
+// Tell the shell and Settings, with the status: they read it, and an empty one says "not connected".
+static void tellChanged() noexcept {
+    shared::XBusMessage bcast{};
+    bcast.magic_ = shared::XBUS_MAGIC;
+    std::strncpy(bcast.service_name_, "com.freebsdx.Network", sizeof(bcast.service_name_) - 1);
+    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
+    shared::NetworkStatus st = NetworkService::getStatus(true);
+    std::memcpy(bcast.payload_, &st, sizeof(st));
+    BroadcastXBusMessage(bcast);
+}
+
 // ── Scan (background + cache) ──────────────────────────────────────────────────
 
 void NetworkService::scanBackground() noexcept {
@@ -151,6 +216,11 @@ void NetworkService::scanBackground() noexcept {
     std::string wlan = findWlanInterface();
     if (wlan.empty()) { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_ = networks; return; }
 
+    if (!g_test_wpa && !wlanIsUp(wlan)) {   // Wi-Fi is off: nothing to be heard
+        { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_.clear(); }
+        tellChanged();
+        return;
+    }
     LOG_INFO("Wi-Fi scan on {}", wlan);
 
     // Trigger a fresh scan (returns immediately) over the control socket —
@@ -210,16 +280,7 @@ void NetworkService::scanBackground() noexcept {
     { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_ = std::move(networks); n = scan_cache_.size(); }
     LOG_INFO("Scan complete: {} networks", n);
 
-    // Broadcast NetworkChanged so Settings refreshes its list. It carries the
-    // status: the shell and Settings read it, and an empty one says "not connected".
-    shared::XBusMessage bcast{};
-    bcast.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(bcast.service_name_, "com.freebsdx.Network",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
-    shared::NetworkStatus st = getStatus();
-    std::memcpy(bcast.payload_, &st, sizeof(st));
-    BroadcastXBusMessage(bcast);
+    tellChanged();   // so Settings refreshes its list
 }
 
 // ── Connect ───────────────────────────────────────────────────────────────────
@@ -232,6 +293,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     std::string pass(req.passphrase_, strnlen(req.passphrase_, sizeof(req.passphrase_)));
 
     std::cout << "[NetworkService] Connecting to \"" << ssid << "\"\n";
+    { std::lock_guard<std::mutex> lk(g_power_mutex); startAdapter(wlan); }
 
     // Over wpa_supplicant's control socket (wpa_ctrl.h): no wpa_cli, no
     // shell, no secret on a command line. ADD_NETWORK creates the network and
@@ -303,14 +365,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
 
     ConfigService::set("net.last_ssid", ssid);
 
-    shared::XBusMessage bcast{};
-    bcast.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(bcast.service_name_, "com.freebsdx.Network",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
-    shared::NetworkStatus st = getStatus();
-    std::memcpy(bcast.payload_, &st, sizeof(st));
-    BroadcastXBusMessage(bcast);
+    tellChanged();
 }
 
 // ── Disconnect ────────────────────────────────────────────────────────────────
@@ -319,14 +374,25 @@ void NetworkService::disconnect() noexcept {
     std::string wlan = findWlanInterface();
     if (wlan.empty()) return;
     (void)wpa::request(wlan, "DISCONNECT");
+    g_left = true;
     std::cout << "[NetworkService] Disconnected\n";
 
-    shared::XBusMessage bcast{};
-    bcast.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(bcast.service_name_, "com.freebsdx.Network",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
-    BroadcastXBusMessage(bcast);
+    tellChanged();
+}
+
+// The Wi-Fi switch, off: the adapter too, not only its network. (It used to leave the
+// network and nothing more: the radio stayed on, and its driver could be left jammed.)
+void NetworkService::turnOff() noexcept {
+    std::string wlan = findWlanInterface();
+    if (wlan.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(g_power_mutex);
+        (void)wpa::request(wlan, "DISCONNECT");
+        g_left = true;
+        if (setWlanUp(wlan, false)) LOG_INFO("Wi-Fi off ({})", wlan);
+    }
+    { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_.clear(); }
+    tellChanged();
 }
 
 // Wi-Fi on again (Quick Settings' tile): back to the saved network, as before it was
@@ -334,15 +400,22 @@ void NetworkService::disconnect() noexcept {
 void NetworkService::reconnect() noexcept {
     std::string wlan = findWlanInterface();
     if (wlan.empty()) return;
-    (void)wpa::request(wlan, "RECONNECT");
+    {
+        std::lock_guard<std::mutex> lk(g_power_mutex);
+        startAdapter(wlan);
+        (void)wpa::request(wlan, "RECONNECT");
+    }
     std::cout << "[NetworkService] Reconnecting\n";
 
-    shared::XBusMessage bcast{};
-    bcast.magic_ = shared::XBUS_MAGIC;
-    std::strncpy(bcast.service_name_, "com.freebsdx.Network",
-                 sizeof(bcast.service_name_) - 1);
-    bcast.opcode_ = static_cast<uint32_t>(shared::NetworkOpcode::NetworkChanged);
-    BroadcastXBusMessage(bcast);
+    // Told once it's joined (or hasn't been in 20 s), with its address: "not connected"
+    // meanwhile turned the switch off again under the finger.
+    for (int i = 0; i < 100 && wlanIsUp(wlan); ++i) {
+        const shared::NetworkStatus st = getStatus(true);
+        if (st.is_connected_ && (g_test_wpa || std::strcmp(st.ip_address_, "0.0.0.0") != 0)) break;
+        ::usleep(200 * 1000);
+    }
+
+    tellChanged();
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────
@@ -416,6 +489,12 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         std::thread([]() { try { disconnect(); } catch (...) {} }).detach();
+        break;
+
+    case NetworkOpcode::TurnOff:
+        (void)client->sendMessage(
+            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        std::thread([]() { try { turnOff(); } catch (...) {} }).detach();
         break;
 
     case NetworkOpcode::Reconnect:
