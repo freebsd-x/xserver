@@ -2,6 +2,7 @@
 // com.freebsdx.Notification — what programs tell the user. Each goes to the desktop alone
 // (who writes to the user is nobody else's business), which shows it for a moment and keeps
 // it in its list until it's cleared; the list is in the desktop folder's notifications.
+// The Assistant may read the list and clear some, when the user asks it to (noticeMay).
 
 #include "shared/protocol.h"
 #include <memory>
@@ -20,6 +21,9 @@ public:
     static uint32_t post(shared::NotificationPayload payload, const std::string& opens = {}, const std::string& what = {}) noexcept;
     // Now and then: those put off whose time has come, and what came during quiet time.
     static void tick() noexcept;
+    // The Assistant (it may read the list and clear some: notice_book.h's noticeMay).
+    // Tests set another.
+    static bool (*isAssistant)(const IpcSocket& client);
 };
 
 }  // namespace fbx::xserver

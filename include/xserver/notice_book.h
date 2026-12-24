@@ -3,6 +3,7 @@
 // (notification_service.cc puts them on the disk). Only the rules, so they can be tested.
 
 #include "shared/personal_data.h"
+#include "shared/protocol.h"
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -22,6 +23,29 @@ struct Notice {
     bool        seen = false;
     bool operator==(const Notice&) const = default;
 };
+
+// Who may look at the list or change it. The list is the desktop's: who wrote to the
+// user is nobody else's business. Settings may see who has sent any and mute them. The
+// Assistant may read it ("what did I miss?") and clear one, or one app's (it asks the
+// user first), never all of everyone's at once; it can't put any off, mark them seen
+// or mute an app. Others: only their own (Post, Dismiss, SetOpens), as before.
+enum class NoticeAsker { Other, Desktop, Settings, Assistant };
+
+[[nodiscard]] inline bool noticeMay(NoticeAsker who, shared::NotificationOpcode op, const shared::NotificationClear* clear = nullptr) {
+    using Op = shared::NotificationOpcode;
+    if (who == NoticeAsker::Desktop) return true;
+    switch (op) {
+    case Op::Senders: return who == NoticeAsker::Settings;
+    case Op::MuteApp: case Op::UnmuteApp: return who == NoticeAsker::Settings;
+    case Op::ListAll: return who == NoticeAsker::Assistant;
+    case Op::Clear:
+        return who == NoticeAsker::Assistant && clear && (clear->id_ != 0 || clear->app_[0] != '\0');
+    case Op::Snooze: case Op::Seen: return false;
+    // Post, Dismiss, SetOpens, GetMutedApps: true here only because ProcessMessage still
+    // checks what is the sender's own (own()) for them; this alone doesn't allow them.
+    default: return true;
+    }
+}
 
 class NoticeBook {
 public:

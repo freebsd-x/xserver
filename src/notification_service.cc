@@ -25,6 +25,10 @@ bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
 
 using namespace shared;
 
+bool (*NotificationService::isAssistant)(const IpcSocket&) = [](const IpcSocket& c) {
+    return !c.isTrusted() && peer::isOneOf(c.fd(), {"assistant"});
+};
+
 namespace {
 
 constexpr const char* kName = "com.freebsdx.Notification";
@@ -136,6 +140,10 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
     const auto op = static_cast<Op>(msg.opcode_);
     const bool desktop = client->isTrusted();
     const bool settings = peer::isOneOf(client->fd(), {"settings"});     // (who is muted, and no more)
+    const NoticeAsker who = desktop ? NoticeAsker::Desktop
+                          : settings ? NoticeAsker::Settings
+                          : isAssistant(*client) ? NoticeAsker::Assistant
+                                                 : NoticeAsker::Other;
     // Its own: sent by this very program.
     const auto own = [&](uint32_t id) {
         const Notice* n = g_book.find(id);
@@ -174,7 +182,7 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
         svc::sendReply(client, msg, mutedList());
         return true;
     case Op::Senders: {
-        if (!desktop && !settings) break;
+        if (!noticeMay(who, op)) break;
         std::set<std::string> names(g_book.muted);
         for (const Notice& n : g_book.all()) if (!n.app.empty()) names.insert(n.app);
         NotificationSender s{};
@@ -189,7 +197,11 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
         return true;
     }
     case Op::ListAll: case Op::Clear: case Op::Snooze: case Op::Seen: case Op::MuteApp: case Op::UnmuteApp:
-        if (!desktop && !(settings && (op == Op::MuteApp || op == Op::UnmuteApp))) { LOG_WARN("Notifications: operation {} is the desktop's alone", msg.opcode_); break; }
+    {
+        NotificationClear wants{};
+        std::memcpy(&wants, msg.payload_, sizeof(wants));
+        if (!noticeMay(who, op, &wants)) { LOG_WARN("Notifications: operation {} isn't this program's to do", msg.opcode_); break; }
+    }
         if (op == Op::ListAll) {
             const std::string all = g_book.text(false);
             const UniqueFd fd(::memfd_create("notifications", MFD_CLOEXEC));

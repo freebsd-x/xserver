@@ -1,6 +1,7 @@
 // The notifications there are: what's kept, for how long, and how they come back from
 // the disk.
 #include "xserver/notice_book.h"
+#include <cstring>
 #include <gtest/gtest.h>
 
 using fbx::xserver::Notice;
@@ -101,4 +102,41 @@ TEST(NoticeBook, AnythingOnTheDisk) {
     ASSERT_EQ(b.all().size(), 1u);
     EXPECT_EQ(b.all()[0].title.size(), 47u);
     EXPECT_EQ(b.all()[0].when, 0);
+}
+
+// Who may look at the list and change it: the desktop all, Settings who sent any and
+// muting, the Assistant reading it and clearing one or one app's; anybody else none of it.
+TEST(NoticeBook, WhoMay) {
+    using fbx::xserver::NoticeAsker;
+    using fbx::xserver::noticeMay;
+    using Op = fbx::shared::NotificationOpcode;
+    fbx::shared::NotificationClear one{}, mail{}, all{};
+    one.id_ = 7;
+    std::strcpy(mail.app_, "com.freebsdx.mail");
+
+    for (Op op : {Op::ListAll, Op::Clear, Op::Snooze, Op::Seen, Op::MuteApp, Op::UnmuteApp, Op::Senders})
+        EXPECT_TRUE(noticeMay(NoticeAsker::Desktop, op, &all));
+    EXPECT_TRUE(noticeMay(NoticeAsker::Desktop, Op::Clear, &all));     // (its Clear all)
+
+    EXPECT_TRUE(noticeMay(NoticeAsker::Assistant, Op::ListAll));
+    EXPECT_TRUE(noticeMay(NoticeAsker::Assistant, Op::Clear, &one));
+    EXPECT_TRUE(noticeMay(NoticeAsker::Assistant, Op::Clear, &mail));
+    EXPECT_FALSE(noticeMay(NoticeAsker::Assistant, Op::Clear, &all));  // never everyone's at once
+    EXPECT_FALSE(noticeMay(NoticeAsker::Assistant, Op::Clear, nullptr));
+    for (Op op : {Op::Snooze, Op::Seen, Op::MuteApp, Op::UnmuteApp, Op::Senders})
+        EXPECT_FALSE(noticeMay(NoticeAsker::Assistant, op, &one));
+
+    EXPECT_TRUE(noticeMay(NoticeAsker::Settings, Op::MuteApp));
+    EXPECT_TRUE(noticeMay(NoticeAsker::Settings, Op::Senders));
+    EXPECT_FALSE(noticeMay(NoticeAsker::Settings, Op::ListAll));
+    EXPECT_FALSE(noticeMay(NoticeAsker::Settings, Op::Clear, &one));
+
+    // Another app (not trusted, not the Assistant): still none of the list.
+    for (Op op : {Op::ListAll, Op::Clear, Op::Snooze, Op::Seen, Op::MuteApp, Op::UnmuteApp, Op::Senders}) {
+        EXPECT_FALSE(noticeMay(NoticeAsker::Other, op, &one));
+        EXPECT_FALSE(noticeMay(NoticeAsker::Other, op, &mail));
+    }
+    // Its own, as before.
+    EXPECT_TRUE(noticeMay(NoticeAsker::Other, Op::Post));
+    EXPECT_TRUE(noticeMay(NoticeAsker::Other, Op::Dismiss));
 }
