@@ -405,6 +405,43 @@ void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
     g_scene_dirty = true;
 }
 
+void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    const auto windowOf = [](const std::shared_ptr<IpcSocket>& s) -> uint32_t {
+        for (const auto& [id, sock] : g_surface_clients)
+            if (sock == s && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return id;
+        return 0;
+    };
+    const uint32_t old_id = windowOf(tab);
+    // (One waiting to be shown in its place needn't any more, while there's a place.)
+    if (old_id) doSwaps([&](const WaitingSwap& s) { return s.old_id == old_id; });
+    const auto others = FetchBroker::tabGone(tab);
+    if (!old_id || others.empty()) return;
+    std::vector<uint32_t> windows;
+    for (const auto& s : others)
+        if (const uint32_t id = windowOf(s)) windows.push_back(id);
+    if (windows.empty() || !std::ranges::all_of(windows, [](uint32_t id) { return window_stack.isTabHidden(id); })) return;
+    const uint32_t new_id = windows.front();
+    const auto size = window_stack.inheritPlaceOf(new_id, old_id);
+    if (!size) return;
+    std::fprintf(stderr, "[tabs] window %u's process ended: window %u in its place\n", old_id, new_id);
+    const auto focused = g_surface_clients.find(focused_surface);
+    if (focused != g_surface_clients.end() && focused->second == tab) focused_surface = new_id;
+    if (const auto before = g_surface_clients.find(g_focus_before_grab); before != g_surface_clients.end() && before->second == tab)
+        g_focus_before_grab = new_id;
+    const auto& to = g_surface_clients[new_id];
+    RenderMessage cfg{};
+    cfg.surface_id_ = new_id;
+    cfg.status_ = RenderMessageStatus::ConfigureRequest;
+    cfg.width_ = static_cast<uint32_t>(size->width_);
+    cfg.height_ = static_cast<uint32_t>(size->height_);
+    (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+    RenderMessage draw{};
+    draw.surface_id_ = new_id;
+    draw.status_ = RenderMessageStatus::Visibility;
+    draw.width_ = 1u;
+    (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&draw), sizeof(draw)});
+}
+
 void endsOverdue() noexcept {
     if (g_ending_tabs.empty()) return;
     const auto now = std::chrono::steady_clock::now();

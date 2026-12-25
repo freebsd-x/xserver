@@ -168,6 +168,8 @@ void acceptClient(CompositorContext& c) {
                 // That double-close was the intermittent greeter->shell handoff
                 // failure (EBADF / ECONNABORTED on the freshly-connected shell).
 
+                tabGone(c_sock);   // (a Browser's tab: the next has its place)
+
                 std::vector<uint32_t> to_remove;
                 for (const auto& [id, client] : g_surface_clients) {
                     if (client == c_sock) to_remove.push_back(id);

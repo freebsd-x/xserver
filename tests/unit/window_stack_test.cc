@@ -331,6 +331,34 @@ TEST_F(WindowStackTest, OwnBarSpansTakeClicks) {
     EXPECT_EQ(stack_.hitTest({130, 110}), 1u);
 }
 
+TEST_F(WindowStackTest, ATabInheritsTheGoneOnesPlace) {
+    for (const uint32_t id : {1u, 2u, 3u, 4u}) stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+    const auto window = [&](uint32_t id) -> const Window& {
+        return *std::ranges::find(stack_.getWindows(), id, &Window::surface_id_);
+    };
+    const auto order = [&] {
+        std::vector<uint32_t> ids;
+        for (const auto& w : stack_.getWindows()) ids.push_back(w.surface_id_);
+        return ids;
+    };
+    (void)stack_.showTabInPlaceOf(3, 1);        // 1 a tab behind 3; 2 and 4 other windows
+    EXPECT_TRUE(stack_.isTabHidden(1));
+    EXPECT_FALSE(stack_.isTabHidden(3));
+    ASSERT_TRUE(stack_.inheritPlaceOf(1, 3));
+    stack_.removeWindow(3);
+    EXPECT_EQ(order(), (std::vector<uint32_t>{2, 1, 4}));   // under 4, as it was
+    EXPECT_FALSE(window(1).is_minimized_);
+    EXPECT_FALSE(stack_.isTabHidden(1));
+    (void)stack_.showTabInPlaceOf(4, 1);        // and one after it in the order, minimized
+    stack_.minimizeWindow(4);
+    ASSERT_TRUE(stack_.inheritPlaceOf(1, 4));
+    stack_.removeWindow(4);
+    EXPECT_TRUE(window(1).is_minimized_);
+    EXPECT_FALSE(stack_.isTabHidden(1));        // (its taskbar button brings it back)
+    EXPECT_EQ(window(1).opacity_, 0.0f);
+    EXPECT_FALSE(stack_.inheritPlaceOf(1, 99));
+}
+
 TEST_F(WindowStackTest, TabsInAnOwnBarAreFound) {
     using Hit = WindowStack::TabHit;
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);

@@ -1719,6 +1719,40 @@ public:
         return size;
     }
 
+    // The tab in front is about to go by itself (its process ended): `surface_id` has its
+    // place as showTabInPlaceOf gives it, among the other windows too, minimized if it was.
+    std::optional<xkit::Size> inheritPlaceOf(uint32_t surface_id, uint32_t old_id) noexcept {
+        bool minimized = false;
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_)
+                if (w.surface_id_ == old_id) minimized = w.is_minimized_;
+        const auto size = showTabInPlaceOf(surface_id, old_id);
+        if (!size) return size;
+        for (auto& ws : workspaces_) {
+            auto& wins = ws.windows_;
+            const auto at = [&](uint32_t id) { return std::ranges::find(wins, id, &Window::surface_id_); };
+            const auto heir = at(surface_id), old = at(old_id);
+            if (heir == wins.end()) continue;
+            if (minimized) {
+                heir->is_minimized_ = true;
+                heir->opacity_ = heir->target_opacity_ = 0.0f;
+                heir->scale_ = heir->target_scale_ = kMinimizedScale;
+            }
+            if (old == wins.end()) continue;
+            if (heir < old) std::rotate(heir, heir + 1, old + 1);
+            else std::rotate(old + 1, heir, heir + 1);
+        }
+        return size;
+    }
+
+    // A tab behind the one shown of its group.
+    [[nodiscard]] bool isTabHidden(uint32_t surface_id) const noexcept {
+        for (const auto& ws : workspaces_)
+            for (const auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id) return w.tab_hidden_;
+        return false;
+    }
+
     // Apply committed xdg_surface.set_window_geometry. Called from xserver on FrameReady
     // when geom_w > 0. Propagates to all workspaces so the render offset is consistent.
     void setWindowGeometry(uint32_t surface_id, int32_t x, int32_t y, int32_t w, int32_t h) noexcept {

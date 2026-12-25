@@ -395,7 +395,7 @@ bool goneTab(const KeptTab& k) {
 }
 
 KeptTab* keptTabLocked(const IpcSocket* c) {
-    std::erase_if(g_kept_tabs, goneTab);   // (not saved in the session again, nor counted as open)
+    std::erase_if(g_kept_tabs, [](const KeptTab& k) { return k.socket.expired(); });
     for (KeptTab& k : g_kept_tabs)
         if (k.socket.lock().get() == c) return &k;
     return nullptr;
@@ -408,7 +408,7 @@ void saveSessionLocked() {
     std::vector<std::string> states;
     const auto add = [&](const IpcSocket* c) {
         for (const KeptTab& k : g_kept_tabs)
-            if (k.socket.lock().get() == c && !k.closed && !k.ending && !k.state.empty() && states.size() < tabsession::kMostTabs) states.push_back(k.state);
+            if (k.socket.lock().get() == c && !k.closed && !k.ending && !goneTab(k) && !k.state.empty() && states.size() < tabsession::kMostTabs) states.push_back(k.state);
     };
     std::vector<const IpcSocket*> grouped;
     for (const auto& g : g_groups)
@@ -507,6 +507,26 @@ std::vector<std::shared_ptr<IpcSocket>> FetchBroker::windowClosed(const std::sha
             if (s != shown) others.push_back(std::move(s));
         }
     g->clear();
+    return others;
+}
+
+std::vector<std::shared_ptr<IpcSocket>> FetchBroker::tabGone(const std::shared_ptr<IpcSocket>& client) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::vector<std::shared_ptr<IpcSocket>> others;
+    auto* g = groupOfLocked(client.get());
+    if (!g || g->size() < 2) return others;
+    const size_t i = indexInGroup(*g, client.get());
+    g->erase(g->begin() + static_cast<std::ptrdiff_t>(i));
+    for (size_t n = i; n < g->size(); ++n)
+        if (auto s = (*g)[n].lock()) others.push_back(std::move(s));
+    for (size_t n = i; n-- > 0;)
+        if (auto s = (*g)[n].lock()) others.push_back(std::move(s));
+    // (The session on disk stays as it is till a tab says something: all of them may be
+    // ending, one by one, and they're what the next start brings back.)
+    if (KeptTab* kept = keptTabLocked(client.get()); kept && !kept->closed && !kept->ending) {
+        tabsession::pushClosed(g_closed_tabs, kept->state);
+        kept->closed = true;
+    }
     return others;
 }
 

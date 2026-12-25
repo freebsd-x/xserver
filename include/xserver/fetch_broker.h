@@ -36,6 +36,11 @@ public:
     // They stay in the session, to come back on the next start.
     static std::vector<std::shared_ptr<IpcSocket>> windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept;
 
+    // `client` hung up: if it was a tab of several, one that wasn't being closed (it
+    // crashed), it's out of its group and can be opened again as a closed one can; the
+    // others, the one to show in its place first.
+    static std::vector<std::shared_ptr<IpcSocket>> tabGone(const std::shared_ptr<IpcSocket>& client) noexcept;
+
     // Every com.freebsdx.Fetch message, from apps and from xfetch itself.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg, UniqueFd& fd) noexcept;
