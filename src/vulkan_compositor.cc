@@ -1776,6 +1776,52 @@ VulkanCompositor::captureToShm(size_t output_idx) noexcept {
     return std::make_pair(shm_fd, info);
 }
 
+std::optional<std::vector<uint8_t>> VulkanCompositor::readSurface(VkImage image, uint32_t w, uint32_t h) noexcept {
+    if (image == VK_NULL_HANDLE || w == 0 || h == 0 || w > 16384 || h > 16384) return std::nullopt;
+    const VkDeviceSize total = static_cast<VkDeviceSize>(w) * h * 4;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, total, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+    VkBuffer buf = VK_NULL_HANDLE;
+    if (vkCreateBuffer(device_, &bci, nullptr, &buf) != VK_SUCCESS) return std::nullopt;
+    VkMemoryRequirements mr{};
+    vkGetBufferMemoryRequirements(device_, buf, &mr);
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size,
+                             findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (vkAllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS) { vkDestroyBuffer(device_, buf, nullptr); return std::nullopt; }
+    vkBindBufferMemory(device_, buf, mem, 0);
+    const auto done = [&] { vkDestroyBuffer(device_, buf, nullptr); vkFreeMemory(device_, mem, nullptr); };
+
+    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device_, &cbai, &cmd) != VK_SUCCESS) { done(); return std::nullopt; }
+    VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    vkBeginCommandBuffer(cmd, &cbbi);
+    // Surface images stay in GENERAL (importExternalBuffer): copied from as they are,
+    // once what was written to them is seen.
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image,
+                           {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageExtent      = {w, h, 1};
+    vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &reg);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &cmd, 0, nullptr};
+    const bool sent = vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
+    if (sent) vkQueueWaitIdle(graphics_queue_);
+    vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+    if (!sent) { done(); return std::nullopt; }
+
+    void* mapped = nullptr;
+    if (vkMapMemory(device_, mem, 0, total, 0, &mapped) != VK_SUCCESS) { done(); return std::nullopt; }
+    std::vector<uint8_t> out(static_cast<const uint8_t*>(mapped), static_cast<const uint8_t*>(mapped) + total);
+    vkUnmapMemory(device_, mem);
+    done();
+    return out;
+}
+
 uint32_t VulkanCompositor::getStride(size_t output_idx) const noexcept {
     if (output_idx >= output_targets_.size()) return 0;
     return output_targets_[output_idx].stride;

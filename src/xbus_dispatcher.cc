@@ -819,6 +819,14 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                   << " (subscribe/query) from an app\n";
         return {true, std::nullopt};
     }
+    // The Assistant's look at one window (assistant_look.h): past the apps' gate, to the
+    // service, which checks that it's the Assistant and answers either way (Refused).
+    if (!trusted && std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0 &&
+        (msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::ForAssistantWhich) ||
+         msg->opcode_ == static_cast<uint32_t>(shared::ScreenshotOpcode::ForAssistantCapture))) {
+        ScreenshotService::getInstance().forAssistant(client, *msg);
+        return {true, std::nullopt};
+    }
     // xscreenshot, the developer's capture command (dev_capture.h): Screenshot is
     // the shell's, but this one capture is the command's when the user turned it on.
     if (!trusted && std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0 &&
@@ -1034,8 +1042,13 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Screenshot") == 0) {
-        // Only the shell starts or ends one, after the user's press: apps never.
-        if (!client->isTrusted()) std::cerr << "[XBusDispatcher] DENIED: an app asked for a capture of the screen\n";
+        // Only the shell starts or ends one, after the user's press: apps never. The
+        // Assistant may look at one window, after the person's Allow (assistant_look.h):
+        // the service checks that it's the Assistant.
+        using SO = shared::ScreenshotOpcode;
+        if (msg->opcode_ == static_cast<uint32_t>(SO::ForAssistantWhich) || msg->opcode_ == static_cast<uint32_t>(SO::ForAssistantCapture))
+            ScreenshotService::getInstance().forAssistant(client, *msg);
+        else if (!client->isTrusted()) std::cerr << "[XBusDispatcher] DENIED: an app asked for a capture of the screen\n";
         else ScreenshotService::getInstance().ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Configuration") == 0) {

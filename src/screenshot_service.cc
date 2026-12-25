@@ -1,10 +1,17 @@
 #include "xserver/screenshot_service.h"
 
+#include "xserver/app_settings.h"
 #include "xserver/clipboard_service.h"
+#include "xserver/compositor_state.h"
+#include "xserver/peer_identity.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/lock_service.h"
 #include "xserver/login_service.h"
 #include "xserver/user_services.h"
 
+#include <chrono>
+#include <algorithm>
+#include <mutex>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
@@ -149,7 +156,133 @@ bool ScreenshotService::captureTo(uint32_t output_idx, const char* path) noexcep
 }
 
 void ScreenshotService::tick(const DrmDevice* drm, float cursor_x, float cursor_y, bool drawn, bool is_secret) {
+    if (compositor::focused_surface != focused_) {                     // (what the Assistant may look at)
+        focused_ = compositor::focused_surface;
+        if (const Window* w = stack_ ? stack_->appWindow(focused_) : nullptr) focus_.note(focused_, w->born_);
+    }
     if (recorder_ && comp_ && stack_) recorder_->tick(*comp_, *stack_, drm, cursor_x, cursor_y, drawn, is_secret);
+}
+
+// ── The Assistant's look at one window (assistant_look.h) ──────────────────────
+
+bool (*ScreenshotService::isAssistant)(const IpcSocket&) = [](const IpcSocket& c) {
+    return !c.isTrusted() && peer::isOneOf(c.fd(), {"assistant"});
+};
+
+std::optional<look::Seen> ScreenshotService::seen(uint32_t id, const IpcSocket& asker) const {
+    const Window* w = stack_ ? stack_->appWindow(id) : nullptr;
+    const auto owner = compositor::g_surface_clients.find(id);
+    if (!w || owner == compositor::g_surface_clients.end() || !owner->second) return std::nullopt;
+    const IpcSocket& by = *owner->second;
+    look::Seen s;
+    s.id = id;
+    s.born = w->born_;
+    s.gen = w->gen_;
+    s.app_window = true;
+    s.shown = !w->is_minimized_ && !w->tab_hidden_ && w->opacity_ > 0.0f;
+    s.system = by.isTrusted();
+    s.asker = &by == &asker || isAssistant(by);
+    return s;
+}
+
+namespace {
+
+void fill(shared::AssistantWindow& r, const Window& w, const std::string& app) {
+    const auto put = [](char* to, size_t cap, const std::string& from) {
+        size_t n = std::min(from.size(), cap - 1);   // (never half a character)
+        while (n > 0 && n < from.size() && (static_cast<unsigned char>(from[n]) & 0xC0) == 0x80) --n;
+        std::memcpy(to, from.data(), n);
+        to[n] = '\0';
+    };
+    put(r.app_, sizeof(r.app_), app);
+    put(r.title_, sizeof(r.title_), w.title_);
+}
+
+// The PNG, sealed: the Assistant can read it, never change it.
+UniqueFd sealed(const std::string& png) {
+    UniqueFd fd(::memfd_create("assistant-look", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    if (!fd || !writeAll(fd.get(), png) || ::lseek(fd.get(), 0, SEEK_SET) != 0) return {};
+    if (::fcntl(fd.get(), F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) != 0) return {};
+    return fd;
+}
+
+}  // namespace
+
+void ScreenshotService::forAssistant(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg) noexcept {
+    using shared::AssistantWindow;
+    const bool capture = msg.opcode_ == static_cast<uint32_t>(ScreenshotOpcode::ForAssistantCapture);
+    AssistantWindow r{};
+    if (!isAssistant(*client)) {
+        std::cerr << "[XBusDispatcher] DENIED: an app that isn't the Assistant asked to look at a window\n";
+        r.result_ = AssistantWindow::Refused;
+        return svc::sendReply(client, msg, r);
+    }
+    if (secret()) { r.result_ = AssistantWindow::Locked; return svc::sendReply(client, msg, r); }
+    if (!capture) {
+        const auto w = look::choose(focus_, [&](uint32_t id) { return seen(id, *client); });
+        if (!w) { r.result_ = AssistantWindow::NoWindow; return svc::sendReply(client, msg, r); }
+        const Window* win = stack_->appWindow(w->id);
+        r.result_ = AssistantWindow::Ok;
+        r.surface_id_ = w->id;
+        r.generation_ = w->gen;
+        r.width_ = win->frame_w_;
+        r.height_ = win->frame_h_;
+        const auto owner = compositor::g_surface_clients.find(w->id);
+        fill(r, *win, AppSettingsService::appOf(owner->second));
+        return svc::sendReply(client, msg, r);
+    }
+    AssistantWindow asked{};
+    std::memcpy(&asked, msg.payload_, sizeof(asked));
+    const auto now = seen(asked.surface_id_, *client);
+    const look::Still still = look::still(now, asked.generation_);
+    if (still != look::Still::Ok) {
+        r.result_ = still == look::Still::NotAllowed ? AssistantWindow::Refused : AssistantWindow::Changed;
+        return svc::sendReply(client, msg, r);
+    }
+    const Window* win = stack_->appWindow(asked.surface_id_);
+    // Its image and its size, as one commit set them together (never a buffer of a
+    // resize beside the old size: a copy past the image's edge can lose the GPU).
+    const VkImage image = win->is_subsurface_ ? VK_NULL_HANDLE : win->surface_image_;
+    const uint32_t fw = win->frame_w_, fh = win->frame_h_;
+    uint32_t largest = 0;
+    for (const auto& o : stack_->outputLayout())
+        largest = std::max({largest, static_cast<uint32_t>(o.phys_width_), static_cast<uint32_t>(o.phys_height_)});
+    if (image == VK_NULL_HANDLE || !comp_ || largest == 0) {
+        r.result_ = AssistantWindow::Failed;
+        return svc::sendReply(client, msg, r);
+    }
+    if (!look::sizeOk(fw, fh, largest)) { r.result_ = AssistantWindow::TooBig; return svc::sendReply(client, msg, r); }
+    {
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::lock_guard lk(pace_->first);
+        if (!pace_->second.start(now_ms)) { r.result_ = AssistantWindow::Busy; return svc::sendReply(client, msg, r); }
+    }
+    auto pixels = comp_->readSurface(image, fw, fh);
+    if (!pixels) {
+        { std::lock_guard lk(pace_->first); pace_->second.done(); }
+        r.result_ = AssistantWindow::Failed;
+        return svc::sendReply(client, msg, r);
+    }
+    const auto owner = compositor::g_surface_clients.find(asked.surface_id_);
+    const std::string app = AppSettingsService::appOf(owner->second);
+    fill(r, *win, app);
+    r.surface_id_ = asked.surface_id_;
+    r.generation_ = asked.generation_;
+    std::cout << "[Screenshot] for the Assistant: " << (app.empty() ? std::string("an app") : app) << " \u201c"
+              << look::logged(win->title_) << "\u201d\n";
+    // Made smaller and a PNG off the compositor's thread (a large one takes a while).
+    std::thread([client, msg, r, fw, fh, pixels = std::move(*pixels), pace = pace_]() mutable {
+        uint32_t w = 0, h = 0;
+        const auto small = look::scaledDown(pixels.data(), fw, fh, static_cast<size_t>(fw) * 4, 1568, w, h);
+        const std::string png = small.empty() ? std::string() : pngOf(small.data(), w, h, static_cast<size_t>(w) * 4);
+        const UniqueFd fd = png.empty() ? UniqueFd{} : sealed(png);
+        r.result_ = fd ? shared::AssistantWindow::Ok : shared::AssistantWindow::Failed;
+        r.width_ = w;
+        r.height_ = h;
+        svc::sendReply(client, msg, r, fd ? fd.get() : -1);
+        std::lock_guard lk(pace->first);
+        pace->second.done();
+    }).detach();
 }
 
 void ScreenshotService::ProcessMessage(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg) noexcept {

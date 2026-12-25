@@ -130,6 +130,8 @@ struct Window {
     uint32_t output_idx_{0};  // which physical output this window lives on
     std::string title_{""};   // window title bar text (UTF-8)
     std::string app_{};       // the installed app it belongs to, for its place (""  = none)
+    uint32_t born_{0};        // new when it's added, only (assistant_look.h)
+    uint32_t gen_{0};         // new when it's added and when its title changes (assistant_look.h)
 
     // xdg_surface.set_window_geometry: content rect within the buffer.
     // geom_w_ == 0 means not set; buffer covers the full surface area.
@@ -549,6 +551,8 @@ public:
             .restore_rect_    = {{init_x, init_y}, {w, h}},
             .output_idx_      = oi
         });
+        ws.windows_.back().gen_ = ++next_gen_;
+        ws.windows_.back().born_ = next_gen_;
         // Apply any parent relationship set before this surface was added
         auto pit = pending_parents_.find(surface_id);
         if (pit != pending_parents_.end()) {
@@ -1653,7 +1657,11 @@ public:
     void setWindowTitle(uint32_t surface_id, const std::string& title) noexcept {
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
-                if (w.surface_id_ == surface_id) { w.title_ = title; return; }
+                if (w.surface_id_ == surface_id) {
+                    if (w.title_ != title) w.gen_ = ++next_gen_;
+                    w.title_ = title;
+                    return;
+                }
             }
         }
     }
@@ -1770,7 +1778,16 @@ public:
     float target_scene_offset_{0.0f};
     float scene_velocity_{0.0f};
 
+    // An app's own window on the workspace in view (assistant_look.h), or none.
+    [[nodiscard]] const Window* appWindow(uint32_t surface_id) const noexcept {
+        for (const Window& w : workspaces_[active_workspace_].windows_)
+            if (w.surface_id_ == surface_id) return isAppWindow(w) ? &w : nullptr;
+        return nullptr;
+    }
+
 private:
+    uint32_t next_gen_ = 0;
+
     // As things of the shell's, right above it: the windows' own frames, drawn small.
     void addPictures(std::vector<Window>& drawn) const {
         const auto above = std::find_if(drawn.begin(), drawn.end(), [](const Window& w) { return w.surface_id_ == 999u; });

@@ -211,6 +211,9 @@ public:
 
     // Reads back pixels from the target image to CPU memory (Testing only)
     [[nodiscard]] std::expected<std::vector<uint32_t>, VulkanError> readbackPixels(uint32_t width, uint32_t height) noexcept;
+    // A client's surface image as its app drew it (B8G8R8A8, w * 4 bytes a row): its own
+    // pixels only, nothing over it. Waits for the GPU; on the thread that draws.
+    [[nodiscard]] std::optional<std::vector<uint8_t>> readSurface(VkImage image, uint32_t w, uint32_t h) noexcept;
     // The bytes of output 0's last frame as the display reads them (Testing only;
     // GPU memory the CPU can map, else an error).
     [[nodiscard]] std::expected<std::vector<uint8_t>, VulkanError> rawTarget() noexcept;
