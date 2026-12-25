@@ -3,6 +3,10 @@
 
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
+#include <sys/types.h>
+#include <sys/time.h>
+#include <sys/resource.h>
+
 #include <cstdio>
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
@@ -207,16 +211,31 @@ void acceptClient(CompositorContext& c) {
             }
 
             // Everything here runs on the compositor thread: a slow handler
-            // freezes input and drawing. Name any that takes over 50 ms.
+            // freezes input and drawing. Name any that takes over 50 ms, and say so
+            // when it isn't the handler's doing: it never waited, and did little, but
+            // others had the processor (a build, many tests at once).
             const auto t_handler = std::chrono::steady_clock::now();
+            rusage before{};
+            ::getrusage(RUSAGE_THREAD, &before);
             XBusResult x_res = XBusDispatcher::ProcessMessage(c_sock, d, f, comp.get(), &window_stack, has_focus, drm_ptr);
             if (auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t_handler).count();
                 ms > 50 && d.size() >= sizeof(shared::XBusMessage)) {
                 const auto* m = reinterpret_cast<const shared::XBusMessage*>(d.data());
-                if (m->magic_ == shared::XBUS_MAGIC)
+                if (m->magic_ == shared::XBUS_MAGIC) {
+                    rusage after{};
+                    ::getrusage(RUSAGE_THREAD, &after);
+                    const auto worked = [](const rusage& u) {
+                        return (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000 +
+                               (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1000;
+                    };
+                    const long own = worked(after) - worked(before);
+                    const bool only_busy = after.ru_nvcsw == before.ru_nvcsw && own <= 50;
                     std::cerr << "[xserver] slow XBus handler: " << std::string(m->service_name_, strnlen(m->service_name_, sizeof(m->service_name_)))
-                              << " op " << m->opcode_ << " took " << ms << " ms (blocks the desktop)\n";
+                              << " op " << m->opcode_ << " took " << ms << " ms ";
+                    if (only_busy) std::cerr << "(the processor was busy: " << own << " ms its own)\n";
+                    else           std::cerr << "(blocks the desktop)\n";
+                }
             }
             if (x_res.consumed) return;
             
