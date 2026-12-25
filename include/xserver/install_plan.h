@@ -50,6 +50,7 @@ struct Answers {
     uint64_t recovery_bytes = 0;      // a partition kept for recovery (0: none)
     std::vector<std::string> drivers{"xdrm", "xdrm_fb"};   // kld_list
     std::string packages;             // the stick's package repository's config folder
+    std::vector<std::string> extras;  // more packages from it, by name (Wi-Fi firmware)
 };
 
 struct Step {
@@ -150,6 +151,8 @@ inline std::vector<std::string> problems(const Answers& a, const std::vector<Dis
     if (a.packages.empty() || a.packages.front() != '/') out.emplace_back("The packages to install aren't on this stick");
     if (std::ranges::any_of(a.drivers, [](const auto& k) { return k.empty() || !plainWord(k, "_"); }))
         out.emplace_back("No such driver");
+    if (a.extras.size() > 64 || std::ranges::any_of(a.extras, [](const auto& p) { return p.empty() || p.size() > 64 || p.front() == '-' || !plainWord(p, "-_."); }))
+        out.emplace_back("The stick's list of packages isn't understood");
     return out;
 }
 
@@ -240,6 +243,7 @@ inline std::vector<Step> plan(const Answers& a) {
     };
     install({"FreeBSD-set-base", "FreeBSD-kernel-generic", "pkg"});
     install({"freebsd-x", "freebsd-x-kmod"});
+    if (!a.extras.empty()) install(a.extras);
 
     say = "Making it start";
     run({"/bin/mkdir", "-p", t + "/boot/efi/EFI/BOOT", t + "/boot/efi/EFI/freebsd"});

@@ -21,6 +21,8 @@
 #include <ctime>
 #include <fcntl.h>
 #include <libgeom.h>
+
+#include <fstream>
 #include <poll.h>
 #include <set>
 #include <spawn.h>
@@ -37,6 +39,7 @@ namespace {
 
 constexpr const char* kLiveMark = "/etc/freebsdx-live";
 constexpr const char* kPackages = "/usr/local/share/freebsdx-live/repos";
+constexpr const char* kExtras = "/usr/local/share/freebsdx-live/extras";    // one package name a line
 
 volatile std::sig_atomic_t g_cancel = 0;
 void onTerm(int) { g_cancel = 1; }
@@ -314,6 +317,11 @@ int main(int argc, char** argv) {
         (void)::sysctlbyname("hw.physmem", &mem, &len, nullptr, 0);
         answers->memory = mem;
         answers->packages = kPackages;
+        if (!dry) {
+            std::ifstream more(kExtras);
+            for (std::string name; std::getline(more, name);)
+                if (!name.empty()) answers->extras.push_back(name);
+        }
         answers->clock_local = !dry && windowsWasHere();
         // A dry run may name any disk: it's never opened.
         const auto there = dry ? std::vector<Disk>{{answers->disk, "made up", answers->disk_bytes, false, false, false}} : disks();

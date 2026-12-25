@@ -161,3 +161,17 @@ TEST(InstallPlan, TheClockAsWindowsLeftIt) {
     ASSERT_GE(at(p, "/etc/wall_cmos_clock"), 0);
     EXPECT_GT(at(p, "/etc/wall_cmos_clock"), at(p, "install -U -y FreeBSD-set-base"));
 }
+
+// What else the stick lists (Wi-Fi firmware): installed after the desktop, by plain names only.
+TEST(InstallPlan, TheSticksOtherPackages) {
+    Answers a = good();
+    EXPECT_EQ(at(plan(a), "wifi-firmware"), -1);
+    a.extras = {"wifi-firmware-iwlwifi-kmod", "wifi-firmware-rtw88-kmod"};
+    EXPECT_TRUE(problems(a, disks()).empty());
+    const auto p = plan(a);
+    EXPECT_GT(at(p, "install -U -y wifi-firmware-iwlwifi-kmod wifi-firmware-rtw88-kmod"), at(p, "install -U -y freebsd-x "));
+    for (const char* bad : {"", "-f", "a b", "x;y", "../x", "$(x)"}) {
+        a.extras = {bad};
+        EXPECT_FALSE(problems(a, disks()).empty()) << bad;
+    }
+}
