@@ -372,6 +372,7 @@ TEST_F(WindowStackTest, TabsInAnOwnBarAreFound) {
     EXPECT_EQ(stack_.tabHitTest({120, 110}), (Hit{1, 5, false}));
     EXPECT_EQ(stack_.tabHitTest({320, 110}), (Hit{1, 5, true}));
     EXPECT_EQ(stack_.tabHitTest({350, 110}), (Hit{1, 9, false}));   // (it shows no sign)
+    EXPECT_FLOAT_EQ(stack_.tabHitTest({350, 110})->from, 246.0f);
     EXPECT_EQ(stack_.tabHitTest({320, 150}), std::nullopt);     // under the bar
     EXPECT_EQ(stack_.tabHitTest({103, 110}), std::nullopt);     // before the first
     EXPECT_EQ(stack_.tabHitTest({880, 110}), std::nullopt);     // the window's buttons, whatever it says

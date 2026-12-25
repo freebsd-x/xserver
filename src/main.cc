@@ -681,6 +681,9 @@ int main(int argc, char** argv) {
             if (sock.get() == from && !old_id) old_id = id;
             if (sock.get() == to && !new_id) new_id = id;
         }
+        // (One on its way there already: once is enough, and asking again would show it
+        // before it has drawn.)
+        if (!shown && old_id && swapWaitingFor(old_id)) return;
         const auto size = old_id && new_id ? window_stack.takePlaceOf(new_id, old_id) : std::nullopt;
         if (!size) {
             if (shown) shown();

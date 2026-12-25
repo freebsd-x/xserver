@@ -336,6 +336,10 @@ void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::func
     g_waiting_swaps.push_back(std::move(s));
 }
 
+bool swapWaitingFor(uint32_t old_id) noexcept {
+    return std::ranges::any_of(g_waiting_swaps, [&](const WaitingSwap& s) { return s.old_id == old_id; });
+}
+
 // When the desktop's process began: the taskbar's first frame is timed from it.
 static const auto g_process_start = std::chrono::steady_clock::now();
 

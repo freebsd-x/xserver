@@ -494,6 +494,33 @@ bool FetchBroker::closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id)
     return closeTabLocked(shown, id);
 }
 
+uint32_t FetchBroker::tabId(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return tabIdLocked(tab);
+}
+
+bool FetchBroker::showTab(const std::shared_ptr<IpcSocket>& shown, Go go, uint32_t n) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto* g = groupOfLocked(shown.get());
+    if (!g || g->size() < 2) return false;
+    const size_t count = g->size(), at = indexInGroup(*g, shown.get());
+    size_t to = count;
+    switch (go) {
+    case Go::Next: to = (at + 1) % count; break;
+    case Go::Before: to = (at + count - 1) % count; break;
+    case Go::Place: to = n; break;
+    case Go::Last: to = count - 1; break;
+    case Go::Id:
+        for (size_t i = 0; i < count && to == count; ++i)
+            if (const auto s = (*g)[i].lock(); s && tabIdLocked(s) == n) to = i;
+        break;
+    }
+    const auto tab = to < count ? (*g)[to].lock() : nullptr;
+    if (!tab) return false;
+    if (tab != shown && g_shower) g_shower(shown.get(), tab.get(), nullptr);
+    return true;
+}
+
 std::vector<std::shared_ptr<IpcSocket>> FetchBroker::windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     std::vector<std::shared_ptr<IpcSocket>> others;

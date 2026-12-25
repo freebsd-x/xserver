@@ -1117,7 +1117,8 @@ public:
     struct TabHit {
         uint32_t surface_id{0}, tab{0};
         bool     cross{false};
-        bool operator==(const TabHit&) const = default;
+        float from{0};   // where the tab starts in its window (it moves as one is dragged past it)
+        bool operator==(const TabHit& o) const noexcept { return surface_id == o.surface_id && tab == o.tab && cross == o.cross; }
     };
     [[nodiscard]] std::optional<TabHit> tabHitTest(xkit::Offset at) const noexcept {
         const auto id = bodyHitTest(at);
@@ -1127,7 +1128,7 @@ public:
             const float x = at.x_ - w.position_.x_, y = at.y_ - (w.position_.y_ - w.barAbove());
             if (y < 0.0f || y >= w.barHeight() || x >= w.size_.width_ - kButtonsWidth) return std::nullopt;
             for (const auto& t : w.bar_tabs_)
-                if (x >= t.tab.from && x < t.tab.to) return TabHit{*id, t.id, x >= t.cross.from && x < t.cross.to};
+                if (x >= t.tab.from && x < t.tab.to) return TabHit{*id, t.id, x >= t.cross.from && x < t.cross.to, t.tab.from};
         }
         return std::nullopt;
     }

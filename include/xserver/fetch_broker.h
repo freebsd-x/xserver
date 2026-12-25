@@ -32,6 +32,12 @@ public:
     // The user closed tab `id` of the group `shown`, the tab in front, is of. False if it's
     // not one of several: then it's the window to close.
     static bool closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id) noexcept;
+    // The user went to another tab of the group `shown`, the tab in front, is of: the next or
+    // the one before (round), the one at place `n` (from 0), the last, or the one with the id
+    // `n`. True if there's a tab like that, that one already included.
+    [[nodiscard]] static uint32_t tabId(const std::shared_ptr<IpcSocket>& tab) noexcept;
+    enum class Go { Next, Before, Place, Last, Id };
+    static bool showTab(const std::shared_ptr<IpcSocket>& shown, Go go, uint32_t n = 0) noexcept;
     // The window `shown` is in front in was closed: its other tabs, to be ended with it.
     // They stay in the session, to come back on the next start.
     static std::vector<std::shared_ptr<IpcSocket>> windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept;

@@ -320,6 +320,54 @@ void closeWindow(uint32_t id) {
     g_scene_dirty = true;
 }
 
+static bool isBrowser(uint32_t surface_id) noexcept {
+    const auto it = g_surface_clients.find(surface_id);
+    return it != g_surface_clients.end() && it->second && peer::isOneOf(it->second->fd(), {"browser", "xwebview"});
+}
+
+// The Browser's keys for its tabs: Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9. Ours, so
+// that a page that's busy or hangs can be left or closed by them too. True: the client
+// isn't sent it.
+static bool tabKey(const shared::InputMessage& msg) noexcept {
+    constexpr int kW = 17, kTab = 15, k1 = 2, k9 = 10;
+    constexpr uint32_t kShift = 1, kCtrl = 2, kOthers = 4 | 8;
+    if (msg.type_ != InputEventType::KeyPress || msg.value_b_ == 0 || !(msg.modifiers_ & kCtrl) || (msg.modifiers_ & kOthers)) return false;
+    const int key = msg.value_a_;
+    if (key != kW && key != kTab && !(key >= k1 && key <= k9)) return false;
+    if (!isBrowser(focused_surface)) return false;
+    const auto shown = g_surface_clients[focused_surface];
+    using Go = FetchBroker::Go;
+    if (key == kTab) return FetchBroker::showTab(shown, (msg.modifiers_ & kShift) ? Go::Before : Go::Next);
+    if (msg.value_b_ == KeyRepeat::kRepeatState) return true;   // (held down: not one tab after another)
+    if (key == kW) {
+        if (!FetchBroker::closeTab(shown, FetchBroker::tabId(shown))) closeWindow(focused_surface);   // (its only tab)
+    } else if (key == k9) {
+        (void)FetchBroker::showTab(shown, Go::Last);
+    } else {
+        (void)FetchBroker::showTab(shown, Go::Place, static_cast<uint32_t>(key - k1));
+    }
+    return true;
+}
+
+// A click on a tab shows it, for the same reason. The client gets the button too (it may
+// be about to drag the tab along the row: that moves it, and isn't a click).
+static void tabShowClick(const shared::InputMessage& msg, fbx::xkit::Offset at) noexcept {
+    static std::optional<WindowStack::TabHit> pressed;
+    if (msg.value_a_ != 272 /* BTN_LEFT */) return;
+    auto hit = window_stack.tabHitTest(at);
+    if (hit && (hit->cross || pointerTarget(at) != hit->surface_id)) hit.reset();
+    if (msg.value_b_ != 0) {
+        if (hit)   // (the window's edge above them is to resize it by)
+            for (const Window& w : window_stack.getWindows())
+                if (w.surface_id_ == hit->surface_id && !w.is_maximized_ && window_stack.resizeHitTest(at)) { hit.reset(); break; }
+        pressed = hit;
+        return;
+    }
+    const auto was = std::exchange(pressed, std::nullopt);
+    if (!was || !hit || *was != *hit || was->from != hit->from || !isBrowser(hit->surface_id)) return;
+    (void)FetchBroker::showTab(g_surface_clients[hit->surface_id], FetchBroker::Go::Id, hit->tab);
+}
+
 // A tab's close sign, or the middle button on a tab, in a title bar a client draws itself
 // (protocol.h's BarTab): ours, as the window's own buttons are, so a page that's busy or
 // hangs can't keep its tab open. Closed on letting go where it was pressed. True: the
@@ -538,6 +586,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     if (msg.type_ == InputEventType::MouseButton) {
         fbx::xkit::Offset mpos{cursor_x, cursor_y};
         if (!GetDnDState().active && tabCloseClick(msg, mpos)) return;
+        if (!GetDnDState().active) tabShowClick(msg, mpos);
         if (msg.value_b_ == 1) { // press
             // Window-management chrome — resize edges, title bar and
             // its close/min/max buttons — responds to the LEFT button
@@ -951,6 +1000,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         assistantListen();
         return;
     }
+
+    if (tabKey(msg)) return;
 
     // --- Forward keyboard, mouse, touch, stylus, and pinch to apps ---
     // Suppress mouse move/button while a DnD drag is active.
