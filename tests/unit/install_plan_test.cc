@@ -96,6 +96,8 @@ TEST(InstallPlan, InAnOrderThatWorks) {
         "zroot/ROOT/default", "mount -t msdosfs", "install -U -y", "BOOTX64.EFI", "/etc/rc.conf", "useradd", "usermod", "zpool export"};
     int last = -1;
     for (const auto& o : order) { const int i = at(p, o); EXPECT_GT(i, last) << o; last = i; }
+    // FreeBSD's accounts are on the disk before the desktop's package adds its own to them.
+    EXPECT_LT(at(p, "install -U -y FreeBSD-set-base"), at(p, "install -U -y freebsd-x "));
     EXPECT_EQ(at(p, "zpool export"), int(p.size()) - 1);
     // The partitions' numbers are the ones used later.
     EXPECT_NE(line(p[at(p, "bootcode")]).find("-i 2 "), std::string::npos);

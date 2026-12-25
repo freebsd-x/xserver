@@ -222,8 +222,15 @@ inline std::vector<Step> plan(const Answers& a) {
     say = "Copying FreeBSD-X";
     const std::string pkg = "/usr/local/sbin/pkg";
     run({pkg, "--rootdir", t, "--repo-conf-dir", a.packages, "-o", "IGNORE_OSVERSION=yes", "update", "-f"});
-    run({pkg, "--rootdir", t, "--repo-conf-dir", a.packages, "-o", "IGNORE_OSVERSION=yes", "install", "-U", "-y",
-         "FreeBSD-set-base", "FreeBSD-kernel-generic", "pkg", "freebsd-x", "freebsd-x-kmod"});
+    // FreeBSD first, the desktop after it: the desktop's package makes the sign-in screen's
+    // account, which needs FreeBSD's list of accounts to be there (one run gives no such order).
+    const auto install = [&](std::vector<std::string> names) {
+        std::vector<std::string> argv{pkg, "--rootdir", t, "--repo-conf-dir", a.packages, "-o", "IGNORE_OSVERSION=yes", "install", "-U", "-y"};
+        argv.insert(argv.end(), names.begin(), names.end());
+        run(std::move(argv));
+    };
+    install({"FreeBSD-set-base", "FreeBSD-kernel-generic", "pkg"});
+    install({"freebsd-x", "freebsd-x-kmod"});
 
     say = "Making it start";
     run({"/bin/mkdir", "-p", t + "/boot/efi/EFI/BOOT", t + "/boot/efi/EFI/freebsd"});
