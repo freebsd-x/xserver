@@ -56,6 +56,26 @@ void below(const gprovider* p, std::set<std::string>& out) {
     LIST_FOREACH(c, &p->lg_geom->lg_consumer, lg_consumer) below(c->lg_provider, out);
 }
 
+// Was Windows on this computer (on any disk but the stick)? Asked before anything is erased.
+bool windowsWasHere() {
+    gmesh mesh{};
+    if (geom_gettree(&mesh) != 0) return false;
+    bool yes = false;
+    const gclass* cl = nullptr;
+    const ggeom* gp = nullptr;
+    const gprovider* pp = nullptr;
+    LIST_FOREACH(cl, &mesh.lg_class, lg_class) {
+        if (std::strcmp(cl->lg_name, "PART") != 0) continue;
+        LIST_FOREACH(gp, &cl->lg_geom, lg_geom) LIST_FOREACH(pp, &gp->lg_provider, lg_provider) {
+            const char* type = config(pp->lg_config, "type");
+            const char* attrib = config(pp->lg_config, "attrib");
+            yes = yes || (type && windowsPartition(type, attrib && std::strstr(attrib, "active")));
+        }
+    }
+    geom_deletetree(&mesh);
+    return yes;
+}
+
 std::vector<Disk> disks() {
     std::vector<Disk> out;
     gmesh mesh{};
@@ -294,6 +314,7 @@ int main(int argc, char** argv) {
         (void)::sysctlbyname("hw.physmem", &mem, &len, nullptr, 0);
         answers->memory = mem;
         answers->packages = kPackages;
+        answers->clock_local = !dry && windowsWasHere();
         // A dry run may name any disk: it's never opened.
         const auto there = dry ? std::vector<Disk>{{answers->disk, "made up", answers->disk_bytes, false, false, false}} : disks();
         bad = problems(*answers, there);
@@ -309,6 +330,7 @@ int main(int argc, char** argv) {
         }
         const auto steps = plan(*answers);
         ops.log(dry ? "a dry run: nothing is done" : "installing on " + answers->disk);
+        if (answers->clock_local) ops.log("Windows was here: the computer's clock is taken as local time");
         return execute(steps, ops).state == Status::State::Done ? 0 : 1;
     };
     if (dry) { DryOps ops(status, log); return finish(ops); }

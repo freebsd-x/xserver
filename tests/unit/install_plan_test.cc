@@ -145,3 +145,19 @@ TEST(InstallPlan, OnlyHarmlessStepsMayFail) {
 }
 
 } // namespace
+
+// The computer's clock: local time where Windows was, as Windows left it; else UTC.
+TEST(InstallPlan, TheClockAsWindowsLeftIt) {
+    EXPECT_TRUE(windowsPartition("ms-reserved", false));
+    EXPECT_TRUE(windowsPartition("ms-recovery", false));
+    EXPECT_TRUE(windowsPartition("ntfs", true));
+    for (const char* no : {"ntfs", "ms-basic-data", "efi", "freebsd-zfs", "fat32", "linux-data", ""})
+        EXPECT_FALSE(windowsPartition(no, false)) << no;      // (a stick of files, another system)
+    EXPECT_FALSE(windowsPartition("fat32", true));
+    Answers a = good();
+    EXPECT_EQ(at(plan(a), "/etc/wall_cmos_clock"), -1);
+    a.clock_local = true;
+    const auto p = plan(a);
+    ASSERT_GE(at(p, "/etc/wall_cmos_clock"), 0);
+    EXPECT_GT(at(p, "/etc/wall_cmos_clock"), at(p, "install -U -y FreeBSD-set-base"));
+}

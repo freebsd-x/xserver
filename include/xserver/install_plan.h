@@ -45,6 +45,7 @@ struct Answers {
     std::string keyboard = "us";      // XKB layout, and its variant after a colon (us:dvorak)
     std::string locale = "en_US.UTF-8";
     std::string timezone = "UTC";     // Asia/Seoul
+    bool clock_local = false;         // the computer's own clock keeps local time (Windows was here)
     uint64_t memory = 0;              // this computer's, for the swap's size
     uint64_t recovery_bytes = 0;      // a partition kept for recovery (0: none)
     std::vector<std::string> drivers{"xdrm", "xdrm_fb"};   // kld_list
@@ -108,6 +109,14 @@ inline bool goodDiskName(std::string_view s) {      // nda0, ada1, da0, nvd0, mm
         const auto n = s.starts_with(k) ? s.substr(k.size()) : std::string_view{};
         return !n.empty() && n.size() <= 3 && std::ranges::all_of(n, [](char c) { return c >= '0' && c <= '9'; });
     });
+}
+
+// Is this partition a sign of Windows? Windows keeps the computer's clock in local time,
+// FreeBSD in UTC unless told: an installed system would be hours off until the network
+// sets it. Only kinds Windows alone makes: its reserved and recovery partitions (GPT), or
+// the NTFS partition a BIOS starts from (a stick of files is "ntfs" too, but never active).
+inline bool windowsPartition(std::string_view type, bool active) {
+    return type == "ms-reserved" || type == "ms-recovery" || (type == "ntfs" && active);
 }
 
 // A 16 GB stick or card holds 14.9 GiB and often a little less.
@@ -254,6 +263,7 @@ inline std::vector<Step> plan(const Answers& a) {
                           "xblued_enable=\"YES\"\nxblued_compositor=\"/usr/local/bin/freebsdx\"\n"
                           "xsessiond_compositor=\"/usr/local/bin/freebsdx\"\n");
     run({"/usr/sbin/tzsetup", "-s", "-C", t, a.timezone});
+    if (a.clock_local) write("/etc/wall_cmos_clock", "");     // (its being there is what says so)
     run({"/usr/sbin/pw", "-R", t, "useradd", "-n", a.login, "-c", a.full_name.empty() ? a.login : a.full_name,
          "-G", "wheel,video", "-m", "-M", "0700", "-s", "/bin/sh", "-H", "0"}, false, a.password_hash + "\n");
     // A new FreeBSD's root has an empty password: never left so.
