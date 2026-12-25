@@ -6,6 +6,7 @@
 #include "xserver/usb_media.h"
 #include "xserver/vpn_conf.h"
 #include "xserver/account_ops.h"
+#include "xserver/install_run.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -49,6 +50,9 @@ inline constexpr const char* kVpnDown          = "vpn.down";           // arg = 
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
 inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
+// The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
+inline constexpr const char* kInstallStart     = "install.start";      // arg = the answers, name=value a line
+inline constexpr const char* kInstallCancel    = "install.cancel";     // arg = "1"
 // Accounts (#37; account_ops.h says what each takes).
 inline constexpr const char* kAccountPicture   = "account.picture";    // arg = "1" (the caller's chosen picture) / "0" (none)
 inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
@@ -69,14 +73,14 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
-           v == kMediaGrant      ||
+           v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
            v == kAccountAdd      || v == kAccountRemove;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kAccountAdd;
+    return v == kAccountPassword || v == kAccountAdd || v == kInstallStart;   // (a hash of one)
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -145,6 +149,8 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
     struct Need { const char* verb; const char* what; };
     static constexpr Need kNeeds[] = {
         {kUpdateInstall,   "install updates"},
+        {kInstallStart,    "install FreeBSD-X on a disk"},
+        {kInstallCancel,   "stop an installation"},
         {kResolvConfWrite, "change the DNS servers"},
         {kFirewallEnable,  "turn the firewall on or off"},
         {kFirewallBlockIn, "change the firewall"},
@@ -254,6 +260,8 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         // (freebsdx-update, and the FreeBSD-X repository's key).
         return arg == "1";
     }
+    if (verb == kInstallStart)  return install::answersFit(arg);
+    if (verb == kInstallCancel) return arg == "1";
     if (verb == kUsbEject) {
         // Numbers only. Which disks that is, and whether they may go, is found out
         // by the daemon itself (usb_eject.h).

@@ -136,4 +136,13 @@ inline bool welcomeMayCall(const shared::XBusMessage& m) noexcept {
     return false;
 }
 
+// What the live stick's installer may send besides, and no other app: the installing
+// itself, and the keyboard's layout (the password is typed on it).
+inline bool installerMayCall(const shared::XBusMessage& m) noexcept {
+    const auto n = shortName(m.service_name_);
+    if (n == "Install") return true;
+    return n == "Keymap" && (m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::GetLayout) ||
+                             m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::SetLayout));
+}
+
 }  // namespace fbx::xserver::xbus_policy

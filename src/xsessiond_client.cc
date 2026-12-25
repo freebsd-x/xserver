@@ -67,7 +67,7 @@ bool xsessiond_send(int fd, Opcode op, uint32_t serial,
     // MSG_EOR delimits the SEQPACKET record; without it FreeBSD coalesces
     // back-to-back sends into one recvmsg (see IpcSocket::sendMessage).
     ssize_t w = ::send(fd, msg.data(), msg.size(), MSG_NOSIGNAL | MSG_EOR);
-    std::memset(msg.data(), 0, msg.size());
+    ::explicit_bzero(msg.data(), msg.size());   // (memset before the end of its life may be left out)
     return w == static_cast<ssize_t>(msg.size());
 }
 
@@ -208,9 +208,10 @@ int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept {
     if (fd < 0) return kBrokerUnreachable;   // daemon not running
     struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
 
-    if (!xsessiond_send(fd, Opcode::RunPrivilegedOp, 1,
-                        std::string(verb), std::string(arg)))
-        return kBrokerUnreachable;
+    std::string own(arg);                       // (some carry a password)
+    const bool sent = xsessiond_send(fd, Opcode::RunPrivilegedOp, 1, std::string(verb), own);
+    ::explicit_bzero(own.data(), own.size());
+    if (!sent) return kBrokerUnreachable;
     int32_t res = xsessiond_recv(fd, Reply::PrivilegedResult);
     if (res == kReplyError) return kBrokerUnreachable;
     if (res == kNeedsAdministrator && g_on_needs_admin) g_on_needs_admin(verb);

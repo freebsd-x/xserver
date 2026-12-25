@@ -85,6 +85,21 @@ TEST(XBusPolicy, SettingsMayDoMoreThanOtherAppsButNotAll) {
     }
 }
 
+// The live stick's installer: its own service and the keyboard's layout. No other way in to
+// the first, Settings and Welcome included.
+TEST(XBusPolicy, OnlyTheInstallerInstalls) {
+    auto m = named("com.freebsdx.Install");
+    EXPECT_TRUE(xbus_policy::installerMayCall(m));
+    EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    EXPECT_FALSE(xbus_policy::welcomeMayCall(m));
+    EXPECT_FALSE(xbus_policy::appMayAddress(m.service_name_));
+    m = named("com.freebsdx.Keymap");
+    m.opcode_ = static_cast<uint32_t>(shared::KeymapOpcode::SetLayout);
+    EXPECT_TRUE(xbus_policy::installerMayCall(m));
+    for (const char* n : {"com.freebsdx.Accounts", "com.freebsdx.Power", "com.freebsdx.Keychain", "com.freebsdx.InstallX"})
+        EXPECT_FALSE(xbus_policy::installerMayCall(named(n))) << n;
+}
+
 TEST(XBusPolicy, NoServiceIsBothAppAndShellOnly) {
     std::set<std::string_view> shell(std::begin(xbus_policy::kShellOnly), std::end(xbus_policy::kShellOnly));
     for (auto n : xbus_policy::kAppServices) EXPECT_FALSE(shell.count(n)) << n;

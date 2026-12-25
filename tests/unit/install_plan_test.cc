@@ -1,0 +1,145 @@
+// The installer's plan (install_plan.h): which disks and answers are refused,
+// and that the commands only ever touch the chosen disk, in an order that works,
+// with no password in anything that is logged.
+
+#include "xserver/install_plan.h"
+
+#include <gtest/gtest.h>
+
+using namespace fbx::xserver::install;
+
+namespace {
+
+const std::string kHash = "$6$abcdefgh$" + std::string(86, 'x');
+
+std::vector<Disk> disks() {
+    return {{.name = "nda0", .model = "SAMSUNG", .bytes = 256 * kGiB},
+            {.name = "da0", .model = "The stick", .bytes = 32 * kGiB, .live = true},
+            {.name = "ada1", .model = "Old", .bytes = 500 * kGiB, .in_use = true},
+            {.name = "da1", .model = "Card", .bytes = 8 * kGiB},
+            {.name = "da2", .model = "Locked", .bytes = 64 * kGiB, .read_only = true}};
+}
+
+Answers good() {
+    Answers a;
+    a.disk = "nda0"; a.disk_bytes = 256 * kGiB; a.login = "sam"; a.full_name = "Sam Lee";
+    a.password_hash = kHash; a.timezone = "Asia/Seoul"; a.memory = 8 * kGiB; a.packages = "/usr/local/share/fbx-live/repos";
+    return a;
+}
+
+std::string line(const Step& s) {
+    std::string out;
+    for (const auto& w : s.argv) out += w + " ";
+    return out;
+}
+
+int at(const std::vector<Step>& p, const std::string& what) {
+    for (size_t i = 0; i < p.size(); ++i)
+        if (line(p[i]).find(what) != std::string::npos || p[i].path.find(what) != std::string::npos) return int(i);
+    return -1;
+}
+
+TEST(InstallPlan, GoodAnswersAreTaken) { EXPECT_TRUE(problems(good(), disks()).empty()); }
+
+TEST(InstallPlan, NeverTheWrongDisk) {
+    for (const char* d : {"", "da0", "ada1", "da1", "da2", "nda7", "../nda0", "nda0p1", "cd0", "md0"}) {
+        Answers a = good();
+        a.disk = d;
+        for (const auto& k : disks()) if (k.name == d) a.disk_bytes = k.bytes;
+        EXPECT_EQ(problems(a, disks()).size(), 1u) << d;
+    }
+    Answers a = good();
+    a.disk_bytes = 128 * kGiB;                       // unplugged, and another one took its name
+    EXPECT_EQ(problems(a, disks()).size(), 1u);
+    EXPECT_EQ(whyNot(disks()[1]), "FreeBSD-X is running from this one");
+    EXPECT_EQ(whyNot(disks()[0]), "");
+    EXPECT_EQ(whyNot({.name = "da3", .model = "", .bytes = 15'931'539'456}), "");      // a 16 GB stick
+    EXPECT_NE(whyNot({.name = "da3", .model = "", .bytes = 15'931'539'456}, 2 * kGiB), "");   // no room left for recovery
+}
+
+TEST(InstallPlan, AnswersThatCouldDoHarm) {
+    for (const char* v : {"", "Sam", "1sam", "root", "operator", "xgreeter", "sam;reboot", "sam lee", "-sam", "a:b", "sam\n", "../x"}) {
+        Answers a = good(); a.login = v;
+        EXPECT_FALSE(problems(a, disks()).empty()) << v;
+    }
+    for (const char* v : {"a:b", "x\ny", "Sam,Room 1"}) { Answers a = good(); a.full_name = v; EXPECT_FALSE(problems(a, disks()).empty()) << v; }
+    for (const char* v : {"", "-a", "a-", "a.b", "a\"\nroot_x=\"", "$(reboot)"}) { Answers a = good(); a.hostname = v; EXPECT_FALSE(problems(a, disks()).empty()) << v; }
+    for (const char* v : {"", "secret", "$1$ab$abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq", "*"}) { Answers a = good(); a.password_hash = v; EXPECT_FALSE(problems(a, disks()).empty()) << v; }
+    for (const char* v : {"", "/etc/passwd", "../../etc/passwd", "Asia//Seoul", "Asia/"}) { Answers a = good(); a.timezone = v; EXPECT_FALSE(problems(a, disks()).empty()) << v; }
+    for (const char* v : {"", "us;x", "us\nx"}) { Answers a = good(); a.keyboard = v; EXPECT_FALSE(problems(a, disks()).empty()) << v; }
+    { Answers a = good(); a.drivers = {"xdrm\"\nx=\""}; EXPECT_FALSE(problems(a, disks()).empty()); }
+    { Answers a = good(); a.packages = ""; EXPECT_FALSE(problems(a, disks()).empty()); }
+    { Answers a = good(); a.full_name = "이샘"; EXPECT_TRUE(problems(a, disks()).empty()); }
+}
+
+TEST(InstallPlan, OnlyTheChosenDisk) {
+    for (const auto& s : plan(good())) {
+        if (s.kind == Step::Kind::Write) { EXPECT_TRUE(s.path.starts_with(std::string(kTarget) + "/")) << s.path; continue; }
+        ASSERT_FALSE(s.argv.empty());
+        EXPECT_EQ(s.argv[0][0], '/') << s.argv[0];
+        const std::string l = line(s);
+        if (s.argv[0] == "/sbin/gpart") EXPECT_EQ(s.argv.back(), "nda0") << l;
+        for (const auto& w : s.argv)
+            if (w.starts_with("/dev/")) EXPECT_TRUE(w.starts_with("/dev/nda0p")) << l;
+        // pw, tzsetup, pkg, cp and mkdir work on the new system, not on the stick's.
+        if (s.argv[0] == "/usr/sbin/pw") EXPECT_TRUE(s.argv[1] == "-R" && s.argv[2] == kTarget) << l;
+        if (s.argv[0] == "/usr/sbin/tzsetup") EXPECT_NE(l.find("-C " + std::string(kTarget)), std::string::npos) << l;
+        if (s.argv[0] == "/usr/local/sbin/pkg") EXPECT_TRUE(s.argv[1] == "--rootdir" && s.argv[2] == kTarget) << l;
+        if (s.argv[0] == "/bin/cp" || s.argv[0] == "/bin/mkdir") EXPECT_TRUE(s.argv.back().starts_with(kTarget)) << l;
+    }
+}
+
+TEST(InstallPlan, InAnOrderThatWorks) {
+    const auto p = plan(good());
+    const std::vector<std::string> order{"gpart destroy", "gpart create", "-t efi", "-t freebsd-boot", "-t freebsd-swap",
+        "-t freebsd-zfs", "bootcode", "newfs_msdos", "zpool create", "zfs create -o mountpoint=none zroot/ROOT ",
+        "zroot/ROOT/default", "mount -t msdosfs", "install -U -y", "BOOTX64.EFI", "/etc/rc.conf", "useradd", "usermod", "zpool export"};
+    int last = -1;
+    for (const auto& o : order) { const int i = at(p, o); EXPECT_GT(i, last) << o; last = i; }
+    EXPECT_EQ(at(p, "zpool export"), int(p.size()) - 1);
+    // The partitions' numbers are the ones used later.
+    EXPECT_NE(line(p[at(p, "bootcode")]).find("-i 2 "), std::string::npos);
+    EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p4"), std::string::npos);
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3\tnone\tswap"), std::string::npos);
+}
+
+TEST(InstallPlan, RoomForRecovery) {
+    Answers a = good();
+    a.recovery_bytes = 2 * kGiB;
+    const auto p = plan(a);
+    EXPECT_NE(line(p[at(p, "fbx-recovery")]).find("-s 2048m"), std::string::npos);
+    EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p5"), std::string::npos);
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p4\tnone\tswap"), std::string::npos);
+    EXPECT_EQ(at(plan(good()), "fbx-recovery"), -1);
+}
+
+TEST(InstallPlan, SwapFitsTheComputer) {
+    EXPECT_EQ(swapBytes(1 * kGiB, 256 * kGiB), 2 * kGiB);
+    EXPECT_EQ(swapBytes(8 * kGiB - 300 * kMiB, 256 * kGiB), 8 * kGiB);
+    EXPECT_EQ(swapBytes(64 * kGiB, 2000 * kGiB), 8 * kGiB);
+    EXPECT_EQ(swapBytes(8 * kGiB, 32 * kGiB), 3 * kGiB);
+    EXPECT_EQ(swapBytes(8 * kGiB, 15'931'539'456), 1 * kGiB);
+}
+
+TEST(InstallPlan, PasswordsOnlyOnInputAndRootNeverWithout) {
+    for (const bool root : {false, true}) {
+        Answers a = good();
+        a.root_password = root;
+        const auto p = plan(a);
+        EXPECT_EQ(describe(p).find(kHash), std::string::npos);
+        for (const auto& s : p) { EXPECT_EQ(line(s).find("$6$"), std::string::npos); EXPECT_EQ(s.text.find("$6$"), std::string::npos); }
+        const int r = at(p, "usermod -n root");
+        ASSERT_GE(r, 0);
+        EXPECT_FALSE(p[r].may_fail);
+        EXPECT_EQ(p[r].input, root ? kHash + "\n" : "");
+        EXPECT_EQ(p[r].argv.back(), root ? "0" : "-");
+    }
+}
+
+TEST(InstallPlan, OnlyHarmlessStepsMayFail) {
+    int n = 0;
+    for (const auto& s : plan(good())) n += s.may_fail;
+    EXPECT_EQ(n, 2);                                 // no old partitions; no firmware menu
+}
+
+} // namespace

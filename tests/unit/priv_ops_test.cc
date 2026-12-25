@@ -380,3 +380,25 @@ TEST(PrivOps, AccountCommandLinesAreFixed) {
               (std::vector<std::string>{"pw", "-V", "/t/etc", "userdel", "-n", "alex", "-r"}));
     EXPECT_EQ(acc::nameArgv({}, "sam", "Sam Q"), (std::vector<std::string>{"pw", "usermod", "-n", "sam", "-c", "Sam Q"}));
 }
+TEST(PrivOps, InstallTakesOnlyWholeSafeAnswers) {
+    using namespace fbx::xserver::privops;
+    const std::string good = "disk=nda0\ndisk_bytes=256060514304\nlogin=sam\nfull_name=Sam Lee\npassword_hash=$6$abcdefgh$" + std::string(86, 'x') +
+                             "\nroot_password=0\nhostname=freebsd-x\nkeyboard=us:dvorak\nlocale=ko_KR.UTF-8\ntimezone=Asia/Seoul\n";
+    EXPECT_TRUE(validateOp(kInstallStart, good));
+    EXPECT_TRUE(knownVerb(kInstallStart) && knownVerb(kInstallCancel));
+    EXPECT_TRUE(carriesPassword(kInstallStart));
+    EXPECT_FALSE(needsAdministrator(kInstallStart).empty());
+    EXPECT_FALSE(needsAdministrator(kInstallCancel).empty());
+    EXPECT_FALSE(validateOp(kInstallStart, ""));
+    EXPECT_FALSE(validateOp(kInstallStart, good + "packages=/tmp/mine\n"));
+    EXPECT_FALSE(validateOp(kInstallStart, good + "disk=ada0\n"));
+    for (auto [from, to] : {std::pair{"nda0", "../nda0"}, {"=sam", "=root"}, {"Sam Lee", "Sam\rLee"}, {"$6$", "plain"},
+                            {"freebsd-x", "a\"b"}, {"Asia/Seoul", "../x"}, {"256060514304", "1000"}}) {
+        std::string bad = good;
+        bad.replace(bad.find(from), std::string(from).size(), to);
+        EXPECT_FALSE(validateOp(kInstallStart, bad)) << to;
+    }
+    EXPECT_TRUE(validateOp(kInstallCancel, "1"));
+    EXPECT_FALSE(validateOp(kInstallCancel, ""));
+}
+

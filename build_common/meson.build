@@ -222,6 +222,7 @@ xbus_service_srcs = files(
   '../src/syslog_service.cc',
   '../src/packages_service.cc',
   '../src/pkgupdates_service.cc',
+  '../src/install_service.cc',
   '../src/usb_service.cc',
   '../src/smart_service.cc',
   '../src/kmod_service.cc',

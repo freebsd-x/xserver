@@ -71,6 +71,7 @@
 #include "xserver/syslog_service.h"
 #include "xserver/packages_service.h"
 #include "xserver/pkgupdates_service.h"
+#include "xserver/install_service.h"
 #include "xserver/usb_service.h"
 #include "xserver/smart_service.h"
 #include "xserver/kmod_service.h"
@@ -220,7 +221,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return !is(LockOpcode::SetTimeout) || from({"settings"});
     if (svc == "com.freebsdx.Power")
         return is(PowerOpcode::GetPowerState) || is(PowerOpcode::GetLidPolicy) ||
-               is(PowerOpcode::GetSleepTimeout) || from({"settings"});
+               is(PowerOpcode::GetSleepTimeout) || from({"settings"}) ||
+               (is(PowerOpcode::Reboot) && from({"installer"}));      // ("Restart now", once installed)
     if (svc == "com.freebsdx.Network")
         return is(NetworkOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.NightLight")
@@ -230,7 +232,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Bluetooth")
         return is(BluetoothOpcode::GetState) || is(BluetoothOpcode::ListDevices) || from({"settings"});
     if (svc == "com.freebsdx.Locale")         // the desktop's language: the user's, in Settings
-        return is(LocaleOpcode::GetLocale) || from({"settings"});
+        return is(LocaleOpcode::GetLocale) || from({"settings", "installer"});
     if (svc == "com.freebsdx.Seat")
         return !is(SeatOpcode::AssignOutput) || from({"settings"});
     if (svc == "com.freebsdx.Disk")
@@ -399,6 +401,7 @@ static SerialWorker& camera_worker = *new SerialWorker;   // opening a camera, a
 static SerialWorker& disk_worker      = *new SerialWorker;   // geom, gpart, zpool (ListZpools: 0.7 s)
 static SerialWorker& network_worker   = *new SerialWorker;   // wpa_cli and ifconfig (GetStatus: 90 ms)
 static SerialWorker& bluetooth_worker = *new SerialWorker;   // xblued, or hccontrol (GetState: 70 ms)
+static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists the disks; its answers in order
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
@@ -865,10 +868,25 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     const bool settings = !trusted && xbus_policy::settingsMayCall(*msg) && peer::isOneOf(client->fd(), {"settings"});
     // (And of those, the few the Welcome app's pages set, #41.)
     const bool welcome = !trusted && !settings && xbus_policy::welcomeMayCall(*msg) && peer::isOneOf(client->fd(), {"welcome"});
-    if (!trusted && !settings && !welcome && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    // (And the installer's own.)
+    const bool installer = !trusted && xbus_policy::installerMayCall(*msg) && peer::isOneOf(client->fd(), {"installer"});
+    if (!trusted && !settings && !welcome && !installer && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);
+        return {true, std::nullopt};
+    }
+
+    if (std::strcmp(msg->service_name_, "com.freebsdx.Install") == 0) {
+        // The installer alone, whoever else is trusted: this erases disks.
+        if (!peer::isOneOf(client->fd(), {"installer"})) {
+            std::cerr << "[XBusDispatcher] DENIED: com.freebsdx.Install op " << msg->opcode_ << " from another program than the installer\n";
+            return {true, std::nullopt};
+        }
+        // (An answer may be the password's hash: its copy in the queue is scrubbed when done with.)
+        const std::shared_ptr<shared::XBusMessage> m(new shared::XBusMessage(*msg),
+            [](shared::XBusMessage* p) { ::explicit_bzero(p, sizeof(*p)); delete p; });
+        install_worker.post([m, client] { InstallService::handleMessage(*m, client); });
         return {true, std::nullopt};
     }
 
@@ -1109,7 +1127,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // are denied to sandboxed (Capsicum) clients.
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::PowerOpcode::Suspend) &&
                                msg->opcode_ <= static_cast<uint32_t>(shared::PowerOpcode::SetSleepTimeout));
-        if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
+        const bool restarts = msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::Reboot) && peer::isOneOf(client->fd(), {"installer"});
+        if (!client->isTrusted() && is_write && !restarts && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Power write\n";
         } else {
             PowerService::ProcessMessage(client, *msg);

@@ -305,6 +305,69 @@ int32_t startUpdate(const char* what) {
     return 0;
 }
 
+// install.start / install.cancel: xinstalld beside the daemon, the answers on its input
+// (never in argv: there's a password's hash in them). Only on the live stick. It says how
+// it goes in /var/run/freebsdx-install.
+std::string g_install_helper = "/usr/local/libexec/xinstalld";
+std::string g_install_status = "/var/run/freebsdx-install";
+bool        g_install_test = false;            // (a made-up helper, and no live stick)
+pid_t       g_install_pid = -1;
+
+bool installRunning() {
+    if (g_install_pid <= 0) return false;
+    int status = 0;
+    const pid_t r = ::waitpid(g_install_pid, &status, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR)) return true;
+    g_install_pid = -1;
+    return false;
+}
+
+int32_t startInstall(const std::string& answers) {
+    if (installRunning()) return -EBUSY;
+    struct stat st{};
+    if (!g_install_test && ::stat("/etc/freebsdx-live", &st) != 0) return -EPERM;
+    if (::lstat(g_install_helper.c_str(), &st) != 0) return -errno;
+    if (!S_ISREG(st.st_mode) || (!g_install_test && (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))))) return -EPERM;
+    int in[2];
+    if (::pipe2(in, O_CLOEXEC) != 0) return -errno;
+    // (At most kMaxField of them: a pipe holds that without a reader.)
+    if (::write(in[1], answers.data(), answers.size()) != static_cast<ssize_t>(answers.size())) {
+        ::close(in[0]);
+        ::close(in[1]);
+        return -EIO;
+    }
+    ::close(in[1]);
+    (void)::unlink(g_install_status.c_str());   // how the last one went isn't how this one goes
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, in[0], STDIN_FILENO);
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    sigset_t def;
+    sigfillset(&def);
+    posix_spawnattr_setsigdefault(&at, &def);
+    posix_spawnattr_setpgroup(&at, 0);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+    char* const argv[] = {const_cast<char*>(g_install_helper.c_str()), const_cast<char*>("run"), nullptr};
+    char* const env[] = {const_cast<char*>("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"),
+                         const_cast<char*>("HOME=/root"), const_cast<char*>("LC_ALL=C"), nullptr};
+    pid_t pid = -1;
+    const int rc = ::posix_spawn(&pid, g_install_helper.c_str(), &fa, &at, argv, env);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    ::close(in[0]);
+    if (rc != 0) return -rc;
+    g_install_pid = pid;
+    return 0;
+}
+
+// It lets go of the disk itself, then says it was cancelled.
+int32_t cancelInstall() {
+    if (!installRunning()) return -ESRCH;
+    return ::kill(g_install_pid, SIGTERM) == 0 ? 0 : -errno;
+}
+
 void send_reply(int fd, uint32_t serial, Reply reply, int32_t result) {
     ReplyHeader h{};
     h.magic  = kMagic;
@@ -491,7 +554,7 @@ int32_t saveWifi(std::string_view arg) {
 std::string g_shutdown = "/sbin/shutdown";
 
 int32_t shutDown(const char* how) {
-    if (updateRunning()) return -EBUSY;   // never halfway through replacing the system's files
+    if (updateRunning() || installRunning()) return -EBUSY;   // never halfway through replacing the system's files
     return runFixed(g_shutdown.c_str(), {"shutdown", how, "now"}) == 0 ? 0 : -EIO;
 }
 
@@ -1139,6 +1202,8 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kPowerRestart) return shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
+    if (verb == kInstallStart)  return startInstall(arg);
+    if (verb == kInstallCancel) return cancelInstall();
     if (verb == kPowerSuspend) {
         // Asks ACPI for S3; acpiconf returns at once, devd's rc.suspend acks
         // and the kernel sleeps. At most once per 5 s awake (CLOCK_MONOTONIC
@@ -2318,7 +2383,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             }
         }
         send_reply(fd, hdr.serial, Reply::PrivilegedResult, perform_privileged(verb, arg, peer_uid));
-        if (verb == fbx::xserver::privops::kWifiSave || verb == fbx::xserver::privops::kVpnImport) {   // a network's key
+        if (fbx::xserver::privops::carriesPassword(verb) || verb == fbx::xserver::privops::kWifiSave || verb == fbx::xserver::privops::kVpnImport) {   // a network's key
             ::explicit_bzero(arg.data(), arg.size());
         }
         break;
@@ -2401,6 +2466,12 @@ int main() {
     if (const char* p = ::getenv("XSESSIOND_UPDATE_HELPER"); p && p[0] == '/') {
         g_update_helper = p;
         g_update_helper_strict = false;
+    }
+    if (const char* p = ::getenv("XSESSIOND_INSTALL_HELPER"); p && p[0] == '/') {
+        g_install_helper = p;
+        g_install_status = g_install_helper + ".status";
+        if (const char* st = ::getenv("XSESSIOND_INSTALL_STATUS"); st && st[0] == '/') g_install_status = st;
+        g_install_test = true;
     }
     if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
@@ -2528,6 +2599,7 @@ int main() {
         }
 
         (void)updateRunning();   // (collects it when it has ended)
+        (void)installRunning();
 
         // VT switch signals, in the order they came.
         bool stopping = false;
