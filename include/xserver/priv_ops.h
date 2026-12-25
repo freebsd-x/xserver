@@ -42,7 +42,7 @@ inline constexpr const char* kPowerRestart     = "power.restart";      // arg = 
 inline constexpr const char* kWifiSave         = "wifi.save";          // arg = the name in hex + ":" + its key (64 hex digits; none: open)
 inline constexpr const char* kDiskMount        = "disk.mount";         // arg = a partition ("da0s1"): mounted in /media
 inline constexpr const char* kDiskUnmount      = "disk.unmount";       // arg = a partition
-inline constexpr const char* kDiskFormat       = "disk.format";        // arg = "<partition>:<ufs|fat32>:<label>"
+inline constexpr const char* kDiskFormat       = "disk.format";        // arg = "<partition>:<ufs|fat32|xtfs>:<label>"
 inline constexpr const char* kPowerProfile     = "power.profile";      // arg = "performance" / "balanced" / "saver"
 inline constexpr const char* kVpnImport        = "vpn.import";         // arg = a name, a line end, a WireGuard configuration
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is

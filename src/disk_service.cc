@@ -118,7 +118,7 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
     std::vector<PartitionInfo> parts;
 
     // Get mount info: device → mountpoint
-    std::map<std::string, std::string> mounts;
+    std::map<std::string, std::string> mounts, kinds;
     {
         std::istringstream mss(xserver::runCapped({"mount"}));
         std::string mline;
@@ -132,6 +132,7 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
             if (paren == std::string::npos) continue;
             std::string mnt = mline.substr(on_pos + 4, paren - on_pos - 4);
             mounts[dev] = mnt;
+            kinds[dev] = mline.substr(paren + 2, mline.find_first_of(",)", paren + 2) - paren - 2);
         }
     }
 
@@ -169,7 +170,24 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
             std::strncpy(pi.mount_point_, it->second.c_str(),
                          sizeof(pi.mount_point_) - 1);
         }
+        if (kinds[name] == "xtfs") std::strncpy(pi.fs_type_, "xtfs", sizeof(pi.fs_type_));   // (the table can't say it)
         parts.push_back(pi);
+    }
+    // No partitions: the disk is used whole, as many sticks are, or there's nothing on it.
+    if (parts.empty()) {
+        for (const auto& d : enumerateDisks()) {
+            if (disk != d.name_ || d.size_bytes_ == 0) continue;
+            PartitionInfo pi{};
+            std::strncpy(pi.disk_, disk.c_str(), sizeof(pi.disk_) - 1);
+            std::strncpy(pi.name_, disk.c_str(), sizeof(pi.name_) - 1);
+            pi.size_bytes_ = d.size_bytes_;
+            if (const auto it = mounts.find(disk); it != mounts.end()) {
+                pi.is_mounted_ = 1;
+                std::strncpy(pi.mount_point_, it->second.c_str(), sizeof(pi.mount_point_) - 1);
+                std::strncpy(pi.fs_type_, kinds[disk].c_str(), sizeof(pi.fs_type_) - 1);
+            }
+            parts.push_back(pi);
+        }
     }
     return parts;
 }
@@ -325,6 +343,7 @@ void DiskService::handleMessage(const XBusMessage& msg,
                 case -EAGAIN: why = "The system is busy with something else. Try again in a moment."; break;
                 case -ENODEV: why = "There is no such partition any more."; break;
                 case -ENOENT: why = "It isn't mounted."; break;
+                case -EOPNOTSUPP: why = "A part of FreeBSD-X that reads XTFS is missing. Install the freebsd-x-kmod package for this version of FreeBSD."; break;
                 case -EFTYPE: why = "FreeBSD-X can't read what is on it."; break;
                 case -EINVAL: why = "Restart the computer first, to finish the last update."; break;   // an older xsessiond
                 case xserver::kBrokerUnreachable: why = "The system service (xsessiond) isn't running."; break;

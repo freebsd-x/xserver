@@ -85,6 +85,7 @@ inline std::vector<Volume> volumes(std::string_view conftxt, bool usb_disks) {
         if (system) continue;
         for (size_t k = i; k < end; ++k) {
             if (all[k].cls != "DISK" && all[k].cls != "PART") continue;
+            if (all[k].name.find('/') != std::string::npos) continue;   // (the same partition again, by the disk's label)
             Volume v{all[k].name, all[i].name, {}, {all[k].name}, all[k].bytes, card};
             bool divided = false;
             for (size_t j = k + 1; j < end && all[j].rank > all[k].rank; ++j) {

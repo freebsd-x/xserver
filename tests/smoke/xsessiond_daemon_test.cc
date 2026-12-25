@@ -325,6 +325,7 @@ int main(int argc, char** argv) {
         check("vpn.down of one not brought up here (-ENODEV)", runPrivilegedOp("vpn.down", "mine") == -ENODEV);
         check("disk.mount of no such disk (-ENODEV)", runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV);
         check("disk.format of no such disk (-ENODEV)", runPrivilegedOp("disk.format", "zz99s1:ufs:") == -ENODEV);
+        check("...as XTFS neither", runPrivilegedOp("disk.format", "zz99s1:xtfs:Stick") == -ENODEV);
         bool each = true;
         for (int i = 0; i < 10; ++i) each = each && runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV;
         check("one right after another is answered too", each);

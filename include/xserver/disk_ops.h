@@ -76,8 +76,11 @@ inline Place locate(std::string_view conftxt, std::string_view dev) {
             auto& mine = p.under[all[k].name];
             mine.push_back(all[k].name);
             for (size_t j = k + 1; j < end && all[j].rank > all[k].rank; ++j) mine.push_back(all[j].name);
-            const bool parent = k + 1 < end && all[k + 1].rank > all[k].rank && all[k + 1].cls == "PART";
-            if (parent) p.tables.push_back(all[k].name);
+            // (Any of those right on it: a label of the disk's own, diskid/DISK-…, may come first.)
+            bool parent = false;
+            for (size_t j = k + 1; j < end && all[j].rank > all[k].rank; ++j)
+                parent = parent || (all[j].rank == all[k].rank + 1 && all[j].cls == "PART");
+            if (parent && deviceName(all[k].name)) p.tables.push_back(all[k].name);   // (not the label's: the same table again)
             if (all[k].name != dev || here) continue;
             // Itself divided further, or not a partition (a label, an encrypted volume).
             bool divided = false;
@@ -146,7 +149,25 @@ inline May mayUse(const Place& p, std::string_view dev, const std::map<std::stri
     return self->second ? May::Yes : May::InUse;
 }
 
-// "<partition>:<ufs|fat32>:<label>", the label optional: letters, digits, '_' and '-'.
+// XTFS (kernel/xtfs), which fstyp doesn't know: one of its two superblocks, at 4 KB and at 8 MB,
+// begins with this. Asked only when fstyp knows of nothing there: a later format may have left one.
+inline constexpr size_t kXtfsAt[] = {4096, 2048 * 4096};
+inline bool xtfsSuper(std::string_view block) noexcept {
+    return block.substr(0, 8) == std::string_view("XTFSv1\0\0", 8);
+}
+
+// The cluster size to ask newfs_msdos for, in bytes; 0: its own choice. FAT32 has 65,525 clusters or
+// more, and those it picks (32 KB, or 16 up to 1 GB) are too few on a stick of about 2 GB or less,
+// which it then refuses. 4 KB is what Windows takes there, and less on the smallest.
+inline uint32_t fat32Cluster(uint64_t bytes, uint32_t sector) noexcept {
+    constexpr uint64_t kEnough = 66000;                         // (and some for what isn't clusters)
+    if (bytes / (32768 + 8) >= kEnough) return 0;               // (8: a cluster's place in the two tables)
+    uint32_t c = 4096;
+    while (c > 512 && c > sector && bytes / (c + 8) < kEnough) c /= 2;
+    return c < sector ? sector : c;
+}
+
+// "<partition>:<ufs|fat32|xtfs>:<label>", the label optional: letters, digits, '_' and '-'.
 struct Format { std::string dev, fs, label; };
 inline bool parseFormat(std::string_view arg, Format& f) {
     const size_t a = arg.find(':');
@@ -156,7 +177,7 @@ inline bool parseFormat(std::string_view arg, Format& f) {
     f.dev = arg.substr(0, a);
     f.fs = arg.substr(a + 1, b - a - 1);
     f.label = arg.substr(b + 1);
-    if (!deviceName(f.dev) || (f.fs != "ufs" && f.fs != "fat32") || f.label.size() > 11) return false;
+    if (!deviceName(f.dev) || (f.fs != "ufs" && f.fs != "fat32" && f.fs != "xtfs") || f.label.size() > 11) return false;
     for (size_t i = 0; i < f.label.size(); ++i) {
         const char c = f.label[i];
         const bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');

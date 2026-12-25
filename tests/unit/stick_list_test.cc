@@ -34,6 +34,16 @@ TEST(StickList, OnePartWithItsName) {
     EXPECT_FALSE(v[0].card);
 }
 
+// Listed by its serial number too, a stick isn't there twice.
+TEST(StickList, TheDisksOwnLabelIsNoSecondOne) {
+    const auto v = with("0 DISK da0 15518924800 512 hd 255 sc 63\n"
+                        "1 LABEL diskid/DISK-4C53 15518924800 512 i 0 o 0\n"
+                        "2 PART diskid/DISK-4C53s1 15517876224 512 i 1 o 1048576 ty fat32lba xs MBR xt 12\n"
+                        "1 PART da0s1 15517876224 512 i 1 o 1048576 ty fat32lba xs MBR xt 12\n");
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_EQ(v[0].dev, "da0s1");
+}
+
 TEST(StickList, NoPartsAtAll) {
     const auto v = with("0 DISK da1 8004304896 512 hd 255 sc 63\n");
     ASSERT_EQ(v.size(), 1u);

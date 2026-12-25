@@ -41,6 +41,8 @@
 #include <sys/consio.h>
 #include <sys/ioccom.h>
 #include <sys/kbio.h>
+#include <sys/disk.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -610,6 +612,21 @@ int32_t mayUse(const DiskNow& now, const std::string& dev, uid_t caller_uid) {
     return -EPERM;
 }
 
+// Is there an XTFS volume on it?
+bool isXtfs(const std::string& node) {
+    const int fd = ::open(node.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool found = false;
+    std::vector<char> block(4096);               // (a disk is read by whole sectors)
+    for (const size_t at : fbx::xserver::diskops::kXtfsAt)
+        found = found || (::pread(fd, block.data(), block.size(), static_cast<off_t>(at)) == static_cast<ssize_t>(block.size()) &&
+                          fbx::xserver::diskops::xtfsSuper({block.data(), block.size()}));
+    ::close(fd);
+    return found;
+}
+
+constexpr const char* kNewfsXtfs = "/usr/local/sbin/newfs_xtfs";
+
 int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
     DiskNow now;
     if (const int32_t r = lookAt(dev, now); r != 0) return r;
@@ -622,7 +639,8 @@ int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
     const std::string node = "/dev/" + dev;
     std::string type = captureFixed("/usr/sbin/fstyp", {"fstyp", node.c_str()});
     while (!type.empty() && (type.back() == '\n' || type.back() == ' ')) type.pop_back();
-    if (type != "msdosfs" && type != "ufs" && type != "cd9660" && type != "ext2fs") return -EFTYPE;
+    if (type.empty() && isXtfs(node)) type = "xtfs";
+    if (type != "xtfs" && type != "msdosfs" && type != "ufs" && type != "cd9660" && type != "ext2fs") return -EFTYPE;
 
     // /media is root's, so nobody else can put anything in the way there.
     const std::string where = "/media/" + dev;
@@ -642,6 +660,11 @@ int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
         if (rc != 0)           // without the name conversion's kernel module
             rc = runFixed("/sbin/mount_msdosfs", {"mount_msdosfs", "-o", "nosuid", "-u", u.c_str(), "-g", g.c_str(),
                                                   "-m", "0644", "-M", "0755", node.c_str(), where.c_str()});
+    } else if (type == "xtfs") {   // everything on it is the person's who asks: it goes from one computer to another
+        const std::string how = "nosuid,uid=" + std::to_string(caller_uid) + ",gid=" + std::to_string(gid);
+        rc = runFixed("/sbin/mount", {"mount", "-t", "xtfs", "-o", how.c_str(), node.c_str(), where.c_str()});
+        struct xvfsconf known{};   // (the kernel loads xtfs.ko by itself, where there is one for it)
+        if (rc != 0 && ::getvfsbyname("xtfs", &known) != 0) { ::rmdir(where.c_str()); return -EOPNOTSUPP; }
     } else {
         if (type == "ufs") (void)runFixed("/sbin/fsck_ffs", {"fsck_ffs", "-p", node.c_str()});   // pulled out last time
         rc = runFixed("/sbin/mount", {"mount", "-t", type.c_str(), "-o", type == "cd9660" ? "nosuid,ro" : "nosuid",
@@ -689,11 +712,32 @@ int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
     if (const int32_t r = mayUse(now, f.dev, caller_uid); r != 0) return r;
     const std::string node = "/dev/" + f.dev;
     std::vector<const char*> argv;
+    const char* program = f.fs == "ufs" ? "/sbin/newfs" : f.fs == "xtfs" ? kNewfsXtfs : "/sbin/newfs_msdos";
+    std::string owner, group, cluster;
     if (f.fs == "ufs") argv = {"newfs", "-U"};
-    else               argv = {"newfs_msdos", "-F", "32"};
+    else if (f.fs == "xtfs") {   // -f: over what's there, as was asked. It's the person's who asks
+        if (::access(program, X_OK) != 0) return -EOPNOTSUPP;
+        const passwd* pw = caller_uid == 0 || caller_uid == static_cast<uid_t>(-1) ? nullptr : ::getpwuid(caller_uid);
+        if (!pw) return -EPERM;
+        owner = std::to_string(caller_uid);
+        group = std::to_string(pw->pw_gid);
+        argv = {"newfs_xtfs", "-f", "-u", owner.c_str(), "-g", group.c_str()};
+    } else {
+        argv = {"newfs_msdos", "-F", "32"};
+        off_t bytes = 0;
+        u_int sector = 0;
+        const int fd = ::open(node.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd >= 0 && ::ioctl(fd, DIOCGMEDIASIZE, &bytes) == 0 && ::ioctl(fd, DIOCGSECTORSIZE, &sector) == 0)
+            if (const uint32_t c = diskops::fat32Cluster(static_cast<uint64_t>(bytes), sector); c != 0) {
+                cluster = std::to_string(c);
+                argv.push_back("-b");
+                argv.push_back(cluster.c_str());
+            }
+        if (fd >= 0) ::close(fd);
+    }
     if (!f.label.empty()) { argv.push_back("-L"); argv.push_back(f.label.c_str()); }
     argv.push_back(node.c_str());
-    return runFixed(f.fs == "ufs" ? "/sbin/newfs" : "/sbin/newfs_msdos", argv) == 0 ? 0 : -EIO;
+    return runFixed(program, argv) == 0 ? 0 : -EIO;
 }
 
 // ── media.grant (usb_media.h) ──

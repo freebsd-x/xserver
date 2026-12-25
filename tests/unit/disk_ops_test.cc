@@ -88,11 +88,57 @@ TEST(DiskOps, Names) {
         EXPECT_FALSE(deviceName(s)) << s;
 }
 
+// Where disks are listed by their serial number too (kern.geom.label.disk_ident.enable), that label
+// may come before the partitions, and has them again.
+TEST(DiskOps, ADisksOwnLabelBeforeItsPartitions) {
+    const std::string conf =
+        "0 DISK vtbd1 1073741824 512 hd 0 sc 0\n"
+        "1 LABEL diskid/DISK-BHYVE-1 1073741824 512 i 0 o 0\n"
+        "2 PART diskid/DISK-BHYVE-1p1 1071644672 512 i 1 o 1048576 ty ms-basic-data xs GPT\n"
+        "1 PART vtbd1p1 1071644672 512 i 1 o 1048576 ty ms-basic-data xs GPT\n";
+    const Place p = locate(conf, "vtbd1p1");
+    EXPECT_EQ(p.disk, "vtbd1");
+    EXPECT_EQ(p.tables, (std::vector<std::string>{"vtbd1"}));
+    const std::map<std::string, bool> quiet{{"vtbd1", true}, {"vtbd1p1", true}};
+    EXPECT_EQ(mayUse(p, "vtbd1p1", quiet, {}, 1001), May::Yes);
+    EXPECT_EQ(mayUse(p, "vtbd1p1", {{"vtbd1", false}, {"vtbd1p1", true}}, {}, 1001), May::SystemDisk);
+    // Mounted by the label's name: known to be on the disk, and in use.
+    EXPECT_NE(mayUse(p, "vtbd1p1", {{"vtbd1", false}, {"vtbd1p1", true}}, {{"diskid/DISK-BHYVE-1p1", "/home", 0}}, 1001), May::Yes);
+    EXPECT_TRUE(locate(conf, "vtbd1").disk.empty());   // (it's divided)
+}
+
+TEST(DiskOps, Fat32ClustersOnASmallStick) {
+    constexpr uint64_t MB = 1 << 20;
+    EXPECT_EQ(fat32Cluster(16000 * MB, 512), 0u);               // as newfs_msdos likes
+    EXPECT_EQ(fat32Cluster(2300 * MB, 512), 0u);
+    for (const uint64_t mb : {2048, 1907, 1024, 512, 300}) EXPECT_EQ(fat32Cluster(mb * MB, 512), 4096u) << mb;
+    EXPECT_EQ(fat32Cluster(256 * MB, 512), 2048u);
+    EXPECT_EQ(fat32Cluster(128 * MB, 512), 1024u);
+    EXPECT_EQ(fat32Cluster(64 * MB, 512), 512u);
+    EXPECT_EQ(fat32Cluster(1024 * MB, 4096), 4096u);            // never less than a sector
+    EXPECT_EQ(fat32Cluster(128 * MB, 4096), 4096u);
+}
+
+TEST(DiskOps, AnXtfsSuperblock) {
+    std::string block(4096, '\0');
+    EXPECT_FALSE(xtfsSuper(block));
+    block.replace(0, 8, std::string("XTFSv1\0\0", 8));
+    EXPECT_TRUE(xtfsSuper(block));
+    block[6] = '2';                                   // (a later format, not known here)
+    EXPECT_FALSE(xtfsSuper(block));
+    EXPECT_FALSE(xtfsSuper(""));
+    EXPECT_FALSE(xtfsSuper("XTFSv1"));
+}
+
 TEST(DiskOps, FormatArguments) {
     Format f;
     ASSERT_TRUE(parseFormat("da0s1:fat32:MY-STICK", f));
     EXPECT_EQ(f.dev, "da0s1"); EXPECT_EQ(f.fs, "fat32"); EXPECT_EQ(f.label, "MY-STICK");
     EXPECT_TRUE(parseFormat("da0s1:ufs:", f));
+    ASSERT_TRUE(parseFormat("da0:xtfs:Stick", f));
+    EXPECT_EQ(f.dev, "da0"); EXPECT_EQ(f.fs, "xtfs"); EXPECT_EQ(f.label, "Stick");
+    for (const char* s : {"da0s1:xtfs", "da0s1:XTFS:", "da0s1:xtfs:-f", "da0s1:xtfs2:", "da0s1:exfat:"})
+        EXPECT_FALSE(parseFormat(s, f)) << s;
     for (const char* s : {"da0s1", "da0s1:ufs", "da0s1:zfs:", "da0s1:ufs:-n", "da0s1:ufs:a b", "da0s1:ufs:a/b",
                           "da0s1:ufs:123456789012", "da0s1:ufs:a:b", "/dev/da0:ufs:", "::"})
         EXPECT_FALSE(parseFormat(s, f)) << s;

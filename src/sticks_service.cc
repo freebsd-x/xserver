@@ -282,6 +282,7 @@ const char* words(int rc, bool eject) {
                                : "It's in use by something else.";
     case -EAGAIN: return "The system is busy with something else. Try again in a moment.";
     case -ENODEV: return "It isn't there any more.";
+    case -EOPNOTSUPP: return "A part of FreeBSD-X that reads XTFS is missing. Install the freebsd-x-kmod package for this version of FreeBSD.";
     case -EFTYPE: return "FreeBSD-X can't read what is on it. Nothing on it was changed.";
     case -EINVAL: return "Restart the computer first, to finish the last update.";   // an older xsessiond
     case kBrokerUnreachable: return kNoRootHelper;
