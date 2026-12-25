@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <algorithm>
+#include <utility>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 
@@ -66,10 +67,14 @@ bool AudioService::init() noexcept {
 
     dsp_fd_ = ::open(silent_ ? "/dev/null" : default_sink_path_.c_str(), O_WRONLY | O_NONBLOCK);
     if (dsp_fd_ < 0) {
-        std::cerr << "[AudioService] Failed to open " << default_sink_path_
-                  << ". Audio will be disabled.\n";
+        // Asked again with every request (the taskbar's, each second), as a USB sound
+        // card may come; said once, not each time.
+        if (std::exchange(no_device_said_, default_sink_path_) != default_sink_path_)
+            std::cerr << "[AudioService] No sound: cannot open " << default_sink_path_ << " ("
+                      << std::strerror(errno) << ")\n";
         return false;
     }
+    no_device_said_.clear();
 
     int format = AFMT_S16_LE;
     ::ioctl(dsp_fd_, SNDCTL_DSP_SETFMT, &format);
@@ -451,8 +456,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     if (std::strcmp(msg.service_name_, "com.freebsdx.Audio") != 0) return false;
 
     if (!running_) {
-        if (!init())
-            std::cerr << "[AudioService] CRITICAL: Failed to initialize on first request.\n";
+        (void)init();   // (says why not)
     }
 
     using namespace shared;

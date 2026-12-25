@@ -16,6 +16,11 @@ std::expected<std::unique_ptr<EventLoop>, std::error_code> EventLoop::create() n
 
 EventLoop::EventLoop() noexcept {
     kq_.reset(kqueue());
+    if (kq_) {                                    // (what stop() wakes it with)
+        struct kevent wake;
+        EV_SET(&wake, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
+        (void)kevent(kq_.get(), &wake, 1, nullptr, 0, nullptr);
+    }
 }
 
 EventLoop::~EventLoop() noexcept {
@@ -70,13 +75,12 @@ int EventLoop::rearmTimers() noexcept {
 }
 
 void EventLoop::run() noexcept {
-    running_ = true;
     std::cout << "[xserver] EventLoop started running.\n";
 
     constexpr int MAX_EVENTS = 32;
     struct kevent events[MAX_EVENTS];
 
-    while (running_) {
+    while (!stopped_) {
         int num_events = kevent(kq_.get(), nullptr, 0, events, MAX_EVENTS, nullptr);
         if (num_events == -1) {
             if (errno == EINTR) continue;
@@ -114,7 +118,12 @@ void EventLoop::run() noexcept {
 }
 
 void EventLoop::stop() noexcept {
-    running_ = false;
+    const int e = errno;                          // (a signal handler's caller keeps its own)
+    stopped_ = true;
+    struct kevent wake;
+    EV_SET(&wake, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
+    (void)kevent(kq_.get(), &wake, 1, nullptr, 0, nullptr);
+    errno = e;
 }
 
 } // namespace fbx::xserver

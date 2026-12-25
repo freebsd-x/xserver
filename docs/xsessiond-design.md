@@ -887,6 +887,11 @@ silent (its players pause, new sound from it is refused); three desktops
 at once (`xsessiond_desktops`); shutting down or restarting while others
 are signed in is for administrators only, with the warning.
 
+On the live USB stick `xsessiond_autologin="live"` starts that person's desktop
+at boot with no password asked. It needs the stick's mark, `/etc/freebsdx-live`,
+and works for `live` only; anywhere else the sign-in screen comes as always.
+Signing out brings the sign-in screen.
+
 **Steps (each tested before the next):**
 1. **xsessiond: several desktops on one seat.** The desktop list, front and
    behind, SeatDisable/SeatEnable on switching, one per person, the limit,

@@ -4,6 +4,7 @@
 #include <sys/types.h>
 #include <sys/event.h>
 #include <sys/time.h>
+#include <atomic>
 #include <functional>
 #include <unordered_map>
 #include <memory>
@@ -37,6 +38,8 @@ public:
     int rearmTimers() noexcept;
 
     void run() noexcept;
+    // For good, and from a signal handler too: one that comes before run(), or as it goes
+    // to sleep, isn't lost (it sets a flag and wakes the kqueue).
     void stop() noexcept;
 
 private:
@@ -44,7 +47,7 @@ private:
     std::unordered_map<int, Callback> callbacks_;
     std::unordered_map<int, Callback> timer_callbacks_;
     std::unordered_map<int, int> timer_intervals_;   // ms, by timer id
-    bool running_{false};
+    std::atomic<bool> stopped_{false};
 };
 
 } // namespace fbx::xserver

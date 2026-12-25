@@ -97,6 +97,15 @@ public:
         greeter(now);
     }
 
+    // At start, `user` signed in already (xsessiond_autologin; the daemon has
+    // opened their session): their desktop first. Signing out, or a desktop
+    // that can't start, brings the sign-in screen as always.
+    void startSignedIn(const std::string& user, int64_t now) {
+        if (state_ != State::Off) return;
+        if (user.empty()) greeter(now);
+        else desktop(user, now);
+    }
+
     // The sign-in screen asks for `user`'s desktop (it has their password:
     // the daemon checked). Taken only from the sign-in screen, once; not for
     // someone who has one (SwitchTo), nor past the limit.

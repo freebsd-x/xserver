@@ -47,6 +47,30 @@ TEST(XsessiondDesktop, SignInThenOutGoesBackToTheSignInScreen) {
     EXPECT_EQ(ops.calls, (std::vector<std::string>{"greeter", "group 100", "desktop sam", "group 101", "end sam", "greeter"}));
 }
 
+// A live USB stick (xsessiond_autologin): the desktop first, no sign-in screen.
+TEST(XsessiondDesktop, SignedInAtStart) {
+    RecordingOps ops;
+    DesktopController d(ops);
+    d.startSignedIn("live", 0);
+    EXPECT_EQ(d.state(), S::Desktop);
+    EXPECT_EQ(d.user(), "live");
+    EXPECT_EQ(d.pid(), 100);
+    d.startSignedIn("sam", 10);                        // once
+    EXPECT_EQ(d.user(), "live");
+    EXPECT_TRUE(d.exited(100, false, 60'000));         // signed out: asked from now on
+    EXPECT_EQ(d.state(), S::Greeter);
+    EXPECT_EQ(ops.calls, (std::vector<std::string>{"desktop live", "group 100", "end live", "greeter"}));
+}
+
+TEST(XsessiondDesktop, SignedInAtStartButTheDesktopCantStart) {
+    RecordingOps ops;
+    ops.fail_desktop = true;
+    DesktopController d(ops);
+    d.startSignedIn("live", 0);
+    EXPECT_EQ(d.state(), S::Greeter);
+    EXPECT_EQ(ops.calls, (std::vector<std::string>{"desktop live", "end live", "greeter"}));
+}
+
 TEST(XsessiondDesktop, NotOursIsIgnored) {
     RecordingOps ops;
     DesktopController d(ops);

@@ -1819,9 +1819,18 @@ pid_t spawnAs(const Who& w, bool greeter, const std::vector<std::string>& pam_en
     for (auto& kv : env) envp.push_back(kv.data());
     envp.push_back(nullptr);
 
+    // A stop that comes at once waits until the child can take it: before that our own
+    // handler, still the child's, would swallow it, and the screen would outlive us.
+    sigset_t all, before;
+    sigfillset(&all);
+    ::sigprocmask(SIG_SETMASK, &all, &before);
     const pid_t pid = ::fork();
-    if (pid < 0) { std::perror("xsessiond: fork"); return -1; }
-    if (pid > 0) return pid;
+    if (pid != 0) {
+        const int e = errno;
+        ::sigprocmask(SIG_SETMASK, &before, nullptr);
+        if (pid < 0) { errno = e; std::perror("xsessiond: fork"); return -1; }
+        return pid;
+    }
     // The child: what xsessiond changed for itself, put back; then the person.
     ::setsid();
     for (int sig : {SIGPIPE, SIGIO, SIGUSR1, SIGUSR2, SIGTERM, SIGINT, SIGCHLD}) ::signal(sig, SIG_DFL);
@@ -1846,7 +1855,12 @@ pid_t spawnAs(const Who& w, bool greeter, const std::vector<std::string>& pam_en
 // are in process groups of their own, but not in sessions of their own).
 void endSessionProcesses(pid_t sid) {
     if (sid <= 1) return;
-    (void)::killpg(sid, SIGTERM);
+    // Only just started, it has no group of its own yet: then itself, but only while it is
+    // still our child (not reaped), or its number may be somebody else's by now.
+    siginfo_t si{};
+    if (::killpg(sid, SIGTERM) != 0 && errno == ESRCH &&
+        ::waitid(P_PID, static_cast<id_t>(sid), &si, WEXITED | WNOHANG | WNOWAIT) == 0)
+        (void)::kill(sid, SIGTERM);
     int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC};
     size_t len = 0;
     if (::sysctl(mib, 3, nullptr, &len, nullptr, 0) != 0 || len == 0) return;
@@ -2324,6 +2338,43 @@ std::string socket_path() {
 
 } // namespace
 
+// The live USB stick says it is one (packaging/make-live.sh writes this). An installed
+// system never has it, whatever its rc.conf says.
+static const char* g_live_mark = "/etc/freebsdx-live";
+
+// xsessiond_autologin (XSESSIOND_AUTOLOGIN; root's to set): the desktop of the live
+// stick's own person at start, with no password asked. Only on the live stick, only for
+// "live", and their account must be one that may sign in (PAM's account rules: not
+// locked or expired). False: the sign-in screen instead.
+static bool signInUnasked(const std::string& user) {
+    if (struct stat st{}; ::lstat(g_live_mark, &st) != 0 || !S_ISREG(st.st_mode)) {
+        std::fprintf(stderr, "xsessiond: xsessiond_autologin: this isn't the live stick\n");
+        return false;
+    }
+    const auto w = lookup(user);
+    if (user != "live" || !w || w->uid == 0) {
+        std::fprintf(stderr, "xsessiond: xsessiond_autologin: no desktop for \"%s\"\n", user.c_str());
+        return false;
+    }
+    auto desk = std::make_unique<Desk>();
+    desk->s.user = w->login;
+    desk->conv.appdata_ptr = &desk->s;
+    if (g_desktop_test.empty()) {
+        int ret = pam_start("freebsdx", w->login.c_str(), &desk->conv, &desk->s.pamh);
+        if (ret == PAM_SUCCESS) ret = pam_acct_mgmt(desk->s.pamh, 0);
+        if (ret != PAM_SUCCESS) {
+            if (desk->s.pamh) pam_end(desk->s.pamh, ret);
+            std::fprintf(stderr, "xsessiond: xsessiond_autologin: %s may not sign in\n", user.c_str());
+            return false;
+        }
+    }
+    desk->s.authed = true;
+    pickLine(desk->s);
+    std::fprintf(stderr, "xsessiond: signed in without a password (xsessiond_autologin): %s\n", w->login.c_str());
+    g_desks[w->login] = std::move(desk);
+    return true;
+}
+
 int main() {
     // Read env-provided config (socket path, device allowlist) BEFORE scrubbing
     // the environment — scrub_environment() wipes environ, so any getenv()
@@ -2359,6 +2410,7 @@ int main() {
     if (const char* p = ::getenv("XSESSIOND_DESKTOP_TEST"); p && p[0] == '/' && !g_accounts_test.empty()) {
         g_desktop_test = p;
         g_desktop_on = true;
+        if (const char* m = ::getenv("XSESSIOND_LIVE_MARK"); m && m[0] == '/') g_live_mark = ::strdup(m);
         for (char** e = environ; e && *e; ++e)
             if (std::strncmp(*e, "FBX_", 4) == 0) g_desktop_test_env.emplace_back(*e);
         g_desktop_test_env.push_back("XSESSIOND_SOCK=" + path);   // (this one, never the computer's)
@@ -2369,6 +2421,8 @@ int main() {
         const long n = std::strtol(p, &end, 10);
         if (end && *end == '\0' && n >= 1 && n <= 16) g_desktop.setMaxDesktops(static_cast<int>(n));
     }
+    std::string autologin;
+    if (const char* p = ::getenv("XSESSIOND_AUTOLOGIN"); p) autologin = p;
     load_allowed_compositors();
     scrub_environment();
 
@@ -2422,7 +2476,8 @@ int main() {
     ::chmod(path.c_str(), 0666);
 
     if (::listen(lfd, 16) != 0) { std::perror("xsessiond: listen"); return 1; }
-    if (g_desktop_on) g_desktop.start(now_ms());
+    if (g_desktop_on && !autologin.empty() && signInUnasked(autologin)) g_desktop.startSignedIn(autologin, now_ms());
+    else if (g_desktop_on) g_desktop.start(now_ms());
 
     // fd → per-connection Session. unordered_map keeps element *addresses* stable
     // across insert/rehash, which matters: session_authenticate() stashes

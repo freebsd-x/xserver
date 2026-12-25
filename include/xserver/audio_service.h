@@ -112,6 +112,7 @@ private:
     std::atomic<uint32_t> eq_version_{0};
     Listener listener_;                                  // guarded by clients_mutex_
     std::string default_sink_path_{"/dev/dsp"};          // guarded by clients_mutex_
+    std::string no_device_said_;                         // the one the log says cannot be opened
     std::map<std::string, std::string> app_routes_;      // app → /dev/dspN; clients_mutex_
     std::string sink_before_bt_;                         // clients_mutex_
 };

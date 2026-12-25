@@ -34,8 +34,13 @@ load_rc_config $name
 # How many people may be signed in at once, each desktop left running behind
 # while someone else uses the computer (Switch user); 1 turns switching off.
 : ${xsessiond_desktops:="3"}
+# Whose desktop starts at boot with no password asked: "live", on the live USB
+# stick. Anywhere else (no /etc/freebsdx-live) it does nothing. Empty: the
+# sign-in screen, as ever. Signing out brings the sign-in screen.
+: ${xsessiond_autologin:=""}
 xsessiond_env="XSESSIOND_COMPOSITOR=${xsessiond_compositor}"
 checkyesno xsessiond_desktop && xsessiond_env="${xsessiond_env} XSESSIOND_DESKTOP=1 XSESSIOND_DESKTOPS=${xsessiond_desktops}"
+[ -n "${xsessiond_autologin}" ] && xsessiond_env="${xsessiond_env} XSESSIOND_AUTOLOGIN=${xsessiond_autologin}"
 
 pidfile="/var/run/xsessiond.pid"
 procname="/usr/local/bin/xsessiond"

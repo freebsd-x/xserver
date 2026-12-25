@@ -7,6 +7,8 @@
 #include "xserver/event_loop.h"
 #include <gtest/gtest.h>
 #include <chrono>
+#include <thread>
+#include <chrono>
 
 namespace fbx::xserver {
 namespace {
@@ -44,3 +46,22 @@ TEST(EventLoopRearm, EveryTimerStartsAgainAndKeepsFiring) {
 
 }  // namespace
 }  // namespace fbx::xserver
+
+// A stop that comes while the desktop is still starting: run() used to forget it, and the
+// desktop outlived the service that had asked it to end.
+TEST(EventLoopStop, BeforeRunIsntLost) {
+    fbx::xserver::EventLoop loop;
+    int ticks = 0;
+    ASSERT_TRUE(loop.addTimer(1, 200, [&] { if (++ticks == 5) loop.stop(); }));   // (so a lost one ends too)
+    loop.stop();
+    loop.run();
+    EXPECT_EQ(ticks, 0);
+}
+
+TEST(EventLoopStop, WakesASleepingLoop) {
+    fbx::xserver::EventLoop loop;
+    std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); loop.stop(); });
+    loop.run();                                       // (nothing else would ever wake it)
+    later.join();
+    SUCCEED();
+}

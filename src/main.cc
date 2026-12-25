@@ -592,6 +592,7 @@ int main(int argc, char** argv) {
     if (!loop_res) return 1;
     std::shared_ptr<EventLoop> loop = std::move(loop_res.value());
     g_loop = loop;
+    if (g_stop_signal != 0) loop->stop();         // (it came before there was a loop to stop)
 
     // xsession stop / restart: shut down as on SIGTERM; a restart exits with
     // kRestartExitCode, which fbx-startx starts the desktop again on.
