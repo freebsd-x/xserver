@@ -135,6 +135,14 @@ compositor_core_srcs = files(
   '../../../sdk/xrender/src/svg_engine.cc',
   # Wayland bridge
   '../../wayland-bridge/src/wayland_bridge.cc',
+  '../../wayland-bridge/src/bridge_data_device.cc',
+  '../../wayland-bridge/src/bridge_dmabuf.cc',
+  '../../wayland-bridge/src/bridge_input.cc',
+  '../../wayland-bridge/src/bridge_layer_shell.cc',
+  '../../wayland-bridge/src/bridge_output.cc',
+  '../../wayland-bridge/src/bridge_session.cc',
+  '../../wayland-bridge/src/bridge_surface.cc',
+  '../../wayland-bridge/src/bridge_xdg_shell.cc',
   '../../wayland-bridge/src/clipboard.cc',
 )
 
