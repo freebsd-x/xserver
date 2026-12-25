@@ -85,6 +85,7 @@ endforeach
 compositor_shader_files = files(
   '../shaders/blit.vert',
   '../shaders/blit.frag',
+  '../shaders/blit_plain.frag',
   '../shaders/blur_h.frag',
   '../shaders/blur_v.frag',
   '../shaders/path.vert',

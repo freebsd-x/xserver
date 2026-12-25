@@ -40,6 +40,7 @@ VulkanCompositor::VulkanCompositor(VulkanCompositor&& other) noexcept
       pipeline_layout_flat_(std::exchange(other.pipeline_layout_flat_, VK_NULL_HANDLE)),
       graphics_pipeline_(std::exchange(other.graphics_pipeline_, VK_NULL_HANDLE)),
       exact_pipeline_(std::exchange(other.exact_pipeline_, VK_NULL_HANDLE)),
+      plain_pipeline_(std::exchange(other.plain_pipeline_, VK_NULL_HANDLE)),
       path_pipeline_(std::exchange(other.path_pipeline_, VK_NULL_HANDLE)),
       solid_pipeline_(std::exchange(other.solid_pipeline_, VK_NULL_HANDLE)),
       rounded_pipeline_(std::exchange(other.rounded_pipeline_, VK_NULL_HANDLE)),
@@ -71,6 +72,7 @@ VulkanCompositor& VulkanCompositor::operator=(VulkanCompositor&& other) noexcept
         pipeline_layout_flat_ = std::exchange(other.pipeline_layout_flat_, VK_NULL_HANDLE);
         graphics_pipeline_ = std::exchange(other.graphics_pipeline_, VK_NULL_HANDLE);
         exact_pipeline_ = std::exchange(other.exact_pipeline_, VK_NULL_HANDLE);
+        plain_pipeline_ = std::exchange(other.plain_pipeline_, VK_NULL_HANDLE);
         path_pipeline_ = std::exchange(other.path_pipeline_, VK_NULL_HANDLE);
         solid_pipeline_ = std::exchange(other.solid_pipeline_, VK_NULL_HANDLE);
         rounded_pipeline_ = std::exchange(other.rounded_pipeline_, VK_NULL_HANDLE);
@@ -138,6 +140,7 @@ VulkanCompositor::~VulkanCompositor() noexcept {
         if (graphics_pipeline_) vkDestroyPipeline(device_, graphics_pipeline_, nullptr);
         freeCoverageBuffer();
         if (exact_pipeline_) vkDestroyPipeline(device_, exact_pipeline_, nullptr);
+        if (plain_pipeline_) vkDestroyPipeline(device_, plain_pipeline_, nullptr);
         if (path_pipeline_) vkDestroyPipeline(device_, path_pipeline_, nullptr);
         if (solid_pipeline_) vkDestroyPipeline(device_, solid_pipeline_, nullptr);
         if (rounded_pipeline_) vkDestroyPipeline(device_, rounded_pipeline_, nullptr);
@@ -400,6 +403,8 @@ std::expected<void, VulkanError> VulkanCompositor::setupPipeline() noexcept {
         const VkSpecializationInfo constants{1, &entry, sizeof(exact), &exact};
         exact_pipeline_ = createPipe("freebsdx.p/blit.vert.spv", "freebsdx.p/blit.frag.spv",
                                      VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_, &constants);
+        plain_pipeline_ = createPipe("freebsdx.p/blit.vert.spv", "freebsdx.p/blit_plain.frag.spv",
+                                     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_);
     }
     path_pipeline_ = createPipe("freebsdx.p/path.vert.spv", "freebsdx.p/path.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, pipeline_layout_flat_);
     solid_pipeline_ = createPipe("freebsdx.p/solid.vert.spv", "freebsdx.p/solid.frag.spv", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false, pipeline_layout_flat_);
@@ -434,7 +439,7 @@ std::expected<void, VulkanError> VulkanCompositor::createTarget(size_t output_id
     const VkFormat target_fmt = hdr ? VK_FORMAT_A2R10G10B10_UNORM_PACK32
                                     : VK_FORMAT_B8G8R8A8_UNORM;
 
-    VkImageCreateInfo ri{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,0,0,VK_IMAGE_TYPE_2D,render_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImageCreateInfo ri{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,0,0,VK_IMAGE_TYPE_2D,render_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
     VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,&ei,0,VK_IMAGE_TYPE_2D,target_fmt,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_LINEAR,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_SHARING_MODE_EXCLUSIVE,0,0,VK_IMAGE_LAYOUT_UNDEFINED};
     VkExportMemoryAllocateInfo ex{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,0,VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
@@ -1025,6 +1030,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         }
     }
     const bool partial = rects.size() != 1 || rects[0] != whole;
+    if (software_ && !checking_damage_) lookAtMoved(windows, rects, ws.getOutputScale(output_idx));
     makeTitleGlyphs(windows);
 
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,0,command_pool_,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
@@ -1177,7 +1183,8 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                 sx == std::round(sx) && sy == std::round(sy) &&
                 w.size_.width_ * scale == static_cast<float>(w.frame_w_) &&
                 w.size_.height_ * scale == static_cast<float>(w.frame_h_);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, exact ? exact_pipeline_ : graphics_pipeline_);
+            const bool plain = exact && plain_pipeline_ != VK_NULL_HANDLE && pc[7] == 1.0f && pc[9] == 0.0f;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plain ? plain_pipeline_ : exact ? exact_pipeline_ : graphics_pipeline_);
             vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40, pc);
             if (w.clip_w_ > 0.0f) {
                 // Only a part of it (the desktop's popups, lifted over the windows): the
@@ -1209,7 +1216,41 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                 }
                 vkCmdSetScissor(cmd, 0, 1, &scissor);
             } else {
-                vkCmdDraw(cmd, 4, 1, 0, 0);
+                // A solid one is copied, not drawn: a CPU does that many times faster. Not its
+                // top where the corners are round, nor a little of it (it stops the pass).
+                const PixelRect at{static_cast<int32_t>(sx), static_cast<int32_t>(sy),
+                                   static_cast<int32_t>(sx) + static_cast<int32_t>(w.frame_w_), static_cast<int32_t>(sy) + static_cast<int32_t>(w.frame_h_)};
+                PixelRect body{std::max(at.x0, rect.x0), std::max(at.y0 + static_cast<int32_t>(pc[9] * 0.5f), rect.y0),
+                               std::min(at.x1, rect.x1), std::min(at.y1, rect.y1)};
+                const auto solid = solid_.find(w.surface_id_);
+                // (The check of what was drawn draws it, to compare.)
+                const bool copied = exact && !high_contrast_ && !checking_damage_ && w.opacity_ == 1.0f && body.area() >= kWorthCopying &&
+                                    solid != solid_.end() && solid->second.yes && solid->second.image == w.surface_image_;
+                if (!copied) {
+                    vkCmdDraw(cmd, 4, 1, 0, 0);
+                } else {
+                    if (const PixelRect top{body.x0, std::max(at.y0, rect.y0), body.x1, body.y0}; !top.empty()) {
+                        const VkRect2D only{{top.x0, top.y0}, {static_cast<uint32_t>(top.x1 - top.x0), static_cast<uint32_t>(top.y1 - top.y0)}};
+                        vkCmdSetScissor(cmd, 0, 1, &only);
+                        vkCmdDraw(cmd, 4, 1, 0, 0);
+                        vkCmdSetScissor(cmd, 0, 1, &scissor);
+                    }
+                    vkCmdEndRenderPass(cmd);
+                    const auto between = [&](VkPipelineStageFlags from, VkAccessFlags wrote, VkPipelineStageFlags to, VkAccessFlags uses) {
+                        const VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, wrote, uses, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, ot.render_image[buf_idx], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                        vkCmdPipelineBarrier(cmd, from, to, 0, 0, nullptr, 0, nullptr, 1, &b);
+                    };
+                    between(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                    const VkImageCopy part{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {body.x0 - at.x0, body.y0 - at.y0, 0},
+                                           {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {body.x0, body.y0, 0},
+                                           {static_cast<uint32_t>(body.x1 - body.x0), static_cast<uint32_t>(body.y1 - body.y0), 1}};
+                    vkCmdCopyImage(cmd, w.surface_image_, VK_IMAGE_LAYOUT_GENERAL, ot.render_image[buf_idx], VK_IMAGE_LAYOUT_GENERAL, 1, &part);
+                    between(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                    rpb.renderPass = render_pass_load_;   // on, over what's there
+                    vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
+                }
             }
             if (!w.is_shell_ && decorator_) {
                 // Decorator SSD chrome is positioned relative to the content rect,
@@ -1484,6 +1525,9 @@ bool VulkanCompositor::readSurface(VkImage image, const PixelRect& r) noexcept {
 // looked at has none, and is drawn whole.
 void VulkanCompositor::lookAtShell(const WindowStack& ws) noexcept {
     const auto& windows = ws.getWindows();
+    std::erase_if(solid_, [&](const auto& s) {
+        return std::ranges::none_of(windows, [&](const Window& w) {
+            return w.surface_id_ == s.first && !w.damage_full_ && w.damage_size_.width_ <= 0; }); });
     std::erase_if(coverage_, [&](const auto& c) {
         return std::ranges::none_of(windows, [&](const Window& w) { return w.surface_id_ == c.first && w.is_shell_; }); });
     for (const Window& w : windows) {
@@ -1506,6 +1550,28 @@ void VulkanCompositor::lookAtShell(const WindowStack& ws) noexcept {
             c.update(r, static_cast<const uint32_t*>(coverage_mapped_), static_cast<size_t>(r.x1 - r.x0));
         else
             coverage_.erase(w.surface_id_);
+    }
+}
+
+// Learn which windows are solid: only one that's drawn again much as it was (it moves, or
+// something does over it), as looking at all of it costs about what drawing it does.
+void VulkanCompositor::lookAtMoved(const std::vector<Window>& windows, const std::vector<PixelRect>& rects, float scale) noexcept {
+    for (const Window& w : windows) {
+        if (w.is_shell_ || w.surface_image_ == VK_NULL_HANDLE || w.opacity_ != 1.0f || w.damage_full_ || w.damage_size_.width_ > 0) continue;
+        if (const auto s = solid_.find(w.surface_id_); s != solid_.end() && s->second.image == w.surface_image_) continue;
+        const auto image = descriptor_sets_.find(w.surface_image_);
+        if (image == descriptor_sets_.end() || !image->second.readable_) continue;
+        const PixelRect at = pixelRect(w.position_.x_, w.position_.y_, w.size_.width_, w.size_.height_, scale);
+        int64_t drawn = 0;
+        for (const PixelRect& r : rects)
+            drawn += PixelRect{std::max(at.x0, r.x0), std::max(at.y0, r.y0), std::min(at.x1, r.x1), std::min(at.y1, r.y1)}.area();
+        if (drawn < kWorthCopying) continue;
+        const PixelRect all{0, 0, static_cast<int32_t>(w.frame_w_), static_cast<int32_t>(w.frame_h_)};
+        if (all.empty() || !readSurface(w.surface_image_, all)) continue;
+        const auto* px = static_cast<const uint32_t*>(coverage_mapped_);
+        uint32_t every = 0xff000000u;
+        for (int64_t i = 0; i < all.area(); ++i) every &= px[i];
+        solid_[w.surface_id_] = {w.surface_image_, every == 0xff000000u};
     }
 }
 

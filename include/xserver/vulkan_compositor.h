@@ -351,6 +351,7 @@ private:
     VkPipelineLayout pipeline_layout_flat_{VK_NULL_HANDLE};
     VkPipeline graphics_pipeline_{VK_NULL_HANDLE};
     VkPipeline exact_pipeline_{VK_NULL_HANDLE};   // graphics_pipeline_, pixel for pixel (software only)
+    VkPipeline plain_pipeline_{VK_NULL_HANDLE};   // the same with no effects: only the pixels
     VkPipeline path_pipeline_{VK_NULL_HANDLE};
     VkPipeline solid_pipeline_{VK_NULL_HANDLE};
     VkPipeline rounded_pipeline_{VK_NULL_HANDLE};
@@ -377,6 +378,12 @@ private:
     void*          coverage_mapped_{nullptr};
     VkDeviceSize   coverage_size_{0};
     void lookAtShell(const WindowStack& ws) noexcept;
+    // Whether all of a window's picture is solid (software only), by surface: it's copied
+    // then, not drawn. Known only while its content stays as it is.
+    static constexpr int64_t kWorthCopying = 128 * 1024;   // pixels: fewer are drawn
+    struct Solid { VkImage image; bool yes; };
+    std::unordered_map<uint32_t, Solid> solid_;
+    void lookAtMoved(const std::vector<Window>& windows, const std::vector<PixelRect>& rects, float scale) noexcept;
     bool readSurface(VkImage image, const PixelRect& r) noexcept;   // into coverage_buffer_
     void freeCoverageBuffer() noexcept;
 
