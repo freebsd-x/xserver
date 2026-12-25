@@ -1131,6 +1131,8 @@ void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
     case 19: case 22: case 27: case 31: // V-resize (↑↓): n/s/ns/row_resize
         DrawVResize(pixels, stride, kCursorSize, sc, hot_x, hot_y);
         break;
+    case 35: // none (nothing drawn)
+        break;
     default: // arrow — anti-aliased, floating-point scale
         DrawArrow(pixels, stride, kCursorSize, scale, hot_x, hot_y);
         break;

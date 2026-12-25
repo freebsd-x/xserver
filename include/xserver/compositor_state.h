@@ -125,6 +125,7 @@ extern uint32_t focused_surface;
 extern uint32_t g_focus_before_grab;   // the window that had it before the shell; it gets it back when a popup closes
 void focusShell() noexcept;
 extern uint32_t g_cursor_shape;
+extern bool g_cursor_shape_ours;     // set here (an edge, a drag), not by the app under the pointer
 extern float g_cursor_size_factor;
 // Reduce motion (an accessibility setting): windows open, close, move and
 // switch without animating.

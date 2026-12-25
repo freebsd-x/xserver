@@ -301,16 +301,14 @@ void processPointerMotion(CompositorContext& c) noexcept {
         g_hover_surface = hov;
         // Over the bare desktop no app owns the cursor, so it must revert to
         // the default arrow — otherwise a cursor a client last set (e.g. an
-        // I-beam/hand/wait in shapes 2..11, or a lingering server-owned DnD
-        // 12..14 or grab/resize 17..31 cursor) stays stuck there. Also reset
-        // when crossing onto a new surface.
-        if (!hit || crossed ||
-            (g_cursor_shape >= 12 && g_cursor_shape <= 14) ||
-            (g_cursor_shape >= 17 && g_cursor_shape <= 31))
-            want = 1;
+        // I-beam) or one of ours (a drag's, an edge's) stays stuck there. Also
+        // reset when crossing onto a new surface. (One the app itself asked for
+        // stays, a closed hand or an edge's arrows too.)
+        if (!hit || crossed || g_cursor_shape_ours) want = 1;
     }
     if (want != g_cursor_shape) {
         g_cursor_shape = want;
+        g_cursor_shape_ours = true;
         if (drm_ptr) drm_ptr->setCursorShape(want, window_stack.getOutputScale(0) * g_cursor_size_factor);
     }
 

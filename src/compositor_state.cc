@@ -503,6 +503,7 @@ void focusShell() noexcept {
 // default arrow). Tracked so hover feedback only re-rasterizes on an actual
 // change instead of on every pointer-motion event.
 uint32_t g_cursor_shape = 1;
+bool g_cursor_shape_ours = true;
 
 // User cursor-size multiplier (com.freebsdx.CursorSize): 0.75/1.0/1.5 for
 // Small/Medium/Large. Combined with the output (HiDPI) scale when rasterising the
