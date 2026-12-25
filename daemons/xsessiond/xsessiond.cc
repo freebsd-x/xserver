@@ -453,8 +453,10 @@ int32_t ejectUsb(const std::string& arg, uid_t caller_uid) {
     // All of them or none: nothing is unmounted if one may not be.
     for (const auto& m : mounts)
         if (!usbeject::mayUnmount(m.f_mntonname, m.f_owner, caller_uid)) return -EPERM;
-    for (auto m = mounts.rbegin(); m != mounts.rend(); ++m)   // the last mounted first
+    for (auto m = mounts.rbegin(); m != mounts.rend(); ++m) {   // the last mounted first
         if (::unmount(m->f_mntonname, 0) != 0) return -errno;
+        if (usbeject::ownFolder(m->f_mntonname, m->f_mntfromname)) ::rmdir(m->f_mntonname);   // (only if it's empty)
+    }
 
     for (const auto& d : disks) {
         if (d.compare(0, 2, "cd") == 0) continue;   // (geom has it open only while mounted)

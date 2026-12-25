@@ -122,4 +122,12 @@ inline bool mayUnmount(std::string_view where, uint32_t mounted_by, uint32_t ask
     return where == "/mnt" || where.substr(0, 5) == "/mnt/" || where.substr(0, 7) == "/media/";
 }
 
+// Is `where` the folder that disk.mount made for it (/media/da0s1 for /dev/da0s1)? That one goes
+// with it, once it's empty; a folder somebody else made stays.
+inline bool ownFolder(std::string_view where, std::string_view from) {
+    if (from.substr(0, 5) != "/dev/" || where.substr(0, 7) != "/media/") return false;
+    const std::string_view name = from.substr(5);
+    return !name.empty() && name != "." && name != ".." && name.find('/') == std::string_view::npos && where.substr(7) == name;
+}
+
 }  // namespace fbx::xserver::usbeject

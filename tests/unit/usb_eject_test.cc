@@ -59,6 +59,17 @@ TEST(UsbEject, ADiskInUseStaysOn) {
     EXPECT_FALSE(idleMode("")) << "no answer isn't a yes";
 }
 
+TEST(UsbEject, OnlyTheFolderMadeForItGoesWithIt) {
+    EXPECT_TRUE(ownFolder("/media/da0", "/dev/da0"));
+    EXPECT_TRUE(ownFolder("/media/da0s1", "/dev/da0s1"));
+    for (const char* other : {"/media/STICK", "/media/da0s1", "/media/da0/", "/media/da0/x", "/media/", "/media", "/mnt", "/mnt/da0", "/home/me/da0", ""})
+        EXPECT_FALSE(ownFolder(other, "/dev/da0")) << other;
+    EXPECT_FALSE(ownFolder("/media/ufs/data", "/dev/ufs/data"));
+    EXPECT_FALSE(ownFolder("/media/..", "/dev/.."));
+    EXPECT_FALSE(ownFolder("/media/", "/dev/"));
+    EXPECT_FALSE(ownFolder("/media/da0", "da0"));
+}
+
 TEST(UsbEject, SystemFilesystemsAreNeverUnmounted) {
     for (const char* sys : {"/", "/usr", "/boot/efi", "/home", "/var", "/mntx", "/media", "/mediafiles/x", ""}) {
         EXPECT_FALSE(mayUnmount(sys, 0, 1001)) << sys;
