@@ -63,6 +63,17 @@ struct Step {
     std::string path, text;           // Write: under the target; the whole file, 0644 root:wheel
 };
 
+// ── The graphics driver ──
+
+// kld_list for a display chip (its PCI numbers; 0: none found). Our Intel driver where it is
+// proven, on Kaby Lake (59xx: 7th generation, and the 8th's UHD 620); the plain one draws on
+// what the firmware set up, on any other. It comes after the Intel one, too: it takes the
+// screen if that one can't, and steps aside if it can.
+inline std::vector<std::string> driversFor(uint32_t vendor, uint32_t device) {
+    if (vendor == 0x8086 && (device >> 8) == 0x59) return {"xdrm", "xdrm_intel", "xdrm_fb"};
+    return {"xdrm", "xdrm_fb"};
+}
+
 // ── The answers ──
 
 inline bool plainWord(std::string_view s, std::string_view also) {
@@ -156,6 +167,18 @@ inline std::vector<std::string> problems(const Answers& a, const std::vector<Dis
     return out;
 }
 
+// ── Recovery ──
+
+// Room for a partition to repair the system from: the live stick's own system without its
+// packages (1.5 GB), and what a reinstall downloads. A small disk has none.
+inline uint64_t recoveryBytes(uint64_t disk) { return disk >= 20'000'000'000 ? 3 * kGiB : 0; }
+
+// What of the live stick's system isn't Recovery's: the packages to install, what its person
+// did, what says it's the stick, what is this start's, and what must differ between two systems.
+inline constexpr std::array<std::string_view, 14> kNotForRecovery{
+    "/usr/local/share/freebsdx-live", "/etc/freebsdx-live", "/etc/rc\\.local.*", "/etc/hostid", "/etc/machine-id", "/etc/ssh/ssh_host_.*",
+    "/firstboot", "/home/live/.*", "/var/log/.*", "/var/run/.*", "/var/tmp/.*", "/var/cache/pkg/.*", "/var/crash/.*", "/tmp/.*"};
+
 // ── The plan ──
 
 // As much as the memory, 2 to 8 GB, and never more than a tenth of the disk.
@@ -184,21 +207,22 @@ inline std::vector<Step> plan(const Answers& a) {
     say = "Preparing the disk";
     run({"/sbin/gpart", "destroy", "-F", a.disk}, true);                 // (nothing on it yet: fails)
     run({"/sbin/gpart", "create", "-s", "gpt", a.disk});
-    int n = 0;
-    const auto part = [&](const char* type, const char* label, const std::string& size) {
-        std::vector<std::string> v{"/sbin/gpart", "add", "-t", type, "-a", "1m", "-l", label};
+    // The numbers matter: the loader starts the first partition, by number, that has a system on
+    // it. So Recovery's comes after the system's, wherever it lies on the disk (before it, so that
+    // the system has all the rest), and is started by itself only when there is no system to start.
+    const auto part = [&](int n, const char* type, const char* label, const std::string& size) {
+        std::vector<std::string> v{"/sbin/gpart", "add", "-i", std::to_string(n), "-t", type, "-a", "1m", "-l", label};
         if (!size.empty()) { v.emplace_back("-s"); v.push_back(size); }
         v.push_back(a.disk);
         run(std::move(v));
-        return dev + "p" + std::to_string(++n);
+        return dev + "p" + std::to_string(n);
     };
-    const std::string efi = part("efi", "fbx-efi", "260m");
-    part("freebsd-boot", "fbx-boot", "512k");
-    const std::string boot_index = std::to_string(n);
-    if (a.recovery_bytes > 0) part("freebsd-ufs", "fbx-recovery", mb(a.recovery_bytes));
-    const std::string swap = part("freebsd-swap", "fbx-swap", mb(swapBytes(a.memory, a.disk_bytes)));
-    const std::string system = part("freebsd-zfs", "fbx-system", "");
-    run({"/sbin/gpart", "bootcode", "-b", "/boot/pmbr", "-p", "/boot/gptzfsboot", "-i", boot_index, a.disk});
+    const std::string efi = part(1, "efi", "fbx-efi", "260m");
+    part(2, "freebsd-boot", "fbx-boot", "512k");
+    const std::string recovery = a.recovery_bytes > 0 ? part(5, "freebsd-ufs", "fbx-recovery", mb(a.recovery_bytes)) : "";
+    const std::string swap = part(3, "freebsd-swap", "fbx-swap", mb(swapBytes(a.memory, a.disk_bytes)));
+    const std::string system = part(4, "freebsd-zfs", "fbx-system", "");
+    run({"/sbin/gpart", "bootcode", "-b", "/boot/pmbr", "-p", "/boot/gptzfsboot", "-i", "2", a.disk});
     run({"/sbin/newfs_msdos", "-F", "32", "-c", "1", "-L", "EFISYS", efi});
 
     // bsdinstall's layout: boot environments under ROOT, and what should outlive
@@ -254,7 +278,10 @@ inline std::vector<Step> plan(const Answers& a) {
     run({"/usr/sbin/efibootmgr", "-a", "-c", "-l", t + "/boot/efi/EFI/freebsd/loader.efi", "-L", "FreeBSD-X"}, true);
     write("/etc/fstab", "# Device\tMountpoint\tFStype\tOptions\tDump\tPass\n" +
                             efi + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" + swap + "\tnone\tswap\tsw\t0\t0\n");
-    write("/boot/loader.conf", "zfs_load=\"YES\"\n");
+    // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)
+    const bool intel = std::ranges::find(a.drivers, "xdrm_intel") != a.drivers.end();
+    write("/boot/loader.conf", std::string("zfs_load=\"YES\"\n") +
+          (intel ? "hw.xdrm_intel.gt=\"1\"\nhw.xdrm_intel.panel_off=\"1\"\n" : ""));
 
     say = "Setting it up";
     std::string klds;
@@ -275,6 +302,49 @@ inline std::vector<Step> plan(const Answers& a) {
     else run({"/usr/sbin/pw", "-R", t, "usermod", "-n", "root", "-h", "-"});
     write("/usr/local/etc/freebsdx/first-start", "locale=" + a.locale + "\nkeyboard=" + a.keyboard + "\n");
 
+    if (a.recovery_bytes > 0) {
+        // The system this runs from, copied. The file that says it's Recovery is written last:
+        // the boot menu offers nothing that isn't whole.
+        say = "Making the recovery partition";
+        const std::string at = t + "/mnt", home = "/mnt/home/live";
+        run({"/sbin/newfs", "-U", "-L", "FBXRECOVERY", recovery});
+        run({"/bin/mkdir", "-p", at, t + "/boot/lua"});
+        run({"/sbin/mount", "-t", "ufs", recovery, at});
+        std::vector<std::string> copy{"/bin/pax", "-rw", "-X", "-pe"};
+        for (const auto no : kNotForRecovery) { copy.emplace_back("-s"); copy.push_back("|^" + std::string(no) + "$||"); }
+        // (A folder left out, and all that's in it.)
+        copy.emplace_back("-s"); copy.push_back("|^" + std::string(kNotForRecovery[0]) + "/.*||");
+        copy.emplace_back("/"); copy.push_back(at);
+        run(std::move(copy));
+        run({"/bin/mkdir", "-p", at + "/var/run/dhclient", at + "/var/run/wpa_supplicant", at + "/var/run/ppp", at + "/var/run/dbus"});
+        write("/mnt/etc/fstab", "/dev/gpt/fbx-recovery\t/\tufs\trw,noatime\t1\t1\ntmpfs\t/tmp\ttmpfs\trw,mode=1777\t0\t0\n");
+        write("/mnt/boot/loader.conf", "vfs.root.mountfrom=\"ufs:/dev/gpt/fbx-recovery\"\n");
+        write("/mnt/etc/rc.conf", "hostname=\"recovery\"\nifconfig_DEFAULT=\"DHCP\"\nbackground_dhclient=\"YES\"\n"
+                                  "kld_list=\"" + klds + "\"\nsendmail_enable=\"NONE\"\n"
+                                  "xsessiond_enable=\"YES\"\nxsessiond_desktop=\"YES\"\n"
+                                  "xsessiond_compositor=\"/usr/local/bin/freebsdx\"\nxsessiond_autologin=\"live\"\n");
+        // Its person's desktop: Recovery opens by itself, in the language and with the keys chosen.
+        const size_t colon = a.keyboard.find(':');
+        write(home + "/.config/freebsd-x/config", "screenlock.enabled=0\nscreenlock.timeout=0\n"
+              "shell.pinned=com.freebsdx.recovery,com.freebsdx.files,com.freebsdx.browser,com.freebsdx.settings\n"
+              "keymap.layout=" + a.keyboard.substr(0, colon) + "\nkeymap.variant=" +
+              (colon == std::string::npos ? std::string{} : a.keyboard.substr(colon + 1)) + "\n");
+        write(home + "/.config/autostart/freebsdx-com.freebsdx.recovery.desktop", "[Desktop Entry]\nType=Application\nName=Recovery\n"
+              "Exec=/usr/local/bin/recovery\nX-FreeBSDX-App=com.freebsdx.recovery\n");
+        write(home + "/.local/share/freebsdx/desktop/locale", a.locale + "\n");
+        run({"/usr/sbin/chown", "-R", "live:live", t + home});
+        run({"/bin/chmod", "0700", t + home + "/.config", t + home + "/.config/freebsd-x"});
+        // Nobody's password is known there: the live stick's is no secret.
+        run({"/usr/sbin/pw", "-R", at, "usermod", "-n", "live", "-h", "-"});
+        run({"/usr/sbin/pw", "-R", at, "usermod", "-n", "root", "-h", "-"});
+        run({"/usr/sbin/tzsetup", "-s", "-C", at, a.timezone});        // (Recovery's clock, the same way)
+        if (a.clock_local) write("/mnt/etc/wall_cmos_clock", "");
+        write("/mnt/etc/freebsdx-recovery", "");
+        run({"/sbin/umount", at});
+        // The boot menu's line for it, and Recovery by itself when the system didn't come up twice.
+        run({"/bin/cp", t + "/usr/local/share/freebsdx/boot/local.lua", t + "/boot/lua/local.lua"});
+    }
+
     say = "Finishing";
     run({"/sbin/umount", t + "/dev"});
     run({"/sbin/umount", t + "/boot/efi"});
@@ -285,7 +355,7 @@ inline std::vector<Step> plan(const Answers& a) {
 // After a step that failed, or Cancel: let go of the disk. Each may fail.
 inline std::vector<std::vector<std::string>> letGo() {
     const std::string t(kTarget);
-    return {{"/sbin/umount", "-f", t + "/dev"}, {"/sbin/umount", "-f", t + "/boot/efi"},
+    return {{"/sbin/umount", "-f", t + "/mnt"}, {"/sbin/umount", "-f", t + "/dev"}, {"/sbin/umount", "-f", t + "/boot/efi"},
             {"/sbin/zpool", "export", "-f", std::string(kPool)}};
 }
 

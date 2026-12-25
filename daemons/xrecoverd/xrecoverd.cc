@@ -1,0 +1,241 @@
+// xrecoverd: Recovery's root helper. xsessiond starts it, on the recovery partition only.
+//
+//   xrecoverd look                finds the installed system, and who may manage it
+//   xrecoverd unlock  < login\npassword    is that one of them? Then what else there is
+//   xrecoverd run     < what=…    one action (recovery_plan.h), after an unlock that was right
+//
+// In /var/run: freebsdx-recovery (how it goes), .list (what was found: readRows()) and .open
+// (there was a right unlock since the computer started). What was run: the log. No password is
+// in any of them. SIGTERM stops a run. It refuses to do anything unless this system is Recovery
+// (/etc/freebsdx-recovery): on an installed one its pool is the running system's.
+//
+// Tests (never root): FBX_RECOVERY_DRY, a folder with a master.passwd and a group in it. All
+// is kept there, and no command is run.
+#include "xserver/install_ops.h"
+#include "xserver/recovery_plan.h"
+
+#include <strings.h>
+#include <sys/file.h>
+
+using namespace fbx::xserver;
+using namespace fbx::xserver::recovery;
+using install::Status;
+
+namespace {
+
+constexpr const char* kMark = "/etc/freebsdx-recovery";
+constexpr const char* kPackages = "/usr/local/share/freebsdx-recovery/repos";
+
+std::string g_dry;                                              // FBX_RECOVERY_DRY
+std::string at(const char* name) { return (g_dry.empty() ? "/var/run" : g_dry) + "/freebsdx-recovery" + name; }
+
+// Once the computer starts something else, it's done: a cancel after that changes nothing.
+class Ops final : public install::RealOps {
+public:
+    using RealOps::RealOps;
+    bool cancelled() override { return !settled_ && RealOps::cancelled(); }
+    int run(const std::vector<std::string>& argv, const std::string& input, const std::function<void(std::string_view)>& line) override {
+        const int rc = g_dry.empty() ? RealOps::run(argv, input, line) : dry(argv, line);
+        if (rc == 0 && argv.size() == 5 && argv[3] == "activate") settled_ = true;
+        return rc;
+    }
+    // What a command prints; what it's asked is in the log, what it says isn't.
+    std::string say(const std::vector<std::string>& argv) {
+        if (!g_dry.empty()) {
+            const std::string e = kEnvs;
+            if (argv[1] == "get") return e + "/default\n";
+            if (argv[1] == "list") return e + "\n" + e + "/default\n" + e + "/freebsdx-1.0.0.202612242210\n" + e + "/before-try\n";
+            if (++looks_ < 4) return "scan: scrub in progress\n " + std::to_string(looks_ * 20) + ".5% done\nerrors: No known data errors\n";
+            return "scan: scrub repaired 0B with 0 errors\nerrors: No known data errors\n";
+        }
+        std::string out;
+        if (RealOps::run(argv, {}, [&](std::string_view l) { out.append(l).append("\n"); }) != 0) out.clear();
+        return out;
+    }
+
+private:
+    int dry(const std::vector<std::string>& argv, const std::function<void(std::string_view)>& line) {
+        const auto wait = [] { const timespec t{0, 60'000'000}; (void)::nanosleep(&t, nullptr); };
+        const bool big = std::ranges::find(argv, "install") != argv.end();
+        for (int i = 1; big && i <= 40 && !cancelled(); ++i) { line("[" + std::to_string(i) + "/40] Extracting made-up-" + std::to_string(i)); wait(); }
+        return 0;
+    }
+    bool settled_ = false;
+    int looks_ = 0;
+};
+
+bool all(const std::vector<Step>& steps, Ops& ops) {
+    for (const auto& s : steps)
+        if (ops.run(s.argv, s.input, [](std::string_view) {}) != 0 && !s.may_fail) return false;
+    return true;
+}
+void closeAll(Ops& ops) { (void)all(recovery::close(), ops); }
+
+std::string whole(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return {};
+    std::string s = install::everythingFrom(fd);
+    ::close(fd);
+    return s;
+}
+
+// Which system starts: from the pool, brought in with nothing of it mounted.
+std::string now(Ops& ops) {
+    const auto o = recovery::open("default", false);            // (its first two: the folder, the pool)
+    if (!all({o[0], o[1]}, ops)) return {};
+    return bootEnv(ops.say({"/sbin/zpool", "get", "-H", "-o", "value", "bootfs", std::string(install::kPool)}));
+}
+// Its people. The pool is in, the system read-only at kSystem after this.
+std::vector<Person> peopleOf(const std::string& env, Ops& ops) {
+    const auto o = recovery::open(env, false);
+    if (o.empty() || !all({o[2]}, ops)) return {};
+    const std::string etc = g_dry.empty() ? std::string(kSystem) + "/etc" : g_dry;
+    std::string passwd = whole(etc + "/master.passwd");
+    auto p = people(passwd, whole(etc + "/group"));
+    ::explicit_bzero(passwd.data(), passwd.size());
+    return p;
+}
+
+// (A tab or a line end in a name would be another field.)
+std::string plain(std::string s) { std::ranges::replace_if(s, [](char c) { return static_cast<unsigned char>(c) < 0x20; }, ' '); return s; }
+
+// The desktop reads it: whole, or as it was.
+bool found(const std::string& rows) {
+    const std::string to = at(".list"), tmp = to + ".new";
+    (void)::unlink(tmp.c_str());
+    return install::writeWhole(tmp, rows, 0644, O_EXCL) && std::rename(tmp.c_str(), to.c_str()) == 0;
+}
+
+int look(Ops& ops) {
+    const auto env = now(ops);
+    const auto all = env.empty() ? std::vector<Person>{} : peopleOf(env, ops);
+    closeAll(ops);
+    std::string rows;
+    for (const auto& p : all)
+        if (administrator(all, p.login)) rows += "admin\t" + p.login + "\t" + plain(p.full_name) + "\n";
+    return !all.empty() && found(rows) ? 0 : 1;
+}
+
+int unlock(Ops& ops) {
+    std::string said = install::everythingFrom(STDIN_FILENO);
+    const auto key = readKey(said);
+    if (!key) { ::explicit_bzero(said.data(), said.size()); return 1; }
+    const std::string login(key->login);
+    const auto env = now(ops);
+    const auto all = env.empty() ? std::vector<Person>{} : peopleOf(env, ops);
+    const Person* const p = administrator(all, login);
+    // (Someone who isn't there takes as long as someone who is.)
+    const char* const made = ::crypt(key->password.data(), p ? p->hash.c_str() : "$6$nobodynobody$");
+    const bool right = p && made && p->hash.size() == std::strlen(made) &&
+                       ::timingsafe_bcmp(made, p->hash.data(), p->hash.size()) == 0;
+    ::explicit_bzero(said.data(), said.size());
+    std::vector<std::string> there;
+    if (right) there = envs(ops.say({"/sbin/zfs", "list", "-H", "-o", "name", "-d", "1", "-S", "creation", kEnvs}));
+    closeAll(ops);
+    if (!right) { ::sleep(2); return 1; }                       // (not to be tried by the thousand)
+    std::string rows;
+    for (const auto& q : all) rows += "person\t" + q.login + "\t" + plain(q.full_name) + "\n";
+    for (const auto& e : there) rows += (e == env ? "now\t" : "env\t") + e + "\n";
+    if (!found(rows)) return 2;
+    (void)::unlink(at(".open").c_str());
+    return install::writeWhole(at(".open"), "", 0600, O_EXCL) ? 0 : 2;
+}
+
+// The pool checks itself; this waits for it and says how far it is.
+Status watch(Ops& ops, Status st) {
+    for (;;) {
+        const Scrub s = scrubbed(ops.say({"/sbin/zpool", "status", std::string(install::kPool)}));
+        if (ops.cancelled()) { st.state = Status::State::Cancelled; return st; }
+        if (s.over) { st.state = Status::State::Done; st.percent = 100; st.error = s.damage ? "damage" : ""; return st; }
+        st.percent = s.percent;
+        ops.publish(st);
+        const timespec t{1, 0};
+        (void)::nanosleep(&t, nullptr);
+    }
+}
+
+int run(Ops& ops) {
+    std::string text = install::everythingFrom(STDIN_FILENO);
+    const auto ask = readAsk(text);
+    ::explicit_bzero(text.data(), text.size());
+    Status st;
+    st.say = "Looking at the system";
+    ops.publish(st);
+    const auto fail = [&](const char* why) {
+        closeAll(ops);
+        st.state = Status::State::Failed;
+        st.error = why;
+        ops.log(std::string("FAILED: ") + why);
+        ops.publish(st);
+        return 1;
+    };
+    struct stat open{};
+    if (::lstat(at(".open").c_str(), &open) != 0 || !S_ISREG(open.st_mode) || open.st_uid != ::geteuid())
+        return fail("An administrator's password comes first");
+    if (!ask) return fail("That isn't something Recovery does");
+    if (ask->what == Ask::What::Reinstall && g_dry.empty() && ::access(kPackages, F_OK) != 0)
+        return fail("There is no place to download FreeBSD-X from yet");
+    const auto env = now(ops);
+    if (env.empty()) return fail("The system on the disk can't be read");
+    char when[32];
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    std::strftime(when, sizeof(when), "reinstalled.%Y%m%d%H%M", ::localtime_r(&t, &tm));
+    auto steps = stepsFor(*ask, env, when, kPackages);
+    if (steps.empty()) return fail("That isn't something Recovery does");
+    steps.erase(steps.begin(), steps.begin() + 2);              // (the pool is in already)
+    std::vector<std::vector<std::string>> back;
+    for (const auto& s : undo(*ask, env, when)) back.push_back(s.argv);
+    // The end is said once the disk is let go of: the computer may be restarted then.
+    class Held final : public install::RunOps {
+    public:
+        explicit Held(Ops& o) : o_(o) {}
+        int run(const std::vector<std::string>& a, const std::string& i, const std::function<void(std::string_view)>& l) override { return o_.run(a, i, l); }
+        bool write(const std::string& p, const std::string& s) override { return o_.write(p, s); }
+        void publish(const Status& s) override { if (s.state == Status::State::Running) o_.publish(s); }
+        void log(const std::string& l) override { o_.log(l); }
+        bool cancelled() override { return o_.cancelled(); }
+    private:
+        Ops& o_;
+    } held(ops);
+    st = install::execute(steps, held, back);
+    if (st.state == Status::State::Done && ask->what == Ask::What::Check) {
+        st.state = Status::State::Running;
+        st = watch(ops, st);
+        if (st.state == Status::State::Cancelled)
+            for (const auto& a : back) (void)ops.run(a, {}, [](std::string_view) {});
+    }
+    closeAll(ops);
+    ops.publish(st);
+    return st.state == Status::State::Done ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string_view what = argc == 2 ? argv[1] : "";
+    if (what != "look" && what != "unlock" && what != "run") {
+        std::fprintf(stderr, "usage: xrecoverd look | unlock | run   (unlock and run read standard input)\n");
+        return 2;
+    }
+    if (const char* d = std::getenv("FBX_RECOVERY_DRY"); d && *d == '/' && ::geteuid() != 0 && ::getuid() != 0) g_dry = d;
+    if (g_dry.empty() && (::geteuid() != 0 || ::access(kMark, F_OK) != 0)) {
+        std::fprintf(stderr, "xrecoverd: only root, and only in Recovery: nothing done\n");
+        return 1;
+    }
+    struct sigaction sa{};
+    sa.sa_handler = install::onTerm;
+    ::sigaction(SIGTERM, &sa, nullptr);
+    ::sigaction(SIGINT, &sa, nullptr);
+    ::signal(SIGPIPE, SIG_IGN);
+    ::umask(022);
+    // One at a time: two would let go of each other's disk.
+    const int lock = ::open(at(".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock < 0 || ::flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        std::fprintf(stderr, "xrecoverd: another one is at work\n");
+        return 3;
+    }
+    const std::string log = g_dry.empty() ? "/var/log/freebsdx-recovery" : at("");
+    Ops ops(at(what == "run" ? "" : ".look"), log + (what == "run" ? ".log" : "-look.log"));
+    return what == "look" ? look(ops) : what == "unlock" ? unlock(ops) : run(ops);
+}

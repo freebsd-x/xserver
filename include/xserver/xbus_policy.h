@@ -145,4 +145,7 @@ inline bool installerMayCall(const shared::XBusMessage& m) noexcept {
                              m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::SetLayout));
 }
 
+// Recovery's app, and no other: mending the installed system.
+inline bool recoveryMayCall(const shared::XBusMessage& m) noexcept { return shortName(m.service_name_) == "Recovery"; }
+
 }  // namespace fbx::xserver::xbus_policy

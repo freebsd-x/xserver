@@ -59,8 +59,9 @@ TEST(InstallRun, AFailedStepLetsGoAndSaysWhy) {
     EXPECT_EQ(s.state, S::Failed);
     EXPECT_EQ(s.error, "no space left on device");
     EXPECT_EQ(s.say, "Preparing the disk");
-    ASSERT_GE(ops.ran.size(), 4u);
-    EXPECT_NE(ops.ran[ops.ran.size() - 4].find("zpool create"), std::string::npos);     // nothing after it but…
+    const size_t after = letGo().size();
+    ASSERT_GT(ops.ran.size(), after);
+    EXPECT_NE(ops.ran[ops.ran.size() - after - 1].find("zpool create"), std::string::npos);     // nothing after it but…
     EXPECT_NE(ops.ran.back().find("zpool export -f"), std::string::npos);
     EXPECT_EQ(ops.said.back().state, S::Failed);
 }

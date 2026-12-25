@@ -171,12 +171,18 @@ inline int percentAt(const std::vector<Step>& steps, size_t i, double part) {
     return 92 + static_cast<int>(8 * (i - big - 1) / (steps.size() - big));
 }
 
-inline Status execute(const std::vector<Step>& steps, RunOps& ops) {
+// `let_go`: run after a step that failed, or a cancel (each may fail).
+inline Status execute(const std::vector<Step>& steps, RunOps& ops, const std::vector<std::vector<std::string>>& let_go = letGo()) {
     Status st;
     const auto stop = [&](Status::State state, std::string error) {
         // The disk let go of, so it can be tried again (each fails if it hadn't got that far).
         ops.log("-- letting go of the disk");
-        for (const auto& argv : letGo()) (void)ops.run(argv, {}, [&](std::string_view l) { ops.log("   " + std::string(l)); });
+        for (const auto& argv : let_go) {
+            std::string cmd = "$";
+            for (const auto& w : argv) cmd += " " + w;
+            ops.log(cmd);
+            (void)ops.run(argv, {}, [&](std::string_view l) { ops.log("   " + std::string(l)); });
+        }
         st.state = state;
         st.error = std::move(error);
         ops.log(state == Status::State::Failed ? "FAILED: " + st.error : "cancelled");

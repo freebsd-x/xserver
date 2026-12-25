@@ -27,6 +27,7 @@
 #include "xserver/xsessiond_desktop.h"
 #include "xserver/console_screen.h"
 #include "xserver/priv_ops.h"
+#include "xserver/system_mark.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
 #include "xserver/disk_ops.h"
@@ -307,68 +308,79 @@ int32_t startUpdate(const char* what) {
     return 0;
 }
 
-// install.start / install.cancel: xinstalld beside the daemon, the answers on its input
-// (never in argv: there's a password's hash in them). Only on the live stick. It says how
-// it goes in /var/run/freebsdx-install.
-std::string g_install_helper = "/usr/local/libexec/xinstalld";
-std::string g_install_status = "/var/run/freebsdx-install";
-bool        g_install_test = false;            // (a made-up helper, and no live stick)
-pid_t       g_install_pid = -1;
+// A root program that works beside the daemon on the one kind of system it's for: the
+// installer's on the live stick, Recovery's on the recovery partition. What it's asked goes
+// to its input (never argv: a password or its hash may be in it); how it goes is in `status`.
+struct RootHelper {
+    std::string path, status;
+    const char* mark;               // the file that says this is that kind of system
+    bool        test = false;       // (a made-up helper, and no such system)
+    pid_t       pid = -1;
 
-bool installRunning() {
-    if (g_install_pid <= 0) return false;
-    int status = 0;
-    const pid_t r = ::waitpid(g_install_pid, &status, WNOHANG);
-    if (r == 0 || (r < 0 && errno == EINTR)) return true;
-    g_install_pid = -1;
-    return false;
-}
-
-int32_t startInstall(const std::string& answers) {
-    if (installRunning()) return -EBUSY;
-    struct stat st{};
-    if (!g_install_test && ::stat("/etc/freebsdx-live", &st) != 0) return -EPERM;
-    if (::lstat(g_install_helper.c_str(), &st) != 0) return -errno;
-    if (!S_ISREG(st.st_mode) || (!g_install_test && (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))))) return -EPERM;
-    int in[2];
-    if (::pipe2(in, O_CLOEXEC) != 0) return -errno;
-    // (At most kMaxField of them: a pipe holds that without a reader.)
-    if (::write(in[1], answers.data(), answers.size()) != static_cast<ssize_t>(answers.size())) {
-        ::close(in[0]);
-        ::close(in[1]);
-        return -EIO;
+    bool running() {
+        if (pid <= 0) return false;
+        int st = 0;
+        const pid_t r = ::waitpid(pid, &st, WNOHANG);
+        if (r == 0 || (r < 0 && errno == EINTR)) return true;
+        pid = -1;
+        return false;
     }
-    ::close(in[1]);
-    (void)::unlink(g_install_status.c_str());   // how the last one went isn't how this one goes
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, in[0], STDIN_FILENO);
-    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
-    posix_spawnattr_t at;
-    posix_spawnattr_init(&at);
-    sigset_t def;
-    sigfillset(&def);
-    posix_spawnattr_setsigdefault(&at, &def);
-    posix_spawnattr_setpgroup(&at, 0);
-    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-    char* const argv[] = {const_cast<char*>(g_install_helper.c_str()), const_cast<char*>("run"), nullptr};
-    char* const env[] = {const_cast<char*>("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"),
-                         const_cast<char*>("HOME=/root"), const_cast<char*>("LC_ALL=C"), nullptr};
-    pid_t pid = -1;
-    const int rc = ::posix_spawn(&pid, g_install_helper.c_str(), &fa, &at, argv, env);
-    posix_spawn_file_actions_destroy(&fa);
-    posix_spawnattr_destroy(&at);
-    ::close(in[0]);
-    if (rc != 0) return -rc;
-    g_install_pid = pid;
-    return 0;
-}
-
-// It lets go of the disk itself, then says it was cancelled.
-int32_t cancelInstall() {
-    if (!installRunning()) return -ESRCH;
-    return ::kill(g_install_pid, SIGTERM) == 0 ? 0 : -errno;
-}
+    int32_t spawn(const char* what, const std::string& input, pid_t& out) const {
+        struct stat st{};
+        if (!test && ::stat(mark, &st) != 0) return -EPERM;
+        if (::lstat(path.c_str(), &st) != 0) return -errno;
+        if (!S_ISREG(st.st_mode) || (!test && (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))))) return -EPERM;
+        int in[2];
+        if (::pipe2(in, O_CLOEXEC) != 0) return -errno;
+        // (At most kMaxField of it: a pipe holds that without a reader.)
+        const bool written = ::write(in[1], input.data(), input.size()) == static_cast<ssize_t>(input.size());
+        ::close(in[1]);
+        if (!written) { ::close(in[0]); return -EIO; }
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, in[0], STDIN_FILENO);
+        posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+        posix_spawnattr_t at;
+        posix_spawnattr_init(&at);
+        sigset_t def;
+        sigfillset(&def);
+        posix_spawnattr_setsigdefault(&at, &def);
+        posix_spawnattr_setpgroup(&at, 0);
+        posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+        char* const argv[] = {const_cast<char*>(path.c_str()), const_cast<char*>(what), nullptr};
+        char* const env[] = {const_cast<char*>("PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"),
+                             const_cast<char*>("HOME=/root"), const_cast<char*>("LC_ALL=C"), nullptr};
+        const int rc = ::posix_spawn(&out, path.c_str(), &fa, &at, argv, env);
+        posix_spawn_file_actions_destroy(&fa);
+        posix_spawnattr_destroy(&at);
+        ::close(in[0]);
+        return rc != 0 ? -rc : 0;
+    }
+    int32_t start(const std::string& input) {
+        if (running()) return -EBUSY;
+        (void)::unlink(status.c_str());      // how the last one went isn't how this one goes
+        pid_t p = -1;
+        const int32_t rc = spawn("run", input, p);
+        if (rc == 0) pid = p;
+        return rc;
+    }
+    // It lets go of the disk itself, then says it was cancelled.
+    int32_t cancel() {
+        if (!running()) return -ESRCH;
+        return ::kill(pid, SIGTERM) == 0 ? 0 : -errno;
+    }
+    // One question, waited for (in runBeside's process): its exit status, or -errno.
+    int32_t ask(const char* what, const std::string& input) const {
+        pid_t p = -1;
+        if (const int32_t rc = spawn(what, input, p); rc != 0) return rc;
+        int st = 0;
+        while (::waitpid(p, &st, 0) < 0)
+            if (errno != EINTR) return -errno;
+        return WIFEXITED(st) ? WEXITSTATUS(st) : -EIO;
+    }
+};
+RootHelper g_install{"/usr/local/libexec/xinstalld", "/var/run/freebsdx-install", "/etc/freebsdx-live"};
+RootHelper g_recovery{"/usr/local/libexec/xrecoverd", "/var/run/freebsdx-recovery", "/etc/freebsdx-recovery"};
 
 void send_reply(int fd, uint32_t serial, Reply reply, int32_t result) {
     ReplyHeader h{};
@@ -558,7 +570,7 @@ int32_t saveWifi(std::string_view arg) {
 std::string g_shutdown = "/sbin/shutdown";
 
 int32_t shutDown(const char* how) {
-    if (updateRunning() || installRunning()) return -EBUSY;   // never halfway through replacing the system's files
+    if (updateRunning() || g_install.running() || g_recovery.running()) return -EBUSY;   // never halfway through replacing the system's files
     return runFixed(g_shutdown.c_str(), {"shutdown", how, "now"}) == 0 ? 0 : -EIO;
 }
 
@@ -1248,8 +1260,10 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kPowerRestart) return shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
-    if (verb == kInstallStart)  return startInstall(arg);
-    if (verb == kInstallCancel) return cancelInstall();
+    if (verb == kInstallStart)   return g_install.start(arg);
+    if (verb == kInstallCancel)  return g_install.cancel();
+    if (verb == kRecoveryStart)  return g_recovery.start(arg);
+    if (verb == kRecoveryCancel) return g_recovery.cancel();
     if (verb == kPowerSuspend) {
         // Asks ACPI for S3; acpiconf returns at once, devd's rc.suspend acks
         // and the kernel sleeps. At most once per 5 s awake (CLOCK_MONOTONIC
@@ -2423,6 +2437,16 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
                 break;
             }
+            if (verb == kRecoveryLook || verb == kRecoveryUnlock) {   // a pool brought in; a password, a wrong one's wait
+                if (g_recovery.running()) send_reply(fd, hdr.serial, Reply::PrivilegedResult, -EBUSY);
+                else runBeside(fd, hdr.serial, [&]() -> int32_t {
+                    const int32_t rc = verb == kRecoveryLook ? g_recovery.ask("look", {}) : g_recovery.ask("unlock", arg);
+                    ::explicit_bzero(arg.data(), arg.size());   // (this process's own copy)
+                    return rc <= 0 ? rc : rc == 3 ? -EBUSY : rc != 1 ? -EIO : verb == kRecoveryLook ? -ENOENT : -EACCES;
+                });
+                ::explicit_bzero(arg.data(), arg.size());
+                break;
+            }
             if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
                 break;
@@ -2449,16 +2473,18 @@ std::string socket_path() {
 
 } // namespace
 
-// The live USB stick says it is one (packaging/make-live.sh writes this). An installed
-// system never has it, whatever its rc.conf says.
+// The live USB stick says it is one (packaging/make-live.sh writes this), and so does the
+// recovery partition (the installer). An installed system never has either, whatever its
+// rc.conf says.
 static const char* g_live_mark = "/etc/freebsdx-live";
 
 // xsessiond_autologin (XSESSIOND_AUTOLOGIN; root's to set): the desktop of the live
-// stick's own person at start, with no password asked. Only on the live stick, only for
+// stick's own person at start, with no password asked. Only on the live stick, or Recovery
+// (which asks for an administrator's before it does anything), only for
 // "live", and their account must be one that may sign in (PAM's account rules: not
 // locked or expired). False: the sign-in screen instead.
 static bool signInUnasked(const std::string& user) {
-    if (struct stat st{}; ::lstat(g_live_mark, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (!fbx::xserver::systemMarked(g_live_mark, ::geteuid()) && !fbx::xserver::systemMarked(fbx::xserver::kRecoveryMark)) {   // (root's; a test's own)
         std::fprintf(stderr, "xsessiond: xsessiond_autologin: this isn't the live stick\n");
         return false;
     }
@@ -2514,10 +2540,16 @@ int main() {
         g_update_helper_strict = false;
     }
     if (const char* p = ::getenv("XSESSIOND_INSTALL_HELPER"); p && p[0] == '/') {
-        g_install_helper = p;
-        g_install_status = g_install_helper + ".status";
-        if (const char* st = ::getenv("XSESSIOND_INSTALL_STATUS"); st && st[0] == '/') g_install_status = st;
-        g_install_test = true;
+        g_install.path = p;
+        g_install.status = g_install.path + ".status";
+        if (const char* st = ::getenv("XSESSIOND_INSTALL_STATUS"); st && st[0] == '/') g_install.status = st;
+        g_install.test = true;
+    }
+    if (const char* p = ::getenv("XSESSIOND_RECOVERY_HELPER"); p && p[0] == '/') {
+        g_recovery.path = p;
+        g_recovery.status = g_recovery.path + ".status";
+        if (const char* st = ::getenv("XSESSIOND_RECOVERY_STATUS"); st && st[0] == '/') g_recovery.status = st;
+        g_recovery.test = true;
     }
     if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
@@ -2645,7 +2677,8 @@ int main() {
         }
 
         (void)updateRunning();   // (collects it when it has ended)
-        (void)installRunning();
+        (void)g_install.running();
+        (void)g_recovery.running();
 
         // VT switch signals, in the order they came.
         bool stopping = false;

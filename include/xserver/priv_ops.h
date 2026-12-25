@@ -7,6 +7,7 @@
 #include "xserver/vpn_conf.h"
 #include "xserver/account_ops.h"
 #include "xserver/install_run.h"
+#include "xserver/recovery_plan.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -53,6 +54,11 @@ inline constexpr const char* kMediaGrant       = "media.grant";        // arg = 
 // The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
 inline constexpr const char* kInstallStart     = "install.start";      // arg = the answers, name=value a line
 inline constexpr const char* kInstallCancel    = "install.cancel";     // arg = "1"
+// Recovery's (recovery_plan.h, daemons/xrecoverd), on the recovery partition; refused anywhere else.
+inline constexpr const char* kRecoveryLook     = "recovery.look";      // arg = "1"
+inline constexpr const char* kRecoveryUnlock   = "recovery.unlock";    // arg = "login\npassword"
+inline constexpr const char* kRecoveryStart    = "recovery.start";     // arg = readAsk()'s lines
+inline constexpr const char* kRecoveryCancel   = "recovery.cancel";    // arg = "1"
 // Accounts (#37; account_ops.h says what each takes).
 inline constexpr const char* kAccountPicture   = "account.picture";    // arg = "1" (the caller's chosen picture) / "0" (none)
 inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
@@ -74,13 +80,15 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
+           v == kRecoveryLook    || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
            v == kAccountAdd      || v == kAccountRemove;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kAccountAdd || v == kInstallStart;   // (a hash of one)
+    return v == kAccountPassword || v == kAccountAdd || v == kInstallStart ||   // (a hash of one)
+           v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -151,6 +159,10 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kUpdateInstall,   "install updates"},
         {kInstallStart,    "install FreeBSD-X on a disk"},
         {kInstallCancel,   "stop an installation"},
+        {kRecoveryLook,    "repair the installed system"},
+        {kRecoveryUnlock,  "repair the installed system"},
+        {kRecoveryStart,   "repair the installed system"},
+        {kRecoveryCancel,  "repair the installed system"},
         {kResolvConfWrite, "change the DNS servers"},
         {kFirewallEnable,  "turn the firewall on or off"},
         {kFirewallBlockIn, "change the firewall"},
@@ -261,7 +273,9 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         return arg == "1";
     }
     if (verb == kInstallStart)  return install::answersFit(arg);
-    if (verb == kInstallCancel) return arg == "1";
+    if (verb == kInstallCancel || verb == kRecoveryLook || verb == kRecoveryCancel) return arg == "1";
+    if (verb == kRecoveryUnlock) return recovery::readKey(arg).has_value();
+    if (verb == kRecoveryStart) return recovery::readAsk(arg).has_value();
     if (verb == kUsbEject) {
         // Numbers only. Which disks that is, and whether they may go, is found out
         // by the daemon itself (usb_eject.h).

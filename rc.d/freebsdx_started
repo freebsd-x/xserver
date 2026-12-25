@@ -1,0 +1,45 @@
+#!/bin/sh
+#
+# PROVIDE: freebsdx_started
+# REQUIRE: xsessiond
+# KEYWORD: nojail
+#
+# The system came up: the boot menu's count of starts goes back to 0, or the third start
+# would go to Recovery (boot/lua/local.lua). It waits, beside the rest of the start, for a
+# sign-in screen or a desktop that is still there a little later. Only where the boot menu
+# counts (the installer's systems).
+
+. /etc/rc.subr
+
+name="freebsdx_started"
+desc="Tell the boot menu that the system came up"
+rcvar="freebsdx_started_enable"
+start_cmd="freebsdx_started_start"
+stop_cmd=":"
+
+freebsdx_started_start() {
+    kenv -q freebsdx_starts > /dev/null 2>&1 || return 0
+    # Asked for no desktop: this far is far enough.
+    if ! checkyesno xsessiond_enable || ! checkyesno xsessiond_desktop; then freebsdx_started_mark; return; fi
+    (   i=0
+        while [ $i -lt 180 ]; do
+            if pgrep -x 'xshell|xgreeter' > /dev/null; then
+                sleep 10
+                pgrep -x 'xshell|xgreeter' > /dev/null && { freebsdx_started_mark; exit 0; }
+            fi
+            sleep 1; i=$((i + 1))
+        done
+        logger -p daemon.warning -t "$name" "no sign-in screen or desktop: the next start may go to Recovery"
+    ) < /dev/null > /dev/null 2>&1 &
+}
+
+freebsdx_started_mark() {
+    /sbin/zfsbootcfg -n freebsd:nvstore -k freebsdx_starts -v 0 > /dev/null ||
+        logger -p daemon.warning -t "$name" "the boot menu's count could not be put back"
+}
+
+load_rc_config $name
+: ${freebsdx_started_enable:="YES"}
+: ${xsessiond_enable:="NO"}
+: ${xsessiond_desktop:="NO"}
+run_rc_command "$1"

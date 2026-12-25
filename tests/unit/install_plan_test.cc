@@ -110,9 +110,45 @@ TEST(InstallPlan, RoomForRecovery) {
     a.recovery_bytes = 2 * kGiB;
     const auto p = plan(a);
     EXPECT_NE(line(p[at(p, "fbx-recovery")]).find("-s 2048m"), std::string::npos);
-    EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p5"), std::string::npos);
-    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p4\tnone\tswap"), std::string::npos);
+    // The loader takes the first partition, by number, with a system on it: never Recovery's.
+    EXPECT_NE(line(p[at(p, "-t freebsd-ufs")]).find("add -i 5 "), std::string::npos);
+    EXPECT_NE(line(p[at(p, "-t freebsd-zfs")]).find("add -i 4 "), std::string::npos);
+    EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p4"), std::string::npos);
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3\tnone\tswap"), std::string::npos);
     EXPECT_EQ(at(plan(good()), "fbx-recovery"), -1);
+}
+
+// Recovery is the stick's system without what is the stick's, marked only once it's whole;
+// nobody can sign in there with a password that is known.
+TEST(InstallPlan, RecoveryIsWholeBeforeItSaysSo) {
+    Answers a = good();
+    a.recovery_bytes = recoveryBytes(a.disk_bytes);
+    a.keyboard = "us:dvorak"; a.locale = "ko_KR.UTF-8";
+    const auto p = plan(a);
+    // Its clock as the system's: a hardware clock on local time says nothing without the zone.
+    EXPECT_GE(at(p, "tzsetup -s -C " + std::string(kTarget) + "/mnt " + a.timezone), 0);
+    const int fs = at(p, "/sbin/newfs -U"), on = at(p, "mount -t ufs /dev/nda0p5 "), copy = at(p, "/bin/pax"), mark = at(p, "/mnt/etc/freebsdx-recovery");
+    ASSERT_GE(fs, 0);
+    EXPECT_LT(fs, on); EXPECT_LT(on, copy); EXPECT_LT(copy, mark);
+    for (const char* w : {"/mnt/etc/fstab", "/mnt/etc/rc.conf", "/mnt/boot/loader.conf", "usermod -n live -h -", "chown -R live:live"}) {
+        EXPECT_LT(copy, at(p, w)) << w; EXPECT_LT(at(p, w), mark) << w;
+    }
+    EXPECT_LT(mark, at(p, "/umount " + std::string(kTarget) + "/mnt "));
+    EXPECT_LT(at(p, "pkg --rootdir"), copy);         // the system itself first
+    EXPECT_NE(line(p[copy]).find("|^/etc/freebsdx-live$||"), std::string::npos);
+    EXPECT_NE(line(p[copy]).find("|^/usr/local/share/freebsdx-live/.*||"), std::string::npos);
+    EXPECT_NE(line(p[copy]).find("-X "), std::string::npos);     // (never into /dev, or itself)
+    const auto config = p[at(p, ".config/freebsd-x/config")].text;
+    EXPECT_NE(config.find("keymap.layout=us\nkeymap.variant=dvorak\n"), std::string::npos);
+    EXPECT_EQ(p[at(p, "desktop/locale")].text, "ko_KR.UTF-8\n");
+    for (const auto& s : p) if (s.path.find("/mnt/") != std::string::npos) { EXPECT_EQ(s.text.find("$6$"), std::string::npos); EXPECT_EQ(s.text.find("sam"), std::string::npos); }
+    EXPECT_EQ(line(Step{.kind = Step::Kind::Run, .say = "", .argv = letGo()[0], .input = "", .path = "", .text = ""}), "/sbin/umount -f " + std::string(kTarget) + "/mnt ");
+}
+TEST(InstallPlan, NoRecoveryOnASmallDisk) {
+    EXPECT_EQ(recoveryBytes(15'931'539'456), 0u);
+    EXPECT_EQ(recoveryBytes(256 * kGiB), 3 * kGiB);
+    for (const uint64_t d : {15'931'539'456ull, 20'000'000'000ull, 32'000'000'000ull}) EXPECT_TRUE(fits(d, recoveryBytes(d))) << d;
+    EXPECT_EQ(at(plan(good()), "/mnt"), -1);
 }
 
 TEST(InstallPlan, SwapFitsTheComputer) {
@@ -174,4 +210,39 @@ TEST(InstallPlan, TheSticksOtherPackages) {
         a.extras = {bad};
         EXPECT_FALSE(problems(a, disks()).empty()) << bad;
     }
+}
+
+// The installed system is neither the live stick nor Recovery: only the recovery partition is marked.
+TEST(InstallPlan, TheInstalledSystemHasNoMark) {
+    Answers a = good();
+    for (const uint64_t recovery : {uint64_t{0}, 3 * kGiB}) {
+        a.recovery_bytes = recovery;
+        int marks = 0;
+        for (const auto& s : plan(a)) {
+            if (s.path.find("/etc/freebsdx-") == std::string::npos) continue;
+            ++marks;
+            EXPECT_EQ(s.path, "/tmp/fbx-target/mnt/etc/freebsdx-recovery");
+        }
+        EXPECT_EQ(marks, recovery ? 1 : 0);
+    }
+}
+
+// The chip's own driver only where it is proven, and always the plain one behind it.
+TEST(InstallPlan, TheGraphicsDriver) {
+    const std::vector<std::string> plain{"xdrm", "xdrm_fb"}, intel{"xdrm", "xdrm_intel", "xdrm_fb"};
+    EXPECT_EQ(driversFor(0x8086, 0x5917), intel);       // UHD 620
+    EXPECT_EQ(driversFor(0x8086, 0x5912), intel);       // HD 630
+    for (const auto& [v, d] : std::vector<std::pair<uint32_t, uint32_t>>{{0, 0}, {0x8086, 0x3ea0}, {0x8086, 0x9a49}, {0x1002, 0x5917}, {0x10de, 0x1c82}, {0x1234, 0x1111}})
+        EXPECT_EQ(driversFor(v, d), plain) << v << ":" << d;
+    Answers a = good();
+    const auto file = [&](const std::string& end) {
+        for (const auto& s : plan(a)) if (s.path.ends_with(end)) return s.text;
+        return std::string();
+    };
+    EXPECT_EQ(file("/boot/loader.conf").find("xdrm_intel"), std::string::npos);
+    a.drivers = driversFor(0x8086, 0x5917);
+    EXPECT_TRUE(problems(a, disks()).empty());
+    EXPECT_NE(file("/etc/rc.conf").find("kld_list=\"xdrm xdrm_intel xdrm_fb\""), std::string::npos);
+    EXPECT_NE(file("/boot/loader.conf").find("hw.xdrm_intel.gt=\"1\""), std::string::npos);
+    EXPECT_NE(file("/boot/loader.conf").find("zfs_load"), std::string::npos);
 }

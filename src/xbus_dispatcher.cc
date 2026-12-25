@@ -72,6 +72,8 @@
 #include "xserver/packages_service.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/install_service.h"
+#include "xserver/recovery_service.h"
+#include "xserver/system_mark.h"
 #include "xserver/usb_service.h"
 #include "xserver/smart_service.h"
 #include "xserver/kmod_service.h"
@@ -199,6 +201,9 @@ struct ShellOnlyService {
 // apps: those are limited to the built-in app that needs them (identified by
 // its executable, peer_identity.h — never by what it says about itself).
 // Returns true if an untrusted client may make this call.
+// Recovery's "Restart now": its app, on a recovery partition only (it may be on an installed system, too).
+static bool recoveryMayRestart(int fd) noexcept { return systemMarked(kRecoveryMark) && peer::isOneOf(fd, {"recovery"}); }
+
 static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     using namespace shared;
     std::string_view svc = m.service_name_;
@@ -222,7 +227,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Power")
         return is(PowerOpcode::GetPowerState) || is(PowerOpcode::GetLidPolicy) ||
                is(PowerOpcode::GetSleepTimeout) || from({"settings"}) ||
-               (is(PowerOpcode::Reboot) && from({"installer"}));      // ("Restart now", once installed)
+               (is(PowerOpcode::Reboot) && (from({"installer"}) || recoveryMayRestart(fd)));      // ("Restart now", once installed)
     if (svc == "com.freebsdx.Network")
         return is(NetworkOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.NightLight")
@@ -402,6 +407,7 @@ static SerialWorker& disk_worker      = *new SerialWorker;   // geom, gpart, zpo
 static SerialWorker& network_worker   = *new SerialWorker;   // wpa_cli and ifconfig (GetStatus: 90 ms)
 static SerialWorker& bluetooth_worker = *new SerialWorker;   // xblued, or hccontrol (GetState: 70 ms)
 static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists the disks; its answers in order
+static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings a pool in, and checks a password
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
@@ -870,7 +876,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     const bool welcome = !trusted && !settings && xbus_policy::welcomeMayCall(*msg) && peer::isOneOf(client->fd(), {"welcome"});
     // (And the installer's own.)
     const bool installer = !trusted && xbus_policy::installerMayCall(*msg) && peer::isOneOf(client->fd(), {"installer"});
-    if (!trusted && !settings && !welcome && !installer && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    const bool recovery = !trusted && xbus_policy::recoveryMayCall(*msg) && peer::isOneOf(client->fd(), {"recovery"});
+    if (!trusted && !settings && !welcome && !installer && !recovery && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);
@@ -887,6 +894,20 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const std::shared_ptr<shared::XBusMessage> m(new shared::XBusMessage(*msg),
             [](shared::XBusMessage* p) { ::explicit_bzero(p, sizeof(*p)); delete p; });
         install_worker.post([m, client] { InstallService::handleMessage(*m, client); });
+        return {true, std::nullopt};
+    }
+
+    if (std::strcmp(msg->service_name_, "com.freebsdx.Recovery") == 0) {
+        // The Recovery app alone, as above; the message may have a password in it.
+        if (!peer::isOneOf(client->fd(), {"recovery"})) {
+            std::cerr << "[XBusDispatcher] DENIED: com.freebsdx.Recovery op " << msg->opcode_ << " from another program than Recovery\n";
+            return {true, std::nullopt};
+        }
+        const std::shared_ptr<shared::XBusMessage> m(new shared::XBusMessage(*msg),
+            [](shared::XBusMessage* p) { ::explicit_bzero(p, sizeof(*p)); delete p; });
+        // (How it goes is a file read: never behind a password being checked.)
+        if (msg->opcode_ == static_cast<uint32_t>(shared::RecoveryOpcode::GetProgress)) RecoveryService::handleMessage(*m, client);
+        else recovery_worker.post([m, client] { RecoveryService::handleMessage(*m, client); });
         return {true, std::nullopt};
     }
 
@@ -1127,7 +1148,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // are denied to sandboxed (Capsicum) clients.
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::PowerOpcode::Suspend) &&
                                msg->opcode_ <= static_cast<uint32_t>(shared::PowerOpcode::SetSleepTimeout));
-        const bool restarts = msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::Reboot) && peer::isOneOf(client->fd(), {"installer"});
+        const bool restarts = msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::Reboot) &&
+                              (peer::isOneOf(client->fd(), {"installer"}) || recoveryMayRestart(client->fd()));
         if (!client->isTrusted() && is_write && !restarts && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Power write\n";
         } else {

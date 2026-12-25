@@ -100,6 +100,17 @@ TEST(XBusPolicy, OnlyTheInstallerInstalls) {
         EXPECT_FALSE(xbus_policy::installerMayCall(named(n))) << n;
 }
 
+TEST(XBusPolicy, OnlyRecoveryRecovers) {
+    const auto m = named("com.freebsdx.Recovery");
+    EXPECT_TRUE(xbus_policy::recoveryMayCall(m));
+    EXPECT_FALSE(xbus_policy::installerMayCall(m));
+    EXPECT_FALSE(xbus_policy::settingsMayCall(m));
+    EXPECT_FALSE(xbus_policy::welcomeMayCall(m));
+    EXPECT_FALSE(xbus_policy::appMayAddress(m.service_name_));
+    for (const char* n : {"com.freebsdx.Install", "com.freebsdx.Accounts", "com.freebsdx.Power"})
+        EXPECT_FALSE(xbus_policy::recoveryMayCall(named(n))) << n;
+}
+
 TEST(XBusPolicy, NoServiceIsBothAppAndShellOnly) {
     std::set<std::string_view> shell(std::begin(xbus_policy::kShellOnly), std::end(xbus_policy::kShellOnly));
     for (auto n : xbus_policy::kAppServices) EXPECT_FALSE(shell.count(n)) << n;
