@@ -7,6 +7,10 @@
 
 #include "xserver/wire_string.h"
 #include "xserver/font_manager_service.h"
+
+#include <cstdio>
+#include <fstream>
+#include <shared/desktop_font.h>
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/async_shell.h"
 
@@ -205,6 +209,25 @@ static void sendStatus(std::shared_ptr<fbx::IpcSocket> client,
     (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 }
 
+// ── saveDesktopFont ───────────────────────────────────────────────────────────
+
+// The desktop's font, kept in the desktop folder (shared/desktop_font.h): written whole
+// beside it, then put in its place, so an app starting meanwhile reads the old or the new.
+bool FontManagerService::saveDesktopFont(shared::desktopfont::Font font) noexcept {
+    try {
+        const std::string to = shared::appdata::desktop(shared::desktopfont::kName);
+        const std::string tmp = to + ".new";
+        {
+            std::ofstream f(tmp, std::ios::trunc);
+            if (!(f << shared::desktopfont::word(font) << "\n")) return false;
+        }
+        if (std::rename(tmp.c_str(), to.c_str()) != 0) { std::remove(tmp.c_str()); return false; }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // ── broadcastFontsChanged ─────────────────────────────────────────────────────
 
 static void broadcastFontsChanged() noexcept {
@@ -338,6 +361,40 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
                 sendStatus(client, msg, false, "Internal error");
             }
         }).detach();
+        break;
+    }
+
+    case shared::FontManagerOpcode::GetDesktopFont: {
+        shared::DesktopFontState st{};
+        st.font_ = static_cast<uint32_t>(shared::desktopfont::read());
+        shared::XBusMessage resp = msg;
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &st, sizeof(st));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        break;
+    }
+
+    case shared::FontManagerOpcode::SetDesktopFont: {   // (Settings only: the dispatcher)
+        shared::DesktopFontState want{};
+        std::memcpy(&want, msg.payload_, sizeof(want));
+        const auto font = shared::desktopfont::fromWire(want.font_);
+        const bool saved = saveDesktopFont(font);
+        shared::DesktopFontState st{};
+        st.font_ = static_cast<uint32_t>(shared::desktopfont::read());
+        shared::XBusMessage resp = msg;
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &st, sizeof(st));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        if (saved) {
+            std::cout << "[FontManager] the desktop's font: " << shared::desktopfont::word(font)
+                      << " (apps opened from now on)\n";
+            shared::XBusMessage b{};
+            b.magic_ = shared::XBUS_MAGIC;
+            std::strncpy(b.service_name_, "com.freebsdx.FontManager", sizeof(b.service_name_) - 1);
+            b.opcode_ = static_cast<uint32_t>(shared::FontManagerOpcode::DesktopFontChanged);
+            std::memcpy(b.payload_, &st, sizeof(st));
+            xserver::BroadcastXBusMessage(b);
+        }
         break;
     }
 

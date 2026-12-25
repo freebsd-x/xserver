@@ -1928,8 +1928,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         const bool is_write =
             msg->opcode_ == static_cast<uint32_t>(shared::FontManagerOpcode::InstallFont) ||
             msg->opcode_ == static_cast<uint32_t>(shared::FontManagerOpcode::RemoveFont);
+        // The desktop's font: Settings' to choose (Appearance), no other app's.
+        const bool sets_desktop = msg->opcode_ == static_cast<uint32_t>(shared::FontManagerOpcode::SetDesktopFont);
         if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"fontmanager"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted FontManager write\n";
+        } else if (!client->isTrusted() && sets_desktop && !peer::isOneOf(client->fd(), {"settings"})) {
+            std::cerr << "[XBusDispatcher] DENIED: an app attempted to set the desktop's font\n";
         } else {
             FontManagerService::handleMessage(*msg, client);
         }

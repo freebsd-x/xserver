@@ -4,6 +4,7 @@
 #include <mutex>
 #include <vector>
 #include <string>
+#include <shared/desktop_font.h>
 #include <shared/protocol.h>
 #include "xserver/ipc_socket.h"
 
@@ -16,6 +17,8 @@ public:
     static void init() noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
+    // The desktop's font (Settings > Appearance), saved in the desktop folder.
+    static bool saveDesktopFont(shared::desktopfont::Font font) noexcept;
 
 private:
     static std::vector<shared::FontInfo> enumerateFonts() noexcept;
