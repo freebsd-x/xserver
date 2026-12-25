@@ -1,4 +1,5 @@
 #include "xserver/keymap_service.h"
+#include "xserver/computer_defaults.h"
 #include "xserver/keymap.h"
 #include "xserver/config_service.h"
 #include "shared/logger.h"
@@ -20,6 +21,15 @@ std::function<void(uint32_t, uint32_t)> g_repeat;
 uint32_t number(const char* key, uint32_t otherwise) {
     const std::string v = ConfigService::get(key, "");
     return v.empty() ? otherwise : static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+}
+
+// The person's own, or what the computer was set up with. (A variant belongs to its layout:
+// never one's with the other's.)
+struct Layout { std::string layout, variant; };
+Layout layoutNow() {
+    if (std::string own = ConfigService::get("keymap.layout", ""); !own.empty()) return {std::move(own), ConfigService::get("keymap.variant", "")};
+    const auto& d = computerDefaults();
+    return d.layout.empty() ? Layout{"us", ConfigService::get("keymap.variant", "")} : Layout{d.layout, d.variant};
 }
 
 shared::KeyRepeatState repeatNow() { return KeymapService::repeatWithin(number("keyboard.repeat_delay", 500), number("keyboard.repeat_interval", 33)); }
@@ -48,9 +58,9 @@ void KeymapService::init(std::function<bool(const std::string&, const std::strin
     g_apply = std::move(apply);
     g_repeat = std::move(repeat);
     if (const auto r = repeatNow(); g_repeat) g_repeat(r.delay_ms_, r.interval_ms_);
-    std::string layout  = ConfigService::get("keymap.layout", "us");
-    std::string variant = ConfigService::get("keymap.variant", "");
+    auto [layout, variant] = layoutNow();
     if (!keymap::isValidLayout(layout) || !keymap::isValidVariant(variant)) { layout = "us"; variant.clear(); }
+    LOG_INFO("KeymapService: layout '{}' variant '{}'", layout, variant);
     if (g_apply && !g_apply(layout, variant) && layout != "us") g_apply("us", "");
 }
 
@@ -60,8 +70,9 @@ void KeymapService::handleMessage(const shared::XBusMessage& msg,
     const auto op = static_cast<Op>(msg.opcode_);
     if (op == Op::GetLayout) {
         shared::KeymapRequest now{};
-        std::strncpy(now.layout_, ConfigService::get("keymap.layout", "us").c_str(), sizeof(now.layout_) - 1);
-        std::strncpy(now.variant_, ConfigService::get("keymap.variant", "").c_str(), sizeof(now.variant_) - 1);
+        const auto [layout, variant] = layoutNow();
+        std::strncpy(now.layout_, layout.c_str(), sizeof(now.layout_) - 1);
+        std::strncpy(now.variant_, variant.c_str(), sizeof(now.variant_) - 1);
         return answer(client, msg, now);
     }
     if (op == Op::SetRepeat) {

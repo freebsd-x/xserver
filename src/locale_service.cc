@@ -1,4 +1,5 @@
 #include "xserver/locale_service.h"
+#include "xserver/computer_defaults.h"
 #include "shared/app_data.h"
 #include "shared/logger.h"
 #include "xkit/translator.h"
@@ -35,6 +36,8 @@ void LocaleService::init() noexcept {
     std::string line;
     if (f.is_open() && std::getline(f, line) && !line.empty()) {
         locale_ = line;
+    } else if (!supported(computerDefaults().locale).empty()) {
+        locale_ = computerDefaults().locale;   // as the computer was set up
     } else if (const char* lang = std::getenv("LANG"); lang && *lang) {
         locale_ = lang;   // fall back to the environment on first run
     }
