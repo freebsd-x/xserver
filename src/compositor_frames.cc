@@ -267,7 +267,7 @@ static void followFullscreen(DrmDevice* drm) {
     static clock::time_point moved{};
     static bool hidden = false;
     if (cursor_x != x || cursor_y != y) { x = cursor_x; y = cursor_y; moved = clock::now(); }
-    const bool hide = window_stack.cover() != 0 && clock::now() - moved > std::chrono::seconds(3);
+    const bool hide = pointerHeldBy() != 0 || (window_stack.cover() != 0 && clock::now() - moved > std::chrono::seconds(3));
     if (hide == hidden || !drm) return;
     hidden = hide;
     if (hide) drm->hideCursorAll();

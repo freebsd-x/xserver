@@ -173,6 +173,11 @@ void fbx::xserver::windowFullscreen(const IpcSocket* from, uint32_t surface_id, 
     g_scene_dirty = true;
 }
 
+// An app's window is to hold the pointer (a 3D page's looking around), or to let it go.
+void fbx::xserver::windowHoldsPointer(const IpcSocket* from, uint32_t surface_id, bool on) noexcept {
+    if (clientOwnsSurface(from, surface_id)) holdPointer(surface_id, on);
+}
+
 // Vulkan is to leave the GPU alone, here and in all that's started from here: the loader
 // looks for lavapipe only.
 static constexpr const char* kDriversVar = "VK_LOADER_DRIVERS_SELECT";

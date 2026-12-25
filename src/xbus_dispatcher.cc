@@ -1332,6 +1332,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&r, msg->payload_, sizeof(r));
             windowFullscreen(client.get(), r.surface_id_, r.on_ != 0);
         }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::PointerHold)) {
+            shared::FullscreenRequest r{};
+            std::memcpy(&r, msg->payload_, sizeof(r));
+            windowHoldsPointer(client.get(), r.surface_id_, r.on_ != 0);
+        }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::OpenHere) && client->isTrusted()) {
             shared::OpenHere o{};
             std::memcpy(&o, msg->payload_, sizeof(o));

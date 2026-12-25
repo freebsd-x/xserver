@@ -47,6 +47,10 @@ void minimizeWindow(uint32_t id);
 void endSwitcher();                 // Alt+Tab, without going anywhere
 void assistantListen();             // Super+H, a headset's button: the shell opens it listening
 void processPointerMotion(CompositorContext& c) noexcept;
+// The pointer held by an app's window (ShellOpcode::PointerHold): asked for or let go, and
+// told how it is; and whose it is (0: nobody's; let go here when it no longer may be).
+void holdPointer(uint32_t surface, bool on) noexcept;
+uint32_t pointerHeldBy() noexcept;
 
 // Lights the title button under the pointer: after it moves, and before each frame, as
 // windows come and go under a pointer that's still. Returns that button.

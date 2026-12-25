@@ -175,6 +175,48 @@ TitleButton updateHoveredButton(CompositorContext& c, bool resizing) noexcept {
 // logic. Assumes cursor_x/cursor_y are already updated. The cursor-shape
 // *decision* runs regardless of drm_ptr (so it is observable in headless);
 // only the DRM plane update and hardware cursor move are guarded.
+// ── The pointer held by a window (ShellOpcode::PointerHold) ──
+static uint32_t g_pointer_held_by = 0;   // its surface; 0: nobody's
+
+static void sayPointerHeld(uint32_t surface, bool on) {
+    const auto client = g_surface_clients.find(surface);
+    if (client == g_surface_clients.end() || !client->second) return;
+    shared::FullscreenRequest r{surface, on ? 1u : 0u};
+    shared::XBusMessage m{};
+    m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::PointerHeld);
+    std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
+    std::memcpy(m.payload_, &r, sizeof(r));
+    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+}
+
+// Only the window in use can, with nothing of the desktop's over it.
+static bool mayHoldPointer(uint32_t surface) {
+    return focused_surface == surface && surface != 999u && surface != 998u && surface != shared::kDesktopSurfaceId &&
+           g_surface_clients.contains(surface) && !LockService::isLocked() && !LoginService::isGreeterActive() && !shellPopupOpen();
+}
+
+void holdPointer(uint32_t surface, bool on) noexcept {
+    if (!on) {
+        if (g_pointer_held_by != surface || !surface) return;
+        g_pointer_held_by = 0;
+        sayPointerHeld(surface, false);
+        return;
+    }
+    // (Not in the middle of a drag, nor while the pointer's somewhere else.)
+    if (!mayHoldPointer(surface) || GetDnDState().active || window_stack.isDragging() || pointerTarget({cursor_x, cursor_y}) != std::optional<uint32_t>(surface)) {
+        sayPointerHeld(surface, false);
+        return;
+    }
+    if (g_pointer_held_by && g_pointer_held_by != surface) sayPointerHeld(g_pointer_held_by, false);
+    g_pointer_held_by = surface;
+    sayPointerHeld(surface, true);
+}
+
+uint32_t pointerHeldBy() noexcept {
+    if (g_pointer_held_by && !mayHoldPointer(g_pointer_held_by)) holdPointer(g_pointer_held_by, false);
+    return g_pointer_held_by;
+}
+
 void processPointerMotion(CompositorContext& c) noexcept {
     [[maybe_unused]] auto& comp = c.comp;
     [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
@@ -566,6 +608,18 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             }
             return;   // next event
         }
+    }
+
+    // The pointer's held: the window hears how it moves, and it stays. Esc lets go, whatever
+    // the app is doing (and is the app's as well: it may be on the full screen).
+    if (const uint32_t holder = pointerHeldBy()) {
+        if (msg.type_ == InputEventType::MouseMove) {
+            shared::InputMessage by = msg;
+            by.type_ = InputEventType::PointerMotion;
+            (void)g_surface_clients[holder]->sendMessage({reinterpret_cast<const uint8_t*>(&by), sizeof(by)});
+            return;   // next event
+        }
+        if (msg.type_ == InputEventType::KeyPress && msg.value_a_ == 1 /* KEY_ESC */) holdPointer(holder, false);
     }
 
     // --- Mouse Move ---
