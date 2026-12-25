@@ -8,6 +8,7 @@
 #include "xserver/hfp_ag.h"
 #include "xserver/hfp_gateway.h"
 #include "xserver/mic_input.h"
+#include "xserver/xblued_protocol.h"
 
 #include <bluetooth.h>
 #include <sdp.h>
@@ -16,6 +17,7 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <atomic>
@@ -395,9 +397,24 @@ void stop(const hci::BdAddr& a) {
 
 }  // namespace
 
+// Whether this desktop's xblued is the computer's own: a test points XBLUED_SOCK at a
+// made-up one (or at none), and its made-up earbuds must never be called over the
+// computer's real radio (someone may be wearing theirs).
+static bool realRadio() {
+    static const bool real = [] {
+        const char* e = std::getenv(xblued::kSocketPathEnv);
+        return !e || !e[0] || std::strcmp(e, xblued::kDefaultSocketPath) == 0;
+    }();
+    return real;
+}
+
 void deviceChanged(const uint8_t addr[6], uint32_t cod, bool paired, bool connected, const std::string& name) {
     hci::BdAddr a;
     std::memcpy(a.b.data(), addr, 6);
+    if (connected && paired && isAudioDevice(cod) && !realRadio()) {
+        std::cout << "[BluetoothAudio] " << a.str() << ": not called (not the computer's own xblued)\n";
+        return;
+    }
     if (connected && paired && isAudioDevice(cod)) {
         start(a, name);
         startHandsFree(a, name);
