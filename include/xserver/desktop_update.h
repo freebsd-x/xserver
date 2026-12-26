@@ -47,6 +47,17 @@ inline Status parse(std::string_view text, int64_t started) noexcept {
     return out;
 }
 
+// Is it time to look again without being asked? Once a day; after a look that failed (no
+// network yet), at the next hour's asking. `looked`: when the last one was, 0 never.
+inline bool lookDue(int64_t now, int64_t looked, const shared::DesktopUpdateState& last) noexcept {
+    using S = shared::DesktopUpdate;
+    if (last.state_ == S::Checking || last.state_ == S::Installing) return false;
+    if (looked > now) return true;                       // (the clock was wrong then)
+    // Nowhere to look isn't a failure that passes by itself.
+    const bool nowhere = std::string_view(last.note_, ::strnlen(last.note_, sizeof(last.note_))).starts_with("No signed update source");
+    return now - looked >= (last.state_ == S::Failed && !nowhere ? 50 * 60 : 24 * 3600 - 30 * 60);
+}
+
 inline bool busy(shared::DesktopUpdate s) noexcept {
     return s == shared::DesktopUpdate::Checking || s == shared::DesktopUpdate::Installing;
 }

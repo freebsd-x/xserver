@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/desktop_update.h"
 #include "xserver/pkg_parse.h"
@@ -6,6 +7,7 @@
 #include "xserver/async_shell.h"
 #include "shared/logger.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -17,6 +19,7 @@
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <thread>
 #include <vector>
 
@@ -47,6 +50,16 @@ int64_t listTime() noexcept {
 
 const int64_t g_started = ::time(nullptr);   // this desktop
 
+// (Tests: a made-up updater, its status and its log.)
+const char* or_(const char* env, const char* usual) noexcept { const char* v = std::getenv(env); return v && *v == '/' ? v : usual; }
+
+// May this person install updates at all? (As xsessiond asks: in the group wheel.)
+bool administrator() noexcept {
+    gid_t groups[64];
+    const int n = ::getgroups(64, groups);
+    return ::geteuid() == 0 || std::find(groups, groups + std::max(n, 0), gid_t{0}) != groups + std::max(n, 0);
+}
+
 shared::DesktopUpdateState failed(const char* why) noexcept {
     shared::DesktopUpdateState st{};
     st.state_ = shared::DesktopUpdate::Failed;
@@ -56,7 +69,7 @@ shared::DesktopUpdateState failed(const char* why) noexcept {
 }
 
 shared::DesktopUpdateState desktopState() noexcept {
-    std::ifstream f("/var/run/freebsdx-update");
+    std::ifstream f(or_("FBX_UPDATE_STATUS", "/var/run/freebsdx-update"));
     const std::string text{std::istreambuf_iterator<char>(f), {}};
     auto s = desktopupdate::parse(text, g_started);
     // Says it's busy, and is gone: it was stopped halfway.
@@ -80,12 +93,14 @@ void broadcast(shared::PkgOpcode op, const void* payload, size_t n) noexcept {
 // Asks the root daemon, and tells everyone as it goes on.
 shared::DesktopUpdateState start(const char* verb, shared::DesktopUpdate doing) noexcept {
     static std::atomic<bool> following{false};
-    const int rc = runPrivilegedOp(verb, "1");
+    const std::string made_up = or_("FBX_UPDATE_HELPER", "");
+    if (!made_up.empty()) aside([made_up, doing] { (void)spawnArgvStatus({made_up, doing == shared::DesktopUpdate::Installing ? "install" : "check"}); });
+    const int rc = made_up.empty() ? runPrivilegedOp(verb, "1") : 0;
     if (rc == kBrokerUnreachable) return failed("The system service (xsessiond) isn't running.");
     if (rc == -EINVAL) return failed("The system service is an older version. Restart the computer, then try again.");
     if (rc != 0 && rc != -EBUSY) return failed("The updater couldn't be started. Install FreeBSD-X from its package.");
     if (!following.exchange(true))
-        std::thread([] {
+        aside([] {
             shared::DesktopUpdateState last{};
             const int64_t began = ::time(nullptr);
             for (int second = 0; second < 3600; ++second) {
@@ -98,10 +113,21 @@ shared::DesktopUpdateState start(const char* verb, shared::DesktopUpdate doing) 
             }
             following = false;
             broadcast(shared::PkgOpcode::UpdatesChanged, nullptr, 0);
-        }).detach();
+        });
     auto st = desktopState();
     st.state_ = doing;
     return st;
+}
+
+// The shell asks every hour; once a day it's done. The updater's log is written at each
+// look, whoever asked, and outlives a restart of the computer.
+shared::DesktopUpdateState lookDaily() noexcept {
+    const auto st = desktopState();
+    struct stat log{};
+    const int64_t looked = ::stat(or_("FBX_UPDATE_LOG", "/var/log/freebsdx-update.log"), &log) == 0 ? log.st_mtime : 0;
+    if (!administrator() || ::access("/etc/freebsdx-live", F_OK) == 0 || ::access("/etc/freebsdx-recovery", F_OK) == 0) return st;
+    if (!desktopupdate::lookDue(::time(nullptr), looked, st)) return st;
+    return start(privops::kUpdateCheck, shared::DesktopUpdate::Checking);
 }
 }  // namespace
 
@@ -112,7 +138,7 @@ void PkgUpdatesService::handleMessage(const shared::XBusMessage& msg,
     case O::ListUpdates: {
         uint32_t page = 0;
         std::memcpy(&page, msg.payload_, sizeof(page));
-        auto ups = pkg::parseUpgrades(runPkgUpgrade());
+        auto ups = pkg::others(pkg::parseUpgrades(runPkgUpgrade()));
 
         shared::PkgUpdatePage pg{};
         pg.page_  = page;
@@ -140,10 +166,12 @@ void PkgUpdatesService::handleMessage(const shared::XBusMessage& msg,
     }
     case O::GetDesktop:
     case O::CheckNow:
+    case O::LookDaily:
     case O::InstallDesktop: {   // (the service is the shell's alone)
         const auto op = static_cast<O>(msg.opcode_);
         const auto st = op == O::CheckNow       ? start(privops::kUpdateCheck, shared::DesktopUpdate::Checking)
                       : op == O::InstallDesktop ? start(privops::kUpdateInstall, shared::DesktopUpdate::Installing)
+                      : op == O::LookDaily      ? lookDaily()
                                                 : desktopState();
         shared::XBusMessage reply{};
         reply.transaction_id_ = msg.transaction_id_;

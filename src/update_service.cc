@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/update_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/async_shell.h"
@@ -56,7 +57,7 @@ static shared::UpdateAvailableState stateOf(uint32_t count, const std::string& n
 static std::vector<pkg::Upgrade> queryPendingUpdatesBlocking() noexcept {
     if (g_without_pkg) {
         // Headless: what pkg would have said, if the test says; else N made up.
-        if (const char* said = std::getenv("FBX_PKG_VERSION_OUTPUT")) return pkg::parseOutdated(said);
+        if (const char* said = std::getenv("FBX_PKG_VERSION_OUTPUT")) return pkg::others(pkg::parseOutdated(said));
         const char* n = std::getenv("FBX_PKG_UPDATES");
         std::vector<pkg::Upgrade> made(n ? std::strtoul(n, nullptr, 10) : 0);
         for (size_t i = 0; i < made.size(); ++i) made[i] = {"pkg" + std::to_string(i + 1), "1.0", "1.1"};
@@ -64,7 +65,7 @@ static std::vector<pkg::Upgrade> queryPendingUpdatesBlocking() noexcept {
     }
     // posix_spawn, not popen (see async_shell.h — popen deadlocks the forked child on
     // a libc stdio lock in the multithreaded compositor).
-    return pkg::parseOutdated(spawnArgvCapture({"pkg", "version", "-vl", "<"}, {.timeout_sec = 120}));
+    return pkg::others(pkg::parseOutdated(spawnArgvCapture({"pkg", "version", "-vl", "<"}, {.timeout_sec = 120})));
 }
 
 static void broadcastAvailable(uint32_t count) noexcept;
@@ -77,7 +78,7 @@ static void broadcastAvailable(uint32_t count) noexcept;
 static void refreshPendingUpdatesAsync() noexcept {
     bool expected = false;
     if (!g_update_check_inflight.compare_exchange_strong(expected, true)) return;
-    std::thread([] {
+    aside([] {
         const auto ups = queryPendingUpdatesBlocking();
         const auto count = static_cast<uint32_t>(ups.size());
         std::string names = pkg::describe(ups, sizeof(shared::UpdateAvailableState::names_) - 1);
@@ -90,7 +91,7 @@ static void refreshPendingUpdatesAsync() noexcept {
         const uint32_t before = g_pending_updates.exchange(count, std::memory_order_relaxed);
         if (!g_checked.exchange(true) || count != before || changed) broadcastAvailable(count);
         g_update_check_inflight.store(false, std::memory_order_relaxed);
-    }).detach();
+    });
 }
 
 static void broadcastAvailable(uint32_t count) noexcept {

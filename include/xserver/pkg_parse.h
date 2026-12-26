@@ -92,6 +92,12 @@ inline std::vector<Upgrade> parseOutdated(std::string_view text) noexcept {
     return out;
 }
 
+// Without FreeBSD-X itself: Settings installs that (freebsdx-update), not `pkg upgrade`.
+inline std::vector<Upgrade> others(std::vector<Upgrade> ups) {
+    std::erase_if(ups, [](const Upgrade& u) { return u.name == "freebsd-x" || u.name == "freebsd-x-kmod" || u.name == "freebsd-x-updates"; });
+    return ups;
+}
+
 // What's out of date, a line each ("tailscale 1.106.4_1 → 1.106.6"), as many whole
 // lines as fit in `room` bytes.
 inline std::string describe(const std::vector<Upgrade>& ups, size_t room) {
