@@ -1302,8 +1302,14 @@ TEST(WindowStackDesktop, PopupsAreLiftedOverTheWindows) {
     EXPECT_FLOAT_EQ(20, clips[3]);
     EXPECT_EQ(999u, ids[4]);                                   // under the shell
     EXPECT_EQ(998u, ids[5]);                                   // and the lock screen
+    ws.dropLifts();                                            // something else is used: under the windows
+    EXPECT_TRUE(ws.lifts().empty());
+    EXPECT_FALSE(ws.lifted({750, 500}));
+    EXPECT_TRUE(ws.droppedAt({750, 500}));                     // but known, for one that stays
+    EXPECT_FALSE(ws.droppedAt({650, 500}));
     ws.setLifts({});
     EXPECT_FALSE(ws.lifted({750, 500}));
+    EXPECT_FALSE(ws.droppedAt({750, 500}));
     ws.setLifts({{700, 420, 180, 600}});
     ws.removeWindow(997);                                      // the desktop went: so did they
     EXPECT_TRUE(ws.lifts().empty());

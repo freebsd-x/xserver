@@ -924,7 +924,7 @@ public:
 
     void removeWindow(uint32_t surface_id) noexcept {
         std::cout << "[window_stack] Removing Window ID: " << surface_id << "\n";
-        if (surface_id == kDesktopId) lifts_.clear();           // (a new desktop starts with none)
+        if (surface_id == kDesktopId) { lifts_.clear(); dropped_.clear(); }           // (a new desktop starts with none)
         for (const auto& ws : workspaces_)
             for (const auto& w : ws.windows_)
                 if (w.surface_id_ == surface_id) {
@@ -1587,6 +1587,7 @@ public:
     struct Lift { float x_, y_, w_, h_; };
     void setLifts(std::vector<Lift> lifts) noexcept {
         lifts_.clear();
+        dropped_.clear();
         const Window* d = nullptr;
         for (const auto& w : workspaces_[active_workspace_].windows_)
             if (w.surface_id_ == kDesktopId) d = &w;
@@ -1598,10 +1599,11 @@ public:
             if (bx > ax && by > ay && lifts_.size() < kMaxLifts) lifts_.push_back({ax, ay, bx - ax, by - ay});
         }
     }
-    [[nodiscard]] bool lifted(xkit::Offset p) const noexcept {
-        return std::any_of(lifts_.begin(), lifts_.end(), [&](const Lift& l) {
-            return p.x_ >= l.x_ && p.y_ >= l.y_ && p.x_ < l.x_ + l.w_ && p.y_ < l.y_ + l.h_; });
-    }
+    // Under the windows again. One the desktop doesn't close (a question that stays until it's
+    // answered) is still there, on the bare desktop, until the desktop says otherwise.
+    void dropLifts() noexcept { dropped_ = std::exchange(lifts_, {}); }
+    [[nodiscard]] bool lifted(xkit::Offset p) const noexcept { return within(lifts_, p); }
+    [[nodiscard]] bool droppedAt(xkit::Offset p) const noexcept { return within(dropped_, p); }
     [[nodiscard]] const std::vector<Lift>& lifts() const noexcept { return lifts_; }
     [[nodiscard]] const std::vector<Picture>& pictures() const noexcept { return pictures_; }
 
@@ -1842,7 +1844,11 @@ private:
     static constexpr uint32_t kDesktopId = 997;                 // shared::kDesktopSurfaceId
     static constexpr uint32_t kLiftIds = 0xFFE00000u;           // (no client's surface has one)
     static constexpr size_t kMaxLifts = 8;
-    std::vector<Lift> lifts_;
+    std::vector<Lift> lifts_, dropped_;
+    static bool within(const std::vector<Lift>& in, xkit::Offset p) noexcept {
+        return std::any_of(in.begin(), in.end(), [&](const Lift& l) {
+            return p.x_ >= l.x_ && p.y_ >= l.y_ && p.x_ < l.x_ + l.w_ && p.y_ < l.y_ + l.h_; });
+    }
     static constexpr uint32_t kPictureIds = 0xFFF00000u;        // (no client's surface has one)
     std::vector<Picture> pictures_;
     std::vector<Window> fading_;

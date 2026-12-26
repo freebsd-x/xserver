@@ -542,6 +542,9 @@ std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     // The bare desktop: its icons' (#39), unless one of the shell's popups is open, which a
     // press there closes.
     if (desktopTakesPresses()) return shared::kDesktopSurfaceId;
+    // (Not on a question of the desktop's: signing out waits for its answer, and says so in
+    // a popup of the shell's, which kept the press from it.)
+    if (window_stack.droppedAt(p) && g_surface_clients.contains(shared::kDesktopSurfaceId)) return shared::kDesktopSurfaceId;
     return std::nullopt;
 }
 

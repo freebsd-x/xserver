@@ -221,7 +221,7 @@ void displayEvent(CompositorContext& c) {
 // end now, and the desktop is told (an empty DesktopLift), to close them.
 void dropDesktopLifts() {
     if (window_stack.lifts().empty()) return;
-    window_stack.setLifts({});
+    window_stack.dropLifts();
     g_scene_dirty = true;
     const auto client = g_surface_clients.find(shared::kDesktopSurfaceId);
     if (client == g_surface_clients.end()) return;
