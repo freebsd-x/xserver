@@ -75,6 +75,29 @@ TEST(RecoveryPlan, ReinstallKeepsHomeAndTheOldSystem) {
     EXPECT_GT(at(p, "fbx-system/etc/master.passwd", desktop), desktop);
 }
 
+TEST(RecoveryPlan, ResetIsACopyOfTheSnapshot) {
+    EXPECT_EQ(asInstalled("zroot/ROOT/default@2026-12-26\nzroot/ROOT/freebsdx-1.0.0.202612261945@as-installed\n"), "zroot/ROOT/freebsdx-1.0.0.202612261945@as-installed");
+    for (const char* no : {"", "zroot/ROOT/default@as-installed-2\n", "zroot/home@as-installed\n", "zroot/ROOT/a/b@as-installed\n", "zroot/ROOT/@as-installed\n",
+                           "other/ROOT/default@as-installed\n"}) { EXPECT_EQ(asInstalled(no), "") << no; EXPECT_TRUE(reset("new", no).empty()) << no; }
+    EXPECT_TRUE(reset("-r", "zroot/ROOT/default@as-installed").empty());
+    const auto p = reset("reset.202612262130", "zroot/ROOT/default@as-installed");
+    ASSERT_FALSE(p.empty());
+    for (const auto& s : p) {
+        const auto l = line(s);
+        for (const char* never : {"zroot/home", "destroy", "gpart", "newfs", "zpool", "rollback", "pkg"}) EXPECT_EQ(l.find(never), std::string::npos) << l;
+        if (l.starts_with("/bin/cp")) EXPECT_TRUE(s.argv[2].starts_with("/tmp/fbx-system/") && s.argv[3].starts_with("/tmp/fbx-new/")) << l;
+    }
+    const int copy = at(p, "zfs clone"), who = at(p, "fbx-system/etc/master.passwd"), db = at(p, "pwd_mkdb"), start = at(p, "activate");
+    EXPECT_LT(copy, who); EXPECT_LT(who, db); EXPECT_LT(db, start);
+    EXPECT_EQ(start, int(p.size()) - 1);
+    for (const int must : {copy, who, db, start}) EXPECT_FALSE(p[must].may_fail);
+    const auto a = readAsk("what=reset\n");
+    ASSERT_TRUE(a);
+    EXPECT_FALSE(readAsk("what=reset\nenv=x"));
+    EXPECT_TRUE(stepsFor(*a, "default", "new", "/p").empty());                              // (no snapshot)
+    EXPECT_NE(at(undo(*a, "default", "reset.1"), "destroy zroot/ROOT/reset.1"), -1);
+}
+
 TEST(RecoveryPlan, OpenAndClose) {
     EXPECT_NE(at(recovery::open("default", false), "-o ro"), -1);
     EXPECT_EQ(at(recovery::open("default", true), "-o ro"), -1);

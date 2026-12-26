@@ -187,8 +187,8 @@ inline std::optional<Key> readKey(std::string_view text) {
     return k;
 }
 
-// What the helper found, a line each: "admin|person\tlogin\tfull name", "now|env\tname"; or
-// "locked\tdisk" alone.
+// What the helper found, a line each: "admin|person\tlogin\tfull name", "now|env\tname",
+// "fresh\tas-installed" when it can be reset; or "locked\tdisk" alone.
 struct Row { std::string kind, name, full_name; };
 inline std::vector<Row> readRows(std::string_view text) {
     std::vector<Row> out;
@@ -201,7 +201,7 @@ inline std::vector<Row> readRows(std::string_view text) {
         const size_t b = l.find('\t', a + 1);
         Row r{std::string(l.substr(0, a)), std::string(l.substr(a + 1, b == std::string_view::npos ? b : b - a - 1)),
               b == std::string_view::npos ? std::string{} : std::string(l.substr(b + 1))};
-        if ((r.kind == "admin" || r.kind == "person" || r.kind == "now" || r.kind == "env" || r.kind == "locked") && !r.name.empty()) out.push_back(std::move(r));
+        if ((r.kind == "admin" || r.kind == "person" || r.kind == "now" || r.kind == "env" || r.kind == "locked" || r.kind == "fresh") && !r.name.empty()) out.push_back(std::move(r));
     }
     return out;
 }
@@ -209,7 +209,7 @@ inline std::vector<Row> readRows(std::string_view text) {
 // ── What was asked ──
 
 struct Ask {
-    enum class What : uint8_t { GoBack, Reinstall, Check, Password, Copy };
+    enum class What : uint8_t { GoBack, Reinstall, Check, Password, Copy, Reset };
     What what = What::Check;
     std::string env, login, hash;
     std::string to = {};               // Copy: the stick's partition, "da0s1", open in /media
@@ -237,6 +237,7 @@ inline std::optional<Ask> readAsk(std::string_view text) {
             else if (v == "check") a.what = Ask::What::Check;
             else if (v == "password") a.what = Ask::What::Password;
             else if (v == "copy") a.what = Ask::What::Copy;
+            else if (v == "reset") a.what = Ask::What::Reset;
             else return std::nullopt;
         } else if (name == "env") a.env = v;
         else if (name == "login") a.login = v;
@@ -253,12 +254,53 @@ inline std::optional<Ask> readAsk(std::string_view text) {
     return a;
 }
 
-// What a reinstalled system keeps of the old one besides /home: who may sign in, what this
+// What a reinstalled or reset system keeps of the old one besides /home: who may sign in, what this
 // computer is called, its networks and its disk's layout. {file, it must be there}
 struct Keep { std::string_view path; bool must; };
-inline constexpr std::array<Keep, 14> kKeep{{{"/etc/master.passwd", true}, {"/etc/group", true}, {"/etc/fstab", true}, {"/etc/rc.conf", true},
-    {"/boot/loader.conf", true}, {"/etc/hostid", false}, {"/etc/localtime", false}, {"/var/db/zoneinfo", false}, {"/etc/wpa_supplicant.conf", false},
+inline constexpr std::array<Keep, 15> kKeep{{{"/etc/master.passwd", true}, {"/etc/group", true}, {"/etc/fstab", true}, {"/etc/rc.conf", true},
+    {"/boot/loader.conf", true}, {"/etc/hostid", false}, {"/etc/localtime", false}, {"/etc/wall_cmos_clock", false}, {"/var/db/zoneinfo", false}, {"/etc/wpa_supplicant.conf", false},
     {"/etc/resolv.conf", false}, {"/etc/sysctl.conf", false}, {"/boot/lua/local.lua", false}, {"/usr/local/etc/freebsdx", false}, {"/etc/ssh", false}}};
+
+namespace detail {
+// kKeep, from the system at kSystem to the one at kNew.
+inline void keep(std::vector<Step>& out, const std::string& say) {
+    const std::string old(kSystem), at(kNew);
+    for (const auto& k : kKeep) {
+        const std::string p(k.path);
+        out.push_back(run(say, {"/bin/cp", "-Rpf", old + p, at + p.substr(0, p.rfind('/') + 1)}, !k.must));
+    }
+    out.push_back(run(say, {"/usr/sbin/pwd_mkdb", "-p", "-d", at + "/etc", at + "/etc/master.passwd"}));
+}
+}  // namespace detail
+
+// The snapshot of the system as it was put in, that the installer makes: "zroot/ROOT/default@as-installed",
+// or in the environment it has moved to; from `zfs list -H -t snapshot -o name -r zroot/ROOT`. "": none.
+inline std::string asInstalled(std::string_view list) {
+    const std::string end = "@" + std::string(install::kAsInstalled);
+    while (!list.empty()) {
+        const size_t nl = list.find('\n');
+        const std::string_view l = list.substr(0, nl);
+        list = nl == std::string_view::npos ? std::string_view{} : list.substr(nl + 1);
+        if (l.starts_with(kEnvs + "/") && l.ends_with(end) &&
+            goodEnv(l.substr(kEnvs.size() + 1, l.size() - kEnvs.size() - 1 - end.size()))) return std::string(l);
+    }
+    return {};
+}
+
+// The system as it was put in, beside the one there is now, with that one's accounts and
+// settings: a copy of the snapshot, which takes no time and no room. What was added since isn't in it.
+inline std::vector<Step> reset(const std::string& env, const std::string& snapshot) {
+    using detail::run;
+    if (!goodEnv(env) || snapshot.empty() || asInstalled(snapshot) != snapshot) return {};
+    const std::string at(kNew), set = kEnvs + "/" + env;
+    std::string say = "Preparing";
+    std::vector<Step> out{run(say, {"/bin/mkdir", "-p", at}),
+                          run(say, {"/sbin/zfs", "clone", "-o", "mountpoint=/", "-o", "canmount=noauto", snapshot, set}),
+                          run(say, {"/sbin/mount", "-t", "zfs", set, at})};
+    detail::keep(out, "Keeping accounts and settings");
+    out.push_back(run("Making it start", {"/sbin/bectl", "-r", kEnvs, "activate", env}));
+    return out;
+}
 
 // The system put in again beside the old one, from the packages on the recovery partition
 // (`packages`: their repository's config folder), as the boot environment `env`; only when all
@@ -266,7 +308,7 @@ inline constexpr std::array<Keep, 14> kKeep{{{"/etc/master.passwd", true}, {"/et
 inline std::vector<Step> reinstall(const std::string& env, const std::string& packages) {
     using detail::run;
     if (!goodEnv(env) || packages.empty() || packages.front() != '/') return {};
-    const std::string old(kSystem), at(kNew), set = kEnvs + "/" + env, pkg = "/usr/local/sbin/pkg";
+    const std::string at(kNew), set = kEnvs + "/" + env, pkg = "/usr/local/sbin/pkg";
     std::vector<Step> out;
     std::string say = "Preparing";
     out.push_back(run(say, {"/bin/mkdir", "-p", at}));
@@ -276,14 +318,7 @@ inline std::vector<Step> reinstall(const std::string& env, const std::string& pa
                             at + "/home", at + "/tmp"}));
     out.push_back(run(say, {"/bin/chmod", "1777", at + "/tmp"}));
     out.push_back(run(say, {"/sbin/mount", "-t", "devfs", "devfs", at + "/dev"}));
-    const auto keep = [&] {
-        for (const auto& k : kKeep) {
-            const std::string p(k.path);
-            out.push_back(run(say, {"/bin/cp", "-Rpf", old + p, at + p.substr(0, p.rfind('/') + 1)}, !k.must));
-        }
-        out.push_back(run(say, {"/usr/sbin/pwd_mkdb", "-p", "-d", at + "/etc", at + "/etc/master.passwd"}));
-    };
-    keep();                             // (accounts first: the packages add theirs to them, numbers kept)
+    detail::keep(out, say);                             // (accounts first: the packages add theirs to them, numbers kept)
     say = "Copying FreeBSD-X";
     out.push_back(run(say, {pkg, "--rootdir", at, "--repo-conf-dir", packages, "-o", "IGNORE_OSVERSION=yes", "update", "-f"}));
     const auto install = [&](std::vector<std::string> names, bool may_fail) {
@@ -297,15 +332,16 @@ inline std::vector<Step> reinstall(const std::string& env, const std::string& pa
     // Wi-Fi cards' firmware, each alone: a system without one of them is still whole.
     for (const char* fw : {"iwlwifi", "rtw88", "rtw89", "mt76", "ath10k"}) install({"wifi-firmware-" + std::string(fw) + "-kmod"}, true);
     say = "Keeping accounts and settings";
-    keep();                             // (again: a package may have put its own there)
+    detail::keep(out, say);             // (again: a package may have put its own there)
     say = "Making it start";
     out.push_back(run(say, {"/sbin/umount", at + "/dev"}));
     out.push_back(run(say, {"/sbin/bectl", "-r", kEnvs, "activate", env}));
     return out;
 }
 
-// All of it, for the system that starts now (`now`); `fresh`: what a reinstalled one is called.
-inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const std::string& fresh, const std::string& packages) {
+// All of it, for the system that starts now (`now`); `fresh`: what a new one is called;
+// `snapshot`: the system as it was put in (asInstalled()), for a reset.
+inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const std::string& fresh, const std::string& packages, const std::string& snapshot = {}) {
     std::vector<Step> out = open(now, a.what == Ask::What::Password), more;
     switch (a.what) {
     case Ask::What::GoBack:    more = goBack(a.env); break;
@@ -313,6 +349,7 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
     case Ask::What::Check:     more = check(); break;
     case Ask::What::Password:  more = setPassword(a.login, a.hash); break;
     case Ask::What::Copy:      more = openHomes(); break;
+    case Ask::What::Reset:     more = reset(fresh, snapshot); break;
     }
     if (out.empty() || more.empty()) return {};
     out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
@@ -323,11 +360,12 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
 // of a system half put in nothing stays. (Each may fail: it may not have got that far.)
 inline std::vector<Step> undo(const Ask& a, const std::string& now, const std::string& fresh) {
     using detail::run;
+    const bool makes = a.what == Ask::What::Reinstall || a.what == Ask::What::Reset;
     std::vector<Step> out;
     if (a.what == Ask::What::Check) out.push_back(run("Stopping", {"/sbin/zpool", "scrub", "-s", std::string(install::kPool)}, true));
-    if (a.what == Ask::What::GoBack || a.what == Ask::What::Reinstall)
+    if (a.what == Ask::What::GoBack || makes)
         out.push_back(run("Stopping", {"/sbin/bectl", "-r", kEnvs, "activate", now}, true));
-    if (a.what == Ask::What::Reinstall && goodEnv(fresh) && fresh != now) {
+    if (makes && goodEnv(fresh) && fresh != now) {
         out.push_back(run("Stopping", {"/sbin/umount", "-f", std::string(kNew) + "/dev"}, true));
         out.push_back(run("Stopping", {"/sbin/umount", "-f", std::string(kNew)}, true));
         out.push_back(run("Stopping", {"/sbin/zfs", "destroy", kEnvs + "/" + fresh}, true));

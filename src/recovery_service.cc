@@ -71,7 +71,7 @@ shared::RecoveryRow row(uint32_t index) {
     r.index_ = index;
     if (index >= rows.size()) return r;
     const auto& w = rows[index];
-    r.kind_ = static_cast<uint32_t>(w.kind == "admin" ? K::Admin : w.kind == "person" ? K::Person : w.kind == "now" ? K::EnvNow : w.kind == "locked" ? K::Locked : K::Env);
+    r.kind_ = static_cast<uint32_t>(w.kind == "admin" ? K::Admin : w.kind == "person" ? K::Person : w.kind == "now" ? K::EnvNow : w.kind == "locked" ? K::Locked : w.kind == "fresh" ? K::Fresh : K::Env);
     put(r.name_, w.name);
     put(r.full_name_, w.full_name);
     return r;
@@ -107,6 +107,7 @@ int start(const shared::RecoveryAsk& a) {
     switch (static_cast<W>(a.what_)) {
     case W::GoBack:    line("what", "goback"); line("env", str(a.name_)); break;
     case W::Reinstall: line("what", "reinstall"); break;
+    case W::Reset:     line("what", "reset"); break;
     case W::Check:     line("what", "check"); break;
     case W::Password:  line("what", "password"); line("login", str(a.name_)); line("password_hash", str(a.hash_)); break;
     case W::Copy:      line("what", "copy"); line("login", str(a.name_)); line("to", str(a.hash_)); break;

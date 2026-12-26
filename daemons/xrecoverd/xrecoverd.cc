@@ -51,6 +51,7 @@ public:
         if (!g_dry.empty()) {
             const std::string e = kEnvs;
             if (argv[1] == "get") return e + "/default\n";
+            if (std::ranges::find(argv, "snapshot") != argv.end()) return e + "/default@2026-12-26\n" + e + "/default@as-installed\n";
             if (argv[1] == "list") return e + "\n" + e + "/default\n" + e + "/freebsdx-1.0.0.202612242210\n" + e + "/before-try\n";
             if (++looks_ < 4) return "scan: scrub in progress\n " + std::to_string(looks_ * 20) + ".5% done\nerrors: No known data errors\n";
             return "scan: scrub repaired 0B with 0 errors\nerrors: No known data errors\n";
@@ -99,6 +100,8 @@ std::string now(Ops& ops) {
     if (!all({o[0], o[1]}, ops)) return {};
     return bootEnv(ops.say({"/sbin/zpool", "get", "-H", "-o", "value", "bootfs", std::string(install::kPool)}));
 }
+// The system as it was put in: its snapshot, or "" (put in before there was one, or not by the installer).
+std::string fresh(Ops& ops) { return asInstalled(ops.say({"/sbin/zfs", "list", "-H", "-t", "snapshot", "-o", "name", "-r", kEnvs})); }
 // Its people. The pool is in, the system read-only at kSystem after this.
 std::vector<Person> peopleOf(const std::string& env, Ops& ops) {
     const auto o = recovery::open(env, false);
@@ -157,12 +160,14 @@ int unlock(Ops& ops) {
                        ::timingsafe_bcmp(made, p->hash.data(), p->hash.size()) == 0;
     ::explicit_bzero(said.data(), said.size());
     std::vector<std::string> there;
+    const bool resets = right && !fresh(ops).empty();
     if (right) there = envs(ops.say({"/sbin/zfs", "list", "-H", "-o", "name", "-d", "1", "-S", "creation", kEnvs}));
     closeAll(ops);
     if (!right) { ::sleep(2); return 1; }                       // (not to be tried by the thousand)
     std::string rows;
     for (const auto& q : all) rows += "person\t" + q.login + "\t" + plain(q.full_name) + "\n";
     for (const auto& e : there) rows += (e == env ? "now\t" : "env\t") + e + "\n";
+    if (resets) rows += "fresh\t" + std::string(install::kAsInstalled) + "\n";
     if (!found(rows)) return 2;
     (void)::unlink(at(".open").c_str());
     return install::writeWhole(at(".open"), "", 0600, O_EXCL) ? 0 : 2;
@@ -277,8 +282,10 @@ int run(Ops& ops) {
     char when[32];
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
-    std::strftime(when, sizeof(when), "reinstalled.%Y%m%d%H%M", ::localtime_r(&t, &tm));
-    auto steps = stepsFor(*ask, env, when, kPackages);
+    std::strftime(when, sizeof(when), ask->what == Ask::What::Reset ? "reset.%Y%m%d%H%M" : "reinstalled.%Y%m%d%H%M", ::localtime_r(&t, &tm));
+    const std::string snapshot = ask->what == Ask::What::Reset ? fresh(ops) : "";
+    if (ask->what == Ask::What::Reset && snapshot.empty()) return fail("The system as it was installed isn't kept on this computer");
+    auto steps = stepsFor(*ask, env, when, kPackages, snapshot);
     if (steps.empty()) return fail("That isn't something Recovery does");
     steps.erase(steps.begin(), steps.begin() + 2);              // (the pool is in already)
     std::vector<std::vector<std::string>> back;
