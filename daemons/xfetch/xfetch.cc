@@ -6,6 +6,7 @@
 // disk cache for cacheable hosts (map tiles), and answers with the body in a
 // read-only anonymous shared-memory fd. It only moves bytes: decoding (PNG,
 // JSON) stays in the sandboxed app.
+#include "shared/aside.h"
 #include "shared/logger.h"
 #include "shared/app_data.h"
 #include "shared/protocol.h"
@@ -1248,7 +1249,7 @@ int main() {
         std::lock_guard<std::mutex> lk(g_send_mu);
         (void)g_sock->sendMessage({reinterpret_cast<const uint8_t*>(&reg), sizeof(reg)});
     }
-    std::thread(networkLoop).detach();
+    fbx::aside(networkLoop);
     LOG_INFO("serving com.freebsdx.Fetch (cache: {})", g_cache_dir.empty() ? "none" : g_cache_dir.string());
 
     // Every connection also gets the compositor's broadcasts; only relayed Gets matter.
@@ -1268,7 +1269,7 @@ int main() {
         req.url_[sizeof(req.url_) - 1] = '\0';
         std::string url(req.url_);
         if ((req.flags_ & shared::kFetchWebSocket) && (req.flags_ & shared::kFetchWeb)) {
-            if (res->second.isValid()) std::thread(webSocketSession, std::move(res->second)).detach();
+            if (res->second.isValid()) fbx::aside(webSocketSession, std::move(res->second));
             continue;
         }
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};

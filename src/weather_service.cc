@@ -4,6 +4,7 @@
 // xfetch every 30 minutes.  Parses temp/condition/wind/humidity
 // and the 3-day forecast from the JSON response.
 
+#include "xserver/aside.h"
 #include "xserver/fetch_broker.h"
 #include "shared/app_data.h"
 #include "xserver/weather_service.h"
@@ -205,7 +206,7 @@ void WeatherService::init() noexcept {
     std::cout << "[WeatherService] init (city=" << city_ << ")\n";
 
     // Start background fetch thread
-    std::thread([]() { WeatherService::backgroundThread(); }).detach();
+    xserver::aside([]() { WeatherService::backgroundThread(); });
 }
 
 void WeatherService::forget() noexcept {
@@ -266,7 +267,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         if (waiting >= 24) return;                       // (each holds a thread)
         ++waiting;
         try {
-            std::thread([client, city = xserver::WeatherReports::place(city), tid = msg.transaction_id_, fresh = req.fresh_ != 0] {
+            xserver::aside([client, city = xserver::WeatherReports::place(city), tid = msg.transaction_id_, fresh = req.fresh_ != 0] {
                 xserver::UniqueFd fd;
                 WeatherReportReply r{};
                 try {
@@ -285,7 +286,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
                 std::memcpy(out.payload_, &r, sizeof(r));
                 (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)}, r.when_ ? fd.get() : -1);
                 --waiting;
-            }).detach();
+            });
         } catch (...) { --waiting; }
         return;
     }
@@ -318,7 +319,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
 
         // Re-fetch in background
-        std::thread([]() { try { WeatherService::fetchAndStore(); } catch (...) {} }).detach();
+        xserver::aside([]() { try { WeatherService::fetchAndStore(); } catch (...) {} });
         return;
     }
 }

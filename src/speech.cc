@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/speech.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/config_service.h"
@@ -55,7 +56,7 @@ void say(const std::string& text, bool even_if_off) noexcept {
     g_voice = spawn::start(engine, "espeak-ng", {"-s", std::to_string(rate), "--", line});
     if (g_voice > 0) {
         const pid_t pid = g_voice;
-        std::thread([pid] { ::waitpid(pid, nullptr, 0); }).detach();   // reap it
+        aside([pid] { ::waitpid(pid, nullptr, 0); });   // reap it
     }
 }
 

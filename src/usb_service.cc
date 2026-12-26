@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/usb_service.h"
 #include "xserver/usb_list.h"
 #include "xserver/async_shell.h"
@@ -97,7 +98,7 @@ const char* ejectDevice(uint32_t bus, uint32_t addr) {
 }
 
 void eject(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, const char* service, uint32_t id) {
-    std::thread([msg, client, service, id]() mutable {
+    aside([msg, client, service, id]() mutable {
         const char* why = ejectDevice(id >> 8, id & 0xff);
         const int rc = *why == '\0' ? 0 : -1;
         shared::UsbEjectResult res{};
@@ -109,7 +110,7 @@ void eject(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, co
         std::strncpy(b.service_name_, "com.freebsdx.UsbDevice", sizeof(b.service_name_) - 1);
         b.opcode_ = static_cast<uint32_t>(shared::UsbDeviceOpcode::DeviceChanged);
         BroadcastXBusMessage(b);
-    }).detach();
+    });
 }
 
 }  // namespace

@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/bluetooth_audio.h"
 
 #define L2CAP_SOCKET_CHECKED
@@ -243,13 +244,13 @@ void stopRemote(const std::string& path) {
         if (link->fd >= 0) ::shutdown(link->fd, SHUT_RDWR);
     }
     // (Joined off the caller: its connect may take a while to give up.)
-    std::thread([link] { if (link->thread.joinable()) link->thread.join(); }).detach();
+    aside([link] { if (link->thread.joinable()) link->thread.join(); });
 }
 
 // A gateway's stop() joins its thread: never on that thread, nor under a lock.
 void retireGateway(std::shared_ptr<hfp::Gateway> gw) {
     if (!gw) return;
-    std::thread([gw = std::move(gw)] { gw->stop(); }).detach();
+    aside([gw = std::move(gw)] { gw->stop(); });
 }
 
 void startHandsFree(const hci::BdAddr& a, const std::string& name) {
@@ -333,7 +334,7 @@ void stopHandsFree(const hci::BdAddr& a) {
 // Stop and drop a sink off the lock and off its own thread (stop() joins it).
 void retire(std::shared_ptr<A2dpSource> src) {
     if (!src) return;
-    std::thread([src = std::move(src)] { src->stop(); }).detach();
+    aside([src = std::move(src)] { src->stop(); });
 }
 
 void start(const hci::BdAddr& a, const std::string& name) {

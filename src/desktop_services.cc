@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/fetch_policy.h"
 #include "xserver/mini_json.h"
 #include "xserver/wire_string.h"
@@ -67,7 +68,7 @@ std::string localStamp(std::time_t t, const char* fmt) {
 }
 
 void runBackup(desktop::BackupJob job, std::string id) {
-    std::thread([job = std::move(job), id] {
+    aside([job = std::move(job), id] {
         std::error_code ec;
         std::filesystem::create_directories(job.destination, ec);
         std::time_t now = std::time(nullptr);
@@ -91,7 +92,7 @@ void runBackup(desktop::BackupJob job, std::string id) {
             g_backup_running.erase(id);
         }
         broadcast<char>("com.freebsdx.Backup", static_cast<uint32_t>(shared::BackupOpcode::JobStateChanged), nullptr);
-    }).detach();
+    });
 }
 
 // ── AudioEq ──────────────────────────────────────────────────────────────────
@@ -192,8 +193,19 @@ std::vector<InstalledApp> installedApps() noexcept {
 std::string verifiedAppId(int fd) noexcept {
     const std::string exe = peer::executable(fd);
     if (exe.empty()) return {};
+    // Which of the system's own apps a program is doesn't change, and finding out reads every
+    // app's manifest: once for each. (An app from outside is looked for each time.)
+    static std::mutex mu;
+    static std::map<std::string, std::string> own;
+    {
+        std::lock_guard lk(mu);
+        if (const auto it = own.find(exe); it != own.end()) return it->second;
+    }
     for (const auto& a : installedApps()) {
-        if (a.system && peer::isBuiltin(exe, a.base)) return a.id;   // out/<base>[_app], installed
+        if (a.system && peer::isBuiltin(exe, a.base)) {              // out/<base>[_app], installed
+            std::lock_guard lk(mu);
+            return own[exe] = a.id;
+        }
         char real[PATH_MAX];
         if (!a.exec.empty() && ::realpath(a.exec.c_str(), real) && exe == real) return a.id;   // the bundle's binary
     }

@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/power_profile_service.h"
 #include "xserver/config_service.h"
 #include "xserver/headless_service.h"
@@ -97,7 +98,7 @@ void PowerProfileService::applyProfile(shared::PowerProfileLevel level, bool cho
     };
     if (HeadlessService::isHeadless() || HeadlessService::isRemoteTest()) { finish(0); return; }   // the processor isn't a test's to set
     try {
-        std::thread([arg, finish]() { try { finish(runPrivilegedOp(privops::kPowerProfile, arg)); } catch (...) {} }).detach();
+        aside([arg, finish]() { try { finish(runPrivilegedOp(privops::kPowerProfile, arg)); } catch (...) {} });
     } catch (...) {}
 }
 

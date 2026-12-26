@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/wire_string.h"
 #include "xserver/infra_services.h"
 #include "xserver/infra_parse.h"
@@ -32,14 +33,14 @@ using namespace svc;
 // mount/umount/podman.
 void runInBackground(std::vector<std::string> argv, const char* service, uint32_t opcode) {
     argv.insert(argv.begin(), {"/usr/bin/timeout", "30"});
-    std::thread([argv = std::move(argv), service, opcode] {
+    aside([argv = std::move(argv), service, opcode] {
         int rc = spawnArgvStatus(argv);
         std::string cmd;
         for (size_t i = 2; i < argv.size(); ++i) cmd += (i > 2 ? " " : "") + argv[i];
         if (rc == 0) LOG_INFO("{}: '{}' done", service, cmd);
         else         LOG_WARN("{}: '{}' failed (exit {})", service, cmd, rc);
         broadcast<char>(service, opcode, nullptr);
-    }).detach();
+    });
 }
 
 void ackStatus(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& client,

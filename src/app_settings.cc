@@ -155,9 +155,10 @@ void AppSettingsService::handleMessage(const shared::XBusMessage& msg, std::shar
     } else {
         shared::AppSetting req{}, rep{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        const std::string app = appOf(client), name = text(req.name_), value = text(req.value_);
+        const bool shown = static_cast<O>(msg.opcode_) == O::Shown;      // (the shell's: it's no app)
+        const std::string app = shown ? std::string() : appOf(client), name = text(req.name_), value = text(req.value_);
         std::memcpy(rep.name_, name.data(), std::min(name.size(), sizeof(rep.name_) - 1));
-        if (static_cast<O>(msg.opcode_) == O::Shown) {        // the shell's widgets board (#40)
+        if (shown) {        // the shell's widgets board (#40)
             const bool listed = std::any_of(std::begin(shared::kShownToShell), std::end(shared::kShownToShell),
                                             [&](const char* s) { return name == s; });
             if (client->isTrusted() && listed) {

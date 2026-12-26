@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/power_service.h"
 #include "xserver/session_service.h"
 #include "xserver/backlight_service.h"
@@ -195,7 +196,7 @@ void PowerService::leave(bool restart) noexcept {
         return;
     }
     // The system then ends this desktop too, as it does every program.
-    std::thread([restart]() {
+    aside([restart]() {
         try {
             const int rc = runPrivilegedOp(restart ? privops::kPowerRestart : privops::kPowerOff, "1");
             if (rc == 0) return;
@@ -205,7 +206,7 @@ void PowerService::leave(bool restart) noexcept {
                             : "The system refused.";
             svc::tellUser("Power", restart ? "The computer wasn't restarted" : "The computer wasn't shut down", why);
         } catch (...) {}
-    }).detach();
+    });
 }
 
 void PowerService::lidClosed() noexcept {

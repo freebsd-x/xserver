@@ -5,6 +5,7 @@
 // All font data is cached after the first enumeration; install/remove
 // invalidate the cache and broadcast FontsChanged to all clients.
 
+#include "xserver/aside.h"
 #include "xserver/wire_string.h"
 #include "xserver/font_manager_service.h"
 
@@ -244,7 +245,7 @@ static void broadcastFontsChanged() noexcept {
 void FontManagerService::init() noexcept {
     // Pre-warm the font cache on a background thread so the first ListFonts
     // request is served from memory.
-    std::thread([]() {
+    xserver::aside([]() {
         try {
             auto fonts = enumerateFonts();
             std::lock_guard<std::mutex> lk(mutex_);
@@ -256,7 +257,7 @@ void FontManagerService::init() noexcept {
             cache_ready_ = true; // mark ready so callers don't spin-wait
             std::cerr << "[FontManager] cache warm-up failed\n";
         }
-    }).detach();
+    });
 }
 
 // ── handleMessage ─────────────────────────────────────────────────────────────
@@ -318,7 +319,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         std::string path = xserver::wireString(req.path_);
 
         // Run async so we can ack immediately
-        std::thread([path, msg, client]() {
+        xserver::aside([path, msg, client]() {
             try {
                 bool ok = installFont(path);
                 if (ok) {
@@ -334,7 +335,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
             } catch (...) {
                 sendStatus(client, msg, false, "Internal error");
             }
-        }).detach();
+        });
         break;
     }
 
@@ -344,7 +345,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         req.path_[sizeof(req.path_) - 1] = '\0';
         std::string path = xserver::wireString(req.path_);
 
-        std::thread([path, msg, client]() {
+        xserver::aside([path, msg, client]() {
             try {
                 bool ok = removeFont(path);
                 if (ok) {
@@ -360,7 +361,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
             } catch (...) {
                 sendStatus(client, msg, false, "Internal error");
             }
-        }).detach();
+        });
         break;
     }
 

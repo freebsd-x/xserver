@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/wifi_commands.h"
 #include "xserver/wpa_ctrl.h"
 #include "xserver/network_service.h"
@@ -453,10 +454,10 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Page 0 starts a fresh background scan, unless it asks only for the last
         // results or one is running (its NetworkChanged brings the new list).
         if (page == 0 && !req.cached_only_ && !scanning_.exchange(true))
-            std::thread([]() {
+            aside([]() {
                 try { scanBackground(); } catch (...) {}
                 scanning_ = false;
-            }).detach();
+            });
 
         WifiScanPage pg{};
         pg.page_  = page;
@@ -481,26 +482,26 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        std::thread([req]() { try { connect(req); } catch (...) {} }).detach();
+        aside([req]() { try { connect(req); } catch (...) {} });
         break;
     }
 
     case NetworkOpcode::Disconnect:
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        std::thread([]() { try { disconnect(); } catch (...) {} }).detach();
+        aside([]() { try { disconnect(); } catch (...) {} });
         break;
 
     case NetworkOpcode::TurnOff:
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        std::thread([]() { try { turnOff(); } catch (...) {} }).detach();
+        aside([]() { try { turnOff(); } catch (...) {} });
         break;
 
     case NetworkOpcode::Reconnect:
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        std::thread([]() { try { reconnect(); } catch (...) {} }).detach();
+        aside([]() { try { reconnect(); } catch (...) {} });
         break;
 
     default:

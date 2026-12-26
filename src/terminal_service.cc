@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/terminal_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/unique_fd.h"
@@ -165,9 +166,9 @@ uint32_t TerminalService::doCreate(const std::string& name,
     session.running     = running;
 
     // Start reader thread (detached — lifetime managed via `running` flag)
-    std::thread([session_id = id, master_fd, running]() mutable {
+    aside([session_id = id, master_fd, running]() mutable {
         readerLoop(session_id, master_fd, running);
-    }).detach();
+    });
 
     {
         std::lock_guard<std::mutex> lock(sessions_mutex_);
@@ -235,7 +236,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const bool clean = std::none_of(url.begin(), url.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7f; });
         const std::string open = opener();
         if (web && clean && !open.empty())
-            std::thread([open, url] { (void)spawnArgvStatus({open, url}); }).detach();
+            aside([open, url] { (void)spawnArgvStatus({open, url}); });
         else
             std::cerr << "[TerminalService] OpenUrl refused\n";
         return true;

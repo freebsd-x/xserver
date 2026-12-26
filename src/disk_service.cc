@@ -4,6 +4,7 @@
 // list partitions, mount/unmount/format/eject, and query ZFS pool status.
 // All popen() arguments are validated to prevent shell injection.
 
+#include "xserver/aside.h"
 #include "xserver/disk_service.h"
 #include "xserver/shell_util.h"
 #include "xserver/usb_service.h"
@@ -331,7 +332,7 @@ void DiskService::handleMessage(const XBusMessage& msg,
                 ? "A label can have up to 11 letters, digits, - and _." : "That isn't a partition.");
             return;
         }
-        std::thread([verb, arg, done, op, client, txn]() {
+        xserver::aside([verb, arg, done, op, client, txn]() {
             try {
                 const int rc = xserver::runPrivilegedOp(verb, arg);
                 broadcastDiskChanged();
@@ -354,7 +355,7 @@ void DiskService::handleMessage(const XBusMessage& msg,
             } catch (...) {
                 DiskService::sendStatus(client, txn, false, "Internal error");
             }
-        }).detach();
+        });
         return;
     }
 
@@ -363,7 +364,7 @@ void DiskService::handleMessage(const XBusMessage& msg,
         const auto* req = reinterpret_cast<const DiskNameRequest*>(msg.payload_);
         std::string dev(req->name_, strnlen(req->name_, sizeof(req->name_)));
         if (!isValidDevice(dev)) { sendStatus(client, txn, false, "Invalid device"); return; }
-        std::thread([dev, client, txn]() {
+        xserver::aside([dev, client, txn]() {
             try {
                 const std::string why = fbx::xserver::UsbService::ejectDisk(dev);
                 broadcastDiskChanged();
@@ -371,7 +372,7 @@ void DiskService::handleMessage(const XBusMessage& msg,
             } catch (...) {
                 DiskService::sendStatus(client, txn, false, "Internal error");
             }
-        }).detach();
+        });
         return;
     }
 }

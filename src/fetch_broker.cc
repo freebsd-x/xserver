@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "shared/web_socket_stream.h"
+#include "xserver/aside.h"
 #include "xserver/wire_string.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/file_chooser_service.h"
@@ -304,7 +305,7 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
         return;
     }
     // Name lookup and connecting can take seconds: not on the compositor's thread.
-    std::thread([weak = std::weak_ptr<IpcSocket>(client), txn = msg.transaction_id_, host, port, public_only] {
+    aside([weak = std::weak_ptr<IpcSocket>(client), txn = msg.transaction_id_, host, port, public_only] {
         std::string error;
         UniqueFd s = connectTo(host, port, error, public_only);
         if (auto c = weak.lock()) {
@@ -312,7 +313,7 @@ void handleConnect(const std::shared_ptr<IpcSocket>& client, const shared::XBusM
             else replyConnect(c, txn, shared::FetchStatus::NetworkError, error);
         }
         g_connecting.fetch_sub(1);
-    }).detach();
+    });
 }
 
 // ── Handing browsing on to a new process ────────────────────────────────────

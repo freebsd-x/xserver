@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/backlight_service.h"
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
@@ -164,7 +165,7 @@ void BacklightService::setSilent() noexcept {
 void BacklightService::setIdle(Idle phase) noexcept {
     static std::once_flag started;
     std::call_once(started, [] {
-        std::thread([] {
+        aside([] {
             // Whether there's a backlight at all.
             if (!g_silent) g_has_device = g_device.read() >= 0 ? 1 : 0;
             Idle applied = Idle::Active;
@@ -192,7 +193,7 @@ void BacklightService::setIdle(Idle phase) noexcept {
                 else writeLevel(0);
                 applied = want;
             }
-        }).detach();
+        });
     });
     {
         std::lock_guard<std::mutex> lk(g_idle_mutex);

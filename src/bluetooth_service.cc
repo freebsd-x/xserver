@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/bluetooth_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/shell_util.h"
@@ -82,7 +83,7 @@ void broadcastDevice(shared::BluetoothOpcode op, const shared::BluetoothDevice& 
 void startXbluedEvents() {
     static std::once_flag once;
     std::call_once(once, [] {
-        std::thread([] {
+        aside([] {
             for (;;) {
                 auto c = xblued::Client::connect();
                 if (!c) { std::this_thread::sleep_for(std::chrono::seconds(5)); continue; }
@@ -136,7 +137,7 @@ void startXbluedEvents() {
                 }
                 std::this_thread::sleep_for(std::chrono::seconds(1));
             }
-        }).detach();
+        });
     });
 }
 
@@ -441,7 +442,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case BluetoothOpcode::Scan: {
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (!scanning_) {
-            std::thread([]() { try { runScan(); } catch (...) {} }).detach();
+            aside([]() { try { runScan(); } catch (...) {} });
         }
         break;
     }

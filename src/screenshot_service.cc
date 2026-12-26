@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/screenshot_service.h"
 
 #include "xserver/app_settings.h"
@@ -130,7 +131,7 @@ void ScreenshotService::take(const CaptureWhat& what) noexcept {
     auto frame = std::make_shared<Frame>(*comp_, out);
     const auto part = frame->pixels ? partOf(what, *stack_, frame->info.width_, frame->info.height_, stack_->getOutputScale(out)) : std::nullopt;
     if (!part) return tellTaken({});
-    std::thread([frame, p = *part] {                       // (a large one takes half a second)
+    aside([frame, p = *part] {                       // (a large one takes half a second)
         const std::string png = pngOf(frame->pixels + static_cast<size_t>(p.y) * frame->info.stride_ + static_cast<size_t>(p.x) * 4, p.w, p.h, frame->info.stride_);
         std::string path;
         const UniqueFd fd = png.empty() ? UniqueFd{} : newCapture("Pictures/Screenshots", "screenshot", ".png", path);
@@ -143,7 +144,7 @@ void ScreenshotService::take(const CaptureWhat& what) noexcept {
         std::cout << "[Screenshot] Saved " << path << "\n";
         CapturesService::added();
         tellTaken(path);
-    }).detach();
+    });
 }
 
 bool ScreenshotService::captureTo(uint32_t output_idx, const char* path) noexcept {
@@ -271,7 +272,7 @@ void ScreenshotService::forAssistant(const std::shared_ptr<IpcSocket>& client, c
     std::cout << "[Screenshot] for the Assistant: " << (app.empty() ? std::string("an app") : app) << " \u201c"
               << look::logged(win->title_) << "\u201d\n";
     // Made smaller and a PNG off the compositor's thread (a large one takes a while).
-    std::thread([client, msg, r, fw, fh, pixels = std::move(*pixels), pace = pace_]() mutable {
+    aside([client, msg, r, fw, fh, pixels = std::move(*pixels), pace = pace_]() mutable {
         uint32_t w = 0, h = 0;
         const auto small = look::scaledDown(pixels.data(), fw, fh, static_cast<size_t>(fw) * 4, 1568, w, h);
         const std::string png = small.empty() ? std::string() : pngOf(small.data(), w, h, static_cast<size_t>(w) * 4);
@@ -282,7 +283,7 @@ void ScreenshotService::forAssistant(const std::shared_ptr<IpcSocket>& client, c
         svc::sendReply(client, msg, r, fd ? fd.get() : -1);
         std::lock_guard lk(pace->first);
         pace->second.done();
-    }).detach();
+    });
 }
 
 void ScreenshotService::ProcessMessage(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg) noexcept {

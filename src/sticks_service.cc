@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/sticks_service.h"
 
 #include "shared/logger.h"
@@ -560,13 +561,13 @@ void SticksService::init() noexcept try {
     }
     g_sticks = new Sticks;
     g_sticks->from.test = from.test;
-    std::thread([] { g_sticks->watch(); }).detach();
+    aside([] { g_sticks->watch(); });
 } catch (...) {}
 
 void SticksService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept try {
     const auto op = static_cast<StickOpcode>(msg.opcode_);
     if (op != StickOpcode::List && op != StickOpcode::Open && op != StickOpcode::Eject) return;
-    std::thread([msg, client, op] {        // (a slow stick holds up nobody)
+    aside([msg, client, op] {        // (a slow stick holds up nobody)
         const auto answer = [&](const auto& payload) {
             const auto m = message(op, payload, msg.transaction_id_);
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
@@ -584,7 +585,7 @@ void SticksService::handleMessage(const shared::XBusMessage& msg, std::shared_pt
         const std::string dev(n.dev_, ::strnlen(n.dev_, sizeof(n.dev_)));
         if (g_sticks) return answer(op == StickOpcode::Open ? g_sticks->open(dev) : g_sticks->eject(dev));
         answer(shared::StickReply{});
-    }).detach();
+    });
 } catch (...) {}
 
 }  // namespace fbx::xserver

@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/safe_store.h"
 #include "shared/app_data.h"
 #include "xserver/user_files.h"
@@ -73,7 +74,7 @@ void add(std::string path, std::optional<std::string> content, std::function<voi
     {
         std::lock_guard lk(q.mu);
         if (!q.running) {
-            std::thread(run).detach();
+            aside(run);
             q.running = true;
         }
         Job* job = nullptr;

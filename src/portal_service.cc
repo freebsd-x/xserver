@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/portal_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/shell_util.h"
@@ -148,7 +149,7 @@ void PortalService::handleZfsRollback(std::shared_ptr<IpcSocket> client, const s
 
 void PortalService::handleZfsSnapshot(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept {
     // The root daemon's: of the home folder's dataset, whatever was asked.
-    std::thread([client, msg]() {
+    aside([client, msg]() {
         try {
             const int rc = runPrivilegedOp(privops::kZfsSnapshot, "1");
             std::cout << "[PortalService] ZfsSnapshot: " << rc << "\n" << std::flush;
@@ -160,7 +161,7 @@ void PortalService::handleZfsSnapshot(std::shared_ptr<IpcSocket> client, const s
                 : rc == kBrokerUnreachable ? "The system service (xsessiond) isn't running."
                 : "The snapshot couldn't be taken.");
         } catch (...) {}
-    }).detach();
+    });
 }
 
 } // namespace fbx::xserver

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <map>
@@ -126,6 +127,34 @@ inline const std::string& ownDirectory() {
     return dir;
 }
 
+// Where a program's path really leads ("" where there's none), looked up on the disk once.
+// Nearly every request asks who sent it, on the event loop, against several names, and with the
+// disk busy or memory short one look-up took up to a second: the whole desktop stood still for
+// it (2026-12-26). What was found stays (it's only a path: which file is there now makes no
+// difference). What wasn't there is looked for again at once for a program of just that name, as
+// one that was installed since is; for any other, which only a link could lead to, once a minute.
+class RealPaths {
+public:
+    using Clock = std::chrono::steady_clock;
+    bool leadsTo(const std::string& path, const std::string& exe, Clock::time_point now = Clock::now()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = known_.find(path);
+        if (it != known_.end() && (!it->second.real.empty() || (now - it->second.asked < std::chrono::minutes(1) && name(path) != name(exe))))
+            return it->second.real == exe;
+        if (it == known_.end() && known_.size() >= 1024) known_.clear();
+        char real[PATH_MAX];
+        ++looked_up;
+        Known& k = known_[path] = {::realpath(path.c_str(), real) ? real : "", now};
+        return !k.real.empty() && k.real == exe;
+    }
+    size_t looked_up = 0;
+private:
+    static std::string_view name(std::string_view p) { return p.substr(p.rfind('/') + 1); }     // (npos + 1 = 0)
+    struct Known { std::string real; Clock::time_point asked; };
+    std::mutex mutex_;
+    std::map<std::string, Known> known_;
+};
+
 // Is `exe` one of the desktop's own binaries named `name`: next to the
 // compositor itself (its build folder, such as out/ or out-asan/, or its
 // install folder) or installed in /usr/local/bin? Trusting the compositor's
@@ -139,9 +168,8 @@ inline bool isBuiltin(const std::string& exe, const std::string& name) {
     for (const std::string& cand : {own.empty() ? std::string() : own + name,
                                     own.empty() ? std::string() : own + name + "_app",
                                     "/usr/local/bin/" + name}) {
-        if (cand.empty()) continue;
-        char real[PATH_MAX];
-        if (::realpath(cand.c_str(), real) && exe == real) return true;
+        static RealPaths paths;
+        if (!cand.empty() && paths.leadsTo(cand, exe)) return true;
     }
     return false;
 }

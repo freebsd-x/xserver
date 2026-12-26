@@ -1,6 +1,7 @@
 #include <vector>
 #include <algorithm>
 #include <filesystem>
+#include "xserver/aside.h"
 #include "xserver/vpn_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/shell_util.h"
@@ -206,7 +207,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         char iface[16];
         std::strncpy(iface, req.interface_, sizeof(iface));
-        std::thread([iface]() { try { connectBackground(iface); } catch (...) {} }).detach();
+        aside([iface]() { try { connectBackground(iface); } catch (...) {} });
         break;
     }
 
@@ -218,7 +219,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         char iface[16];
         std::strncpy(iface, req.interface_, sizeof(iface));
-        std::thread([iface]() { try { disconnectBackground(iface); } catch (...) {} }).detach();
+        aside([iface]() { try { disconnectBackground(iface); } catch (...) {} });
         break;
     }
 
@@ -229,7 +230,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         // Response: failed_=0 and interface_ the name it got; on failure
         // failed_=0xFFFFFFFF and message_ why, in words.
-        std::thread([client, response, path = std::string(req.path_)]() mutable {
+        aside([client, response, path = std::string(req.path_)]() mutable {
             std::string name;
             const std::string why = importConfig(path.c_str(), name);
             VpnImportResult res{};
@@ -238,7 +239,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::strncpy(res.message_, why.c_str(), sizeof(res.message_) - 1);
             std::memcpy(response.payload_, &res, sizeof(res));
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        }).detach();
+        });
         break;
     }
 

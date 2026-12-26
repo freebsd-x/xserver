@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/print_service.h"
 #include "shared/logger.h"
 #include "xserver/async_shell.h"
@@ -349,13 +350,13 @@ void PrintService::submit(const std::shared_ptr<IpcSocket>& client, const shared
     r.success_ = 1;                               // (accepted; the rest a notification says)
     reply(*client, msg.transaction_id_, Op::Submit, r);
     auto document = std::make_shared<UniqueFd>(std::move(fd));
-    std::thread([document, job = std::move(job)] {
+    aside([document, job = std::move(job)] {
         std::string error;
         const std::string path = copyOf(document->get(), error);
         *document = UniqueFd{};
         if (path.empty()) notice("Couldn't print “" + cut(job.title, 24) + "”", error);
         else print(path, job);
-    }).detach();
+    });
 }
 
 void PrintService::poll() noexcept {
@@ -383,7 +384,7 @@ void PrintService::ProcessMessage(std::shared_ptr<IpcSocket> client, const share
                                   bool has_focus, const std::string& app) noexcept {
     try {
         switch (static_cast<Op>(msg.opcode_)) {
-            case Op::ListPrinters: std::thread([client, msg] { listPrinters(client, msg); }).detach(); break;
+            case Op::ListPrinters: aside([client, msg] { listPrinters(client, msg); }); break;
             case Op::Ask:    ask(client, msg, has_focus, app); break;
             case Op::Answer: if (client->isTrusted()) answer(client, msg); break;
             case Op::Submit: submit(client, msg, fd ? std::move(*fd) : UniqueFd{}); break;

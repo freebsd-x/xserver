@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/mic_input.h"
 
 #include <sys/soundcard.h>
@@ -272,7 +273,7 @@ shared::AudioInputReply open(const shared::AudioInputRequest& req, const std::st
     std::strncpy(r.path_, path.c_str(), sizeof(r.path_) - 1);
 
     if (path == kBuiltinPath) {
-        std::thread(builtinLoop, std::move(ours), rate, channels, s.generation.load(), std::move(script)).detach();
+        aside(builtinLoop, std::move(ours), rate, channels, s.generation.load(), std::move(script));
     } else {
         // A headset's: its voice link opened for the first recording of it.
         if (start_needed && !(start && start())) { r.status_ = static_cast<uint32_t>(St::Failed); return r; }

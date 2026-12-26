@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/files_service.h"
 #include "xserver/archive_ops.h"
 #include "xserver/file_ops.h"
@@ -454,12 +455,12 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             }
             if (!job) { refuse(EBUSY); return; }
             try {
-                std::thread([job, client, msg, verb = want.verb_, text = std::move(text)]() mutable {
+                aside([job, client, msg, verb = want.verb_, text = std::move(text)]() mutable {
                     reply(client, msg, 0, {}, 0, job->id);       // (before anything it has to tell)
                     client.reset();
                     try { run(job, verb, std::move(text)); }
                     catch (...) { std::lock_guard lk(g_mu); g_jobs.erase(job->id); }
-                }).detach();
+                });
             } catch (...) {
                 std::lock_guard lk(g_mu);
                 g_jobs.erase(job->id);
@@ -472,11 +473,11 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             ++g_small;
         }
         try {
-            std::thread([client, msg, text = std::move(text)] {
+            aside([client, msg, text = std::move(text)] {
                 try { small(client, msg, text); } catch (...) {}
                 std::lock_guard lk(g_mu);
                 --g_small;
-            }).detach();
+            });
         } catch (...) {
             std::lock_guard lk(g_mu);
             --g_small;

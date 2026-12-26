@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/wire_string.h"
 #include "shared/app_data.h"
 #include "xserver/fs_noexcept.h"
@@ -683,7 +684,7 @@ void AppManagerService::installRemote(
     // and nothing here goes through a shell.
     std::string tmp = "/tmp/freebsdx-remote-" + id + ".xpkg";
 
-    std::thread([url, tmp, id, requester]() {
+    aside([url, tmp, id, requester]() {
         try {
             BroadcastInstallProgress(id, 10, 0, "Downloading...");
             if (!FetchBroker::fetchToFile(url, tmp, std::chrono::seconds(600)) || !fs::exists(tmp)) {
@@ -704,7 +705,7 @@ void AppManagerService::installRemote(
         } catch (...) {
             BroadcastInstallProgress(id, 0, 2, "Internal error");
         }
-    }).detach();
+    });
 }
 
 } // namespace fbx::xserver

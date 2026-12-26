@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/vnc_auth.h"
 #include "xserver/vulkan_compositor.h"
@@ -287,9 +288,9 @@ void RemoteDesktopService::acceptLoop() noexcept {
             // Get dimensions from compositor output 0 — best-effort
             // (VulkanCompositor doesn't expose a direct getter, use a known default)
         }
-        std::thread([client_fd, w, h]() {
+        aside([client_fd, w, h]() {
             try { clientLoop(client_fd, w, h); } catch (...) { ::close(client_fd); }
-        }).detach();
+        });
     }
 }
 

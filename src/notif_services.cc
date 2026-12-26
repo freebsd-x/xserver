@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/clock_rules.h"
 #include "xserver/notif_services.h"
 #include "xserver/notif_parse.h"
@@ -73,7 +74,7 @@ std::atomic<bool> g_playing{false};
 // notifications doesn't stack up sounds.
 void ossPlay(std::vector<int16_t> pcm) {
     if (pcm.empty() || g_playing.exchange(true)) return;
-    std::thread([pcm = std::move(pcm)] {
+    aside([pcm = std::move(pcm)] {
         int fd = ::open("/dev/dsp", O_WRONLY | O_CLOEXEC);
         if (fd >= 0) {
             int fmt = AFMT_S16_LE, ch = 1, rate = 48000;
@@ -91,7 +92,7 @@ void ossPlay(std::vector<int16_t> pcm) {
             ::close(fd);
         }
         g_playing = false;
-    }).detach();
+    });
 }
 
 NotifSoundService::Player g_player = &ossPlay;

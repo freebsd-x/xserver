@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/opt_storage_service.h"
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
@@ -66,7 +67,7 @@ void OptStorageService::broadcastState() noexcept {
 void OptStorageService::startScan(bool clean) noexcept {
     if (clean) clean_requested_ = true;
     if (busy_.exchange(true)) return;
-    std::thread([] {
+    aside([] {
         for (;;) {
             const bool clean = clean_requested_.exchange(false);
             const std::string root = userfiles::homeDir() + "/.cache";
@@ -89,7 +90,7 @@ void OptStorageService::startScan(bool clean) noexcept {
             // another worker already took over).
             if (!clean_requested_ || busy_.exchange(true)) break;
         }
-    }).detach();
+    });
 }
 
 void OptStorageService::poll() noexcept {

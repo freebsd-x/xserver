@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "shared/app_data.h"
+#include "xserver/aside.h"
 #include "xserver/mic_input.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/bluetooth_audio.h"
@@ -498,6 +499,7 @@ int main(int argc, char** argv) {
     // output is lost if the process wedges or is killed during teardown — which
     // is exactly when we most need to see how far it got.
     setvbuf(stdout, nullptr, _IONBF, 0);
+    theAside().ready();
 
     bool     enable_input = true;
     bool     virtual_boot = false;

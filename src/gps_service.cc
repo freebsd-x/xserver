@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/gps_service.h"
 #include "xserver/config_service.h"
 #include "xserver/location_service.h"
@@ -134,7 +135,7 @@ void readerLoop(std::string dev) {
 void GpsService::init() noexcept {
     std::string dev = devicePath();
     if (!dev.empty()) {
-        std::thread(readerLoop, dev).detach();
+        aside(readerLoop, dev);
     }
     // No device → the service still answers from the manual config location.
 }

@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/wire_string.h"
 #include "xserver/disk_usage_service.h"
 
@@ -121,7 +122,7 @@ void DiskUsageService::handleMessage(const shared::XBusMessage& msg,
         std::string path = req.path_[0] ? wireString(req.path_) : std::string("/");
         bool expected = false;
         if (g_scanning.compare_exchange_strong(expected, true)) {
-            std::thread([path]() { scanNow(path); broadcastComplete(); }).detach();
+            aside([path]() { scanNow(path); broadcastComplete(); });
         }
         break;   // async; results delivered via GetResults after ScanComplete
     }

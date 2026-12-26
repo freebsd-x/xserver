@@ -11,6 +11,7 @@
 // recent result (at worst one poll stale — fine for status widgets). Never use
 // it for a command with a side effect, or one whose answer must be current.
 
+#include "xserver/aside.h"
 #include <string>
 #include <vector>
 #include <map>
@@ -159,7 +160,7 @@ private:
         }
         bool expected = false;
         if (e->inflight.compare_exchange_strong(expected, true)) {
-            std::thread([e, args = std::move(args), timeout_sec]() mutable noexcept {
+            aside([e, args = std::move(args), timeout_sec]() mutable noexcept {
                 int code = -1;
                 std::string out = spawnArgvCapture(std::move(args), {.timeout_sec = timeout_sec, .exit_code = &code});
                 {
@@ -169,7 +170,7 @@ private:
                     e->ran = std::chrono::steady_clock::now();
                 }
                 e->inflight.store(false, std::memory_order_release);
-            }).detach();
+            });
         }
         return e;
     }
@@ -185,9 +186,9 @@ inline AsyncShellCache g_asyncShell;
 // detached thread so it never blocks the compositor event loop. The result is
 // not observed — use this only where the handler doesn't need the exit status.
 inline void runDetached(std::vector<std::string> args) noexcept {
-    std::thread([args = std::move(args)]() mutable noexcept {
+    aside([args = std::move(args)]() mutable noexcept {
         (void)spawnArgvRun(std::move(args));   // waits, so the child is reaped
-    }).detach();
+    });
 }
 
 // Bounded-blocking: run a program and return its real stdout, hard-capped with
