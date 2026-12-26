@@ -662,7 +662,28 @@ int main(int argc, char** argv) {
                 std::memcpy(r.title_, w.title_.data(), n);
             }
         }
+        // The windows first: one may be the Terminal's or the Files app's own question.
+        if (r.left_ == 0) {
+            if (const std::string program = TerminalService::busyWith(); !program.empty()) {
+                r.left_ = 1;
+                r.what_ = shared::DesktopCloseReply::Program;
+                std::strncpy(r.title_, program.c_str(), sizeof(r.title_) - 1);
+            } else if (FilesService::busy()) {
+                r.left_ = 1;
+                r.what_ = shared::DesktopCloseReply::FilesJob;
+            }
+        }
         return r;
+    });
+    XBusDispatcher::OnLeave([](const shared::DesktopLeave& leave) {
+        const auto shell = g_surface_clients.find(999u);
+        if (shell == g_surface_clients.end() || !shell->second) return false;
+        shared::XBusMessage m{};
+        m.magic_ = shared::XBUS_MAGIC;
+        m.opcode_ = static_cast<uint32_t>(shared::DesktopSessionOpcode::Leave);
+        std::strncpy(m.service_name_, "com.freebsdx.Session", sizeof(m.service_name_) - 1);
+        std::memcpy(m.payload_, &leave, sizeof(leave));
+        return static_cast<bool>(shell->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}));
     });
 
     // The Browser going on to another site in a new process: its window where the old

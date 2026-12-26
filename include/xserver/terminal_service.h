@@ -37,6 +37,11 @@ public:
     // Implicitly detaches that client from every session it was attached to.
     static void OnClientDisconnect(std::shared_ptr<IpcSocket> client) noexcept;
 
+    // The name of a program that runs in one of the sessions, open in a window or not; ""
+    // when every shell just waits for a command. (What's in the background, `&`, isn't
+    // counted: some shells always have a helper there.)
+    static std::string busyWith() noexcept;
+
 private:
     // ── Internal session state ────────────────────────────────────────────────
     struct Session {

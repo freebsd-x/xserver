@@ -496,6 +496,11 @@ void FilesService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) 
     }
 }
 
+bool FilesService::busy() noexcept {
+    std::lock_guard lk(g_mu);
+    return !g_jobs.empty();
+}
+
 void FilesService::stopAll() noexcept {
     for (int tries = 0; tries < 100; ++tries) {
         {

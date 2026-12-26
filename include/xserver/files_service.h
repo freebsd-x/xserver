@@ -14,6 +14,8 @@ public:
     static void handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client, int fd) noexcept;
     // Its window is gone: its job stops, leaving nothing half done.
     static void onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept;
+    // A job is under way.
+    static bool busy() noexcept;
     // The desktop ends: every job does, waited for a moment.
     static void stopAll() noexcept;
 };

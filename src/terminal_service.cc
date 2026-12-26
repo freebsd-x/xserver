@@ -13,6 +13,9 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <vector>
 #include <termios.h>
 #include <libutil.h>
 #include <pwd.h>
@@ -194,6 +197,35 @@ void TerminalService::doDestroy(uint32_t id) noexcept {
 
     std::cout << "[TerminalService] Destroyed session " << id << "\n";
     sessions_.erase(it);
+}
+
+std::string TerminalService::busyWith() noexcept {
+    std::vector<std::pair<int, pid_t>> front;                    // who has the terminal, and its shell
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        for (const auto& [id, s] : sessions_) {
+            int group = 0;
+            if (::ioctl(s.master_fd, TIOCGPGRP, &group) == 0 && group > 0 && group != s.pid) front.emplace_back(group, s.pid);
+        }
+    }
+    for (const auto& [group, shell] : front) {
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+        size_t size = 0;
+        if (::sysctl(mib, 4, nullptr, &size, nullptr, 0) != 0 || size == 0) continue;
+        std::vector<kinfo_proc> in(size / sizeof(kinfo_proc) + 8);
+        size = in.size() * sizeof(kinfo_proc);
+        if (::sysctl(mib, 4, in.data(), &size, nullptr, 0) != 0) continue;
+        in.resize(size / sizeof(kinfo_proc));
+        std::erase_if(in, [](const kinfo_proc& p) { return p.ki_stat == SZOMB; });
+        if (in.empty()) continue;
+        const auto first = std::find_if(in.begin(), in.end(), [group](const kinfo_proc& p) { return p.ki_pid == group; });
+        std::string name = first != in.end() ? first->ki_comm : in.front().ki_comm;
+        // A shell started in the shell, alone: it waits for a command as well.
+        static constexpr std::string_view kShells[] = {"sh", "bash", "zsh", "fish", "csh", "tcsh", "ksh", "ksh93", "mksh", "dash"};
+        if (in.size() == 1 && std::ranges::find(kShells, name) != std::end(kShells)) continue;
+        return name;
+    }
+    return {};
 }
 
 // ── ProcessMessage ─────────────────────────────────────────────────────────────
