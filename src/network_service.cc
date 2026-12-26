@@ -2,6 +2,7 @@
 #include "xserver/wifi_commands.h"
 #include "xserver/wpa_ctrl.h"
 #include "xserver/network_service.h"
+#include "xserver/wifi_scan.h"
 #include "xserver/wifi_signal.h"
 #include "xserver/wifi_saved.h"
 #include "xserver/headless_service.h"
@@ -154,7 +155,7 @@ shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
         std::string line;
         while (std::getline(ss, line)) {
             if (line.rfind("ssid=", 0) == 0)
-                std::strncpy(status.current_ssid_, line.c_str() + 5,
+                std::strncpy(status.current_ssid_, wifi::unescape(line.substr(5)).c_str(),
                              sizeof(status.current_ssid_) - 1);
             if (line.rfind("wpa_state=COMPLETED", 0) == 0)
                 status.is_connected_ = 1;
@@ -237,44 +238,9 @@ void NetworkService::scanBackground() noexcept {
     if (out.find("bssid") == std::string::npos) {
         // Fallback: ifconfig wlan scan
         out = spawnArgvCapture({"ifconfig", wlan, "scan"}, {.timeout_sec = 10});
-        std::istringstream ss(out);
-        std::string line;
-        bool header = true;
-        while (std::getline(ss, line)) {
-            if (header) { header = false; continue; }
-            std::istringstream ls(line);
-            std::string ssid, bssid, chan, rate, s_rssi, caps;
-            if (!(ls >> ssid >> bssid >> chan >> rate >> s_rssi >> caps)) continue;
-            shared::WifiNetwork net{};
-            std::strncpy(net.ssid_, ssid.c_str(), sizeof(net.ssid_) - 1);
-            std::strncpy(net.bssid_, bssid.c_str(), sizeof(net.bssid_) - 1);
-            try { net.signal_strength_ = std::stoi(s_rssi); } catch (...) {}
-            bool wpa = caps.find('P') != std::string::npos;
-            net.is_secure_     = wpa ? 1u : 0u;
-            net.security_type_ = wpa ? 1u : 0u;
-            networks.push_back(net);
-        }
+        networks = wifi::ifconfigScan(out);
     } else {
-        // wpa_cli scan_results format
-        std::istringstream ss(out);
-        std::string line;
-        bool header = true;
-        while (std::getline(ss, line)) {
-            if (header) { header = false; continue; } // skip "bssid / ..." header
-            if (line.empty()) continue;
-            std::istringstream ls(line);
-            std::string bssid, freq, signal, flags, ssid;
-            if (!(ls >> bssid >> freq >> signal >> flags >> ssid)) continue;
-            shared::WifiNetwork net{};
-            std::strncpy(net.ssid_,  ssid.c_str(),  sizeof(net.ssid_)  - 1);
-            std::strncpy(net.bssid_, bssid.c_str(), sizeof(net.bssid_) - 1);
-            try { net.signal_strength_ = std::stoi(signal); } catch (...) {}
-            bool wpa2 = flags.find("WPA2") != std::string::npos;
-            bool wpa3 = flags.find("SAE")  != std::string::npos;
-            net.is_secure_     = (wpa2 || wpa3) ? 1u : 0u;
-            net.security_type_ = wpa3 ? 2u : (wpa2 ? 1u : 0u);
-            networks.push_back(net);
-        }
+        networks = wifi::scanResults(out);
     }
 
     size_t n;
