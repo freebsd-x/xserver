@@ -231,6 +231,9 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
             if (done) {
                 const auto list = mutedList();
                 tell(Op::MutedAppsChanged, &list, sizeof(list));
+                // And whoever shows the list (Settings, open while the shell mutes one) asks
+                // anew: told that it changed, not what is in it.
+                svc::broadcast<char>(kName, static_cast<uint32_t>(Op::MutedAppsChanged), nullptr);
             }
         }
         if (done) changed();
