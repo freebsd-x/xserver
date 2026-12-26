@@ -37,9 +37,15 @@ inline bool writeWhole(const std::string& path, const std::string& text, mode_t 
     return ::close(fd) == 0 && ok;
 }
 
+inline std::FILE* startLog(const std::string& log) {
+    (void)std::rename(log.c_str(), (log + ".1").c_str());       // (none there: the first try)
+    return std::fopen(log.c_str(), "we");
+}
+
 class FileOps : public RunOps {
 public:
-    FileOps(std::string status, const std::string& log) : status_(std::move(status)), log_(std::fopen(log.c_str(), "we")) {}
+    // The log of the try before stays beside it (.1): tried again after a failure, what failed can still be read.
+    FileOps(std::string status, const std::string& log) : status_(std::move(status)), log_(startLog(log)) {}
     ~FileOps() override { if (log_) std::fclose(log_); }
     FileOps(const FileOps&) = delete;
     FileOps& operator=(const FileOps&) = delete;
