@@ -1133,7 +1133,12 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         (!dnd_active && msg.type_ == InputEventType::MouseButton)) {
         if (g_surface_clients.contains(focused_surface)) {
             auto& focused_client = g_surface_clients[focused_surface];
-            if (msg.type_ == InputEventType::MouseButton && msg.value_b_ != 0) ImeService::finishTyping(focused_client);
+            // A press in the window ends the syllable being typed there. (A finger on the
+            // on-screen keyboard over it doesn't: that's typing it.)
+            const bool finger = msg.type_ == InputEventType::TouchDown || msg.type_ == InputEventType::StylusDown;
+            if (finger ? pointerTarget({static_cast<float>(msg.value_a_), static_cast<float>(msg.value_b_)}) == focused_surface
+                       : msg.type_ == InputEventType::MouseButton && msg.value_b_ != 0)
+                ImeService::finishTyping(focused_client);
             // IME intercepts KeyPress events — if consumed, do not forward.
             if (msg.type_ == InputEventType::KeyPress &&
                 ImeService::FilterKeyPress(focused_client, msg)) {
