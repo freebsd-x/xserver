@@ -644,6 +644,22 @@ int main(int argc, char** argv) {
         if (close) closeWindow(sid);
         else minimizeWindow(sid);
     });
+    // Before the person signs out, restarts or switches off: the shell asks who's left
+    // until nobody is, and only then ends the desktop (every other way out is at once).
+    XBusDispatcher::OnAskToClose([](bool begin) {
+        shared::DesktopCloseReply r{};
+        r.locked_ = LockService::isLocked() ? 1u : 0u;
+        if (r.locked_) return r;
+        if (begin) for (const uint32_t id : g_close_requests.waiting(CloseRequests::Clock::now())) closeWindow(id);
+        for (const uint32_t id : g_close_requests.waiting(CloseRequests::Clock::now())) {
+            if (!g_surface_clients.contains(id)) continue;
+            if (r.left_++ > 0) continue;
+            r.window_ = id;
+            for (const Window& w : window_stack.getWindows())
+                if (w.surface_id_ == id) std::strncpy(r.title_, w.title_.c_str(), sizeof(r.title_) - 1);
+        }
+        return r;
+    });
 
     // The Browser going on to another site in a new process: its window where the old
     // one was, the same size (told, so it lays out for it), and the one in front.

@@ -106,6 +106,8 @@ public:
     static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
     static void OnCursorShape(CursorShapeCallback cb)  { cursor_shape_cb_  = std::move(cb); }
     static void OnRaise(RaiseCallback cb)              { raise_cb_         = std::move(cb); }
+    using AskToCloseCallback    = std::function<shared::DesktopCloseReply(bool begin)>;
+    static void OnAskToClose(AskToCloseCallback cb)    { ask_to_close_cb_  = std::move(cb); }
     static void OnWindow(WindowCallback cb)            { window_cb_        = std::move(cb); }
     // Fired when a server-side change (e.g. wallpaper) needs the scene recomposited.
     static void OnRedraw(RedrawCallback cb)            { redraw_cb_        = std::move(cb); }
@@ -119,6 +121,7 @@ private:
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
     static WindowCallback      window_cb_;
+    static AskToCloseCallback  ask_to_close_cb_;
     static RedrawCallback      redraw_cb_;
     static bool openHere(const shared::OpenHere& what, WindowStack* stack);
 };

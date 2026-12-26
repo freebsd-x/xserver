@@ -516,6 +516,7 @@ XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
 XBusDispatcher::RedrawCallback      XBusDispatcher::redraw_cb_       = nullptr;
 XBusDispatcher::RaiseCallback       XBusDispatcher::raise_cb_        = nullptr;
 XBusDispatcher::WindowCallback      XBusDispatcher::window_cb_       = nullptr;
+XBusDispatcher::AskToCloseCallback  XBusDispatcher::ask_to_close_cb_ = nullptr;
 
 static std::vector<std::weak_ptr<IpcSocket>> g_active_clients;
 static std::mutex g_clients_mutex;
@@ -972,6 +973,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Sign out asked for");
             SessionService::signOut();
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::AskToClose)) {
+            shared::DesktopCloseRequest req{};
+            std::memcpy(&req, msg->payload_, sizeof(req));
+            const shared::DesktopCloseReply r = trusted && ask_to_close_cb_ ? ask_to_close_cb_(req.begin_ != 0) : shared::DesktopCloseReply{};
+            std::memcpy(response.payload_, &r, sizeof(r));
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::SwitchUser)) {
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Switch user asked for");

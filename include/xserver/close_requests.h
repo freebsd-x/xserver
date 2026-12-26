@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
+#include <algorithm>
 
 namespace fbx::xserver {
 
@@ -33,6 +35,18 @@ public:
         if (it == unanswered_.end()) { unanswered_[id] = now; return Do::Ask; }
         if (now - it->second >= kForceAfter) return Do::Close;
         return Do::Ask;   // (the first request's time is kept: clicks don't extend it)
+    }
+
+    // Those to wait for before the desktop ends, the oldest first: not one that hasn't
+    // answered for kForceAfter.
+    [[nodiscard]] std::vector<uint32_t> waiting(Clock::time_point now) const {
+        std::vector<uint32_t> ids;
+        for (const uint32_t id : asks_) {
+            const auto it = unanswered_.find(id);
+            if (it == unanswered_.end() || now - it->second < kForceAfter) ids.push_back(id);
+        }
+        std::sort(ids.begin(), ids.end());
+        return ids;
     }
 
 private:
