@@ -655,8 +655,12 @@ int main(int argc, char** argv) {
             if (!g_surface_clients.contains(id)) continue;
             if (r.left_++ > 0) continue;
             r.window_ = id;
-            for (const Window& w : window_stack.getWindows())
-                if (w.surface_id_ == id) std::strncpy(r.title_, w.title_.c_str(), sizeof(r.title_) - 1);
+            for (const Window& w : window_stack.getWindows()) {
+                if (w.surface_id_ != id) continue;
+                size_t n = std::min(w.title_.size(), sizeof(r.title_) - 1);
+                while (n < w.title_.size() && n > 0 && (static_cast<unsigned char>(w.title_[n]) & 0xC0) == 0x80) --n;   // (between letters)
+                std::memcpy(r.title_, w.title_.data(), n);
+            }
         }
         return r;
     });
