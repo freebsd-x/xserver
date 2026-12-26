@@ -140,6 +140,14 @@ std::pair<uint32_t, uint32_t> displayChip() {
     return chip ? std::pair<uint32_t, uint32_t>{chip->pc_vendor, chip->pc_device} : std::pair<uint32_t, uint32_t>{0, 0};
 }
 
+// Did a BIOS start the computer, and not UEFI? What would be put on the disk was never tried
+// there, and FreeBSD's own BIOS loader shows no graphics: nothing is erased for that.
+bool startedByBios() {
+    char how[16] = "";
+    size_t len = sizeof(how) - 1;
+    return ::sysctlbyname("machdep.bootmethod", how, &len, nullptr, 0) == 0 && std::strcmp(how, "BIOS") == 0;
+}
+
 int usage() {
     std::fprintf(stderr, "usage: xinstalld disks | run | dry-run   (the answers on standard input)\n");
     return 2;
@@ -151,6 +159,7 @@ int main(int argc, char** argv) {
     const std::string what = argc == 2 ? argv[1] : "";
     if (what == "disks") {
         std::printf("live\t%d\n", ::access(kLiveMark, F_OK) == 0 ? 1 : 0);
+        std::printf("bios\t%d\n", startedByBios() ? 1 : 0);
         for (const auto& d : disks())
             std::printf("%s\t%ju\t%s\t%s\n", d.name.c_str(), static_cast<uintmax_t>(d.bytes), whyNot(d).c_str(), d.model.c_str());
         return 0;
@@ -207,6 +216,7 @@ int main(int argc, char** argv) {
         // A dry run may name any disk: it's never opened.
         const auto there = dry ? std::vector<Disk>{{answers->disk, "made up", answers->disk_bytes, false, false, false}} : disks();
         bad = problems(*answers, there);
+        if (!dry && startedByBios()) bad.insert(bad.begin(), "This computer starts with a BIOS: it can't be installed on yet");
     }
     const auto finish = [&](RunOps& ops) {
         if (!bad.empty()) {

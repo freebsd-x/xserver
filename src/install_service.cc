@@ -48,7 +48,8 @@ shared::InstallDiskPage diskPage(uint32_t index) {
     static install::DiskList list;
     if (index == 0) list = install::readDisks(spawnArgvCapture({or_("FBX_INSTALL_HELPER", "/usr/local/libexec/xinstalld"), "disks"}, {.timeout_sec = 10}));
     shared::InstallDiskPage p{};
-    p.can_install_ = list.live;
+    p.can_install_ = list.live && !list.bios;
+    p.bios_ = list.live && list.bios;
     p.count_ = static_cast<uint32_t>(list.disks.size());
     p.index_ = index;
     if (index < list.disks.size()) {

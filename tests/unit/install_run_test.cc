@@ -141,6 +141,10 @@ TEST(InstallRun, StatusAndDisksReadBack) {
     EXPECT_EQ(l.disks[0].model, "SAMSUNG 256");
     EXPECT_EQ(l.disks[1].why_not, "In use now");
     EXPECT_FALSE(readDisks("").live);
+    EXPECT_FALSE(l.bios);
+    const auto old = readDisks("live\t1\nbios\t1\nada0\t256060514304\t\tOLD ONE\n");
+    EXPECT_TRUE(old.live && old.bios);
+    ASSERT_EQ(old.disks.size(), 1u);          // ("bios" is no disk)
 }
 
 } // namespace
