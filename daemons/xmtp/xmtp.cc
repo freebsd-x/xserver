@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
     // From here: the device and the socket only. (libusb has its files open; what it does
     // with them is ioctls and poll.)
     const rlimit none{0, 0};
-    (void)::setrlimit(RLIMIT_FSIZE, &none);
+    if (how == "usb") (void)::setrlimit(RLIMIT_FSIZE, &none);    // (the made-up one is a folder: what's sent is put there)
     (void)::setrlimit(RLIMIT_NPROC, &none);
     if (how == "usb" && ::cap_enter() != 0) log("no sandbox (cap_enter)", errno);
 

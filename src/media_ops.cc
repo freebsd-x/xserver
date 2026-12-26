@@ -220,14 +220,26 @@ uint64_t sizeOn(Device& d, const std::string& on, bool folder, uint64_t size, in
     return total;
 }
 
+// The files that came, by their path on the device, as they were listed: what a move may
+// delete there.
+using Came = std::map<std::string, Listed>;
+
 // From the device into `at` (an open folder), as `name`: a file, or a folder and what's in it.
-int download(Device& d, const std::string& on, bool folder, int at, const std::string& name, Job& job, int depth = 0) {
+// With `came` it's all on the disk after, and as long as the device said.
+int download(Device& d, const std::string& on, const Listed& what, int at, const std::string& name, Job& job, Came* came = nullptr, int depth = 0) {
+    const bool folder = what.folder;
     if (job.stopped()) return ECANCELED;
     if (depth > 64) return ELOOP;
     if (!folder) {
         UniqueFd fd(::openat(at, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644));
         if (!fd.isValid()) return errno;
-        return getOn(d, on, fd.get(), [&](size_t n) { job.moved(n); }, job.hooks.stop);
+        uint64_t got = 0;
+        if (const int e = getOn(d, on, fd.get(), [&](size_t n) { got += n; job.moved(n); }, job.hooks.stop)) return e;
+        if (!came) return 0;
+        if (what.size < 0xFFFFFFFFu && got != what.size) return EIO;   // (over 4 GB the device may not say)
+        if (::fsync(fd.get()) != 0) return errno;
+        (*came)[on] = what;
+        return 0;
     }
     if (::mkdirat(at, name.c_str(), 0755) != 0) return errno;
     UniqueFd into(::openat(at, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -235,7 +247,37 @@ int download(Device& d, const std::string& on, bool folder, int at, const std::s
     std::vector<Listed> in;
     if (const int e = listOn(d, on, in)) return e;
     for (const auto& i : in)
-        if (const int e = download(d, on + "/" + i.name, i.folder, into.get(), i.name, job, depth + 1)) return e;
+        if (const int e = download(d, on + "/" + i.name, i, into.get(), i.name, job, came, depth + 1)) return e;
+    if (came) (void)::fsync(into.get());
+    return 0;
+}
+
+// Deletes from the device what came from there, and the folders that leaves empty. What's
+// new or changed since stays: ENOTEMPTY.
+int removeCame(Device& d, const std::string& on, const Listed& what, const Came& came, int depth = 0) {
+    if (!what.folder) {
+        const auto it = came.find(on);
+        if (it == came.end() || it->second.size != what.size || it->second.mtime != what.mtime) return ENOTEMPTY;
+        return simpleOn(d, Op::Remove, {on});
+    }
+    if (depth > 64) return ELOOP;
+    std::vector<Listed> in;
+    if (const int e = listOn(d, on, in)) return e;
+    int first = 0;
+    for (const auto& i : in)
+        if (const int e = removeCame(d, on + "/" + i.name, i, came, depth + 1); e && !first) first = e;
+    if (first) return first;
+    if (const int e = listOn(d, on, in)) return e;               // (removing a folder takes all that's in it)
+    return in.empty() ? simpleOn(d, Op::Remove, {on}) : ENOTEMPTY;
+}
+
+// What's called `name` in a folder of the device's.
+int findOn(Device& d, const std::string& folder, const std::string& name, Listed& out) {
+    std::vector<Listed> in;
+    if (const int e = listOn(d, folder, in)) return e;
+    const auto it = std::find_if(in.begin(), in.end(), [&](const Listed& l) { return l.name == name; });
+    if (it == in.end()) return ENOENT;
+    out = *it;
     return 0;
 }
 
@@ -252,6 +294,7 @@ int upload(Device& d, int at, const std::string& name, const std::string& folder
     }
     if (!S_ISDIR(st.st_mode)) return EFTYPE;                    // (a link, a device: not to a phone)
     if (const int e = simpleOn(d, Op::Folder, {folder, as})) return e;
+    // (From here a name that's taken isn't the one to ask about: two that differ in case, where that's the same.)
     UniqueFd dir(::openat(at, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!dir.isValid()) return errno;
     std::vector<std::string> in;
@@ -263,8 +306,35 @@ int upload(Device& d, int at, const std::string& name, const std::string& folder
     std::sort(in.begin(), in.end());
     const std::string under = folder.empty() ? as : folder + "/" + as;
     for (const auto& n : in)
-        if (const int e = upload(d, dir.get(), n, under, n, job, depth + 1)) return e;
+        if (const int e = upload(d, dir.get(), n, under, n, job, depth + 1)) return e == EEXIST ? -EEXIST : e;
     return 0;
+}
+
+// What's to be replaced on the device goes to the Trash here first, whole: there it has
+// none. Put back, it's in the home folder.
+int keepHere(const Areas& areas, Device& d, const std::string& folder, const std::string& name, Job& job) {
+    Listed old;
+    if (const int e = findOn(d, folder, name, old)) return e;
+    fileops::Staging s;
+    if (const int e = fileops::stage(areas, areas.home(), s)) return e;
+    const std::string on = folder.empty() ? name : folder + "/" + name;
+    fileops::Progress unseen;                                    // (its bytes aren't the copy's)
+    Hooks quiet;
+    quiet.stop = job.hooks.stop;
+    Job aside{quiet, {}, unseen};
+    Came came;
+    int e = download(d, on, old, s.fd.get(), name, aside, &came);
+    std::string kept;
+    if (!e) {
+        const Outcome landed = fileops::land(areas, s, "", quiet);   // (a name that's taken in the home folder: another)
+        if (landed.done != 1 || landed.changes.empty()) e = landed.error ? landed.error : EIO;
+        else kept = landed.changes.back().to;
+    }
+    fileops::drop(s);
+    if (e) return e;
+    const Outcome t = fileops::trash(areas, {kept}, Hooks{});
+    if (t.done != 1) return t.error ? t.error : EIO;
+    return removeCame(d, on, old, came);
 }
 
 uint64_t sizeHere(int at, const std::string& name, int depth = 0) {
@@ -389,7 +459,21 @@ uint64_t space(const std::string& path) {
     return free;
 }
 
-int fetch(const std::string& path, std::string& local) {
+static bool sameBytes(const std::string& a, const std::string& b) {
+    const UniqueFd one(::open(a.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)), two(::open(b.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat sa{}, sb{};
+    if (!one.isValid() || !two.isValid() || ::fstat(one.get(), &sa) != 0 || ::fstat(two.get(), &sb) != 0 || sa.st_size != sb.st_size) return false;
+    std::vector<char> x(1u << 16), y(1u << 16);
+    for (off_t at = 0; at < sa.st_size;) {
+        const ssize_t n = ::pread(one.get(), x.data(), x.size(), at);
+        if (n <= 0 || ::pread(two.get(), y.data(), static_cast<size_t>(n), at) != n || std::memcmp(x.data(), y.data(), static_cast<size_t>(n)) != 0) return false;
+        at += n;
+    }
+    return true;
+}
+
+int fetch(const std::string& path, std::string& local, std::string& kept) {
+    kept.clear();
     std::string on;
     const auto d = deviceOf(path, on);
     if (!d || on.empty()) return ENOENT;
@@ -405,10 +489,22 @@ int fetch(const std::string& path, std::string& local) {
             struct stat st{};
             if (::lstat(part.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return ENOTDIR;   // (not through a link)
         }
-    const std::string part = folder + "/.part-" + name;
+    const std::string part = folder + "/.part-" + name;          // (what's there is replaced only once this is whole)
     UniqueFd fd(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (!fd.isValid()) return errno;
     if (const int e = getOn(*d, on, fd.get(), {}, nullptr)) { ::unlink(part.c_str()); return e; }
+    // One that was opened before and isn't the same: it may have been changed here, and it's
+    // nowhere else. It goes to Downloads, not away.
+    if (struct stat st{}; ::lstat(at.c_str(), &st) == 0 && !sameBytes(part, at)) {
+        const std::string downloads = std::string(h) + "/Downloads";
+        if (::mkdir(downloads.c_str(), 0755) != 0 && errno != EEXIST) { const int e = errno; ::unlink(part.c_str()); return e; }
+        int e = EEXIST;
+        for (unsigned n = 1; n < 1000 && e == EEXIST; ++n) {
+            kept = downloads + "/" + (n == 1 ? name : fileops::numbered(name, n, false));
+            e = ::link(at.c_str(), kept.c_str()) == 0 ? 0 : errno;
+        }
+        if (e) { kept.clear(); ::unlink(part.c_str()); return e; }
+    }
     if (::rename(part.c_str(), at.c_str()) != 0) { const int e = errno; ::unlink(part.c_str()); return e; }
     local = at;
     return 0;
@@ -430,7 +526,7 @@ Outcome copy(const Areas& areas, const std::vector<std::string>& items, const st
             int e = listOn(*d, on.find('/') == std::string::npos ? "" : parent_on, in);
             const auto it = std::find_if(in.begin(), in.end(), [&, n = name](const Listed& l) { return l.name == n; });
             if (!e && it == in.end()) e = ENOENT;
-            if (e) { job.count(name, e); continue; }
+            if (e) continue;                                     // (said when it's its turn)
             job.progress.total += sizeOn(*d, on, it->folder, it->size);
         }
         job.progress.item = 0;
@@ -441,24 +537,23 @@ Outcome copy(const Areas& areas, const std::vector<std::string>& items, const st
             if (!d || on.empty()) continue;                      // (counted above)
             const std::string name = split(on).second;
             job.step(name);
-            std::vector<Listed> in;
             const std::string parent_on = on.find('/') == std::string::npos ? "" : split(on).first;
-            if (listOn(*d, parent_on, in) != 0) continue;
-            const auto it = std::find_if(in.begin(), in.end(), [&](const Listed& l) { return l.name == name; });
-            if (it == in.end()) continue;
+            Listed what;
+            if (const int e = findOn(*d, parent_on, name, what)) { job.count(name, e); continue; }
             fileops::Staging s;
             if (const int e = fileops::stage(areas, folder, s)) { job.count(name, e); break; }   // (nowhere to put any)
-            int e = download(*d, on, it->folder, s.fd.get(), name, job);
+            Came came;
+            int e = download(*d, on, what, s.fd.get(), name, job, move ? &came : nullptr);
             if (e) { fileops::drop(s); job.count(name, e); continue; }
             Outcome landed = fileops::land(areas, s, "", hooks);   // (a name that's taken: asked, as any copy's)
+            if (move && landed.done) (void)::fsync(s.to.fd.get());
             fileops::drop(s);
             job.out.skipped += landed.skipped;
             for (auto& c : landed.changes) job.out.changes.push_back(std::move(c));
             if (landed.failed) { job.count(name, landed.error); continue; }
             if (landed.stopped) { job.out.stopped = true; break; }
             if (landed.done == 0) continue;                      // (skipped)
-            ++job.out.done;
-            if (move) (void)simpleOn(*d, Op::Remove, {on});      // (what's here now: what came)
+            job.count(name, move ? removeCame(*d, on, what, came) : 0);
         }
         if (move) job.out.changes.clear();                       // (undone, the copies would go and the originals are gone)
         return job.out;
@@ -487,19 +582,22 @@ Outcome copy(const Areas& areas, const std::vector<std::string>& items, const st
         for (unsigned n = 2;; ++n) {
             e = upload(*to, dir.fd.get(), name, to_on, as, job);
             if (e != EEXIST) break;
-            const auto choice = hooks.ask ? hooks.ask(as, is_folder) : fileops::Choice::Skip;
+            Listed there;
+            const bool old_folder = findOn(*to, to_on, as, there) == 0 ? there.folder : is_folder;
+            const auto choice = hooks.ask ? hooks.ask(as, old_folder) : fileops::Choice::Skip;
             if (choice == fileops::Choice::Stop) { job.out.stopped = true; break; }
             if (choice == fileops::Choice::Skip) { skip = true; break; }
             if (choice == fileops::Choice::Replace) {
-                // On a phone there's no Trash: what it replaces is gone. (Files asks Replace of a
-                // phone's only after saying so.)
-                if (const int r = simpleOn(*to, Op::Remove, {to_on.empty() ? as : to_on + "/" + as})) { e = r; break; }
+                // On a phone there's no Trash, and nothing can be renamed: it's in the Trash here
+                // before it goes there, also if the new one then doesn't fit.
+                if (const int r = keepHere(areas, *to, to_on, as, job)) { e = r == EEXIST ? EIO : r; break; }
                 continue;
             }
             as = fileops::numbered(name, n, is_folder);
         }
         if (job.out.stopped) break;
         if (skip) { ++job.out.skipped; continue; }
+        if (e == -EEXIST) e = EEXIST;
         job.count(name, e);
         if (e == 0 && move) {                                    // the original: to the Trash here
             const Outcome t = fileops::trash(areas, {item}, Hooks{});

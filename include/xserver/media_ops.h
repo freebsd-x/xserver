@@ -5,7 +5,8 @@
 // which talks to the device; nothing here reads what the device says but through it.
 //
 // Copies follow file_ops' rules where they land here: under a hidden name until whole,
-// nothing overwritten (what's replaced goes to the Trash), and what's moved to a phone
+// nothing overwritten (what's replaced goes to the Trash here, a phone's too), what's moved
+// from a phone is deleted there only once it's on the disk here, and what's moved to one
 // goes to the Trash here once it's there. On the phone there's no Trash: what's deleted
 // there is gone (Files says so before).
 
@@ -30,8 +31,10 @@ int list(const std::string& path, std::vector<fileops::Entry>& out, bool hidden)
 int makeFolder(const std::string& parent, std::string& name);
 int readPicture(const std::string& path, std::string& bytes);
 [[nodiscard]] uint64_t space(const std::string& path);      // free bytes there (0: not known)
-// A copy here of a file on one, to open it with: in ~/.cache/freebsdx/devices.
-int fetch(const std::string& path, std::string& local);
+// A copy here of a file on one, to open it with: in ~/.cache/freebsdx/devices. One that's
+// there already and differs goes to Downloads, as `kept` says ("": there was none): it may
+// have been changed here.
+int fetch(const std::string& path, std::string& local, std::string& kept);
 
 // To one, from one, or (`move`) and then the originals: here, to the Trash; there, deleted.
 fileops::Outcome copy(const fileops::Areas& areas, const std::vector<std::string>& items, const std::string& folder,

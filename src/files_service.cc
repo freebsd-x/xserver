@@ -172,9 +172,9 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
             return;
         }
         case FilesOpcode::Fetch: {
-            std::string local;
-            if (const int e = mediaops::fetch(text[0], local)) { reply(client, msg, e); return; }
-            replyWith(client, msg, std::string(local.c_str(), local.size() + 1), 1);
+            std::string local, kept;
+            if (const int e = mediaops::fetch(text[0], local, kept)) { reply(client, msg, e); return; }
+            replyWith(client, msg, std::string(local.c_str(), local.size() + 1) + std::string(kept.c_str(), kept.size() + 1), 2);
             return;
         }
         default: {                                               // (renamed, a new file, an archive: not on one)
