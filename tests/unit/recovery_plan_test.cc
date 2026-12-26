@@ -146,6 +146,17 @@ TEST(RecoveryPlan, KeysAndRows) {
     EXPECT_EQ(r[0].full_name, "Sam Lee"); EXPECT_EQ(r[1].name, "default"); EXPECT_EQ(r[2].full_name, ""); EXPECT_EQ(r[3].name, "b");
 }
 
+TEST(RecoveryPlan, AnEncryptedDisk) {
+    const auto s = openDisk("correct horse");
+    EXPECT_EQ(line(s).find("correct"), std::string::npos);
+    EXPECT_EQ(s.input, "correct horse\n");
+    EXPECT_FALSE(s.may_fail);
+    EXPECT_EQ(s.argv.back(), isEncrypted().back());
+    const auto r = readRows("locked\tdisk\n");
+    ASSERT_EQ(r.size(), 1u);
+    EXPECT_EQ(r[0].kind, "locked");
+}
+
 // "live" gets in without a password where a mark is: none may reach a system on the disk.
 TEST(RecoveryPlan, NeverMarksTheSystemItMends) {
     const auto none = [](const std::vector<Step>& p) {

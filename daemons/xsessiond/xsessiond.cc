@@ -2479,10 +2479,10 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
                 break;
             }
-            if (verb == kRecoveryLook || verb == kRecoveryUnlock) {   // a pool brought in; a password, a wrong one's wait
+            if (verb == kRecoveryLook || verb == kRecoveryDisk || verb == kRecoveryUnlock) {   // a pool brought in; a password, a wrong one's wait
                 if (g_recovery.running()) send_reply(fd, hdr.serial, Reply::PrivilegedResult, -EBUSY);
                 else runBeside(fd, hdr.serial, [&]() -> int32_t {
-                    const int32_t rc = verb == kRecoveryLook ? g_recovery.ask("look", {}) : g_recovery.ask("unlock", arg);
+                    const int32_t rc = verb == kRecoveryLook ? g_recovery.ask("look", {}) : g_recovery.ask(verb == kRecoveryDisk ? "disk" : "unlock", arg);
                     ::explicit_bzero(arg.data(), arg.size());   // (this process's own copy)
                     return rc <= 0 ? rc : rc == 3 ? -EBUSY : rc != 1 ? -EIO : verb == kRecoveryLook ? -ENOENT : -EACCES;
                 });

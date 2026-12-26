@@ -68,6 +68,7 @@ inline std::optional<Answers> readAnswers(std::string_view text, std::string& wr
         else if (name == "login") a.login = v;
         else if (name == "full_name") a.full_name = v;
         else if (name == "password_hash") a.password_hash = v;
+        else if (name == "disk_password") a.disk_password = v;
         else if (name == "root_password") { ok = v == "0" || v == "1"; a.root_password = v == "1"; }
         else if (name == "hostname") a.hostname = v;
         else if (name == "keyboard") a.keyboard = v;

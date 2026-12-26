@@ -40,6 +40,7 @@ struct Answers {
     uint64_t disk_bytes = 0;          // ... and its size as it was shown: the same disk still?
     std::string login, full_name;
     std::string password_hash;        // crypt(3), "$6$…"
+    std::string disk_password;        // the system's partition encrypted with this (empty: it isn't)
     bool root_password = false;       // the same one for root (else root has none, and can't sign in)
     std::string hostname = "freebsd-x";
     std::string keyboard = "us";      // XKB layout, and its variant after a colon (us:dvorak)
@@ -145,6 +146,12 @@ inline std::string whyNot(const Disk& d, uint64_t recovery = 0) {
 }
 
 // What's wrong with the answers, in words; empty when they can be installed.
+// What the loader asks for when the computer starts: typed there on a US keyboard, whatever the
+// person's own is, so only what such a keyboard has. (The loader takes up to 255.)
+inline bool goodDiskPassword(std::string_view s) {
+    return s.size() >= 8 && s.size() <= 128 && std::ranges::all_of(s, [](char c) { return c >= 0x20 && c <= 0x7e; });
+}
+
 inline std::vector<std::string> problems(const Answers& a, const std::vector<Disk>& disks) {
     std::vector<std::string> out;
     const auto d = std::ranges::find(disks, a.disk, &Disk::name);
@@ -155,6 +162,7 @@ inline std::vector<std::string> problems(const Answers& a, const std::vector<Dis
     if (!goodLogin(a.login)) out.emplace_back("The user name needs small letters and digits, a letter first");
     if (!goodFullName(a.full_name)) out.emplace_back("The name can't have : , or &");
     if (!goodHash(a.password_hash)) out.emplace_back("There's no password");
+    if (!a.disk_password.empty() && !goodDiskPassword(a.disk_password)) out.emplace_back("The disk's password needs 8 letters or more of a US keyboard");
     if (!goodHostname(a.hostname)) out.emplace_back("The computer's name needs letters, digits and - only");
     if (!goodTimezone(a.timezone)) out.emplace_back("No such time zone");
     if (a.keyboard.empty() || a.keyboard.size() > 32 || !plainWord(a.keyboard, "_-:")) out.emplace_back("No such keyboard");
@@ -221,7 +229,20 @@ inline std::vector<Step> plan(const Answers& a) {
     part(2, "freebsd-boot", "fbx-boot", "512k");
     const std::string recovery = a.recovery_bytes > 0 ? part(5, "freebsd-ufs", "fbx-recovery", mb(a.recovery_bytes)) : "";
     const std::string swap = part(3, "freebsd-swap", "fbx-swap", mb(swapBytes(a.memory, a.disk_bytes)));
-    const std::string system = part(4, "freebsd-zfs", "fbx-system", "");
+    const std::string raw = part(4, "freebsd-zfs", "fbx-system", "");
+    // Encrypted (GELI): the loader asks for the password (-g; -d: a * for each letter), and hands it to the kernel, which
+    // opens it before anything is mounted (-b). No copy of its keys is left on the stick (-B none).
+    // The programs that start it are on it too; what isn't: the loader, Recovery, and nothing else.
+    const bool locked = !a.disk_password.empty();
+    const std::string system = raw + (locked ? ".eli" : "");
+    // What was there may have been encrypted, and says so in its last sector: left there, the
+    // loader would ask for a password that nobody knows.
+    for (const auto& p : {swap, raw}) run({"/sbin/geli", "clear", p}, true);
+    if (locked) {
+        run({"/sbin/kldload", "-n", "aesni"}, true);                     // (much faster, where the processor has it)
+        run({"/sbin/geli", "init", "-b", "-g", "-d", "-B", "none", "-e", "AES-XTS", "-l", "256", "-s", "4096", "-J", "-", raw}, false, a.disk_password + "\n");
+        run({"/sbin/geli", "attach", "-j", "-", raw}, false, a.disk_password + "\n");
+    }
     run({"/sbin/gpart", "bootcode", "-b", "/boot/pmbr", "-p", "/boot/gptzfsboot", "-i", "2", a.disk});
     run({"/sbin/newfs_msdos", "-F", "32", "-c", "1", "-L", "EFISYS", efi});
 
@@ -277,10 +298,11 @@ inline std::vector<Step> plan(const Answers& a) {
     // the firmware finds BOOTX64.EFI.
     run({"/usr/sbin/efibootmgr", "-a", "-c", "-l", t + "/boot/efi/EFI/freebsd/loader.efi", "-L", "FreeBSD-X"}, true);
     write("/etc/fstab", "# Device\tMountpoint\tFStype\tOptions\tDump\tPass\n" +
-                            efi + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" + swap + "\tnone\tswap\tsw\t0\t0\n");
+                            efi + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" + swap + (locked ? ".eli" : "") +    // (a new key at each start)
+                            "\tnone\tswap\tsw\t0\t0\n");
     // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)
     const bool intel = std::ranges::find(a.drivers, "xdrm_intel") != a.drivers.end();
-    write("/boot/loader.conf", std::string("zfs_load=\"YES\"\n") +
+    write("/boot/loader.conf", std::string("zfs_load=\"YES\"\n") + (locked ? "geom_eli_load=\"YES\"\naesni_load=\"YES\"\n" : "") +
           (intel ? "hw.xdrm_intel.gt=\"1\"\nhw.xdrm_intel.panel_off=\"1\"\n" : ""));
 
     say = "Setting it up";
@@ -349,14 +371,17 @@ inline std::vector<Step> plan(const Answers& a) {
     run({"/sbin/umount", t + "/dev"});
     run({"/sbin/umount", t + "/boot/efi"});
     run({"/sbin/zpool", "export", pool});
+    if (locked) run({"/sbin/geli", "detach", system});
     return steps;
 }
 
 // After a step that failed, or Cancel: let go of the disk. Each may fail.
-inline std::vector<std::vector<std::string>> letGo() {
+inline std::vector<std::vector<std::string>> letGo(const Answers& a = {}) {
     const std::string t(kTarget);
-    return {{"/sbin/umount", "-f", t + "/mnt"}, {"/sbin/umount", "-f", t + "/dev"}, {"/sbin/umount", "-f", t + "/boot/efi"},
+    std::vector<std::vector<std::string>> out{{"/sbin/umount", "-f", t + "/mnt"}, {"/sbin/umount", "-f", t + "/dev"}, {"/sbin/umount", "-f", t + "/boot/efi"},
             {"/sbin/zpool", "export", "-f", std::string(kPool)}};
+    if (!a.disk_password.empty()) out.push_back({"/sbin/geli", "detach", "-f", "/dev/" + a.disk + "p4.eli"});
+    return out;
 }
 
 // The plan in words, for the log and the dry run. No passwords: a step's input

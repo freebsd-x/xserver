@@ -1,6 +1,7 @@
 // xrecoverd: Recovery's root helper. xsessiond starts it, on the recovery partition only.
 //
 //   xrecoverd look                finds the installed system, and who may manage it
+//   xrecoverd disk    < password  the disk is encrypted: opened, until the computer restarts
 //   xrecoverd unlock  < login\npassword    is that one of them? Then what else there is
 //   xrecoverd run     < what=…    one action (recovery_plan.h), after an unlock that was right
 //
@@ -10,10 +11,12 @@
 // (/etc/freebsdx-recovery): on an installed one its pool is the running system's.
 //
 // Tests (never root): FBX_RECOVERY_DRY, a folder with a master.passwd and a group in it. All
-// is kept there, and no command is run.
+// is kept there, and no command is run. A file "locked" there: an encrypted disk's password.
 #include "xserver/install_ops.h"
 #include "xserver/recovery_plan.h"
 
+#include <fstream>
+#include <iterator>
 #include <strings.h>
 #include <sys/file.h>
 
@@ -35,7 +38,7 @@ public:
     using RealOps::RealOps;
     bool cancelled() override { return !settled_ && RealOps::cancelled(); }
     int run(const std::vector<std::string>& argv, const std::string& input, const std::function<void(std::string_view)>& line) override {
-        const int rc = g_dry.empty() ? RealOps::run(argv, input, line) : dry(argv, line);
+        const int rc = g_dry.empty() ? RealOps::run(argv, input, line) : dry(argv, input, line);
         if (rc == 0 && argv.size() == 5 && argv[3] == "activate") settled_ = true;
         return rc;
     }
@@ -54,9 +57,16 @@ public:
     }
 
 private:
-    int dry(const std::vector<std::string>& argv, const std::function<void(std::string_view)>& line) {
+    int dry(const std::vector<std::string>& argv, const std::string& input, const std::function<void(std::string_view)>& line) {
         const auto wait = [] { const timespec t{0, 60'000'000}; (void)::nanosleep(&t, nullptr); };
         const bool big = std::ranges::find(argv, "install") != argv.end();
+        std::ifstream lock(g_dry + "/locked");
+        if (argv[0] == "/sbin/geli" || (lock && argv[1] == "import")) {
+            const std::string password{std::istreambuf_iterator<char>(lock), {}};
+            if (argv[1] != "attach") return (argv[1] == "dump") == !password.empty() ? 0 : 1;
+            if (password.empty() || input != password + "\n") return 1;
+            (void)::unlink((g_dry + "/locked").c_str());
+        }
         for (int i = 1; big && i <= 40 && !cancelled(); ++i) { line("[" + std::to_string(i) + "/40] Extracting made-up-" + std::to_string(i)); wait(); }
         return 0;
     }
@@ -111,9 +121,22 @@ int look(Ops& ops) {
     const auto all = env.empty() ? std::vector<Person>{} : peopleOf(env, ops);
     closeAll(ops);
     std::string rows;
+    if (env.empty() && ops.run(isEncrypted(), {}, [](std::string_view) {}) == 0) return found("locked\tdisk\n") ? 0 : 1;
     for (const auto& p : all)
         if (administrator(all, p.login)) rows += "admin\t" + p.login + "\t" + plain(p.full_name) + "\n";
     return !all.empty() && found(rows) ? 0 : 1;
+}
+
+int openTheDisk(Ops& ops) {
+    std::string said = install::everythingFrom(STDIN_FILENO);
+    const bool good = install::goodDiskPassword(said);
+    Step s;
+    if (good) s = openDisk(said);
+    ::explicit_bzero(said.data(), said.size());
+    const bool open = good && ops.run(s.argv, s.input, [](std::string_view) {}) == 0;
+    ::explicit_bzero(s.input.data(), s.input.size());
+    if (!open) ::sleep(2);                                      // (as below)
+    return open ? 0 : 1;
 }
 
 int unlock(Ops& ops) {
@@ -214,8 +237,8 @@ int run(Ops& ops) {
 
 int main(int argc, char** argv) {
     const std::string_view what = argc == 2 ? argv[1] : "";
-    if (what != "look" && what != "unlock" && what != "run") {
-        std::fprintf(stderr, "usage: xrecoverd look | unlock | run   (unlock and run read standard input)\n");
+    if (what != "look" && what != "disk" && what != "unlock" && what != "run") {
+        std::fprintf(stderr, "usage: xrecoverd look | disk | unlock | run   (all but look read standard input)\n");
         return 2;
     }
     if (const char* d = std::getenv("FBX_RECOVERY_DRY"); d && *d == '/' && ::geteuid() != 0 && ::getuid() != 0) g_dry = d;
@@ -237,5 +260,5 @@ int main(int argc, char** argv) {
     }
     const std::string log = g_dry.empty() ? "/var/log/freebsdx-recovery" : at("");
     Ops ops(at(what == "run" ? "" : ".look"), log + (what == "run" ? ".log" : "-look.log"));
-    return what == "look" ? look(ops) : what == "unlock" ? unlock(ops) : run(ops);
+    return what == "look" ? look(ops) : what == "disk" ? openTheDisk(ops) : what == "unlock" ? unlock(ops) : run(ops);
 }

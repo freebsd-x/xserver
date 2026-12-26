@@ -177,7 +177,47 @@ TEST(InstallPlan, PasswordsOnlyOnInputAndRootNeverWithout) {
 TEST(InstallPlan, OnlyHarmlessStepsMayFail) {
     int n = 0;
     for (const auto& s : plan(good())) n += s.may_fail;
-    EXPECT_EQ(n, 2);                                 // no old partitions; no firmware menu
+    EXPECT_EQ(n, 4);                                 // no old partitions; nothing encrypted before (2); no firmware menu
+}
+
+TEST(InstallPlan, AnEncryptedDisk) {
+    Answers a = good();
+    a.recovery_bytes = 3 * kGiB;
+    const auto plain = plan(a);
+    EXPECT_EQ(at(plain, "geli init"), -1);
+    EXPECT_GE(at(plain, "geli clear /dev/nda0p4"), 0);        // (an old one's mark: the loader would ask)
+    EXPECT_LT(at(plain, "geli clear /dev/nda0p4"), at(plain, "zpool create"));
+    EXPECT_EQ(plain[at(plain, "/etc/fstab")].text.find(".eli"), std::string::npos);
+    EXPECT_EQ(plain[at(plain, "/boot/loader.conf")].text.find("geom_eli"), std::string::npos);
+
+    a.disk_password = "correct horse";
+    ASSERT_TRUE(problems(a, disks()).empty());
+    const auto p = plan(a);
+    const int clear = at(p, "geli clear /dev/nda0p4"), init = at(p, "geli init"), attach = at(p, "geli attach"), pool = at(p, "zpool create");
+    ASSERT_TRUE(clear >= 0 && clear < init && init < attach && attach < pool);
+    EXPECT_EQ(p[init].argv.back(), "/dev/nda0p4");
+    EXPECT_NE(line(p[init]).find(" -b -g -d -B none "), std::string::npos);
+    EXPECT_EQ(p[init].input, "correct horse\n");
+    EXPECT_EQ(p[attach].input, "correct horse\n");
+    EXPECT_FALSE(p[init].may_fail || p[attach].may_fail);
+    EXPECT_EQ(p[pool].argv.back(), "/dev/nda0p4.eli");
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3.eli\tnone\tswap"), std::string::npos);
+    EXPECT_NE(p[at(p, "/boot/loader.conf")].text.find("geom_eli_load=\"YES\""), std::string::npos);
+    EXPECT_EQ(line(p.back()), "/sbin/geli detach /dev/nda0p4.eli ");
+    EXPECT_EQ(letGo(a).back().back(), "/dev/nda0p4.eli");
+    EXPECT_EQ(letGo().back().front(), "/sbin/zpool");
+    // Only ever on a command's input: not in the log, a file or a command line.
+    EXPECT_EQ(describe(p).find("correct horse"), std::string::npos);
+    for (const auto& s : p) { EXPECT_EQ(line(s).find("correct horse"), std::string::npos); EXPECT_EQ(s.text.find("correct horse"), std::string::npos); }
+}
+
+TEST(InstallPlan, ADiskPasswordThatCanBeTyped) {
+    EXPECT_TRUE(goodDiskPassword("correct horse"));
+    for (const std::string& bad : {std::string("short"), std::string(129, 'x'), std::string("비밀번호비밀번호"), std::string("tab\there!"), std::string("caf\xc3\xa9 au lait")}) {
+        Answers a = good();
+        a.disk_password = bad;
+        EXPECT_FALSE(problems(a, disks()).empty()) << bad;
+    }
 }
 
 } // namespace

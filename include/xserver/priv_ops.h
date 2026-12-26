@@ -57,6 +57,7 @@ inline constexpr const char* kInstallStart     = "install.start";      // arg = 
 inline constexpr const char* kInstallCancel    = "install.cancel";     // arg = "1"
 // Recovery's (recovery_plan.h, daemons/xrecoverd), on the recovery partition; refused anywhere else.
 inline constexpr const char* kRecoveryLook     = "recovery.look";      // arg = "1"
+inline constexpr const char* kRecoveryDisk     = "recovery.disk";      // arg = the encrypted disk's password
 inline constexpr const char* kRecoveryUnlock   = "recovery.unlock";    // arg = "login\npassword"
 inline constexpr const char* kRecoveryStart    = "recovery.start";     // arg = readAsk()'s lines
 inline constexpr const char* kRecoveryCancel   = "recovery.cancel";    // arg = "1"
@@ -81,7 +82,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
-           v == kRecoveryLook    || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
+           v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
            v == kAccountAdd      || v == kAccountRemove;
 }
@@ -89,7 +90,7 @@ inline bool knownVerb(std::string_view v) noexcept {
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
     return v == kAccountPassword || v == kAccountAdd || v == kInstallStart ||   // (a hash of one)
-           v == kRecoveryUnlock || v == kRecoveryStart;
+           v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -161,6 +162,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kInstallStart,    "install FreeBSD-X on a disk"},
         {kInstallCancel,   "stop an installation"},
         {kRecoveryLook,    "repair the installed system"},
+        {kRecoveryDisk,    "repair the installed system"},
         {kRecoveryUnlock,  "repair the installed system"},
         {kRecoveryStart,   "repair the installed system"},
         {kRecoveryCancel,  "repair the installed system"},
@@ -275,6 +277,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     }
     if (verb == kInstallStart)  return install::answersFit(arg);
     if (verb == kInstallCancel || verb == kRecoveryLook || verb == kRecoveryCancel) return arg == "1";
+    if (verb == kRecoveryDisk) return install::goodDiskPassword(arg);
     if (verb == kRecoveryUnlock) return recovery::readKey(arg).has_value();
     if (verb == kRecoveryStart) return recovery::readAsk(arg).has_value();
     if (verb == kUsbEject) {

@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
         const auto steps = plan(*answers);
         ops.log(dry ? "a dry run: nothing is done" : "installing on " + answers->disk);
         if (*clock_why) ops.log(clock_why);
-        return execute(steps, ops).state == Status::State::Done ? 0 : 1;
+        return execute(steps, ops, letGo(*answers)).state == Status::State::Done ? 0 : 1;
     };
     if (dry) { DryOps ops(status, log); return finish(ops); }
     RealOps ops(status, log);

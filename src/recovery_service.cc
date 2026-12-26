@@ -71,7 +71,7 @@ shared::RecoveryRow row(uint32_t index) {
     r.index_ = index;
     if (index >= rows.size()) return r;
     const auto& w = rows[index];
-    r.kind_ = static_cast<uint32_t>(w.kind == "admin" ? K::Admin : w.kind == "person" ? K::Person : w.kind == "now" ? K::EnvNow : K::Env);
+    r.kind_ = static_cast<uint32_t>(w.kind == "admin" ? K::Admin : w.kind == "person" ? K::Person : w.kind == "now" ? K::EnvNow : w.kind == "locked" ? K::Locked : K::Env);
     put(r.name_, w.name);
     put(r.full_name_, w.full_name);
     return r;
@@ -124,6 +124,18 @@ void RecoveryService::handleMessage(const shared::XBusMessage& msg, std::shared_
     try {
         switch (static_cast<O>(msg.opcode_)) {
         case O::Look: answer(msg, *client, runPrivilegedOp(privops::kRecoveryLook, "1")); break;
+        case O::OpenDisk: {
+            shared::RecoveryKey k{};
+            std::memcpy(&k, msg.payload_, sizeof(k));
+            std::string key;
+            key.reserve(sizeof(k));
+            key.append(str(k.password_));
+            ::explicit_bzero(&k, sizeof(k));
+            const int rc = privops::validateOp(privops::kRecoveryDisk, key) ? runPrivilegedOp(privops::kRecoveryDisk, key) : -EACCES;
+            wipe(key);
+            answer(msg, *client, rc);
+            break;
+        }
         case O::Unlock: {
             shared::RecoveryKey k{};
             std::memcpy(&k, msg.payload_, sizeof(k));

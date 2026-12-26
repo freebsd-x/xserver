@@ -39,6 +39,15 @@ inline Step run(std::string say, std::vector<std::string> argv, bool may_fail = 
 }
 }  // namespace detail
 
+// The system's partition, by the name the installer gave it. Encrypted, it has GELI's mark (`geli
+// dump` knows it) and no pool that can be seen, until it's attached with its password. While it's
+// open, that name is gone and the pool is there: neither is asked about twice.
+inline const std::string kSystemPart = "/dev/gpt/fbx-system";
+inline std::vector<std::string> isEncrypted() { return {"/sbin/geli", "dump", kSystemPart}; }
+inline Step openDisk(const std::string& password) {
+    return detail::run("Opening the disk", {"/sbin/geli", "attach", "-j", "-", kSystemPart}, false, password + "\n");
+}
+
 // The pool, with nothing of it mounted; then `env` (the system that starts), to be read or changed.
 inline std::vector<Step> open(const std::string& env, bool to_write) {
     using detail::run;
@@ -142,7 +151,8 @@ inline std::optional<Key> readKey(std::string_view text) {
     return k;
 }
 
-// What the helper found, a line each: "admin|person\tlogin\tfull name", "now|env\tname".
+// What the helper found, a line each: "admin|person\tlogin\tfull name", "now|env\tname"; or
+// "locked\tdisk" alone.
 struct Row { std::string kind, name, full_name; };
 inline std::vector<Row> readRows(std::string_view text) {
     std::vector<Row> out;
@@ -155,7 +165,7 @@ inline std::vector<Row> readRows(std::string_view text) {
         const size_t b = l.find('\t', a + 1);
         Row r{std::string(l.substr(0, a)), std::string(l.substr(a + 1, b == std::string_view::npos ? b : b - a - 1)),
               b == std::string_view::npos ? std::string{} : std::string(l.substr(b + 1))};
-        if ((r.kind == "admin" || r.kind == "person" || r.kind == "now" || r.kind == "env") && !r.name.empty()) out.push_back(std::move(r));
+        if ((r.kind == "admin" || r.kind == "person" || r.kind == "now" || r.kind == "env" || r.kind == "locked") && !r.name.empty()) out.push_back(std::move(r));
     }
     return out;
 }
