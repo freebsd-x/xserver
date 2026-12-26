@@ -13,6 +13,17 @@ inline bool parseEnabled(std::string_view info) noexcept {
     return info.find("Status: Enabled") != std::string_view::npos;
 }
 
+// Is it on? From what pfctl told us (`info`, "" when only root is told), whether pf is in the
+// kernel at all, what the root helper answered (1, 0; anything else: it didn't), and what was
+// last set here since the computer started.
+struct Known { bool on = false, sure = false; };
+inline Known known(std::string_view info, bool loaded, int helper, bool set_here) noexcept {
+    if (!info.empty()) return {parseEnabled(info), true};
+    if (!loaded) return {false, true};
+    if (helper == 0 || helper == 1) return {helper == 1, true};
+    return {set_here, false};
+}
+
 // `pfctl -s rules` → count of non-blank rule lines.
 inline uint32_t countRules(std::string_view rules) noexcept {
     uint32_t n = 0;

@@ -28,6 +28,7 @@ inline constexpr const char* kZfsScrub         = "zfs.scrub";          // arg = 
 inline constexpr const char* kBeActivate       = "be.activate";        // arg = boot environment name
 inline constexpr const char* kBeDestroy        = "be.destroy";         // arg = boot environment name
 inline constexpr const char* kJailRemove       = "jail.remove";        // arg = decimal jid
+inline constexpr const char* kFirewallState    = "firewall.state";     // arg = "1": is pf on? Answers 1 or 0; changes nothing
 inline constexpr const char* kFirewallBlockIn  = "firewall.blockin";   // arg = "1": load the block-all-inbound ruleset
 inline constexpr const char* kWlanState        = "net.wlan";           // arg = "wlanN:0" (down) / "wlanN:1" (up)
 inline constexpr const char* kAdBlockApply     = "adblock.apply";      // arg = "1" (apply the user's list) / "0" (remove)
@@ -71,7 +72,7 @@ inline constexpr const char* kAccountRemove    = "account.remove";     // arg = 
 
 inline bool knownVerb(std::string_view v) noexcept {
     return v == kResolvConfWrite ||
-           v == kFirewallEnable  || v == kKmodUnload ||
+           v == kFirewallEnable  || v == kFirewallState || v == kKmodUnload ||
            v == kServiceStart    || v == kServiceStop ||
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
@@ -250,6 +251,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         for (char c : arg) if (c < '0' || c > '9') return false;
         return true;
     }
+    if (verb == kFirewallState) return arg == "1";
     if (verb == kFirewallBlockIn) {
         // One-way trigger; the daemon loads a FIXED compiled-in ruleset. The
         // way back is firewall.enable "1" (reloads /etc/pf.conf).

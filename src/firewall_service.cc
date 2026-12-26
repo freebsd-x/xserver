@@ -9,7 +9,8 @@
 
 #include <cstring>
 #include <string>
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/module.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 
@@ -32,15 +33,15 @@ shared::FirewallStatus build() {
     // Reads need root; unprivileged → empty output → disabled/0 (honest).
     std::string info  = spawnArgvCapture({"pfctl", "-s", "info"});
     std::string rules = spawnArgvCapture({"pfctl", "-s", "rules"});
-    st.enabled_    = firewall::parseEnabled(info) ? 1u : 0u;
-    if (info.empty()) {      // only root is told: what was set here, since the computer started
-        st.unknown_ = 1;
-        st.enabled_ = ConfigService::get("firewall.on", "") == startedAt() ? 1u : 0u;
-    }
+    const bool here = ConfigService::get("firewall.on", "") == startedAt();
+    const bool loaded = ::modfind("pf") >= 0;
+    const auto now = firewall::known(info, loaded, info.empty() && loaded ? runPrivilegedOp(privops::kFirewallState, "1") : -1, here);
+    st.enabled_ = now.on ? 1u : 0u;
+    st.unknown_ = now.sure ? 0u : 1u;
     st.rule_count_ = firewall::countRules(rules);
     uint32_t ba = 0;
     try { ba = std::stoul(ConfigService::get("firewall.block_all", "0")) ? 1u : 0u; } catch (...) {}
-    st.block_all_ = ba;
+    st.block_all_ = here && now.on ? ba : 0u;   // (those rules are gone once the computer has started again)
     return st;
 }
 

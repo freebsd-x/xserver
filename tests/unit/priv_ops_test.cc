@@ -129,6 +129,13 @@ TEST(PrivOps, JailRemoveOnlyPositiveJids) {
     EXPECT_FALSE(validateOp(kJailRemove, "1234567890"));
 }
 
+TEST(PrivOps, FirewallStateOnlyAsks) {
+    EXPECT_TRUE(knownVerb(kFirewallState));
+    EXPECT_TRUE(validateOp(kFirewallState, "1"));
+    for (const char* bad : {"", "0", "-e", "1 -d"}) EXPECT_FALSE(validateOp(kFirewallState, bad)) << bad;
+    EXPECT_TRUE(needsAdministrator(kFirewallState).empty());    // anyone may know
+}
+
 TEST(PrivOps, FirewallBlockInIsAOneWayTrigger) {
     EXPECT_TRUE(knownVerb(kFirewallBlockIn));
     EXPECT_TRUE(validateOp(kFirewallBlockIn, "1"));

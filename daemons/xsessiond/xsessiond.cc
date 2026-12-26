@@ -27,6 +27,9 @@
 #include "xserver/xsessiond_desktop.h"
 #include "xserver/console_screen.h"
 #include "xserver/priv_ops.h"
+#include "xserver/firewall.h"
+#include <sys/param.h>
+#include <sys/module.h>
 #include "xserver/system_mark.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
@@ -1311,6 +1314,12 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         int rc = runFixed("/sbin/pfctl", {"pfctl", arg == "1" ? "-e" : "-d"});
         // pfctl -e/-d fails if pf already is in that state; that's success here.
         return (rc == 0 || rc == 1) ? 0 : -EIO;
+    }
+    if (verb == kFirewallState) {
+        // Only root is told. Nothing's loaded for it: no pf, no firewall.
+        if (::modfind("pf") < 0) return 0;
+        const std::string info = captureFixed("/sbin/pfctl", {"pfctl", "-s", "info"});
+        return info.empty() ? -EIO : fbx::xserver::firewall::parseEnabled(info) ? 1 : 0;
     }
     if (verb == kFirewallBlockIn) {
         // A FIXED ruleset (nothing from the client): loopback untouched,
