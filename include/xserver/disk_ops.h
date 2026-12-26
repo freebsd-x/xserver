@@ -156,6 +156,65 @@ inline bool xtfsSuper(std::string_view block) noexcept {
     return block.substr(0, 8) == std::string_view("XTFSv1\0\0", 8);
 }
 
+inline uint32_t crc32c(std::string_view bytes) noexcept {
+    uint32_t c = ~0u;
+    for (const char b : bytes) {
+        c ^= static_cast<unsigned char>(b);
+        for (int i = 0; i < 8; ++i) c = c >> 1 ^ (c & 1 ? 0x82F63B78u : 0u);
+    }
+    return ~c;
+}
+
+// A volume's name to show: UTF-8 or nothing (it's whoever's stick), without control characters,
+// and cut to 63 bytes between two characters.
+inline std::string volumeName(std::string_view s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        if (n == 0 || i + n > s.size()) return {};
+        uint32_t code = n == 1 ? c : c & (0x7Fu >> n);
+        for (size_t k = 1; k < n; ++k) {
+            const auto m = static_cast<unsigned char>(s[i + k]);
+            if ((m & 0xC0) != 0x80) return {};
+            code = code << 6 | (m & 0x3Fu);
+        }
+        if ((n == 3 && code < 0x800) || (n == 4 && (code < 0x10000 || code > 0x10FFFF)) || (code >= 0xD800 && code < 0xE000)) return {};
+        if (out.size() + n > 63) break;
+        if (code < 0x20 || (code >= 0x7F && code < 0xA0)) out += ' ';
+        else out += s.substr(i, n);
+        i += n;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    while (!out.empty() && out.front() == ' ') out.erase(0, 1);
+    return out;
+}
+
+// The name of the XTFS volume whose two superblocks these are (kernel/xtfs, docs/xtfs.md): the
+// valid one's with the higher generation. Block 1's are odd ones, block 2048's even.
+inline std::string xtfsName(std::string_view first, std::string_view second) {
+    uint64_t newest = 0;
+    std::string_view name;
+    for (const auto& [block, odd] : {std::pair{first, 1u}, std::pair{second, 0u}}) {
+        if (block.size() != 4096 || !xtfsSuper(block)) continue;
+        const auto number = [&](size_t at, size_t n) {
+            uint64_t v = 0;
+            for (size_t i = n; i-- > 0;) v = v << 8 | static_cast<unsigned char>(block[at + i]);
+            return v;
+        };
+        std::string sum(block);
+        sum.replace(8, 4, 4, '\0');                             // (counted with its own four bytes as 0)
+        const uint64_t generation = number(16, 8);
+        if (number(8, 4) != crc32c(sum) || number(12, 4) != 4096 || generation % 2 != odd || generation <= newest) continue;
+        newest = generation;
+        name = block.substr(96, 64);
+    }
+    return volumeName(name.substr(0, name.find('\0')));
+}
+
+// Where disk.name leaves a partition's name, for anyone to read: root's folder.
+inline constexpr const char* kNamesFolder = "/var/run/freebsdx-names";
+
 // The cluster size to ask newfs_msdos for, in bytes; 0: its own choice. FAT32 has 65,525 clusters or
 // more, and those it picks (32 KB, or 16 up to 1 GB) are too few on a stick of about 2 GB or less,
 // which it then refuses. 4 KB is what Windows takes there, and less on the smallest.

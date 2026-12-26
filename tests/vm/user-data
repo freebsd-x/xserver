@@ -26,6 +26,8 @@ cp /usr/local/bin/privop /usr/local/bin/stranger
 is "nothing on it: not opened (EFTYPE)"      -79 disk.mount $D
 is "format as XTFS"                          0 disk.format $D:xtfs:Stick
 ok "it's an XTFS volume called Stick"        sh -c "fsck_xtfs /dev/$D && dd if=/dev/$D bs=4096 count=2049 2>/dev/null | grep -qa Stick"
+is "its name, asked for (1: it has one)"      1 disk.name $D
+ok "is Stick, for anyone to read"             su -m person -c "[ \"\$(cat /var/run/freebsdx-names/$D)\" = Stick ]"
 kldstat -q -m xtfs && step "WRONG xtfs.ko was loaded before"
 is "open it"                                 0 disk.mount $D
 ok "as xtfs, the kernel loaded the driver"   sh -c "[ '$(kind $D)' = xtfs ] && kldstat -q -m xtfs"
@@ -33,6 +35,7 @@ ok "nothing on it runs as somebody else"     sh -c "mount | grep '/media/$D ' | 
 ok "the person can write on it"              person "mkdir /media/$D/dir && cp /etc/services /media/$D/dir/ && echo 안녕 > '/media/$D/한글.txt'"
 is "not formatted while it's open (EBUSY)"   -16 disk.format $D:xtfs:Other
 is "nor opened twice (EBUSY)"                -16 disk.mount $D
+is "the name while it's open"                 1 disk.name $D
 (cd /media/$D && exec sleep 3) & sleep 0.3
 is "in use: not closed (EBUSY)"              -16 disk.unmount $D
 wait $!
@@ -56,6 +59,8 @@ is "close it"                                0 disk.unmount ${D}s1
 ok "both are well"                           sh -c "fsck_msdosfs -n /dev/${D}s1 && fsck_msdosfs -n /dev/${D}s2"
 gpart destroy -F $D > /dev/null
 is "format as FAT32"                         0 disk.format $D:fat32:FAT
+is "no XTFS name on that"                    0 disk.name $D
+ok "and the old one is gone"                 [ ! -e /var/run/freebsdx-names/$D ]
 is "open that"                               0 disk.mount $D
 ok "as FAT, whatever XTFS left"              [ "$(kind $D)" = msdosfs ]
 ok "written on"                              person "echo a > /media/$D/a"
@@ -80,6 +85,7 @@ is "close it"                                0 disk.unmount ${D}p1
 SYS=$(mount -p | awk '$2 == "/" {print $1}'); SYS=$(glabel status -s | awk -v l="${SYS#/dev/}" '$1 == l {print $3}')
 [ -n "$SYS" ] || SYS=vtbd0p4
 got=$(ask disk.format $SYS:xtfs:); case $got in -1|-16) step "ok    not this computer's own, $SYS ($got)";; *) step "WRONG this computer's own, $SYS: $got";; esac
+got=$(ask disk.name $SYS); case $got in -1|-16) step "ok    nor its name";; *) step "WRONG this computer's own disk's name: $got";; esac
 is "no path"                                 -22 disk.format /dev/$D:xtfs:
 is "no such kind"                            -22 disk.format ${D}p1:exfat:
 is "a partition for the other person"        0 disk.format ${D}p1:xtfs:Other

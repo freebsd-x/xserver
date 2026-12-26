@@ -49,6 +49,7 @@ inline constexpr const char* kVpnImport        = "vpn.import";         // arg = 
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
 inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
+inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: 1, and its XTFS volume's name in kNamesFolder; 0: none
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
 inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
 // The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
@@ -76,7 +77,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kUpdateCheck     || v == kUpdateInstall ||
            v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
            v == kPowerOff        || v == kPowerRestart ||
-           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat ||
+           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
@@ -295,7 +296,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     }
     if (verb == kPowerOff || verb == kPowerRestart || verb == kZfsSnapshot) return arg == "1";   // triggers
     // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
-    if (verb == kDiskMount || verb == kDiskUnmount) return diskops::deviceName(arg);
+    if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskName) return diskops::deviceName(arg);
     if (verb == kDiskFormat) { diskops::Format f; return diskops::parseFormat(arg, f); }
     if (verb == kMediaGrant) {
         // Numbers only: what the device is, the daemon finds out itself.

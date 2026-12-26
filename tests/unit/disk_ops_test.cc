@@ -130,6 +130,41 @@ TEST(DiskOps, AnXtfsSuperblock) {
     EXPECT_FALSE(xtfsSuper("XTFSv1"));
 }
 
+TEST(DiskOps, AnXtfsVolumesName) {
+    EXPECT_EQ(crc32c("123456789"), 0xE3069283u);      // (the CRC's published check)
+    const auto super = [](uint64_t generation, std::string_view name) {
+        std::string b(4096, '\0');
+        const auto put = [&](size_t at, uint64_t v, size_t n) { for (size_t i = 0; i < n; ++i) b[at + i] = static_cast<char>(v >> 8 * i); };
+        b.replace(0, 8, std::string("XTFSv1\0\0", 8));
+        put(12, 4096, 4);
+        put(16, generation, 8);
+        b.replace(96, name.size(), name);
+        put(8, crc32c(b), 4);
+        return b;
+    };
+    EXPECT_EQ(xtfsName(super(1, "Holiday"), std::string(4096, '\0')), "Holiday");
+    EXPECT_EQ(xtfsName(super(3, "Old"), super(4, "새 이름")), "새 이름");   // the newer one's
+    EXPECT_EQ(xtfsName(super(5, "Newer"), super(4, "Old")), "Newer");
+    auto torn = super(4, "Torn");
+    torn[2000] = 1;                                   // the power went while it was written
+    EXPECT_EQ(xtfsName(super(3, "Good"), torn), "Good");
+    EXPECT_EQ(xtfsName(super(2, "Wrong place"), {}), "");
+    EXPECT_EQ(xtfsName({}, {}), "");
+    EXPECT_EQ(xtfsName(super(1, std::string(64, 'x')), {}), std::string(63, 'x'));   // (64: no 0 at the end)
+}
+
+TEST(DiskOps, AStrangersVolumeName) {
+    EXPECT_EQ(volumeName("A\nB\x1b[31m"), "A B [31m");
+    EXPECT_EQ(volumeName("  My stick  "), "My stick");
+    EXPECT_EQ(volumeName("bad \xff"), "");
+    EXPECT_EQ(volumeName("\xc0\xaf"), "");            // (a longer way to write '/')
+    EXPECT_EQ(volumeName("\xed\xa0\x80"), "");        // (half a UTF-16 pair)
+    EXPECT_EQ(volumeName("cut \xea\xb0"), "");
+    std::string korean;
+    for (int i = 0; i < 25; ++i) korean += "가";
+    EXPECT_EQ(volumeName(korean).size(), 63u);        // (21 of them, none in half)
+}
+
 TEST(DiskOps, FormatArguments) {
     Format f;
     ASSERT_TRUE(parseFormat("da0s1:fat32:MY-STICK", f));

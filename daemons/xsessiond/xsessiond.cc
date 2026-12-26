@@ -641,6 +641,44 @@ bool isXtfs(const std::string& node) {
 
 constexpr const char* kNewfsXtfs = "/usr/local/sbin/newfs_xtfs";
 
+// disk.name: what an XTFS volume is called. GEOM knows other file systems' names and not
+// this one's, and only root reads a disk. Nothing on it is changed.
+void forgetName(const std::string& dev) {
+    ::unlink((std::string(fbx::xserver::diskops::kNamesFolder) + "/" + dev).c_str());
+}
+int32_t readName(const std::string& dev) {
+    using namespace fbx::xserver::diskops;
+    forgetName(dev);                             // (another stick's, there before)
+    const int fd = ::open(("/dev/" + dev).c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    std::string super[2];
+    for (size_t i = 0; i < 2; ++i) {
+        super[i].resize(4096);
+        if (::pread(fd, super[i].data(), 4096, static_cast<off_t>(kXtfsAt[i])) != 4096) super[i].clear();
+    }
+    ::close(fd);
+    const std::string name = xtfsName(super[0], super[1]);
+    if (name.empty()) return 0;
+    if (::mkdir(kNamesFolder, 0755) != 0 && errno != EEXIST) return -errno;
+    const std::string at = std::string(kNamesFolder) + "/" + dev, fresh = at + ".new";   // (/var/run is root's, and so is this)
+    const int out = ::open(fresh.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (out < 0) return -errno;
+    const bool ok = ::write(out, name.data(), name.size()) == static_cast<ssize_t>(name.size()) && ::fchmod(out, 0644) == 0;
+    ::close(out);
+    if (!ok || ::rename(fresh.c_str(), at.c_str()) != 0) { ::unlink(fresh.c_str()); return -EIO; }
+    return 1;
+}
+int32_t nameDisk(const std::string& dev, uid_t caller_uid) {
+    DiskNow now;
+    if (const int32_t r = lookAt(dev, now); r != 0) return r;
+    // Open is no matter where that's the stick's own mount, by the person asking. In use without
+    // one, it's the system's: a ZFS partition, swap.
+    const int32_t r = mayUse(now, dev, caller_uid);
+    const bool open = r == -EBUSY && std::ranges::any_of(now.mounts, [&](const auto& m) {
+        return std::ranges::find(now.place.names, m.from) != now.place.names.end(); });
+    return r == 0 || open ? readName(dev) : r;
+}
+
 int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
     DiskNow now;
     if (const int32_t r = lookAt(dev, now); r != 0) return r;
@@ -751,7 +789,10 @@ int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
     }
     if (!f.label.empty()) { argv.push_back("-L"); argv.push_back(f.label.c_str()); }
     argv.push_back(node.c_str());
-    return runFixed(program, argv) == 0 ? 0 : -EIO;
+    forgetName(f.dev);
+    if (runFixed(program, argv) != 0) return -EIO;
+    if (f.fs == "xtfs") (void)readName(f.dev);
+    return 0;
 }
 
 // ── media.grant (usb_media.h) ──
@@ -1250,6 +1291,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kDiskMount)    return mountDisk(arg, caller_uid);
     if (verb == kDiskUnmount)  return unmountDisk(arg, caller_uid);
     if (verb == kDiskFormat)   return formatDisk(arg, caller_uid);
+    if (verb == kDiskName)     return nameDisk(arg, caller_uid);
     if (verb == kMediaGrant)   return grantMedia(arg, caller_uid);
     if (verb == kPowerProfile) return setPowerProfile(arg);
     if (verb == kVpnImport)    return importVpn(arg);
@@ -2447,7 +2489,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
-            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
+            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
                 break;
             }

@@ -329,6 +329,8 @@ int main(int argc, char** argv) {
         bool each = true;
         for (int i = 0; i < 10; ++i) each = each && runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV;
         check("one right after another is answered too", each);
+        check("disk.name of no such disk (-ENODEV)", runPrivilegedOp("disk.name", "zz99s1") == -ENODEV);
+        check("disk.name by path refused", runPrivilegedOp("disk.name", "../etc/passwd") == -EINVAL);
         check("disk.mount by path refused", runPrivilegedOp("disk.mount", "/dev/zz99s1") == -EINVAL);
         check("an unknown power profile refused", runPrivilegedOp("power.profile", "turbo") == -EINVAL);
         check("zfs.snapshot of a named dataset refused", runPrivilegedOp("zfs.snapshot", "zroot") == -EINVAL);

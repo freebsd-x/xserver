@@ -88,8 +88,33 @@ struct Source {
             s << f.rdbuf();
             out = sticks::volumes(s.str(), true);
         }
+        for (auto& v : out) if (v.label.empty()) v.label = ownName(v);
         for (auto& m : media()) out.push_back(std::move(m));
+        {
+            std::lock_guard lock(names_mutex_);                     // (taken out: another may come there)
+            std::erase_if(asked_, [&](const auto& a) { return std::ranges::none_of(out, [&](const Volume& v) { return v.dev == a.first; }); });
+        }
         return out;
+    }
+
+    // The name of one GEOM knows none of: an XTFS volume's, which root reads (disk.name). Asked
+    // once while it's there; the name itself is read each time, as formatting it changes that.
+    // (A test's: the file "name-<dev>" in its folder.)
+    [[nodiscard]] std::string ownName(const Volume& v) const {
+        if (test.empty()) {
+            std::lock_guard lock(names_mutex_);
+            const auto it = asked_.find(v.dev);
+            if (it == asked_.end() || it->second != v.bytes) {
+                const int rc = runPrivilegedOp(privops::kDiskName, v.dev);
+                if (rc == kBrokerUnreachable || rc == -EAGAIN) return {};   // (asked again the next time)
+                asked_[v.dev] = v.bytes;
+            }
+        }
+        std::ifstream f(test.empty() ? std::string(diskops::kNamesFolder) + "/" + v.dev : test + "/name-" + v.dev);
+        std::string name(64, '\0');
+        f.read(name.data(), static_cast<std::streamsize>(name.size()));
+        name.resize(static_cast<size_t>(std::max<std::streamsize>(0, f.gcount())));
+        return diskops::volumeName(name);
     }
 
     // Phones and cameras: the USB devices no driver has, each asked about once
@@ -269,7 +294,8 @@ struct Source {
 
 private:
     struct Known { usbmedia::Kind kind = usbmedia::Kind::None; std::string name; };
-    mutable std::mutex media_mutex_;
+    mutable std::mutex media_mutex_, names_mutex_;
+    mutable std::map<std::string, uint64_t> asked_;       // sticks whose name root has looked for, and their size
     mutable std::map<std::string, Known> known_;          // what each USB address was found to be
     mutable std::map<std::string, std::string> folders_;  // where each phone or camera is open
 };
