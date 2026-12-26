@@ -101,6 +101,8 @@ public:
 
     using SessionEndCallback    = std::function<void(bool restart)>;
     static void OnSessionEnd(SessionEndCallback cb)    { session_end_cb_   = std::move(cb); }
+    // The desktop ends, or starts again. (From any thread: it only stops the loop.)
+    static void endSession(bool restart) { if (session_end_cb_) session_end_cb_(restart); }
     static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
     static void OnCursorShape(CursorShapeCallback cb)  { cursor_shape_cb_  = std::move(cb); }
     static void OnRaise(RaiseCallback cb)              { raise_cb_         = std::move(cb); }

@@ -76,6 +76,8 @@
 #include "xserver/app_settings.h"
 #include "xserver/files_service.h"
 #include "xserver/safe_store.h"
+#include "xserver/settings_reset.h"
+#include "xserver/auth_helper.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -585,6 +587,9 @@ int main(int argc, char** argv) {
         }
     }
     ::setenv("XBUS_SOCKET", kSocketPath, 1);
+    // "Reset my settings", asked for before the desktop started again: now, with no other
+    // desktop of this person's running and nothing read yet.
+    if (const auto done = reset::apply(reset::places(), ::time(nullptr)); !done.empty()) fbx::event::info(done);
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     // Ignore SIGPIPE: the compositor writes to many client sockets (XBus, greeter,
@@ -625,7 +630,7 @@ int main(int argc, char** argv) {
         });
 
     XBusDispatcher::OnSessionEnd([&loop](bool restart) {
-        fbx::event::info(restart ? "Desktop restart asked for (xsession restart)" : "Desktop stop asked for (xsession stop)");
+        fbx::event::info(restart ? "Desktop restart asked for" : "Desktop stop asked for (xsession stop)");
         g_exit_code = restart ? shared::kSessionRestartExitCode : 0;
         loop->stop();
     });
@@ -880,6 +885,8 @@ int main(int argc, char** argv) {
     SeatService::init();
     CameraService::init(headless);
     AccountsService::init(headless);
+    AccountsService::onReset([](const char* login, const char* password) { return pamAuthenticateFull("freebsdx", login, password); },
+                             [] { XBusDispatcher::endSession(true); });
     TrayService::init();
     ClipboardHistoryService::init();
     SecurityEventsService::init();

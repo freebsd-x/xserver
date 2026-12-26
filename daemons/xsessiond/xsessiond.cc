@@ -2320,7 +2320,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         std::string pass(reinterpret_cast<const char*>(p + hdr.field1_len),
                          hdr.field2_len);
         bool ok = false;
-        if (g_desktop_test.empty()) ok = !user.empty() && session_authenticate(s, user, pass);
+        if (g_accounts_test.empty()) ok = !user.empty() && session_authenticate(s, user, pass);
         else if (!user.empty() && passwordRight(user, pass)) {   // (tests: crypt(3), made-up accounts)
             s.user = user;
             s.authed = ok = true;

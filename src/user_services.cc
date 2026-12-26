@@ -1,3 +1,4 @@
+#include "xserver/settings_reset.h"
 #include "xserver/user_services.h"
 #include "xserver/user_parse.h"
 #include "xserver/async_shell.h"
@@ -702,6 +703,8 @@ namespace {
 constexpr const char* kAccountsName = "com.freebsdx.Accounts";
 
 bool g_accounts_headless = false;
+AccountsService::IsPassword g_is_password = nullptr;
+void (*g_restart)() = nullptr;
 
 // Where the accounts are: /etc, or (headless tests only) a made-up folder's.
 std::string accountsEtc() {
@@ -771,6 +774,7 @@ template <size_t N> std::string field(const char (&a)[N]) { return std::string(a
 }  // namespace
 
 void AccountsService::init(bool headless) noexcept { g_accounts_headless = headless; }
+void AccountsService::onReset(IsPassword right, void (*restart)()) noexcept { g_is_password = right; g_restart = restart; }
 
 void AccountsService::handleMessage(const shared::XBusMessage& msg,
                                     std::shared_ptr<IpcSocket> client) noexcept {
@@ -830,6 +834,29 @@ void AccountsService::handleMessage(const shared::XBusMessage& msg,
         res.result_ = fits ? broker(privops::kDiskPassword, arg) : -EACCES;     // (not one a disk was given here)
         ::explicit_bzero(arg.data(), arg.size());
         reply(msg, client, kAccountsName, msg.opcode_, &res);                   // (no account has changed)
+        break;
+    }
+    case O::ResetSettings: {
+        shared::AccountResetRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        const auto where = reset::places();
+        const int64_t now = ::time(nullptr);
+        shared::AccountResetState st{};
+        st.kept_seconds_ = reset::kKeptSeconds;
+        if (r.what_ != 0) {
+            const auto* me = accounts::byUid(all, ::getuid());
+            std::string password = field(r.password_);
+            if (r.what_ > 2) st.result_ = -EINVAL;
+            else if (!me || !g_is_password || !g_is_password(me->login.c_str(), password.c_str())) {
+                ::sleep(2);                                 // (guessing takes long, as for the root broker's)
+                st.result_ = -EACCES;
+            } else if (!reset::ask(where, r.what_ == 1 ? reset::What::Reset : reset::What::PutBack, now)) st.result_ = -EIO;
+            ::explicit_bzero(password.data(), password.size());
+        }
+        ::explicit_bzero(&r.password_, sizeof(r.password_));
+        st.last_ = reset::lastReset(where, now);
+        reply(msg, client, kAccountsName, msg.opcode_, &st);
+        if (r.what_ != 0 && st.result_ == 0 && g_restart) g_restart();
         break;
     }
     case O::AddPerson: {

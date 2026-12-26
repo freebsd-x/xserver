@@ -37,6 +37,9 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
     // Headless (main, at start): then a test's made-up folders may stand in for /etc.
     static void init(bool headless) noexcept;
+    // For resetting somebody's settings: is that their password, and the desktop started again.
+    using IsPassword = bool (*)(const char* login, const char* password);
+    static void onReset(IsPassword right, void (*restart)()) noexcept;
 };
 
 // com.freebsdx.Captures — ~/Pictures/Screenshots (screenshots) and
