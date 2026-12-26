@@ -18,7 +18,7 @@ public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
     // The desktop's font (Settings > Appearance), saved in the desktop folder.
-    static bool saveDesktopFont(shared::desktopfont::Font font) noexcept;
+    static bool saveDesktopFont(shared::desktopfont::Font font, shared::desktopfont::Style style) noexcept;
 
 private:
     static std::vector<shared::FontInfo> enumerateFonts() noexcept;

@@ -213,13 +213,13 @@ static void sendStatus(std::shared_ptr<fbx::IpcSocket> client,
 
 // The desktop's font, kept in the desktop folder (shared/desktop_font.h): written whole
 // beside it, then put in its place, so an app starting meanwhile reads the old or the new.
-bool FontManagerService::saveDesktopFont(shared::desktopfont::Font font) noexcept {
+bool FontManagerService::saveDesktopFont(shared::desktopfont::Font font, shared::desktopfont::Style style) noexcept {
     try {
         const std::string to = shared::appdata::desktop(shared::desktopfont::kName);
         const std::string tmp = to + ".new";
         {
             std::ofstream f(tmp, std::ios::trunc);
-            if (!(f << shared::desktopfont::word(font) << "\n")) return false;
+            if (!(f << shared::desktopfont::line(font, style) << "\n")) return false;
         }
         if (std::rename(tmp.c_str(), to.c_str()) != 0) { std::remove(tmp.c_str()); return false; }
         return true;
@@ -367,6 +367,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
     case shared::FontManagerOpcode::GetDesktopFont: {
         shared::DesktopFontState st{};
         st.font_ = static_cast<uint32_t>(shared::desktopfont::read());
+        st.style_ = static_cast<uint32_t>(shared::desktopfont::readStyle());
         shared::XBusMessage resp = msg;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
@@ -378,15 +379,17 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         shared::DesktopFontState want{};
         std::memcpy(&want, msg.payload_, sizeof(want));
         const auto font = shared::desktopfont::fromWire(want.font_);
-        const bool saved = saveDesktopFont(font);
+        const auto style = shared::desktopfont::styleFromWire(want.style_);
+        const bool saved = saveDesktopFont(font, style);
         shared::DesktopFontState st{};
         st.font_ = static_cast<uint32_t>(shared::desktopfont::read());
+        st.style_ = static_cast<uint32_t>(shared::desktopfont::readStyle());
         shared::XBusMessage resp = msg;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (saved) {
-            std::cout << "[FontManager] the desktop's font: " << shared::desktopfont::word(font)
+            std::cout << "[FontManager] the desktop's font: " << shared::desktopfont::line(font, style)
                       << " (apps opened from now on)\n";
             shared::XBusMessage b{};
             b.magic_ = shared::XBUS_MAGIC;
