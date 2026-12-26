@@ -93,13 +93,15 @@ TEST(InstallRun, PkgsOwnProgress) {
 
 TEST(InstallRun, AnswersAsText) {
     std::string wrong;
-    const auto a = readAnswers("disk=nda0\ndisk_bytes=256060514304\nlogin=sam\nfull_name=이샘 = x\nroot_password=1\n\ntimezone=Asia/Seoul", wrong);
+    const auto a = readAnswers("disk=nda0\ndisk_bytes=256060514304\nlogin=sam\nfull_name=이샘 = x\nroot_password=1\n\ntimezone=Asia/Seoul\nclock_local=1", wrong);
     ASSERT_TRUE(a);
     EXPECT_EQ(a->disk_bytes, 256060514304u);
     EXPECT_EQ(a->full_name, "이샘 = x");
     EXPECT_TRUE(a->root_password);
+    EXPECT_TRUE(a->clock_local);
+    EXPECT_FALSE(readAnswers("disk=nda0", wrong)->clock_local);     // (not said: not so)
     EXPECT_EQ(a->timezone, "Asia/Seoul");
-    for (const char* t : {"disk", "disk=a\ndisk=b", "disk_bytes=12x", "disk_bytes=-1", "root_password=yes", "packages=/tmp/mine", "drivers=x", "nonsense=1", "login=sam\r", "full_name=a\tb", "hostname=x\x7f"}) {
+    for (const char* t : {"disk", "disk=a\ndisk=b", "disk_bytes=12x", "disk_bytes=-1", "root_password=yes", "clock_local=yes", "packages=/tmp/mine", "drivers=x", "nonsense=1", "login=sam\r", "full_name=a\tb", "hostname=x\x7f"}) {
         wrong.clear();
         EXPECT_FALSE(readAnswers(t, wrong)) << t;
         EXPECT_FALSE(wrong.empty()) << t;
@@ -113,6 +115,16 @@ TEST(InstallRun, WhatIsWrongNeverQuotesALine) {
     EXPECT_EQ(wrong, "?");
     EXPECT_FALSE(readAnswers("password_hash=$6$a\rb", wrong));
     EXPECT_EQ(wrong, "?");
+}
+
+TEST(InstallRun, TheLogsLastLines) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(lastLines("a\nb\nc\n", 2), (V{"b", "c"}));
+    EXPECT_EQ(lastLines("a\n\nb", 9), (V{"a", "", "b"}));       // (one still being written, too)
+    EXPECT_EQ(lastLines("", 5), V{});
+    EXPECT_EQ(lastLines("\n", 5), V{});
+    EXPECT_EQ(lastLines("a\tb\x1b[0m\n", 1), (V{"a b [0m"}));
+    EXPECT_EQ(lastLines("한글\n", 1, 4), (V{"한"}));              // (three bytes each: not half of one)
 }
 
 TEST(InstallRun, StatusAndDisksReadBack) {

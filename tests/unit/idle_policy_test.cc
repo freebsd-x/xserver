@@ -23,9 +23,23 @@ TEST(Idle, DimsThenLocksThenGoesDark) {
     EXPECT_EQ(at(585).phase, Phase::Dim);
     EXPECT_FALSE(at(599).lock);
     EXPECT_TRUE(at(600).lock);
-    EXPECT_EQ(at(600).phase, Phase::Active);          // the lock screen is seen
-    EXPECT_EQ(locked(629, 29).phase, Phase::Active);
+    EXPECT_EQ(at(600).phase, Phase::Dim);             // dimmed still: nobody's there to light up for
+    EXPECT_EQ(locked(601, 0).phase, Phase::Dim);      // (the second it locks, and the one after)
+    EXPECT_EQ(locked(629, 29).phase, Phase::Dim);
     EXPECT_EQ(locked(630, 30).phase, Phase::Off);
+    EXPECT_EQ(locked(3, 20).phase, Phase::Active);    // a key: the password is typed on a bright screen
+}
+
+TEST(Idle, LockingByItselfDoesntLightTheScreenUp) {
+    const Settings never_dark{600, 0, 30};
+    EXPECT_EQ(at(600, never_dark).phase, Phase::Dim);
+    EXPECT_EQ(locked(900, 300, never_dark).phase, Phase::Dim);      // dimmed till somebody comes
+    EXPECT_EQ(locked(1, 300, never_dark).phase, Phase::Active);
+    const Settings quick{20, 0, 30};                                // too soon to have been dimmed
+    EXPECT_EQ(at(20, quick).phase, Phase::Active);
+    EXPECT_EQ(locked(25, 5, quick).phase, Phase::Active);
+    EXPECT_EQ(locked(700, 700).phase, Phase::Off);                  // by hand, long ago
+    EXPECT_EQ(locked(700, 700, never_dark).phase, Phase::Active);   // by hand: as it was
 }
 
 TEST(Idle, DarkBeforeLockingWhenThatsSooner) {

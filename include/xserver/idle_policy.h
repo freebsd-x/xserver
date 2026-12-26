@@ -53,7 +53,12 @@ inline Decision decide(const Settings& s, const Now& n) noexcept {
         d.lock = !n.locked && !n.at_greeter && s.lock_secs != 0;
         return d;
     }
+    // It was dimmed as a warning before it locked by itself (dimmedBefore).
+    const auto dimmedBefore = [](uint32_t at) { return at > 2 * kDimSecs; };
     if (n.locked) {
+        // Locked by itself, and nobody has touched it since: it was dimmed for that, and
+        // stays so till it goes dark. (Lighting up for the lock screen showed it to nobody.)
+        if (s.lock_secs != 0 && dimmedBefore(s.lock_secs) && n.idle_secs + 2 >= n.locked_secs + s.lock_secs) d.phase = Phase::Dim;
         // Nothing holds a locked screen on. (Locked by hand: from then, or the last input.)
         if (s.off_secs == 0) return d;
         if (std::min(n.idle_secs, n.locked_secs) >= s.locked_off_secs) d.phase = Phase::Off;
@@ -64,13 +69,13 @@ inline Decision decide(const Settings& s, const Now& n) noexcept {
     if (n.held) return d;
     const uint32_t lock = n.at_greeter ? 0 : s.lock_secs;
     if (lock != 0 && n.idle_secs >= lock) d.lock = true;
-    // Both at once: the lock screen is seen first, and goes dark in its own time.
+    // Both at once: the lock screen comes first, and goes dark in its own time.
     if (s.off_secs != 0 && n.idle_secs >= s.off_secs && !(lock != 0 && lock <= s.off_secs && n.idle_secs >= lock)) {
         d.phase = Phase::Off;
         return d;
     }
-    const auto soon = [&](uint32_t at) { return at > 2 * kDimSecs && n.idle_secs + kDimSecs >= at; };
-    if (!d.lock && (soon(lock) || soon(s.off_secs))) d.phase = Phase::Dim;
+    const auto soon = [&](uint32_t at) { return dimmedBefore(at) && n.idle_secs + kDimSecs >= at; };
+    if (soon(s.off_secs) || (d.lock ? dimmedBefore(lock) : soon(lock))) d.phase = Phase::Dim;   // (locking: no lighting up for it)
     return d;
 }
 

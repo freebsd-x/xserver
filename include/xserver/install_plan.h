@@ -45,7 +45,7 @@ struct Answers {
     std::string keyboard = "us";      // XKB layout, and its variant after a colon (us:dvorak)
     std::string locale = "en_US.UTF-8";
     std::string timezone = "UTC";     // Asia/Seoul
-    bool clock_local = false;         // the computer's own clock keeps local time (Windows was here)
+    bool clock_local = false;         // the computer's own clock keeps local time (said, or Windows was here)
     uint64_t memory = 0;              // this computer's, for the swap's size
     uint64_t recovery_bytes = 0;      // a partition kept for recovery (0: none)
     std::vector<std::string> drivers{"xdrm", "xdrm_fb"};   // kld_list

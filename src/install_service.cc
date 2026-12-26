@@ -90,6 +90,26 @@ shared::InstallProgress progress() {
     return p;
 }
 
+// The end of the helper's log. (It has no secret in it: install_run_test, e2e installer.)
+shared::InstallLogLine logLine(const shared::InstallLogAsk& ask) {
+    static std::vector<std::string> lines;
+    if (ask.index_ == 0) {
+        std::ifstream f(or_("FBX_INSTALL_LOG", "/var/log/freebsdx-install.log"), std::ios::binary);
+        constexpr std::streamoff kEnd = 64 * 1024;
+        f.seekg(0, std::ios::end);
+        const std::streamoff size = f.tellg(), from = std::max<std::streamoff>(0, size - kEnd);
+        f.seekg(from);
+        std::string text{std::istreambuf_iterator<char>(f), {}};
+        if (from > 0) text.erase(0, text.find('\n') + 1);      // (begun in the middle of one)
+        lines = install::lastLines(text, std::min(ask.last_, 200u));
+    }
+    shared::InstallLogLine l{};
+    l.count_ = static_cast<uint32_t>(lines.size());
+    l.index_ = ask.index_;
+    if (ask.index_ < lines.size()) put(l.text_, lines[ask.index_]);
+    return l;
+}
+
 const char* whyNotStarted(int rc) noexcept {
     switch (rc) {
     case 0:                   return "";
@@ -142,6 +162,12 @@ void InstallService::handleMessage(const shared::XBusMessage& msg, std::shared_p
             break;
         }
         case O::GetProgress: reply(msg, *client, progress()); break;
+        case O::Log: {
+            shared::InstallLogAsk ask{};
+            std::memcpy(&ask, msg.payload_, sizeof(ask));
+            reply(msg, *client, logLine(ask));
+            break;
+        }
         case O::Cancel:      (void)runPrivilegedOp(privops::kInstallCancel, "1"); break;
         }
     } catch (...) {

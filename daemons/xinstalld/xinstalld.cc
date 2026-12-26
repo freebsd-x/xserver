@@ -178,6 +178,7 @@ int main(int argc, char** argv) {
     ::umask(022);
 
     std::string wrong;
+    const char* clock_why = "";
     std::string text = everythingFrom(STDIN_FILENO);
     auto answers = readAnswers(text, wrong);
     ::explicit_bzero(text.data(), text.size());
@@ -199,7 +200,10 @@ int main(int argc, char** argv) {
             const auto [vendor, device] = displayChip();
             answers->drivers = driversFor(vendor, device);
         }
-        answers->clock_local = !dry && windowsWasHere();
+        const bool said = answers->clock_local;
+        answers->clock_local = said || (!dry && windowsWasHere());
+        clock_why = said ? "as asked: the computer's clock is taken as local time"
+                  : answers->clock_local ? "Windows was here: the computer's clock is taken as local time" : "";
         // A dry run may name any disk: it's never opened.
         const auto there = dry ? std::vector<Disk>{{answers->disk, "made up", answers->disk_bytes, false, false, false}} : disks();
         bad = problems(*answers, there);
@@ -215,7 +219,7 @@ int main(int argc, char** argv) {
         }
         const auto steps = plan(*answers);
         ops.log(dry ? "a dry run: nothing is done" : "installing on " + answers->disk);
-        if (answers->clock_local) ops.log("Windows was here: the computer's clock is taken as local time");
+        if (*clock_why) ops.log(clock_why);
         return execute(steps, ops).state == Status::State::Done ? 0 : 1;
     };
     if (dry) { DryOps ops(status, log); return finish(ops); }

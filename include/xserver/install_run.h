@@ -7,6 +7,7 @@
 
 #include "xserver/install_plan.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <functional>
@@ -16,6 +17,25 @@
 #include <vector>
 
 namespace fbx::xserver::install {
+
+// The log's last lines, for the page: `most` of them, each cut to `bytes` (never inside a
+// letter), with nothing in them that isn't text.
+inline std::vector<std::string> lastLines(std::string_view log, size_t most, size_t bytes = 247) {
+    std::vector<std::string> out;
+    while (!log.empty() && out.size() < most) {
+        if (log.back() == '\n') { log.remove_suffix(1); if (log.empty()) break; }
+        const size_t nl = log.rfind('\n');
+        const std::string_view l = nl == std::string_view::npos ? log : log.substr(nl + 1);
+        log = nl == std::string_view::npos ? std::string_view{} : log.substr(0, nl + 1);
+        size_t n = std::min(l.size(), bytes);
+        while (n > 0 && n < l.size() && (static_cast<unsigned char>(l[n]) & 0xC0) == 0x80) --n;
+        std::string s(l.substr(0, n));
+        for (char& c : s) if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+        out.push_back(std::move(s));
+    }
+    std::ranges::reverse(out);
+    return out;
+}
 
 // The answers as text, "name=value" a line, as the app sends them. An unknown or
 // repeated name, or a bad number, is refused: nothing is guessed on the way to a disk.
@@ -53,6 +73,7 @@ inline std::optional<Answers> readAnswers(std::string_view text, std::string& wr
         else if (name == "keyboard") a.keyboard = v;
         else if (name == "locale") a.locale = v;
         else if (name == "timezone") a.timezone = v;
+        else if (name == "clock_local") { ok = v == "0" || v == "1"; a.clock_local = v == "1"; }
         else ok = false;                 // (memory, drivers, packages, recovery: the helper's own to say)
         if (!ok) { wrong = name; return std::nullopt; }
     }
