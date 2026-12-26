@@ -676,14 +676,12 @@ int main(int argc, char** argv) {
         return r;
     });
     XBusDispatcher::OnLeave([](const shared::DesktopLeave& leave) {
-        const auto shell = g_surface_clients.find(999u);
-        if (shell == g_surface_clients.end() || !shell->second) return false;
         shared::XBusMessage m{};
         m.magic_ = shared::XBUS_MAGIC;
         m.opcode_ = static_cast<uint32_t>(shared::DesktopSessionOpcode::Leave);
         std::strncpy(m.service_name_, "com.freebsdx.Session", sizeof(m.service_name_) - 1);
         std::memcpy(m.payload_, &leave, sizeof(leave));
-        return static_cast<bool>(shell->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}));
+        return g_surface_clients.contains(999u) && SendToShell(m);   // (other trusted ones hear it too)
     });
 
     // The Browser going on to another site in a new process: its window where the old
