@@ -58,6 +58,7 @@ shared::InstallDiskPage diskPage(uint32_t index) {
         put(p.name_, d.name);
         put(p.why_not_, d.why_not);
         put(p.model_, d.model);
+        put(p.serial_, d.serial);
     }
     return p;
 }

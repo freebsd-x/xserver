@@ -1,7 +1,7 @@
 // xinstalld — puts FreeBSD-X on a disk: the installer's root part.
 //
 //   xinstalld disks                is this the live stick, then the disks, one a line:
-//                                  name, bytes, why not, model
+//                                  name, bytes, why not, model, serial number
 //   xinstalld run     < answers    install; for xsessiond, on the live stick only
 //   xinstalld dry-run < answers    the same without touching a disk: what it would run,
 //                                  with made-up progress (tests, and trying the pages)
@@ -99,8 +99,8 @@ std::vector<Disk> disks() {
             Disk d;
             d.name = pp->lg_name;
             d.bytes = static_cast<uint64_t>(pp->lg_mediasize);
-            if (const char* m = config(pp->lg_config, "descr")) d.model = m;
-            std::ranges::replace_if(d.model, [](unsigned char c) { return c < 0x20 || c == 0x7f; }, ' ');
+            if (const char* m = config(pp->lg_config, "descr")) d.model = diskWords(m, kModelMost);
+            if (const char* i = config(pp->lg_config, "ident"); i && std::strcmp(i, "(null)") != 0) d.serial = diskWords(i, kSerialMost);
             d.live = live.contains(d.name);
             // Open for writing or by one alone: mounted, swapped to, or a pool's (r1w1e2).
             const char* mode = pp->lg_mode ? pp->lg_mode : "";
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
         std::printf("live\t%d\n", ::access(kLiveMark, F_OK) == 0 ? 1 : 0);
         std::printf("bios\t%d\n", startedByBios() ? 1 : 0);
         for (const auto& d : disks())
-            std::printf("%s\t%ju\t%s\t%s\n", d.name.c_str(), static_cast<uintmax_t>(d.bytes), whyNot(d).c_str(), d.model.c_str());
+            std::printf("%s\t%ju\t%s\t%s\t%s\n", d.name.c_str(), static_cast<uintmax_t>(d.bytes), whyNot(d).c_str(), d.model.c_str(), d.serial.c_str());
         return 0;
     }
     if (what != "run" && what != "dry-run") return usage();
@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
         clock_why = said ? "as asked: the computer's clock is taken as local time"
                   : answers->clock_local ? "Windows was here: the computer's clock is taken as local time" : "";
         // A dry run may name any disk: it's never opened.
-        const auto there = dry ? std::vector<Disk>{{answers->disk, "made up", answers->disk_bytes, false, false, false}} : disks();
+        const auto there = dry ? std::vector<Disk>{{answers->disk, answers->disk_model, answers->disk_bytes, false, false, false, answers->disk_serial}} : disks();
         bad = problems(*answers, there);
         if (!dry && startedByBios()) bad.insert(bad.begin(), "This computer starts with a BIOS: it can't be installed on yet");
     }

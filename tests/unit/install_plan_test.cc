@@ -13,7 +13,7 @@ namespace {
 const std::string kHash = "$6$abcdefgh$" + std::string(86, 'x');
 
 std::vector<Disk> disks() {
-    return {{.name = "nda0", .model = "SAMSUNG", .bytes = 256 * kGiB},
+    return {{.name = "nda0", .model = "SAMSUNG", .bytes = 256 * kGiB, .serial = "S4AA"},
             {.name = "da0", .model = "The stick", .bytes = 32 * kGiB, .live = true},
             {.name = "ada1", .model = "Old", .bytes = 500 * kGiB, .in_use = true},
             {.name = "da1", .model = "Card", .bytes = 8 * kGiB},
@@ -22,7 +22,7 @@ std::vector<Disk> disks() {
 
 Answers good() {
     Answers a;
-    a.disk = "nda0"; a.disk_bytes = 256 * kGiB; a.login = "sam"; a.full_name = "Sam Lee";
+    a.disk = "nda0"; a.disk_bytes = 256 * kGiB; a.disk_model = "SAMSUNG"; a.disk_serial = "S4AA"; a.login = "sam"; a.full_name = "Sam Lee";
     a.password_hash = kHash; a.timezone = "Asia/Seoul"; a.memory = 8 * kGiB; a.packages = "/usr/local/share/fbx-live/repos";
     return a;
 }
@@ -45,16 +45,29 @@ TEST(InstallPlan, NeverTheWrongDisk) {
     for (const char* d : {"", "da0", "ada1", "da1", "da2", "nda7", "../nda0", "nda0p1", "cd0", "md0"}) {
         Answers a = good();
         a.disk = d;
-        for (const auto& k : disks()) if (k.name == d) a.disk_bytes = k.bytes;
+        for (const auto& k : disks()) if (k.name == d) { a.disk_bytes = k.bytes; a.disk_model = k.model; a.disk_serial = k.serial; }
         EXPECT_EQ(problems(a, disks()).size(), 1u) << d;
     }
     Answers a = good();
     a.disk_bytes = 128 * kGiB;                       // unplugged, and another one took its name
     EXPECT_EQ(problems(a, disks()).size(), 1u);
+    // Or another of the same size, or even its twin: told by the model and the serial number.
+    for (const auto& [model, serial] : {std::pair{"SAMSUNG", "S4AB"}, {"SAMSUNG", ""}, {"OTHER", "S4AA"}, {"", ""}}) {
+        a = good(); a.disk_model = model; a.disk_serial = serial;
+        EXPECT_EQ(problems(a, disks()), std::vector<std::string>{"The disk nda0 isn't the one that was chosen"}) << model << " " << serial;
+    }
     EXPECT_EQ(whyNot(disks()[1]), "FreeBSD-X is running from this one");
     EXPECT_EQ(whyNot(disks()[0]), "");
     EXPECT_EQ(whyNot({.name = "da3", .model = "", .bytes = 15'931'539'456}), "");      // a 16 GB stick
     EXPECT_NE(whyNot({.name = "da3", .model = "", .bytes = 15'931'539'456}, 2 * kGiB), "");   // no room left for recovery
+}
+
+TEST(InstallPlan, ModelsAndSerialNumbersAsWords) {
+    EXPECT_EQ(diskWords("  S4\tAA\x01 \n", kSerialMost), "S4 AA");
+    EXPECT_EQ(diskWords("\xff\xfe", kSerialMost), "");
+    EXPECT_EQ(diskWords("", kModelMost), "");
+    EXPECT_EQ(diskWords("abc def", 4), "abc");
+    EXPECT_EQ(diskWords(std::string(300, 'x'), kSerialMost).size(), kSerialMost);
 }
 
 TEST(InstallPlan, AnswersThatCouldDoHarm) {

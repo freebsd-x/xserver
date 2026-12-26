@@ -34,11 +34,25 @@ struct Disk {
     bool live = false;                // the stick this runs from
     bool in_use = false;              // something on it is mounted, or a pool's
     bool read_only = false;
+    std::string serial;               // tells two of the same model apart ("": it has none)
 };
+
+// A disk's model or serial number as it's shown, sent and compared: plain letters, no longer
+// than the messages carry (InstallDiskPage), and the same each time.
+inline constexpr size_t kModelMost = 55, kSerialMost = 47;
+inline std::string diskWords(std::string_view s, size_t most) {
+    std::string out;
+    for (const char c : s) out += c > 0x20 && c < 0x7f ? c : ' ';
+    const size_t from = std::min(out.find_first_not_of(' '), out.size());
+    out = out.substr(from, most);
+    out.erase(out.find_last_not_of(' ') + 1);
+    return out;
+}
 
 struct Answers {
     std::string disk;                 // Disk::name
-    uint64_t disk_bytes = 0;          // ... and its size as it was shown: the same disk still?
+    uint64_t disk_bytes = 0;          // ... and its size, model and serial number as they were
+    std::string disk_model, disk_serial;    // shown: the same disk still?
     std::string login, full_name;
     std::string password_hash;        // crypt(3), "$6$…"
     std::string disk_password;        // the system's partition encrypted with this (empty: it isn't)
@@ -168,7 +182,7 @@ inline std::vector<std::string> problems(const Answers& a, const std::vector<Dis
     if (a.disk.empty()) out.emplace_back("No disk was chosen");
     else if (d == disks.end()) out.push_back("The disk " + a.disk + " isn't there any more");
     else if (const auto why = whyNot(*d, a.recovery_bytes); !why.empty()) out.push_back(a.disk + ": " + why);
-    else if (d->bytes != a.disk_bytes) out.push_back("The disk " + a.disk + " isn't the one that was chosen");
+    else if (d->bytes != a.disk_bytes || d->model != a.disk_model || d->serial != a.disk_serial) out.push_back("The disk " + a.disk + " isn't the one that was chosen");
     if (!goodLogin(a.login)) out.emplace_back("The user name needs small letters and digits, a letter first");
     if (!goodFullName(a.full_name)) out.emplace_back("The name can't have : , or &");
     if (!goodHash(a.password_hash)) out.emplace_back("There's no password");

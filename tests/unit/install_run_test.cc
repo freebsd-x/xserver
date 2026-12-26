@@ -12,7 +12,7 @@ namespace {
 
 Answers good() {
     Answers a;
-    a.disk = "nda0"; a.disk_bytes = 256 * kGiB; a.login = "sam"; a.full_name = "Sam Lee";
+    a.disk = "nda0"; a.disk_bytes = 256 * kGiB; a.disk_model = "SAMSUNG 256"; a.disk_serial = "S4AA"; a.login = "sam"; a.full_name = "Sam Lee";
     a.password_hash = "$6$abcdefgh$" + std::string(86, 'x'); a.packages = "/repos"; a.memory = 8 * kGiB;
     return a;
 }
@@ -93,10 +93,12 @@ TEST(InstallRun, PkgsOwnProgress) {
 
 TEST(InstallRun, AnswersAsText) {
     std::string wrong;
-    const auto a = readAnswers("disk=nda0\ndisk_bytes=256060514304\nlogin=sam\nfull_name=이샘 = x\nroot_password=1\n\ntimezone=Asia/Seoul\nclock_local=1", wrong);
+    const auto a = readAnswers("disk=nda0\ndisk_bytes=256060514304\ndisk_model=SAMSUNG 256\ndisk_serial=S4 = AA\nlogin=sam\nfull_name=이샘 = x\nroot_password=1\n\ntimezone=Asia/Seoul\nclock_local=1", wrong);
     ASSERT_TRUE(a);
     EXPECT_EQ(a->disk_bytes, 256060514304u);
     EXPECT_EQ(a->full_name, "이샘 = x");
+    EXPECT_EQ(a->disk_model, "SAMSUNG 256");
+    EXPECT_EQ(a->disk_serial, "S4 = AA");
     EXPECT_TRUE(a->root_password);
     EXPECT_TRUE(a->clock_local);
     EXPECT_FALSE(readAnswers("disk=nda0", wrong)->clock_local);     // (not said: not so)
@@ -135,11 +137,13 @@ TEST(InstallRun, StatusAndDisksReadBack) {
     EXPECT_EQ(r->status.text(), s.text());
     EXPECT_EQ(r->pid, 77);
     for (const char* t : {"", "percent=3\n", "state=odd\n"}) EXPECT_FALSE(readStatus(t)) << t;
-    const auto l = readDisks("live\t1\nnda0\t256060514304\t\tSAMSUNG 256\nda0\t32000000000\tIn use now\t\ncd0\t1\t\t\nada0\tx\t\t\n");
+    const auto l = readDisks("live\t1\nnda0\t256060514304\t\tSAMSUNG 256\tS4AA\nda0\t32000000000\tIn use now\t\ncd0\t1\t\t\nada0\tx\t\t\n");
     EXPECT_TRUE(l.live);
     ASSERT_EQ(l.disks.size(), 2u);
     EXPECT_EQ(l.disks[0].model, "SAMSUNG 256");
+    EXPECT_EQ(l.disks[0].serial, "S4AA");
     EXPECT_EQ(l.disks[1].why_not, "In use now");
+    EXPECT_EQ(l.disks[1].serial, "");
     EXPECT_FALSE(readDisks("").live);
     EXPECT_FALSE(l.bios);
     const auto old = readDisks("live\t1\nbios\t1\nada0\t256060514304\t\tOLD ONE\n");

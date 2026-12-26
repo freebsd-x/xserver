@@ -65,6 +65,8 @@ inline std::optional<Answers> readAnswers(std::string_view text, std::string& wr
         bool ok = true;
         if (name == "disk") a.disk = v;
         else if (name == "disk_bytes") ok = number(v, a.disk_bytes);
+        else if (name == "disk_model") a.disk_model = v;
+        else if (name == "disk_serial") a.disk_serial = v;
         else if (name == "login") a.login = v;
         else if (name == "full_name") a.full_name = v;
         else if (name == "password_hash") a.password_hash = v;
@@ -142,7 +144,7 @@ inline std::optional<Report> readStatus(std::string_view text) {
 }
 
 // What "xinstalld disks" prints: "live<tab>1" and "bios<tab>0" first, then a disk a line.
-struct FoundDisk { std::string name, why_not, model; uint64_t bytes = 0; };
+struct FoundDisk { std::string name, why_not, model, serial; uint64_t bytes = 0; };
 struct DiskList { bool live = false, bios = false; std::vector<FoundDisk> disks; };
 inline DiskList readDisks(std::string_view text) {
     DiskList out;
@@ -150,11 +152,11 @@ inline DiskList readDisks(std::string_view text) {
         const size_t nl = std::min(text.find('\n'), text.size());
         std::string_view l = text.substr(0, nl);
         text.remove_prefix(std::min(nl + 1, text.size()));
-        std::array<std::string_view, 4> f{};
+        std::array<std::string_view, 5> f{};
         for (auto& w : f) { const size_t t = std::min(l.find('\t'), l.size()); w = l.substr(0, t); l.remove_prefix(std::min(t + 1, l.size())); }
         if (f[0] == "live") { out.live = f[1] == "1"; continue; }
         if (f[0] == "bios") { out.bios = f[1] == "1"; continue; }
-        FoundDisk d{std::string(f[0]), std::string(f[2]), std::string(f[3]), 0};
+        FoundDisk d{std::string(f[0]), std::string(f[2]), std::string(f[3]), std::string(f[4]), 0};
         const auto r = std::from_chars(f[1].data(), f[1].data() + f[1].size(), d.bytes);
         if (goodDiskName(d.name) && r.ec == std::errc{} && r.ptr == f[1].data() + f[1].size()) out.disks.push_back(std::move(d));
     }
@@ -168,7 +170,7 @@ inline bool answersFit(std::string_view text) {
     auto a = readAnswers(text, wrong);
     if (!a) return false;
     a->packages = "/";
-    return problems(*a, {Disk{a->disk, "", a->disk_bytes, false, false, false}}).empty();
+    return problems(*a, {Disk{a->disk, a->disk_model, a->disk_bytes, false, false, false, a->disk_serial}}).empty();
 }
 
 class RunOps {
