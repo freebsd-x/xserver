@@ -310,6 +310,18 @@ int upload(Device& d, int at, const std::string& name, const std::string& folder
     return 0;
 }
 
+// The same for one that was asked for by name: as it is there now, not as it was listed.
+int removeMoved(Device& d, const std::string& folder, const std::string& name, const Came& came) {
+    Listed now;
+    if (const int e = findOn(d, folder, name, now)) return e;
+    return removeCame(d, folder.empty() ? name : folder + "/" + name, now, came);
+}
+// A rename in `path`'s folder is on the disk.
+void keepFolder(const std::string& path) {
+    const UniqueFd fd(::open(split(path).first.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (fd.isValid()) (void)::fsync(fd.get());
+}
+
 // What's to be replaced on the device goes to the Trash here first, whole: there it has
 // none. Put back, it's in the home folder.
 int keepHere(const Areas& areas, Device& d, const std::string& folder, const std::string& name, Job& job) {
@@ -333,8 +345,9 @@ int keepHere(const Areas& areas, Device& d, const std::string& folder, const std
     fileops::drop(s);
     if (e) return e;
     const Outcome t = fileops::trash(areas, {kept}, Hooks{});
-    if (t.done != 1) return t.error ? t.error : EIO;
-    return removeCame(d, on, old, came);
+    if (t.done != 1 || t.changes.empty()) return t.error ? t.error : EIO;
+    keepFolder(t.changes.back().to);
+    return removeMoved(d, folder, name, came);
 }
 
 uint64_t sizeHere(int at, const std::string& name, int depth = 0) {
@@ -553,7 +566,7 @@ Outcome copy(const Areas& areas, const std::vector<std::string>& items, const st
             if (landed.failed) { job.count(name, landed.error); continue; }
             if (landed.stopped) { job.out.stopped = true; break; }
             if (landed.done == 0) continue;                      // (skipped)
-            job.count(name, move ? removeCame(*d, on, what, came) : 0);
+            job.count(name, move ? removeMoved(*d, parent_on, name, came) : 0);
         }
         if (move) job.out.changes.clear();                       // (undone, the copies would go and the originals are gone)
         return job.out;

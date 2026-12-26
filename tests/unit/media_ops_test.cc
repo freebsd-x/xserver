@@ -110,6 +110,15 @@ TEST_F(Phones, APhotoTakenMeanwhileStays) {
     EXPECT_EQ("a photo", read(home + "/DCIM/a.jpg"));
 }
 
+TEST_F(Phones, AFileThatChangedMeanwhileStays) {
+    write(on_disk + "/note.txt", "first");
+    fileops::Hooks hooks;
+    hooks.progress = [&](const fileops::Progress& p) { if (p.bytes >= 5) write(on_disk + "/note.txt", "first and more"); };
+    const auto o = mediaops::copy(*areas, {phone + "/Storage/note.txt"}, home, hooks, true);
+    EXPECT_EQ(1u, o.failed);
+    EXPECT_EQ("first and more", read(on_disk + "/note.txt"));
+}
+
 TEST_F(Phones, SkippedItStaysThere) {
     write(on_disk + "/a.jpg", "a photo");
     write(home + "/a.jpg", "mine");
