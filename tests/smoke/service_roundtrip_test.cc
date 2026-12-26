@@ -11,6 +11,7 @@
 // Services are driven directly (not through the dispatcher, which pulls in the
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
+#include "xserver/refused.h"
 #include "xserver/ipc_socket.h"
 #include "xkit/translator.h"
 #include "xserver/words.h"
@@ -530,6 +531,14 @@ TEST_F(ServiceRoundtrip, BacklightGetBrightness) {
 }
 
 // ── Firewall: GetStatus framing + SetEnabled acks via broker-wired path ───────
+
+TEST(Refused, SaysWhyOnceAndNothingWhenItWorked) {
+    const auto why = [](int rc) { const auto w = whyRefused(rc, "It's in use."); return w ? w->text : std::string("nothing"); };
+    EXPECT_EQ(why(0), "nothing");
+    EXPECT_EQ(why(kNeedsAdministrator), "nothing");          // (that has a notice of its own)
+    EXPECT_EQ(why(kBrokerUnreachable), kNoRootHelper);
+    EXPECT_EQ(why(-EIO), "It's in use.");
+}
 
 TEST(Words, AreInTheDesktopsLanguageWithTheirValuesAsTheyAre) {
     auto& words = fbx::xkit::Translator::global();
@@ -2691,9 +2700,21 @@ TEST_F(ServiceRoundtrip, EnvVarsSetListUnset) {
         EnvVarsService::handleMessage(req, p.svc);
         recvReply(p.peer, "com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::SetVar), tid);
     };
+    const auto told = [] {                         // what the user is told: its reason
+        std::lock_guard lk(svc::g_told_mu);
+        std::string all;
+        for (const auto& t : std::exchange(svc::g_told, {})) all += t.title.text + " " + t.why.text + t.why.a + "|";
+        return all;
+    };
+    (void)told();
     set("FBX_TEST_VAR", "hello", 0x65000001);
+    EXPECT_EQ(told(), "");
     set("XBUS_SOCKET", "/evil", 0x65000002);      // reserved: refused
+    EXPECT_EQ(told(), "The variable wasn't set The desktop sets {0} itself.XBUS_SOCKET|");
     set("bad key", "x", 0x65000003);              // invalid: refused
+    EXPECT_NE(told().find("Its name can have only"), std::string::npos);
+    set("FBX_TEST_VAR", "two\nlines", 0x65000003);
+    EXPECT_NE(told().find("Its value can only be one line."), std::string::npos);
     std::string file = readHomeFile(home_ + "/.config/freebsdx/environment");
     EXPECT_NE(file.find("FBX_TEST_VAR=hello\n"), std::string::npos);
     EXPECT_EQ(file.find("XBUS_SOCKET"), std::string::npos);

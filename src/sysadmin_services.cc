@@ -1,3 +1,4 @@
+#include "xserver/refused.h"
 #include "xserver/sysadmin_services.h"
 #include "xserver/sysadmin_parse.h"
 #include "xserver/xbus_reply.h"
@@ -53,8 +54,10 @@ void invalidateCache() {
     g_cache.clear();
 }
 
-// Run a broker verb; log the outcome. Returns true on success.
-bool brokerOp(const char* who, const char* verb, const std::string& arg) {
+// Run a broker verb; log the outcome, and tell the user of one that failed: `failed`, its
+// title, and why (`otherwise`, if it isn't known). Returns true on success.
+bool brokerOp(const char* who, const char* verb, const std::string& arg, Words failed,
+              Words otherwise = "FreeBSD refused. The system log may say why.") {
     int r = runPrivilegedOp(verb, arg);
     if (r == 0) {
         LOG_INFO("{}: {} '{}' via broker", who, verb, arg);
@@ -65,6 +68,7 @@ bool brokerOp(const char* who, const char* verb, const std::string& arg) {
         LOG_INFO("{}: {} '{}' — broker unavailable (needs root)", who, verb, arg);
     else
         LOG_WARN("{}: {} '{}' failed ({})", who, verb, arg, r);
+    tellRefused("System", std::move(failed), r, std::move(otherwise));
     return false;
 }
 
@@ -123,7 +127,8 @@ void RcServicesService::handleMessage(const shared::XBusMessage& msg,
         req.name_[sizeof(req.name_) - 1] = '\0';
         bool start = static_cast<O>(msg.opcode_) == O::StartService;
         bool ok = brokerOp("RcServicesService",
-                           start ? privops::kServiceStart : privops::kServiceStop, req.name_);
+                           start ? privops::kServiceStart : privops::kServiceStop, req.name_,
+                           {start ? "{0} wasn't started" : "{0} wasn't stopped", req.name_});
         ack(msg, client, kServicesName);
         if (ok) {
             auto procs = proc::enumerateProcesses();
@@ -164,7 +169,7 @@ void JailsService::handleMessage(const shared::XBusMessage& msg,
         shared::JailStopRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         bool ok = req.jid_ != 0 &&
-                  brokerOp("JailsService", privops::kJailRemove, std::to_string(req.jid_));
+                  brokerOp("JailsService", privops::kJailRemove, std::to_string(req.jid_), "The jail wasn't stopped");
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::JailsChanged), nullptr);
         break;
@@ -205,7 +210,7 @@ void ZfsPoolsService::handleMessage(const shared::XBusMessage& msg,
         shared::ZfsScrubRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.name_[sizeof(req.name_) - 1] = '\0';
-        bool ok = brokerOp("ZfsPoolsService", privops::kZfsScrub, req.name_);
+        bool ok = brokerOp("ZfsPoolsService", privops::kZfsScrub, req.name_, {"{0} isn't being checked", req.name_});
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::PoolsChanged), nullptr);
         break;
@@ -246,9 +251,9 @@ void BootEnvService::handleMessage(const shared::XBusMessage& msg,
             for (const auto& b : sysadmin::parseBectlList(cachedCapture({"bectl", "list", "-H"})))
                 if (b.name == req.name_ && b.active) booted = true;
             if (booted) LOG_WARN("BootEnvService: refusing to destroy the booted BE '{}'", req.name_);
-            else ok = brokerOp("BootEnvService", privops::kBeDestroy, req.name_);
+            else ok = brokerOp("BootEnvService", privops::kBeDestroy, req.name_, {"{0} wasn't deleted", req.name_});
         } else {
-            ok = brokerOp("BootEnvService", privops::kBeActivate, req.name_);
+            ok = brokerOp("BootEnvService", privops::kBeActivate, req.name_, {"{0} won't be used next", req.name_});
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::BEChanged), nullptr);
@@ -296,7 +301,7 @@ void NtpService::handleMessage(const shared::XBusMessage& msg,
     case O::SetEnabled: {
         shared::NtpRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        brokerOp("NtpService", req.enabled_ ? privops::kServiceStart : privops::kServiceStop, "ntpd");
+        brokerOp("NtpService", req.enabled_ ? privops::kServiceStart : privops::kServiceStop, "ntpd", "The clock's setting wasn't changed");
         ack(msg, client, kName);
         // Broadcast the real state either way, so a failed toggle snaps the
         // switch back instead of leaving it showing "Starting…".
@@ -342,7 +347,7 @@ void RemoteLoginService::handleMessage(const shared::XBusMessage& msg,
     case O::SetEnabled: {
         shared::RemoteLoginRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        brokerOp("RemoteLoginService", req.enabled_ ? privops::kServiceStart : privops::kServiceStop, "sshd");
+        brokerOp("RemoteLoginService", req.enabled_ ? privops::kServiceStart : privops::kServiceStop, "sshd", "Remote login wasn't changed");
         ack(msg, client, kName);
         // Real state either way, so a failed toggle snaps the switch back.
         auto st = remoteLoginState();

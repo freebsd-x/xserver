@@ -1,6 +1,7 @@
 #include "xserver/kmod_service.h"
 #include "xserver/kmod_list.h"
 #include "xserver/async_shell.h"
+#include "xserver/refused.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
 #include "shared/logger.h"
@@ -64,6 +65,7 @@ void KmodService::handleMessage(const shared::XBusMessage& msg,
         } else {
             LOG_WARN("KmodService: kldunload '{}' failed ({})", req.name_, r);
         }
+        tellRefused("System", {"{0} wasn't unloaded", req.name_}, r, "Something still uses it, or it's part of the kernel.");
         break;
     }
     default: break;

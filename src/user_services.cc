@@ -230,9 +230,13 @@ void CronJobsService::handleMessage(const shared::XBusMessage& msg,
         if (auto text = readCrontab();
             text && userdata::setCronEnabled(*text, req.job_id_, req.enabled_ != 0, updated)) {
             ok = installCrontab(updated);
-            if (!ok) LOG_WARN("CronJobsService: crontab install failed");
+            if (!ok) {
+                LOG_WARN("CronJobsService: crontab install failed");
+                svc::tellUser("System", "The timed command wasn't changed", "Your list of them (crontab) couldn't be saved.");
+            }
         } else {
             LOG_WARN("CronJobsService: no job at line {}", req.job_id_);
+            svc::tellUser("System", "The timed command wasn't changed", "It isn't in your list (crontab) any more.");
         }
         ack(msg, client, kCronName);
         // Broadcast either way so a failed toggle snaps the switch back.
@@ -289,9 +293,13 @@ void SshKeysService::handleMessage(const shared::XBusMessage& msg,
             text && userdata::removeAuthorizedKey(*text, req.key_id_, updated)) {
             ok = writeFileAtomic(path, updated, 0600);   // sshd's StrictModes wants 0600
             if (ok) LOG_INFO("SshKeysService: removed key at line {}", req.key_id_);
-            else    LOG_WARN("SshKeysService: rewriting {} failed", path);
+            else {
+                LOG_WARN("SshKeysService: rewriting {} failed", path);
+                svc::tellUser("System", "The key wasn't removed", {"{0} couldn't be changed.", path});
+            }
         } else {
             LOG_WARN("SshKeysService: no key at line {}", req.key_id_);
+            svc::tellUser("System", "The key wasn't removed", "It isn't in the list any more.");
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::KeysChanged), nullptr);
@@ -488,12 +496,18 @@ void EnvVarsService::handleMessage(const shared::XBusMessage& msg,
         req.value_[sizeof(req.value_) - 1] = '\0';
         bool ok = false;
         auto vars = readUserEnv();
-        if (reservedEnvKey(req.key_))
+        const auto refused = [](Words why) { svc::tellUser("System", "The variable wasn't set", std::move(why)); };
+        if (reservedEnvKey(req.key_)) {
             LOG_WARN("EnvVarsService: {} is set by the shell; not overridable", req.key_);
-        else if (!shared::userenv::set(vars, req.key_, req.value_))
+            refused({"The desktop sets {0} itself.", req.key_});
+        } else if (!shared::userenv::set(vars, req.key_, req.value_)) {
             LOG_WARN("EnvVarsService: invalid variable '{}'", req.key_);
-        else if (!(ok = writeUserEnv(vars)))
+            refused(shared::userenv::validKey(req.key_) ? "Its value can only be one line."
+                                                        : "Its name can have only A to Z, numbers and _, and not begin with a number.");
+        } else if (!(ok = writeUserEnv(vars))) {
             LOG_WARN("EnvVarsService: writing the environment file failed");
+            refused("Couldn't be saved. Is the disk full?");
+        }
         ack(msg, client, kEnvName);
         if (ok) broadcast<char>(kEnvName, static_cast<uint32_t>(O::EnvChanged), nullptr);
         break;
@@ -504,8 +518,12 @@ void EnvVarsService::handleMessage(const shared::XBusMessage& msg,
         req.key_[sizeof(req.key_) - 1] = '\0';
         auto vars = readUserEnv();
         // Inherited vars aren't in the file, so they can't be unset.
-        bool ok = shared::userenv::unset(vars, req.key_) && writeUserEnv(vars);
-        if (!ok) LOG_WARN("EnvVarsService: '{}' is not a user variable", req.key_);
+        const bool there = shared::userenv::unset(vars, req.key_);
+        bool ok = there && writeUserEnv(vars);
+        if (!ok) {
+            LOG_WARN("EnvVarsService: '{}' wasn't removed ({})", req.key_, there ? "not saved" : "not a user variable");
+            svc::tellUser("System", "The variable wasn't removed", there ? "Couldn't be saved. Is the disk full?" : "It isn't in the list any more.");
+        }
         ack(msg, client, kEnvName);
         if (ok) broadcast<char>(kEnvName, static_cast<uint32_t>(O::EnvChanged), nullptr);
         break;

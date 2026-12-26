@@ -1,4 +1,5 @@
 #include "xserver/session_service.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/session_info.h"
 #include "shared/logger.h"
 
@@ -78,9 +79,13 @@ void SessionService::killSession(const shared::XBusMessage& msg,
             if (::kill(u->ut_pid, SIGHUP) == 0)
                 LOG_INFO("SessionService: SIGHUP session {} (pid {})",
                          req.session_id_, u->ut_pid);
-            else
+            else {
+                const int e = errno;
                 LOG_WARN("SessionService: cannot signal session {} (pid {})",
                          req.session_id_, u->ut_pid);
+                svc::tellUser("System", {"The login of {0} wasn't ended", std::string(u->ut_user, ::strnlen(u->ut_user, sizeof(u->ut_user)))},
+                              e == EPERM ? "It belongs to someone else, or to the system." : "It has ended already.");
+            }
         }
         acted = true;
         break;
