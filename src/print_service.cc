@@ -7,6 +7,7 @@
 #include "xserver/notification_service.h"
 #include "xserver/shell_util.h"
 #include "xserver/wire_string.h"
+#include "xkit/translator.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -52,9 +53,15 @@ std::vector<std::pair<uint32_t, Granted>>       g_granted;
 uint32_t                                        g_next = 1;
 
 std::mutex                                                g_notices_mu;
-std::vector<std::pair<std::string, std::string>>          g_notices;   // title, message
+// The desktop's words, with what goes in for {0} and {1}. In its language only on the event
+// loop, where that can change.
+struct Words {
+    std::string text, a, b;
+    [[nodiscard]] std::string said() const { return xkit::trf(text, {a, b}); }
+};
+std::vector<std::pair<Words, Words>>                      g_notices;   // title, message
 
-void notice(std::string title, std::string message) {
+void notice(Words title, Words message) {
     std::lock_guard lk(g_notices_mu);
     g_notices.emplace_back(std::move(title), std::move(message));
 }
@@ -144,13 +151,13 @@ void follow(const std::string& printer, uint32_t id, const std::string& title) {
         for (int k = 0; k < n; ++k)
             if (jobs[k].id == static_cast<int>(id)) state = jobs[k].state;
         if (jobs) cupsFreeJobs(n, jobs);
-        if (state == IPP_JSTATE_ABORTED) return notice("Printing failed", printer + " gave up on “" + cut(title, 60) + "”");
+        if (state == IPP_JSTATE_ABORTED) return notice({"Printing failed"}, {"{0} gave up on “{1}”", printer, cut(title, 60)});
         if (state != IPP_JSTATE_PENDING && state != IPP_JSTATE_PROCESSING && state != IPP_JSTATE_STOPPED) return;
         if (cups_dest_t* dest = cupsGetNamedDest(CUPS_HTTP_DEFAULT, printer.c_str(), nullptr)) {
             const char* s = cupsGetOption("printer-state", dest->num_options, dest->options);
             const bool stopped = s && std::string_view(s) == "5";
             cupsFreeDests(1, dest);
-            if (stopped) return notice("The printer has stopped", "“" + cut(title, 60) + "” waits in the queue of " + printer);
+            if (stopped) return notice({"The printer has stopped"}, {"“{1}” waits in the queue of {0}", printer, cut(title, 60)});
         }
     }
 }
@@ -168,14 +175,14 @@ void print(const std::string& path, Granted job) {
     r.job_id_ = id;
     if (id != 0) {
         LOG_INFO("PrintService: job {} sent to {}", id, printer);
-        notice("Printing", "“" + cut(job.title, 60) + "” on " + printer);
+        notice({"Printing"}, {"“{1}” on {0}", printer, cut(job.title, 60)});
         follow(printer, id, job.title);
         return;
     }
     while (!said.empty() && std::isspace(static_cast<unsigned char>(said.back()))) said.pop_back();
     if (said.starts_with("lp: ")) said.erase(0, 4);
     LOG_WARN("PrintService: lp failed ({}): {}", rc, said);
-    notice("Couldn't print “" + cut(job.title, 24) + "”", said.empty() ? "The print system didn't answer" : cut(oneLine(said), 140));
+    notice({"Couldn't print “{0}”", cut(job.title, 24)}, said.empty() ? Words{"The print system didn't answer"} : Words{"{0}", cut(oneLine(said), 140)});
 }
 
 }  // namespace
@@ -308,7 +315,7 @@ void PrintService::answer(const std::shared_ptr<IpcSocket>& shell, const shared:
         const std::string printer = wireString(ans.printer_), title = oneLine(wireString(a.what.title_));
         shared::PrintChoice c{};
         if (a.client.expired()) {
-            if (ans.print_) notice("Couldn't print “" + cut(title, 24) + "”", (a.app.empty() ? "The app" : a.app) + " has been closed");
+            if (ans.print_) notice({"Couldn't print “{0}”", cut(title, 24)}, a.app.empty() ? Words{"The app has been closed"} : Words{"{0} has been closed", a.app});
         } else if (!printer.empty() && !isValidPrinterName(printer)) {
             refuse(a.client, a.tid, "that printer can't be used");
         } else {
@@ -354,13 +361,13 @@ void PrintService::submit(const std::shared_ptr<IpcSocket>& client, const shared
         std::string error;
         const std::string path = copyOf(document->get(), error);
         *document = UniqueFd{};
-        if (path.empty()) notice("Couldn't print “" + cut(job.title, 24) + "”", error);
+        if (path.empty()) notice({"Couldn't print “{0}”", cut(job.title, 24)}, {error});
         else print(path, job);
     });
 }
 
 void PrintService::poll() noexcept {
-    std::vector<std::pair<std::string, std::string>> now;
+    std::vector<std::pair<Words, Words>> now;
     {
         std::lock_guard lk(g_notices_mu);
         now.swap(g_notices);
@@ -368,8 +375,8 @@ void PrintService::poll() noexcept {
     for (const auto& [title, message] : now) {
         shared::NotificationPayload n{};
         n.timeout_ms_ = 6000;
-        put(n.title_, title);
-        put(n.message_, message);
+        put(n.title_, title.said());
+        put(n.message_, message.said());
         put(n.app_name_, "Printing");
         NotificationService::post(n);
     }

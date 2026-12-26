@@ -71,6 +71,7 @@
 #include "xserver/files_service.h"
 #include "xserver/consent_broker.h"
 #include "xserver/file_chooser_service.h"
+#include "xserver/print_service.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -455,6 +456,7 @@ void acceptClient(CompositorContext& c) {
                     if (r->surface_id_ == 999u && std::exchange(g_shell_is_new, false)) {
                         consent::askAgain();
                         FileChooserService::askAgain();
+                        PrintService::askAgain();
                     }
                     if (!g_surface_clients.contains(r->surface_id_)) {
                         std::cerr << "[xserver] FrameReady for unknown surface " << r->surface_id_ << "; discarding\n";

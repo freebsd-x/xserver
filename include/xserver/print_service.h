@@ -22,6 +22,9 @@ public:
     static void ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg,
                                UniqueFd* fd, bool has_focus, const std::string& app) noexcept;
 
+    // The shell has started again: the question that was on the screen goes up once more.
+    static void askAgain() { showNext(); }
+
     // Often, on the event loop: the notifications the print threads left.
     static void poll() noexcept;
 

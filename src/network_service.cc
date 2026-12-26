@@ -254,7 +254,11 @@ void NetworkService::scanBackground() noexcept {
 
 void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     std::string wlan = findWlanInterface();
-    if (wlan.empty()) { std::cerr << "[NetworkService] No wlan interface\n"; return; }
+    if (wlan.empty()) {
+        std::cerr << "[NetworkService] No wlan interface\n";
+        svc::tellUser("Wi-Fi", "Couldn't join", "This computer has no Wi-Fi adapter that works.");
+        return;
+    }
 
     std::string ssid(req.ssid_, strnlen(req.ssid_, sizeof(req.ssid_)));
     std::string pass(req.passphrase_, strnlen(req.passphrase_, sizeof(req.passphrase_)));
@@ -280,6 +284,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
     if (!wifi::validNetworkId(id)) {
         std::cerr << "[NetworkService] wpa_supplicant didn't add a network (" << id << ")\n";
+        svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(), "The Wi-Fi service didn't answer. Turn Wi-Fi off and on, then try again.");
         return;
     }
     auto cmds = wifi::joinCommands(id, ssid, pass);
@@ -294,6 +299,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         if (wpa::request(wlan, c).rfind("OK", 0) != 0) {
             std::cerr << "[NetworkService] wpa_supplicant refused " << c.substr(0, c.find(' ', 12)) << "\n";
             if (!known) (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
+            svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(), "The Wi-Fi service refused it. Turn Wi-Fi off and on, then try again.");
             return;
         }
     }
