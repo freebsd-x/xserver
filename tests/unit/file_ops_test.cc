@@ -321,6 +321,26 @@ TEST_F(FileOps, TrashAndBack) {
     EXPECT_EQ(0, count(home + "/.local/share/Trash/info"));
 }
 
+TEST_F(FileOps, WhatCameToTheTrashSinceTheQuestionStays) {
+    write(home + "/a", "a");
+    write(home + "/b", "b");
+    EXPECT_EQ(1u, trash(*areas, {home + "/a"}, quiet).done);
+    std::vector<Entry> asked;
+    EXPECT_EQ(0, listTrash(*areas, asked));
+    ASSERT_EQ(1u, asked.size());
+    const std::vector<std::string> only{asked[0].path, home + "/b"};
+    EXPECT_EQ(1u, trash(*areas, {home + "/b"}, quiet).done);
+    write(home + "/b", "another");                   // (not in the Trash: named or not, it isn't touched)
+    const Outcome o = emptyTrash(*areas, quiet, &only);
+    EXPECT_EQ(1u, o.done);
+    EXPECT_EQ("1 item deleted.", say(Verb::Empty, o));
+    std::vector<Entry> left;
+    EXPECT_EQ(0, listTrash(*areas, left));
+    ASSERT_EQ(1u, left.size());
+    EXPECT_EQ("b", left[0].name);
+    EXPECT_EQ("another", read(home + "/b"));
+}
+
 TEST_F(FileOps, OnlyTheTrashIsEmptied) {
     write(home + "/keep", "keep");
     write(home + "/d/sub/f", "f");

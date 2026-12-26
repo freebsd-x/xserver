@@ -949,12 +949,16 @@ Outcome restore(const Areas& areas, const std::vector<std::string>& items, const
     return job.out;
 }
 
-Outcome emptyTrash(const Areas& areas, const Hooks& hooks) {
+Outcome emptyTrash(const Areas& areas, const Hooks& hooks, const std::vector<std::string>* only) {
     Job job{areas, hooks, {}, {}};
     const auto all = cans(areas);
     std::vector<std::vector<std::string>> what(all.size());
     for (size_t i = 0; i < all.size(); ++i) {
         (void)names(all[i].files.get(), what[i]);
+        if (only) {
+            const std::set<std::string> these(only->begin(), only->end());
+            if (std::erase_if(what[i], [&](const std::string& n) { return !these.contains(join(all[i].path, n)); })) job.out.more = true;
+        }
         job.progress.items += static_cast<uint32_t>(what[i].size());
     }
     for (size_t i = 0; i < all.size(); ++i) {
@@ -1121,7 +1125,7 @@ std::string say(Verb verb, const Outcome& o) {
     }
     if (o.stopped) s += std::string(s.empty() ? "" : " ") + "Stopped.";
     if (o.done || s.empty()) s = items(o.done) + done + "." + (s.empty() ? "" : " " + s);
-    if (verb == Verb::Empty && !o.failed && !o.stopped) s = "The Trash is empty.";
+    if (verb == Verb::Empty && !o.failed && !o.stopped && !o.more) s = "The Trash is empty.";
     return s;
 }
 

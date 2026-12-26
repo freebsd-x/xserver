@@ -316,7 +316,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         case FilesVerb::Move:    o = fileops::move(areas, text, to, hooks); break;
         case FilesVerb::Trash:   o = fileops::trash(areas, text, hooks); break;
         case FilesVerb::Restore: o = fileops::restore(areas, text, hooks); break;
-        case FilesVerb::Empty:   o = fileops::emptyTrash(areas, hooks); break;
+        case FilesVerb::Empty:   o = fileops::emptyTrash(areas, hooks, text.empty() ? nullptr : &text); break;
         case FilesVerb::Pack:    o = archiveops::pack(areas, text.at(0), {text.begin() + 1, text.end()}, hooks); break;
         case FilesVerb::Unpack:  o = archiveops::unpack(areas, text.at(0), text.at(1), text.at(2), {text.begin() + 3, text.end()}, hooks); break;
     }
@@ -421,7 +421,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         const bool job_like = op == FilesOpcode::Start || op == FilesOpcode::Hold;
         const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places ||
                               (op == FilesOpcode::Start && (want.verb_ == FilesVerb::Empty || want.verb_ == FilesVerb::Undo));
-        if (!wordless) {
+        // (Emptying the Trash: what the person was asked about, if that came along.)
+        if (!wordless || (op == FilesOpcode::Start && want.verb_ == FilesVerb::Empty && fd >= 0)) {
             auto got = textOf(fd);
             if (!got) { refuse(EINVAL); return; }
             text = std::move(*got);

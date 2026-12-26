@@ -115,6 +115,7 @@ struct Hooks {
 struct Outcome {
     uint32_t    done = 0, skipped = 0, failed = 0;
     bool        stopped = false;
+    bool        more = false;  // emptyTrash: something that wasn't to go is still there
     std::string failed_name{}; // the first
     int         error = 0;
     std::vector<Change> changes{}; // in the order they were made
@@ -125,7 +126,8 @@ Outcome move(const Areas& areas, const std::vector<std::string>& items, const st
 Outcome trash(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks);
 // `items`: Entry::path of listTrash.
 Outcome restore(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks);
-Outcome emptyTrash(const Areas& areas, const Hooks& hooks);
+// `only`: of what's there, just these (Entry::path); without, all of it.
+Outcome emptyTrash(const Areas& areas, const Hooks& hooks, const std::vector<std::string>* only = nullptr);
 // Undoes `changes`, the last first, and takes out of them those it has undone.
 Outcome undo(const Areas& areas, std::vector<Change>& changes, const Hooks& hooks);
 
