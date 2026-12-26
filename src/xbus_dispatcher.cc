@@ -1,3 +1,4 @@
+#include "xserver/aside.h"
 #include "xserver/mic_input.h"
 #include "shared/app_data.h"
 #include "xserver/shell_input_region.h"
@@ -266,7 +267,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say: in Settings,
         return !is(MimeOpcode::SetDefaultHandler) || from({"settings", "files"});   // or Open with's "Always" (#39)
     if (svc == "com.freebsdx.Sticks")          // what's plugged in, and opening or ejecting it
-        return from({"files", "diskmanager"});
+        return from({"files", "diskmanager", "recovery"});      // (Recovery copies files to one)
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
                from({"appmanager"});
@@ -350,7 +351,7 @@ static Gate gatePermission(const std::shared_ptr<IpcSocket>& client, const share
 static void onWorker(ServiceHandler fn, const shared::XBusMessage& msg,
                      std::shared_ptr<IpcSocket> client) noexcept {
     try {
-        std::thread([fn, m = msg, client] { fn(m, client); }).detach();
+        aside([fn, m = msg, client] { fn(m, client); });
     } catch (...) {
         fn(msg, client);                  // no thread to be had: do it here
     }
@@ -368,14 +369,13 @@ public:
                 std::lock_guard<std::mutex> lk(mu_);
                 jobs_.push_back(std::move(job));
                 if (!started_) {
-                    std::thread([this] { run(); }).detach();
-                    started_ = true;          // only once a thread really exists
+                    aside([this] { run(); });
+                    started_ = true;
                 }
             }
             cv_.notify_one();
         } catch (...) {
-            // No memory or no thread. A queued job runs with the next post
-            // that manages to start the worker; never throw into the loop.
+            // No memory: never throw into the loop.
         }
     }
 
@@ -1258,7 +1258,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             respond(done);
         } else
         if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerCatalogOpcode::UpdateCatalog)) {
-            std::thread([]() {
+            aside([]() {
                 try {
                     auto st = AppManagerService::updateCatalog();
                     shared::XBusMessage bcast{};
@@ -1269,7 +1269,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 } catch (...) {
                     std::cerr << "[AppManager] updateCatalog threw\n";
                 }
-            }).detach();
+            });
             shared::AppManagerCatalogState updating{};
             updating.updating_ = 1;
             std::strncpy(updating.catalog_url_, "https://pkg.freebsd-x.org/catalog.json",
@@ -1713,7 +1713,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted "
                       << msg->service_name_ << "\n";
         else if (svc->slow)
-            std::thread([fn = svc->fn, m = *msg, client] { fn(m, client); }).detach();
+            aside([fn = svc->fn, m = *msg, client] { fn(m, client); });
         else
             svc->fn(*msg, client);
         return {true, std::nullopt};

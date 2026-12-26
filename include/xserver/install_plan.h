@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -150,6 +151,15 @@ inline std::string whyNot(const Disk& d, uint64_t recovery = 0) {
 // person's own is, so only what such a keyboard has. (The loader takes up to 255.)
 inline bool goodDiskPassword(std::string_view s) {
     return s.size() >= 8 && s.size() <= 128 && std::ranges::all_of(s, [](char c) { return c >= 0x20 && c <= 0x7e; });
+}
+
+// "current\nnew", for a disk that's encrypted already.
+struct DiskPasswordChange { std::string_view current, next; };
+inline std::optional<DiskPasswordChange> readDiskPasswordChange(std::string_view arg) {
+    const auto nl = arg.find('\n');
+    if (nl == std::string_view::npos) return std::nullopt;
+    const DiskPasswordChange c{arg.substr(0, nl), arg.substr(nl + 1)};
+    return goodDiskPassword(c.current) && goodDiskPassword(c.next) ? std::optional(c) : std::nullopt;
 }
 
 inline std::vector<std::string> problems(const Answers& a, const std::vector<Disk>& disks) {

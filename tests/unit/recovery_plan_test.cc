@@ -1,13 +1,16 @@
 // Recovery's plan (recovery_plan.h): names that could reach another file system or be taken for an
 // option are refused, /home and the old system are never touched, the computer starts from a
 // reinstalled system only once all of it is there, and no password is in what is logged.
+#include "xserver/home_copy.h"
 #include "xserver/recovery_plan.h"
 #include "xserver/system_mark.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -27,7 +30,7 @@ TEST(RecoveryPlan, OnlyBootEnvironmentsNames) {
     for (const char* ok : {"default", "freebsdx-1.0.0.202612251106", "15.1-RELEASE-p8_2026-12-01_101500", "a:b"}) EXPECT_TRUE(goodEnv(ok)) << ok;
     for (const char* no : {"", "../home", "a/b", "-r", ".", "a b", "a@snap", "a;b", "zroot/home"}) {
         EXPECT_FALSE(goodEnv(no)) << no;
-        EXPECT_TRUE(goBack(no).empty()); EXPECT_TRUE(open(no, true).empty()); EXPECT_TRUE(reinstall(no, "/p").empty());
+        EXPECT_TRUE(goBack(no).empty()); EXPECT_TRUE(recovery::open(no, true).empty()); EXPECT_TRUE(reinstall(no, "/p").empty());
     }
     EXPECT_TRUE(reinstall("new", "").empty());
     EXPECT_TRUE(reinstall("new", "p").empty());
@@ -73,9 +76,9 @@ TEST(RecoveryPlan, ReinstallKeepsHomeAndTheOldSystem) {
 }
 
 TEST(RecoveryPlan, OpenAndClose) {
-    EXPECT_NE(at(open("default", false), "-o ro"), -1);
-    EXPECT_EQ(at(open("default", true), "-o ro"), -1);
-    EXPECT_NE(at(open("default", false), "-N -R /tmp/fbx-system"), -1);            // (mounts nothing over Recovery)
+    EXPECT_NE(at(recovery::open("default", false), "-o ro"), -1);
+    EXPECT_EQ(at(recovery::open("default", true), "-o ro"), -1);
+    EXPECT_NE(at(recovery::open("default", false), "-N -R /tmp/fbx-system"), -1);            // (mounts nothing over Recovery)
     const auto c = close();
     for (const auto& s : c) EXPECT_TRUE(s.may_fail);
     EXPECT_NE(line(c.back()).find("export"), std::string::npos);
@@ -155,6 +158,115 @@ TEST(RecoveryPlan, AnEncryptedDisk) {
     const auto r = readRows("locked\tdisk\n");
     ASSERT_EQ(r.size(), 1u);
     EXPECT_EQ(r[0].kind, "locked");
+}
+
+TEST(RecoveryPlan, FilesToAStick) {
+    const auto a = readAsk("what=copy\nlogin=sam\nto=da0s1\n");
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->to, "da0s1");
+    for (const char* no : {"what=copy\nlogin=sam\n", "what=copy\nto=da0s1\n", "what=copy\nlogin=../x\nto=da0s1\n", "what=copy\nlogin=sam\nto=../etc\n",
+                           "what=copy\nlogin=sam\nto=da0s1\nenv=default\n", "what=check\nto=da0s1\n"})
+        EXPECT_FALSE(readAsk(no)) << no;
+    for (const auto& s : stepsFor(*a, "default", "new", "/p"))       // (the disk is only read)
+        if (s.argv[0] == "/sbin/mount") EXPECT_NE(line(s).find("-o ro "), std::string::npos) << line(s);
+    EXPECT_EQ(homeFolder("/home/sam"), "sam");
+    EXPECT_EQ(homeFolder("/home/sam/"), "sam");
+    for (const char* no : {"/", "/home", "/home/", "/home/..", "/home/a/b", "/root", "/home/.x", ""}) EXPECT_EQ(homeFolder(no), "") << no;
+    EXPECT_EQ(line(close().front()), "/sbin/umount -f /tmp/fbx-system/home ");       // (before what it's on)
+}
+
+TEST(RecoveryPlan, APersonsOwnFileSystems) {
+    const char* const listed = "zroot/home\nzroot/home/sam/photos\nzroot/home/sam\nzroot/home/samuel\nzroot/home/ann\nzroot/home/sam/a b\nzroot/homes/sam\n";
+    EXPECT_EQ(homeSystems(listed, "sam"), (std::vector<std::string>{"sam", "sam/photos"}));
+    EXPECT_EQ(homeSystems("zroot/home\n", "sam"), std::vector<std::string>{});
+    EXPECT_EQ(homeSystems(listed, ""), std::vector<std::string>{});
+    EXPECT_EQ(homeSystems("", "sam"), std::vector<std::string>{});
+}
+
+struct Folder {
+    std::string at;
+    Folder() { char d[] = "/tmp/fbxcopyXXXXXX"; at = ::mkdtemp(d); }
+    ~Folder() { std::error_code e; std::filesystem::permissions(at + "/home/shut", std::filesystem::perms::owner_all, e); std::filesystem::remove_all(at, e); }
+};
+std::string in(const std::string& f) { std::ifstream i(f); return {std::istreambuf_iterator<char>(i), {}}; }
+
+TEST(HomeCopy, WhatThereIsAndNothingElse) {
+    namespace fs = std::filesystem;
+    Folder t;
+    const std::string h = t.at + "/home", s = t.at + "/stick";
+    fs::create_directories(h + "/Pictures/2026");
+    fs::create_directories(h + "/.cache/x");
+    fs::create_directories(s);
+    std::ofstream(h + "/letter.txt") << "hello";
+    std::ofstream(h + "/empty");
+    std::ofstream(h + "/Pictures/2026/sea.jpg") << std::string(3'000'000, 'x');
+    std::ofstream(h + "/.cache/x/y") << "made again";
+    std::ofstream(t.at + "/secret") << "not theirs";
+    fs::create_symlink(t.at + "/secret", h + "/link");
+    fs::create_directory_symlink(t.at, h + "/linked");
+    ASSERT_EQ(::mkfifo((h + "/pipe").c_str(), 0600), 0);
+    ASSERT_EQ(::chmod((h + "/letter.txt").c_str(), 04644), 0);
+    const int from = ::open(h.c_str(), O_RDONLY | O_DIRECTORY), to = ::open(s.c_str(), O_RDONLY | O_DIRECTORY);
+    HomeCopy c;
+    int last = 0;
+    c.percent = [&](int p) { EXPECT_GE(p, last); last = p; };
+    const uint64_t all = c.room(from);
+    EXPECT_GT(all, 3'000'000u);
+    const auto r = c.copy(from, to, "Files of sam", all);
+    EXPECT_EQ(r.end, Copied::End::Done);
+    EXPECT_EQ(r.files, 3u);
+    EXPECT_EQ(r.missed, 0u);
+    EXPECT_GT(last, 80);
+    const std::string n = s + "/Files of sam";
+    EXPECT_EQ(in(n + "/letter.txt"), "hello");
+    EXPECT_EQ(in(n + "/Pictures/2026/sea.jpg").size(), 3'000'000u);
+    EXPECT_FALSE(fs::exists(n + "/.cache"));
+    EXPECT_FALSE(fs::exists(n + "/pipe"));
+    EXPECT_TRUE(fs::is_symlink(n + "/link") && fs::is_symlink(n + "/linked"));     // (never what they lead to)
+    struct stat st{}, was{};
+    ASSERT_EQ(::stat((n + "/letter.txt").c_str(), &st), 0);
+    ASSERT_EQ(::stat((h + "/letter.txt").c_str(), &was), 0);
+    EXPECT_EQ(static_cast<unsigned>(st.st_mode & 07777), 0644u);
+    EXPECT_EQ(st.st_mtime, was.st_mtime);
+    // Never into something that was there.
+    EXPECT_EQ(c.copy(from, to, "Files of sam", all).end, Copied::End::Gone);
+    fs::create_directory_symlink(t.at + "/elsewhere", s + "/trap");
+    fs::create_directories(t.at + "/elsewhere");
+    EXPECT_EQ(c.copy(from, to, "trap", all).end, Copied::End::Gone);
+    EXPECT_TRUE(fs::is_empty(t.at + "/elsewhere"));
+    ::close(from); ::close(to);
+}
+
+TEST(HomeCopy, StoppedAndWhatCantBeRead) {
+    namespace fs = std::filesystem;
+    if (::geteuid() == 0) GTEST_SKIP();
+    Folder t;
+    const std::string h = t.at + "/home", s = t.at + "/stick";
+    fs::create_directories(h + "/shut");
+    fs::create_directories(s);
+    std::ofstream(h + "/a") << "a";
+    std::ofstream(h + "/b") << "b";
+    ASSERT_EQ(::chmod((h + "/a").c_str(), 0), 0);
+    ASSERT_EQ(::chmod((h + "/shut").c_str(), 0), 0);
+    const int from = ::open(h.c_str(), O_RDONLY | O_DIRECTORY), to = ::open(s.c_str(), O_RDONLY | O_DIRECTORY);
+    HomeCopy c;
+    std::string said;
+    c.log = [&](const std::string& l) { said += l + "\n"; };
+    const auto r = c.copy(from, to, "one", c.room(from));
+    EXPECT_EQ(r.end, Copied::End::Done);
+    EXPECT_EQ(r.missed, 2u);
+    EXPECT_NE(said.find("not copied: a "), std::string::npos) << said;
+    EXPECT_EQ(in(s + "/one/b"), "b");
+    EXPECT_FALSE(fs::exists(s + "/one/a"));
+    c.stopped = [] { return true; };
+    EXPECT_EQ(c.copy(from, to, "two", 1).end, Copied::End::Stopped);
+    ::close(from); ::close(to);
+}
+
+TEST(HomeCopy, NamesForFat) {
+    EXPECT_EQ(fitName("What? 12:30.txt"), "What_ 12_30.txt");
+    EXPECT_EQ(fitName("the end."), "the end_");
+    EXPECT_EQ(fitName("\xec\x82\xac\xec\xa7\x84.jpg"), "\xec\x82\xac\xec\xa7\x84.jpg");
 }
 
 // "live" gets in without a password where a mark is: none may reach a system on the disk.

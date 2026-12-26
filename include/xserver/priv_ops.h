@@ -50,6 +50,7 @@ inline constexpr const char* kVpnUp            = "vpn.up";             // arg = 
 inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
 inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: 1, and its XTFS volume's name in kNamesFolder; 0: none
+inline constexpr const char* kDiskPassword     = "disk.password";      // arg = current + "\n" + new: the encrypted system disk's; none: is it encrypted?
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
 inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
 // The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
@@ -78,7 +79,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kUpdateCheck     || v == kUpdateInstall ||
            v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
            v == kPowerOff        || v == kPowerRestart ||
-           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName ||
+           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName || v == kDiskPassword ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
@@ -89,7 +90,7 @@ inline bool knownVerb(std::string_view v) noexcept {
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kAccountAdd || v == kInstallStart ||   // (a hash of one)
+    return v == kAccountPassword || v == kDiskPassword || v == kAccountAdd || v == kInstallStart ||   // (a hash of one)
            v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
@@ -178,6 +179,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kBeDestroy,       "delete a boot environment"},
         {kJailRemove,      "remove a jail"},
         {kVpnImport,       "add a VPN"},
+        {kDiskPassword,    "change the disk's password"},
         {kAccountAdd,      "add an account"},
         {kAccountRemove,   "remove an account"},
     };
@@ -300,6 +302,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kPowerOff || verb == kPowerRestart || verb == kZfsSnapshot) return arg == "1";   // triggers
     // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
     if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskName) return diskops::deviceName(arg);
+    if (verb == kDiskPassword) return arg.empty() || install::readDiskPasswordChange(arg).has_value();
     if (verb == kDiskFormat) { diskops::Format f; return diskops::parseFormat(arg, f); }
     if (verb == kMediaGrant) {
         // Numbers only: what the device is, the daemon finds out itself.

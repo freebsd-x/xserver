@@ -8,6 +8,7 @@
 // runs from another partition, so nothing here is in use. Going back and reinstalling leave
 // /home alone (a file system of its own) and keep the system that was there, to go back to.
 
+#include "xserver/disk_ops.h"
 #include "xserver/install_plan.h"
 
 #include <algorithm>
@@ -68,7 +69,8 @@ inline std::vector<Step> open(const std::string& env, bool to_write) {
 inline std::vector<Step> close() {
     using detail::run;
     const std::string say = "Finishing";
-    return {run(say, {"/sbin/umount", "-f", std::string(kNew) + "/dev"}, true), run(say, {"/sbin/umount", "-f", std::string(kNew)}, true),
+    return {run(say, {"/sbin/umount", "-f", std::string(kSystem) + "/home"}, true),
+            run(say, {"/sbin/umount", "-f", std::string(kNew) + "/dev"}, true), run(say, {"/sbin/umount", "-f", std::string(kNew)}, true),
             run(say, {"/sbin/umount", "-f", std::string(kSystem)}, true),
             run(say, {"/sbin/zpool", "export", std::string(install::kPool)}, true)};
 }
@@ -97,14 +99,48 @@ inline Scrub scrubbed(std::string_view status) {
     return s;
 }
 
+inline bool goodLogin(std::string_view s) { return !s.empty() && s.size() <= 32 && s.front() != '-' && install::plainWord(s, "_-."); }
 inline std::vector<Step> setPassword(const std::string& login, const std::string& hash) {
-    if (login.empty() || login.size() > 32 || login.front() == '-' || !install::plainWord(login, "_-.") || !install::goodHash(hash)) return {};
+    if (!goodLogin(login) || !install::goodHash(hash)) return {};
     return {detail::run("Setting the password", {"/usr/sbin/pw", "-R", std::string(kSystem), "usermod", "-n", login, "-H", "0"}, false, hash + "\n")};
+}
+
+// Everyone's files, to be copied to a stick (home_copy.h): only read. (/home is a file system of
+// its own as the installer makes it; where it isn't, it's there with the system.)
+inline std::vector<Step> openHomes() {
+    return {detail::run("Looking at the files", {"/sbin/mount", "-t", "zfs", "-o", "ro", std::string(install::kPool) + "/home", std::string(kSystem) + "/home"}, true)};
+}
+// The folder in /home that's somebody's, by their account: "sam"; "" when it's anywhere else.
+inline std::string homeFolder(std::string_view home) {
+    constexpr std::string_view kHome = "/home/";
+    if (!home.starts_with(kHome)) return {};
+    home.remove_prefix(kHome.size());
+    while (home.ends_with('/')) home.remove_suffix(1);
+    return !home.empty() && home.size() <= 64 && home.front() != '.' && home.front() != '-' && install::plainWord(home, "_-.") ? std::string(home) : std::string{};
+}
+
+// The file systems that are somebody's (adduser gives each person one): "sam", "sam/photos", the
+// outer ones first, from what `zfs list -H -r -o name zroot/home` says. Not opened, each would be
+// an empty folder.
+inline std::vector<std::string> homeSystems(std::string_view listed, const std::string& folder) {
+    std::vector<std::string> out;
+    const std::string homes = std::string(install::kPool) + "/home/";
+    while (!folder.empty() && !listed.empty()) {
+        const size_t end = std::min(listed.find('\n'), listed.size());
+        std::string_view n = listed.substr(0, end);
+        listed.remove_prefix(std::min(end + 1, listed.size()));
+        if (!n.starts_with(homes)) continue;
+        n.remove_prefix(homes.size());
+        if (n != folder && !n.starts_with(folder + "/")) continue;
+        if (install::plainWord(n, "_-./") && n.find("..") == std::string_view::npos && n.find("//") == std::string_view::npos && !n.ends_with('/')) out.emplace_back(n);
+    }
+    std::ranges::sort(out);
+    return out;
 }
 
 // ── Who may ──
 
-struct Person { std::string login, full_name, hash; bool admin = false; };
+struct Person { std::string login, full_name, hash; bool admin = false; std::string home = {}; };
 
 // The people of the installed system, from its own master.passwd and group: those who sign in,
 // and of them the administrators (in wheel), who alone may use Recovery.
@@ -129,7 +165,7 @@ inline std::vector<Person> people(std::string_view passwd, std::string_view grou
         const auto r = std::from_chars(f[2].data(), f[2].data() + f[2].size(), uid);
         if (r.ec != std::errc{} || r.ptr != f[2].data() + f[2].size() || uid < 1000 || uid >= 65533) continue;
         if (f[9].ends_with("/nologin") || f[9].ends_with("/false")) continue;
-        out.push_back({std::string(f[0]), std::string(split(f[7], ',')[0]), std::string(f[1]), std::ranges::find(wheel, f[0]) != wheel.end()});
+        out.push_back({std::string(f[0]), std::string(split(f[7], ',')[0]), std::string(f[1]), std::ranges::find(wheel, f[0]) != wheel.end(), std::string(f[8])});
     }
     return out;
 }
@@ -173,12 +209,13 @@ inline std::vector<Row> readRows(std::string_view text) {
 // ── What was asked ──
 
 struct Ask {
-    enum class What : uint8_t { GoBack, Reinstall, Check, Password };
+    enum class What : uint8_t { GoBack, Reinstall, Check, Password, Copy };
     What what = What::Check;
     std::string env, login, hash;
+    std::string to = {};               // Copy: the stick's partition, "da0s1", open in /media
 };
 
-// "what=…", "env=…", "login=…", "password_hash=…", one a line; nothing if any of it is odd.
+// "what=…", "env=…", "login=…", "password_hash=…", "to=…", one a line; nothing if any of it is odd.
 inline std::optional<Ask> readAsk(std::string_view text) {
     Ask a;
     bool said = false;
@@ -199,14 +236,19 @@ inline std::optional<Ask> readAsk(std::string_view text) {
             else if (v == "reinstall") a.what = Ask::What::Reinstall;
             else if (v == "check") a.what = Ask::What::Check;
             else if (v == "password") a.what = Ask::What::Password;
+            else if (v == "copy") a.what = Ask::What::Copy;
             else return std::nullopt;
         } else if (name == "env") a.env = v;
         else if (name == "login") a.login = v;
         else if (name == "password_hash") a.hash = v;
+        else if (name == "to") a.to = v;
         else return std::nullopt;
     }
     if (!said) return std::nullopt;
     if (a.what == Ask::What::GoBack ? !goodEnv(a.env) : !a.env.empty()) return std::nullopt;
+    if (a.what == Ask::What::Copy)
+        return a.hash.empty() && goodLogin(a.login) && diskops::deviceName(a.to) ? std::optional(a) : std::nullopt;
+    if (!a.to.empty()) return std::nullopt;
     if (a.what == Ask::What::Password ? setPassword(a.login, a.hash).empty() : !a.login.empty() || !a.hash.empty()) return std::nullopt;
     return a;
 }
@@ -270,6 +312,7 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
     case Ask::What::Reinstall: more = reinstall(fresh, packages); break;
     case Ask::What::Check:     more = check(); break;
     case Ask::What::Password:  more = setPassword(a.login, a.hash); break;
+    case Ask::What::Copy:      more = openHomes(); break;
     }
     if (out.empty() || more.empty()) return {};
     out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));

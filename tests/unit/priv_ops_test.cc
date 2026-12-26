@@ -402,3 +402,14 @@ TEST(PrivOps, InstallTakesOnlyWholeSafeAnswers) {
     EXPECT_FALSE(validateOp(kInstallCancel, ""));
 }
 
+TEST(PrivOps, TheDisksPassword) {
+    using namespace fbx::xserver::privops;
+    EXPECT_TRUE(knownVerb(kDiskPassword));
+    EXPECT_TRUE(carriesPassword(kDiskPassword));
+    EXPECT_FALSE(needsAdministrator(kDiskPassword).empty());
+    EXPECT_TRUE(validateOp(kDiskPassword, ""));                              // is it encrypted?
+    EXPECT_TRUE(validateOp(kDiskPassword, "battery staple\ncorrect horse"));
+    for (const char* a : {"battery staple", "battery staple\n", "\ncorrect horse", "battery staple\nshort",
+                          "battery staple\ncorrect\nhorse", "battery staple\n\xec\x95\x94\xed\x98\xb8\xec\x95\x94"})
+        EXPECT_FALSE(validateOp(kDiskPassword, a)) << a;
+}

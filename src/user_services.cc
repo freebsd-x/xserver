@@ -819,6 +819,19 @@ void AccountsService::handleMessage(const shared::XBusMessage& msg,
         answer(broker(privops::kAccountPassword, arg));
         break;
     }
+    case O::DiskPassword: {
+        shared::AccountPasswordRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.current_) + "\n" + field(r.next_);
+        ::explicit_bzero(&r, sizeof(r));
+        if (arg.size() == 1) arg.clear();         // (is there one?)
+        const bool fits = privops::validateOp(privops::kDiskPassword, arg);
+        shared::AccountResult res{};
+        res.result_ = fits ? broker(privops::kDiskPassword, arg) : -EACCES;     // (not one a disk was given here)
+        ::explicit_bzero(arg.data(), arg.size());
+        reply(msg, client, kAccountsName, msg.opcode_, &res);                   // (no account has changed)
+        break;
+    }
     case O::AddPerson: {
         shared::AccountAddRequest r{};
         std::memcpy(&r, msg.payload_, sizeof(r));

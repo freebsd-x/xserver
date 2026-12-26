@@ -109,6 +109,7 @@ int start(const shared::RecoveryAsk& a) {
     case W::Reinstall: line("what", "reinstall"); break;
     case W::Check:     line("what", "check"); break;
     case W::Password:  line("what", "password"); line("login", str(a.name_)); line("password_hash", str(a.hash_)); break;
+    case W::Copy:      line("what", "copy"); line("login", str(a.name_)); line("to", str(a.hash_)); break;
     default:           return -EINVAL;
     }
     const int rc = privops::validateOp(privops::kRecoveryStart, ask) ? runPrivilegedOp(privops::kRecoveryStart, ask) : -EINVAL;

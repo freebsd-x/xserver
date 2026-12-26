@@ -1,5 +1,6 @@
 // What xsessiond may mount, unmount and format: each refusal here is the safety of
 // somebody's disk.
+#include "xserver/disk_password.h"
 #include "xserver/disk_ops.h"
 #include <gtest/gtest.h>
 
@@ -177,4 +178,81 @@ TEST(DiskOps, FormatArguments) {
     for (const char* s : {"da0s1", "da0s1:ufs", "da0s1:zfs:", "da0s1:ufs:-n", "da0s1:ufs:a b", "da0s1:ufs:a/b",
                           "da0s1:ufs:123456789012", "da0s1:ufs:a:b", "/dev/da0:ufs:", "::"})
         EXPECT_FALSE(parseFormat(s, f)) << s;
+}
+
+TEST(DiskOps, TheEncryptedPartitionUnderAPool) {
+    using fbx::xserver::diskops::encryptedUnder;
+    const std::string head = "zroot\t14.5G\t2.74G\t11.8G\t-\t-\t0%\t18%\t1.00x\tONLINE\t-\n";
+    EXPECT_EQ(encryptedUnder(head + "\t/dev/nda0p4.eli\t14.5G\t2.74G\t11.8G\t-\t-\t0%\t18.8%\t-\tONLINE\n"), "nda0p4");
+    EXPECT_EQ(encryptedUnder(head + "\t/dev/nda0p4\t14.5G\n"), "");
+    EXPECT_EQ(encryptedUnder(head + "\tmirror-0\t14.5G\n\t/dev/ada0p4.eli\t-\n\t/dev/ada1p4.eli\t-\n"), "");
+    EXPECT_EQ(encryptedUnder(head + "\t/dev/../x.eli\t-\n"), "");
+    EXPECT_EQ(encryptedUnder(""), "");
+}
+
+// A new password for the disk: whatever goes wrong, and wherever, one that's known opens it.
+struct FakeDisk {
+    std::string slot[2];
+    int fail_at = -1, step = 0;          // the step that fails, of those that change something
+    bool half = false;                   // it fails after it wrote nonsense
+    std::vector<std::string> opened_by;  // after each step: what opened it
+    unsigned used() const { return (slot[0].empty() ? 0u : 1u) | (slot[1].empty() ? 0u : 2u); }
+    bool opens(int s, std::string_view p) const { return !slot[s].empty() && slot[s] == p; }
+    bool change(int s, std::string to) {
+        const bool bad = step++ == fail_at;
+        if (!bad) slot[s] = std::move(to);
+        else if (half) slot[s] = "nonsense";
+        opened_by.push_back(slot[0] + "|" + slot[1]);
+        return !bad;
+    }
+    bool set(int s, std::string_view p) { return change(s, std::string(p)); }
+    bool empty(int s) { return change(s, ""); }
+};
+
+TEST(DiskPassword, OneAlwaysOpensTheDisk) {
+    using namespace fbx::xserver::diskops;
+    for (int at : {0, 1}) {
+        FakeDisk d;
+        d.slot[at] = "old one!";
+        EXPECT_EQ(changePassword(d, "not this", "new one!"), -EACCES);
+        EXPECT_EQ(d.step, 0);
+        EXPECT_EQ(changePassword(d, "old one!", "new one!"), 0);
+        EXPECT_EQ(d.slot[1 - at], "new one!");
+        EXPECT_EQ(d.slot[at], "");                                // (the old one opens nothing)
+        EXPECT_EQ(changePassword(d, "new one!", "third one"), 0);  // (and back into the first)
+        EXPECT_EQ(d.slot[at], "third one");
+    }
+    for (int fail = 0; fail < 2; ++fail) {
+        FakeDisk d;
+        d.slot[0] = "old one!";
+        d.fail_at = fail;
+        EXPECT_EQ(changePassword(d, "old one!", "new one!"), -EIO) << fail;
+        EXPECT_EQ(d.slot[0], "old one!");
+        EXPECT_EQ(d.slot[1], "");                                 // (nothing half done stays)
+        for (const auto& o : d.opened_by) EXPECT_TRUE(o.find("old one!") != std::string::npos || o.find("new one!") != std::string::npos) << o;
+    }
+    FakeDisk d;                                                   // its write went wrong
+    d.slot[0] = "old one!";
+    d.fail_at = 0;
+    d.half = true;
+    EXPECT_EQ(changePassword(d, "old one!", "new one!"), -EIO);
+    EXPECT_EQ(d.slot[0] + "|" + d.slot[1], "old one!|");
+}
+
+TEST(DiskPassword, ASpareOneStays) {
+    using namespace fbx::xserver::diskops;
+    FakeDisk d;
+    d.slot[0] = "old one!";
+    d.slot[1] = "in the safe";
+    EXPECT_EQ(changePassword(d, "old one!", "new one!"), 0);
+    EXPECT_EQ(d.slot[0], "new one!");
+    EXPECT_EQ(d.slot[1], "in the safe");
+    d.step = 0;
+    d.fail_at = 0;
+    d.half = true;
+    EXPECT_EQ(changePassword(d, "new one!", "third one"), -EIO);
+    EXPECT_EQ(d.slot[0], "new one!");                             // (put back)
+    EXPECT_EQ(slotsUsed("Metadata on nda0p4:\n   version: 7\n     keys: 0x01\niterations: 1\n"), 1u);
+    EXPECT_EQ(slotsUsed("     keys: 0x03\n"), 3u);
+    EXPECT_EQ(slotsUsed("nothing"), 0u);
 }

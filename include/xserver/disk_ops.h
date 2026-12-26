@@ -245,4 +245,24 @@ inline bool parseFormat(std::string_view arg, Format& f) {
     return true;
 }
 
+// The encrypted partition (GELI) under a pool, "nda0p4", from `zpool list -vHP <pool>`; "" when
+// there's none, or the pool is on several (one password would then not be all of it).
+inline std::string encryptedUnder(std::string_view listed) {
+    constexpr std::string_view kDev = "/dev/", kEli = ".eli";
+    std::string found;
+    int disks = 0;
+    while (!listed.empty()) {
+        const auto nl = listed.find('\n');
+        std::string_view line = listed.substr(0, nl);
+        listed = nl == std::string_view::npos ? std::string_view{} : listed.substr(nl + 1);
+        while (!line.empty() && (line.front() == '\t' || line.front() == ' ')) line.remove_prefix(1);
+        line = line.substr(0, line.find('\t'));
+        if (!line.starts_with(kDev)) continue;
+        ++disks;
+        line.remove_prefix(kDev.size());
+        if (line.ends_with(kEli) && deviceName(line.substr(0, line.size() - kEli.size()))) found = line.substr(0, line.size() - kEli.size());
+    }
+    return disks == 1 ? found : "";
+}
+
 }  // namespace fbx::xserver::diskops

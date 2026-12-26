@@ -11,7 +11,9 @@
 // (/etc/freebsdx-recovery): on an installed one its pool is the running system's.
 //
 // Tests (never root): FBX_RECOVERY_DRY, a folder with a master.passwd and a group in it. All
-// is kept there, and no command is run. A file "locked" there: an encrypted disk's password.
+// is kept there, and no command is run; the disk's /home and the sticks are system/home and
+// media there. A file "locked" there: an encrypted disk's password.
+#include "xserver/home_copy.h"
 #include "xserver/install_ops.h"
 #include "xserver/recovery_plan.h"
 
@@ -19,6 +21,8 @@
 #include <iterator>
 #include <strings.h>
 #include <sys/file.h>
+#include <sys/mount.h>
+#include <sys/param.h>
 
 using namespace fbx::xserver;
 using namespace fbx::xserver::recovery;
@@ -177,6 +181,76 @@ Status watch(Ops& ops, Status st) {
     }
 }
 
+// Somebody's files into a new folder on a stick that the desktop opened (disk.mount). It ends
+// with "copied:<how many weren't>:<the folder>", or "room:<needed>:<free>" (bytes).
+Status copyHome(Ops& ops, Status st, const Ask& ask) {
+    const auto fail = [&](std::string why) { st.state = Status::State::Failed; st.error = std::move(why); ops.log("FAILED: " + st.error); return st; };
+    std::string passwd = whole((g_dry.empty() ? std::string(kSystem) + "/etc" : g_dry) + "/master.passwd");
+    const auto all = people(passwd, "");
+    ::explicit_bzero(passwd.data(), passwd.size());
+    const auto who = std::ranges::find(all, ask.login, &Person::login);
+    const std::string name = who == all.end() ? "" : homeFolder(who->home);
+    constexpr int kFolder = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    const int homes = ::open(((g_dry.empty() ? std::string(kSystem) : g_dry + "/system") + "/home").c_str(), kFolder);
+    // The file systems of theirs, read-only, and closed again whatever happens.
+    struct Opened {
+        Ops& ops;
+        std::vector<std::string> at;
+        ~Opened() { while (!at.empty()) { (void)ops.run({"/sbin/umount", "-f", at.back()}, {}, [](std::string_view) {}); at.pop_back(); } }
+    } opened{ops, {}};
+    uint64_t shut = 0;
+    const std::string set = std::string(install::kPool) + "/home";
+    for (const auto& s : homeSystems(ops.say({"/sbin/zfs", "list", "-H", "-r", "-o", "name", set}), name)) {
+        const std::string where = std::string(kSystem) + "/home/" + s;
+        struct stat is{};
+        if (::lstat(where.c_str(), &is) == 0 && S_ISDIR(is.st_mode) &&                 // (never through a link)
+            ops.run({"/sbin/mount", "-t", "zfs", "-o", "ro", set + "/" + s, where}, {}, [](std::string_view) {}) == 0)
+            opened.at.push_back(where);
+        else if (s == name) return fail("That person's files can't be opened. They may be encrypted by themselves.");
+        else { ++shut; ops.log("not copied: the file system " + s); }
+    }
+    const int from = homes < 0 || name.empty() ? -1 : ::openat(homes, name.c_str(), kFolder);
+    if (from < 0) return fail("That person's files can't be found on the disk");
+    // A file system of its own, opened there, or it would be this system's own disk that fills up.
+    const std::string at = (g_dry.empty() ? "/media/" : g_dry + "/media/") + ask.to;
+    const int stick = ::open(at.c_str(), kFolder);
+    struct statfs fs{};
+    if (stick < 0 || ::fstatfs(stick, &fs) != 0 || (g_dry.empty() && at != fs.f_mntonname)) return fail("The stick isn't there any more");
+    if (fs.f_flags & MNT_RDONLY) return fail("That stick can't be written to");
+    HomeCopy c;
+    c.stopped = [&] { return ops.cancelled(); };
+    c.log = [&](const std::string& l) { ops.log(l); };
+    st.say = "Looking at the files";
+    st.percent = 0;
+    ops.publish(st);
+    const uint64_t need = c.room(from), free = fs.f_bavail > 0 ? static_cast<uint64_t>(fs.f_bavail) * fs.f_bsize : 0;
+    if (need == 0) return fail("There are no files in that person's folder");
+    if (need > free) return fail("room:" + std::to_string(need) + ":" + std::to_string(free));
+    st.say = "Copying the files";
+    c.percent = [&](int p) { st.percent = p; ops.publish(st); };
+    char when[32];
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    std::strftime(when, sizeof(when), " %Y-%m-%d %H.%M.%S", ::localtime_r(&t, &tm));
+    const std::string folder = "Files of " + ask.login + when;
+    Copied r = c.copy(from, stick, folder, need);
+    r.missed += shut;
+    ops.log(std::to_string(r.files) + " files, " + std::to_string(r.bytes) + " bytes, " + std::to_string(r.missed) + " not copied: " + folder);
+    (void)::fsync(stick);                                       // (the desktop closes the stick after this: that writes the rest)
+    for (const int fd : {from, homes, stick}) ::close(fd);
+    switch (r.end) {
+    case Copied::End::Full:    return fail("The stick is full");
+    case Copied::End::Gone:    return fail("The stick can't be written to any more");
+    case Copied::End::Stopped: st.state = Status::State::Cancelled; return st;
+    case Copied::End::Done:    break;
+    }
+    if (r.files == 0) return fail("None of the files could be copied");      // (never "copied" with nothing there)
+    st.state = Status::State::Done;
+    st.percent = 100;
+    st.error = "copied:" + std::to_string(r.missed) + ":" + folder;
+    return st;
+}
+
 int run(Ops& ops) {
     std::string text = install::everythingFrom(STDIN_FILENO);
     const auto ask = readAsk(text);
@@ -227,6 +301,10 @@ int run(Ops& ops) {
         st = watch(ops, st);
         if (st.state == Status::State::Cancelled)
             for (const auto& a : back) (void)ops.run(a, {}, [](std::string_view) {});
+    }
+    if (st.state == Status::State::Done && ask->what == Ask::What::Copy) {
+        st.state = Status::State::Running;
+        st = copyHome(ops, st, *ask);
     }
     closeAll(ops);
     ops.publish(st);

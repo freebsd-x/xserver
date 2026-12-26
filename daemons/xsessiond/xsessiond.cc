@@ -30,6 +30,7 @@
 #include "xserver/system_mark.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
+#include "xserver/disk_password.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
 #include "xserver/usb_media.h"
@@ -1137,6 +1138,57 @@ bool passwordRight(const std::string& login, std::string_view password) {
     ::explicit_bzero(pw.data(), pw.size());
     if (!ok) ::sleep(2);                  // (a wrong one costs time: no quick guessing)
     return ok;
+}
+
+// disk.password: of the encrypted (GELI) partition the running system is on (disk_password.h).
+// `geli attach -C` tries a password and opens nothing.
+// (Tests, XSESSIOND_ACCOUNTS: <folder>/disk-password is the disk.)
+int32_t diskPassword(const std::string& arg) {
+    const std::string made_up = g_accounts_test + "/disk-password";
+    std::string part;
+    if (g_accounts_test.empty()) {
+        struct statfs fs{};
+        if (::statfs("/", &fs) != 0 || std::strcmp(fs.f_fstypename, "zfs") != 0) return -ENOENT;
+        const std::string root = fs.f_mntfromname, pool = root.substr(0, root.find('/'));
+        part = fbx::xserver::diskops::encryptedUnder(captureFixed("/sbin/zpool", {"zpool", "list", "-vHP", pool.c_str()}));
+    } else if (::access(made_up.c_str(), F_OK) == 0) part = "made-up";
+    if (part.empty()) return -ENOENT;
+    if (arg.empty()) return 0;
+    const auto c = fbx::xserver::install::readDiskPasswordChange(arg);
+    if (!c) return -EINVAL;
+    struct Geli {
+        std::string dev;
+        bool run(std::vector<const char*> argv, std::string_view password) const {
+            std::string line(password);
+            line += '\n';
+            argv.push_back(dev.c_str());
+            const bool ok = runFixed("/sbin/geli", argv, line.c_str()) == 0;
+            ::explicit_bzero(line.data(), line.size());
+            return ok;
+        }
+        static const char* no(int slot) { return slot ? "1" : "0"; }
+        unsigned used() const { return fbx::xserver::diskops::slotsUsed(captureFixed("/sbin/geli", {"geli", "dump", dev.c_str()})); }
+        bool opens(int slot, std::string_view p) const { return run({"geli", "attach", "-C", "-n", no(slot), "-j", "-"}, p); }
+        bool set(int slot, std::string_view p) const { return run({"geli", "setkey", "-n", no(slot), "-J", "-"}, p); }
+        bool empty(int slot) const { return runFixed("/sbin/geli", {"geli", "delkey", "-n", no(slot), dev.c_str()}) == 0; }
+    };
+    struct MadeUp {
+        std::string at, spare = {};
+        unsigned used() const { return 1; }
+        bool opens(int slot, std::string_view p) const { return (slot ? spare : slurp(at)) == p; }
+        bool set(int slot, std::string_view p) { if (!slot) return false; spare = p; return true; }
+        bool empty(int) { std::ofstream(at, std::ios::trunc) << spare; return true; }
+    };
+    std::lock_guard lock(g_accounts_mu);
+    Geli geli{"/dev/" + part};
+    MadeUp made{made_up};
+    const int32_t rc = g_accounts_test.empty() ? fbx::xserver::diskops::changePassword(geli, c->current, c->next)
+                                               : fbx::xserver::diskops::changePassword(made, c->current, c->next);
+    if (rc == -EACCES) ::sleep(2);        // (a wrong one costs time: no quick guessing)
+    else if (rc != 0)
+        std::fprintf(stderr, "xsessiond: the disk's password couldn't be changed; the current one %s\n",
+                     rc == -EIO ? "still opens it" : "DOESN'T OPEN IT ANY MORE: copy the files off it before restarting");
+    return rc;
 }
 
 int32_t setPicture(const std::string& arg, uid_t caller) {
@@ -2477,6 +2529,11 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             if (verb.starts_with("account.")) {   // pw, PAM, a wrong password's wait
                 runBeside(fd, hdr.serial, [&] { return accountOp(verb, arg, peer_uid); });
                 ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
+                break;
+            }
+            if (verb == kDiskPassword) {          // (a second or more for each try, by design)
+                runBeside(fd, hdr.serial, [&] { return diskPassword(arg); });
+                ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
             if (verb == kRecoveryLook || verb == kRecoveryDisk || verb == kRecoveryUnlock) {   // a pool brought in; a password, a wrong one's wait
