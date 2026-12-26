@@ -14,10 +14,26 @@ const char* const kOwn =
 
 std::vector<Volume> with(const std::string& more, bool usb = true) { return volumes(kOwn + more, usb); }
 
+TEST(StickList, TheNameOfWhatIsOnAPartition) {
+    const std::string all = "0 DISK ada1 1000 512 hd 0 sc 0\n"
+                            "1 PART ada1p1 400 512 i 1 o 40 ty ms-basic-data xs GPT xt x\n"
+                            "2 LABEL gpt/Mine 400 512 i 0 o 0\n"
+                            "2 LABEL msdosfs/MY%20FILES 400 512 i 0 o 0\n"
+                            "1 PART ada1p2 400 512 i 2 o 440 ty freebsd-ufs xs GPT xt x\n"
+                            "0 DISK da0 1000 512 hd 0 sc 0\n"
+                            "1 LABEL ufs/stick 1000 512 i 0 o 0\n";
+    EXPECT_EQ("MY FILES", nameOn(all, "ada1p1"));
+    EXPECT_EQ("", nameOn(all, "ada1p2"));       // (not the next disk's)
+    EXPECT_EQ("", nameOn(all, "ada1"));         // (not its partition's)
+    EXPECT_EQ("stick", nameOn(all, "da0"));
+    EXPECT_EQ("", nameOn(all, "da9"));
+}
+
 }  // namespace
 
 TEST(StickList, TheComputersOwnDisksArent) {
     EXPECT_TRUE(with("").empty());
+    EXPECT_EQ("", nameOn("", "da0"));
     EXPECT_TRUE(volumes("", true).empty());
     EXPECT_TRUE(volumes("nonsense\n\n0 DISK\n0 DISK da0\n", true).empty());
 }

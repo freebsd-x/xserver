@@ -8,6 +8,8 @@
 #include "xserver/disk_service.h"
 #include "xserver/shell_util.h"
 #include "xserver/usb_service.h"
+#include "xserver/disk_ops.h"
+#include "xserver/stick_list.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
 #include "xserver/async_shell.h"
@@ -15,14 +17,20 @@
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+
+#include <sys/param.h>
+#include <sys/mount.h>
+#include <sys/sysctl.h>
 
 namespace fbx {
 
@@ -113,6 +121,40 @@ std::vector<DiskInfo> DiskService::enumerateDisks() noexcept {
     return disks;
 }
 
+// What the file system on a partition is called: GEOM knows most, and an XTFS volume's is
+// where root left it (disk.name).
+static std::string nameOn(const std::string& dev) {
+    size_t len = 0;
+    if (::sysctlbyname("kern.geom.conftxt", nullptr, &len, nullptr, 0) != 0) return {};
+    std::string conf(len + 4096, '\0');
+    len = conf.size();
+    if (::sysctlbyname("kern.geom.conftxt", conf.data(), &len, nullptr, 0) != 0) return {};
+    conf.resize(::strnlen(conf.data(), len));
+    std::string name = xserver::sticks::nameOn(conf, dev);
+    if (name.empty()) {
+        std::ifstream f(std::string(xserver::diskops::kNamesFolder) + "/" + dev);
+        std::getline(f, name);
+        name = xserver::diskops::volumeName(name);
+    }
+    return name;
+}
+
+// The room taken on it, and its name.
+static void describe(PartitionInfo& pi) {
+    std::string name = nameOn(pi.name_);
+    if (name.size() >= sizeof(pi.label_)) {                        // (cut between letters)
+        size_t n = sizeof(pi.label_) - 1;
+        while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) --n;
+        name.resize(n);
+    }
+    std::memcpy(pi.label_, name.data(), name.size());
+    struct statfs fs{};
+    // (Only while it's mounted, and only if that's what is mounted there.)
+    if (!pi.is_mounted_ || ::statfs(pi.mount_point_, &fs) != 0 || std::string("/dev/") + pi.name_ != fs.f_mntfromname) return;
+    pi.used_bytes_ = (fs.f_blocks - std::min(fs.f_bfree, fs.f_blocks)) * fs.f_bsize;
+    pi.used_known_ = 1;
+}
+
 // ── Partition enumeration ─────────────────────────────────────────────────────
 
 std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) noexcept {
@@ -172,6 +214,7 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
                          sizeof(pi.mount_point_) - 1);
         }
         if (kinds[name] == "xtfs") std::strncpy(pi.fs_type_, "xtfs", sizeof(pi.fs_type_));   // (the table can't say it)
+        describe(pi);
         parts.push_back(pi);
     }
     // No partitions: the disk is used whole, as many sticks are, or there's nothing on it.
@@ -187,6 +230,7 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
                 std::strncpy(pi.mount_point_, it->second.c_str(), sizeof(pi.mount_point_) - 1);
                 std::strncpy(pi.fs_type_, kinds[disk].c_str(), sizeof(pi.fs_type_) - 1);
             }
+            describe(pi);
             parts.push_back(pi);
         }
     }

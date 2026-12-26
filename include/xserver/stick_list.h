@@ -50,6 +50,38 @@ inline std::string labelText(std::string_view s) {
     return out;
 }
 
+// A GEOM label that is a file system's own name ("msdosfs/HOLIDAY" → HOLIDAY), not the
+// partition's number or its place in the table; else "".
+inline std::string fileSystemName(std::string_view label) {
+    const size_t slash = label.find('/');
+    if (slash == std::string_view::npos) return {};
+    const std::string_view kind = label.substr(0, slash);
+    if (kind != "msdosfs" && kind != "ufs" && kind != "iso9660" && kind != "ext2fs" && kind != "ntfs") return {};
+    return labelText(label.substr(slash + 1));
+}
+
+// What the file system on `dev` (any disk's partition) is called; "" where GEOM knows no name.
+inline std::string nameOn(std::string_view conftxt, std::string_view dev) {
+    std::string name;
+    int at = -1;                                                   // dev's own rank, while below it
+    bool done = false;
+    usb::detail::forEachLine(conftxt, [&](std::string_view s) {
+        std::string_view w[3];
+        for (auto& x : w) {
+            const size_t end = std::min(s.find(' '), s.size());
+            x = s.substr(0, end);
+            s.remove_prefix(std::min(end + 1, s.size()));
+        }
+        if (done || w[0].empty() || w[0].size() > 2 || w[2].empty()) return;
+        int rank = 0;
+        for (char c : w[0]) { if (c < '0' || c > '9') return; rank = rank * 10 + (c - '0'); }
+        if (at < 0) { if (w[2] == dev && (w[1] == "PART" || w[1] == "DISK")) at = rank; return; }
+        if (rank <= at) { done = true; return; }
+        if (rank == at + 1 && w[1] == "LABEL" && name.empty()) name = fileSystemName(w[2]);
+    });
+    return name;
+}
+
 // What can be opened on each stick and card; not the system's own disks.
 inline std::vector<Volume> volumes(std::string_view conftxt, bool usb_disks) {
     struct Line { int rank = 0; std::string cls, name, type; uint64_t bytes = 0; };
@@ -91,11 +123,7 @@ inline std::vector<Volume> volumes(std::string_view conftxt, bool usb_disks) {
             for (size_t j = k + 1; j < end && all[j].rank > all[k].rank; ++j) {
                 if (all[j].cls != "LABEL") { divided = true; break; }
                 v.names.push_back(all[j].name);
-                const size_t slash = all[j].name.find('/');
-                const std::string kind = all[j].name.substr(0, slash);
-                // (Not the partition's number or its place in the table: what's on it.)
-                if (slash != std::string::npos && (kind == "msdosfs" || kind == "ufs" || kind == "iso9660" || kind == "ext2fs" || kind == "ntfs") && v.label.empty())
-                    v.label = labelText(std::string_view(all[j].name).substr(slash + 1));
+                if (v.label.empty()) v.label = fileSystemName(all[j].name);
             }
             static constexpr std::string_view kNot[] = {"efi", "ms-reserved", "bios-boot", "linux-swap", "linux-lvm", "linux-raid", "apple-boot"};
             if (divided || std::find(std::begin(kNot), std::end(kNot), all[k].type) != std::end(kNot)) continue;
