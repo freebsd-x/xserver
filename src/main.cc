@@ -1,6 +1,9 @@
 #include <cstdio>
 #include "shared/app_data.h"
 #include "xserver/aside.h"
+#include "shared/personal_data.h"
+#include "xkit/translator.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/mic_input.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/bluetooth_audio.h"
@@ -611,14 +614,9 @@ int main(int argc, char** argv) {
     // A root action only an administrator may do, asked by someone who isn't one.
     setOnNeedsAdministrator([](std::string_view verb) {
         const auto what = privops::needsAdministrator(verb);
-        shared::NotificationPayload n{};
-        n.timeout_ms_ = 8000;
-        std::strncpy(n.title_, "Ask an administrator", sizeof(n.title_) - 1);
-        const std::string msg = "Only an administrator of this computer can " +
-                                std::string(what.empty() ? std::string_view("do that") : what) + ".";
-        std::strncpy(n.message_, msg.c_str(), sizeof(n.message_) - 1);
-        std::strncpy(n.app_name_, "System", sizeof(n.app_name_) - 1);
-        NotificationService::post(n);
+        // (From any thread. What only they may do is put in words later, on the event loop.)
+        svc::tell({"System", "Ask an administrator", what.empty() ? Words("Only an administrator of this computer can do that.")
+                                                                  : Words("Only an administrator can: {0}.", Words::kSay + std::string(what)), 8000, true});
         fbx::event::warn("Refused, not an administrator: " + std::string(verb));
     });
 
@@ -983,8 +981,8 @@ int main(int argc, char** argv) {
     AppTimeLimitService::init([](const std::string& title, const std::string& message) {
         shared::NotificationPayload n{};
         n.timeout_ms_ = 8000;
-        std::strncpy(n.title_, title.c_str(), sizeof(n.title_) - 1);
-        std::strncpy(n.message_, message.c_str(), sizeof(n.message_) - 1);
+        shared::personal::put(n.title_, title);
+        shared::personal::put(n.message_, message);
         std::strncpy(n.app_name_, "Screen Time", sizeof(n.app_name_) - 1);
         NotificationService::post(n);
     }, [](const std::string& app_id) {
@@ -1610,7 +1608,7 @@ int main(int argc, char** argv) {
         NotificationService::tick();
         for (const std::string& path : DownloadsService::finished()) {
             shared::NotificationPayload p{};
-            shared::personal::put(p.title_, "Download finished");
+            shared::personal::put(p.title_, xkit::tr("Download finished"));
             shared::personal::put(p.message_, path.substr(path.rfind('/') + 1));
             shared::personal::put(p.app_name_, "Downloads");
             NotificationService::post(p, "file", path);
@@ -1648,6 +1646,7 @@ int main(int argc, char** argv) {
         CalendarService::pollReminders();
         ScreenCaptureService::poll();   // delayed screenshots
         PrintService::poll();           // how printing went
+        NotificationService::sayTold(); // what couldn't be done
     });
 
     // Where drawing can be left to the GPU, a frame is shown once it has been drawn, and
@@ -1838,9 +1837,8 @@ int main(int argc, char** argv) {
                     fbx::event::warn("Didn't sleep: the kernel refused (" + why + ")");
                     shared::NotificationPayload n{};
                     n.timeout_ms_ = 15000;
-                    std::strncpy(n.title_, "This computer didn't sleep", sizeof(n.title_) - 1);
-                    const std::string msg = "It stayed on, using the battery. The kernel said: " + why;
-                    std::strncpy(n.message_, msg.c_str(), sizeof(n.message_) - 1);
+                    shared::personal::put(n.title_, xkit::tr("This computer didn't sleep"));
+                    shared::personal::put(n.message_, xkit::trf("It stayed on, using the battery. The kernel said: {0}", {why}));
                     std::strncpy(n.app_name_, "System", sizeof(n.app_name_) - 1);
                     NotificationService::post(n);
                 } else {

@@ -1,4 +1,5 @@
 #include "xserver/calendar_service.h"
+#include "xkit/translator.h"
 #include "shared/app_data.h"
 #include "xserver/contacts_service.h"
 #include "xserver/notification_service.h"
@@ -388,11 +389,11 @@ std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t sin
             const std::time_t end = e.all_day ? timeOf(d + 1, 0) : timeOf(d + (e.end < e.start), e.end);
             if (end < now && start < now) continue;             // (the computer slept through it)
             const long long minutes = (start - now + 30) / 60;
-            const std::string when = minutes <= 0 ? "Now" : minutes == 1 ? "In a minute" : minutes < 120 ? "In " + std::to_string(minutes) + " minutes"
-                                   : d == today ? "Today" : d == today + 1 ? "Tomorrow" : dayText(d);
-            char clock[16] = "All day";
+            const std::string when = minutes <= 0 ? xkit::tr("Now") : minutes == 1 ? xkit::tr("In a minute") : minutes < 120 ? xkit::trf("In {0} minutes", {std::to_string(minutes)})
+                                   : d == today ? xkit::tr("Today") : d == today + 1 ? xkit::tr("Tomorrow") : dayText(d);
+            char clock[16] = "";
             if (!e.all_day) std::snprintf(clock, sizeof(clock), "%02d:%02d", e.start / 60, e.start % 60);
-            out.push_back({when + ": " + e.title, clock + (e.place.empty() ? "" : " · " + e.place), e.id, d});
+            out.push_back({when + ": " + e.title, (e.all_day ? xkit::tr("All day") : std::string(clock)) + (e.place.empty() ? "" : " · " + e.place), e.id, d});
         }
     }
     return out;

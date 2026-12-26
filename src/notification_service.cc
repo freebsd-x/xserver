@@ -118,6 +118,23 @@ uint32_t NotificationService::post(NotificationPayload payload, const std::strin
     return take(payload, opens, what);
 } catch (...) { return 0; }
 
+void NotificationService::sayTold() noexcept try {
+    std::vector<svc::Told> now;
+    {
+        std::lock_guard lk(svc::g_told_mu);
+        now.swap(svc::g_told);
+    }
+    for (const auto& t : now) {
+        NotificationPayload p{};
+        p.timeout_ms_ = t.timeout_ms;
+        personal::put(p.app_name_, t.app);
+        personal::put(p.title_, t.title.said());
+        personal::put(p.message_, t.why.said());
+        if (t.kept) post(p);
+        else tell(NotificationOpcode::Post, &p, sizeof(p));     // (a card and no more)
+    }
+} catch (...) {}
+
 void NotificationService::tick() noexcept try {
     const auto back = g_book.due(std::time(nullptr));
     if (!back.empty()) changed();
@@ -126,8 +143,8 @@ void NotificationService::tick() noexcept try {
     if (g_quietly && !NotifScheduleService::holdNow("")) {
         // Not one by one: they're in the list.
         NotificationPayload p{};
-        personal::put(p.title_, std::to_string(g_quietly) + (g_quietly == 1 ? " notification" : " notifications") + " while it was quiet");
-        personal::put(p.message_, "They're in the list.");
+        personal::put(p.title_, xkit::trf(g_quietly == 1 ? "{0} notification while it was quiet" : "{0} notifications while it was quiet", {std::to_string(g_quietly)}));
+        personal::put(p.message_, xkit::tr("They're in the list."));
         g_quietly = 0;
         tell(NotificationOpcode::Post, &p, sizeof(p));      // (id 0: a card and no more)
         NotifSoundService::playFor("");

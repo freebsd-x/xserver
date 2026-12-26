@@ -2,6 +2,7 @@
 
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/words.h"
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <mutex>
 #include <vector>
 
 // Framing helpers shared by XBus service handlers: framed replies that echo
@@ -83,15 +85,16 @@ Page makePage(uint32_t page, const std::vector<Item>& items, Fill fill) {
     return pg;
 }
 
-// Puts up a notice: for something asked for that couldn't be done.
-inline void tellUser(const char* app, const char* title, const std::string& why) {
-    shared::NotificationPayload n{};
-    n.timeout_ms_ = 6000;
-    std::strncpy(n.app_name_, app, sizeof(n.app_name_) - 1);
-    std::strncpy(n.title_, title, sizeof(n.title_) - 1);
-    std::strncpy(n.message_, why.c_str(), sizeof(n.message_) - 1);
-    broadcast("com.freebsdx.Notification", static_cast<uint32_t>(shared::NotificationOpcode::Post), &n);
+// Puts up a notice, from any thread: for something asked for that couldn't be done. It's
+// said by NotificationService::sayTold, within a second. `kept`: it goes in the list too.
+struct Told { std::string app; Words title, why; uint32_t timeout_ms = 6000; bool kept = false; };
+inline std::mutex g_told_mu;
+inline std::vector<Told> g_told;
+inline void tell(Told t) {
+    std::lock_guard lk(g_told_mu);
+    g_told.push_back(std::move(t));
 }
+inline void tellUser(const char* app, Words title, Words why) { tell({app, std::move(title), std::move(why)}); }
 
 inline uint32_t readPage(const shared::XBusMessage& msg) {
     uint32_t page = 0;

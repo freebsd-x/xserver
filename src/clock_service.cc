@@ -1,4 +1,5 @@
 #include "xserver/clock_service.h"
+#include "xkit/translator.h"
 #include "shared/app_data.h"
 
 #include "shared/logger.h"
@@ -85,7 +86,7 @@ void ClockService::tick() noexcept try {
         if (h.what == Happened::Rings) continue;
         NotificationPayload p{};
         p.timeout_ms_ = 0;
-        put(p.title_, h.item.timer ? "A timer ended" : "Missed alarm");
+        put(p.title_, xkit::tr(h.item.timer ? "A timer ended" : "Missed alarm"));
         put(p.message_, called(h.item, h.when));
         put(p.app_name_, "Clock");
         NotificationService::post(p, "com.freebsdx.clock", h.item.timer ? "timers" : "alarms");

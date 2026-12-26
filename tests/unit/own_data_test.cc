@@ -1,6 +1,7 @@
 // com.freebsdx.Notes, Contacts and Calendar over a socket, in a home folder of their own:
 // what's saved, what's read of earlier versions' files, and when reminders come.
 #include "xserver/calendar_service.h"
+#include "xkit/translator.h"
 #include "xserver/contacts_service.h"
 #include "xserver/notes_service.h"
 #include "xserver/notification_service.h"
@@ -379,6 +380,15 @@ TEST_F(OwnData, RemindersComeOnceEachTime) {
     EXPECT_EQ(n[0].title, "In 10 minutes: Class");
     EXPECT_EQ(n[0].message, "10:00 · Room 2");
     EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 9, 50), at(kDec1, 9, 50, 1)).empty());
+    {   // in the desktop's language
+        auto& words = fbx::xkit::Translator::global();
+        words.loadFromText("In {0} minutes={0}분 후\nTomorrow=내일\nAll day=종일\n");
+        EXPECT_EQ(CalendarService::dueBetween(at(kDec1, 9, 49, 59), at(kDec1, 9, 50)).at(0).title, "10분 후: Class");
+        const auto all_day = CalendarService::dueBetween(at(kDec1 + 1, 23, 59), at(kDec1 + 2, 0, 0)).at(0);
+        EXPECT_EQ(all_day.title, "내일: Holiday");
+        EXPECT_TRUE(all_day.message.starts_with("종일")) << all_day.message;
+        words.loadFromText("");
+    }
     EXPECT_TRUE(CalendarService::dueBetween(at(kDec1 + 7, 0, 0), at(kDec1 + 7, 23, 0)).empty());        // not that week
     EXPECT_EQ(CalendarService::dueBetween(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 10, 30)).at(0).title, "Now: Class");   // asleep until then
     EXPECT_TRUE(CalendarService::dueBetween(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 12, 0)).empty());      // and until it was over

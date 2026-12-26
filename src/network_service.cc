@@ -284,7 +284,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
     if (!wifi::validNetworkId(id)) {
         std::cerr << "[NetworkService] wpa_supplicant didn't add a network (" << id << ")\n";
-        svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(), "The Wi-Fi service didn't answer. Turn Wi-Fi off and on, then try again.");
+        svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid}, "The Wi-Fi service didn't answer. Turn Wi-Fi off and on, then try again.");
         return;
     }
     auto cmds = wifi::joinCommands(id, ssid, pass);
@@ -299,7 +299,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         if (wpa::request(wlan, c).rfind("OK", 0) != 0) {
             std::cerr << "[NetworkService] wpa_supplicant refused " << c.substr(0, c.find(' ', 12)) << "\n";
             if (!known) (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
-            svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(), "The Wi-Fi service refused it. Turn Wi-Fi off and on, then try again.");
+            svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid}, "The Wi-Fi service refused it. Turn Wi-Fi off and on, then try again.");
             return;
         }
     }
@@ -315,7 +315,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     // Joined: kept in the system's own list, so it's joined again after a restart.
     // Not before, or a mistyped password would be kept too.
     if (!wifi::joined(wpa::request(wlan, "STATUS"), id)) {
-        svc::tellUser("Wi-Fi", ("Couldn't join " + ssid).c_str(),
+        svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid},
                       pass.empty() ? "It may be out of reach, or need a password." : "Check the password, or move closer.");
     } else if (!known && !HeadlessService::isHeadless()) {
         const int rc = runPrivilegedOp(privops::kWifiSave,
@@ -323,7 +323,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         if (rc == 0) {
             for (const auto& o : same) (void)wpa::request(wlan, "REMOVE_NETWORK " + o);   // what it was before
         } else {
-            svc::tellUser("Wi-Fi", (ssid + " wasn't saved").c_str(),
+            svc::tellUser("Wi-Fi", {"{0} wasn't saved", ssid},
                           rc == -EEXIST ? "One with this name is saved already, with another kind of login."
                           : rc == -EINVAL ? "Restart the computer first, to finish the last update."
                           : rc == kBrokerUnreachable ? kNoRootHelper

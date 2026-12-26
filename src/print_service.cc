@@ -7,7 +7,7 @@
 #include "xserver/notification_service.h"
 #include "xserver/shell_util.h"
 #include "xserver/wire_string.h"
-#include "xkit/translator.h"
+#include "xserver/words.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -53,12 +53,6 @@ std::vector<std::pair<uint32_t, Granted>>       g_granted;
 uint32_t                                        g_next = 1;
 
 std::mutex                                                g_notices_mu;
-// The desktop's words, with what goes in for {0} and {1}. In its language only on the event
-// loop, where that can change.
-struct Words {
-    std::string text, a, b;
-    [[nodiscard]] std::string said() const { return xkit::trf(text, {a, b}); }
-};
 std::vector<std::pair<Words, Words>>                      g_notices;   // title, message
 
 void notice(Words title, Words message) {

@@ -1,4 +1,6 @@
 #include "xserver/aside.h"
+#include "shared/personal_data.h"
+#include "xkit/translator.h"
 #include "xserver/mic_input.h"
 #include "shared/app_data.h"
 #include "xserver/shell_input_region.h"
@@ -857,8 +859,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (resp.success_) {   // never silently
                 shared::NotificationPayload n{};
                 n.timeout_ms_ = 3000;
-                std::strncpy(n.title_, "Screen captured", sizeof(n.title_) - 1);
-                std::strncpy(n.message_, "By xscreenshot (Settings > App Permissions)", sizeof(n.message_) - 1);
+                shared::personal::put(n.title_, xkit::tr("Screen captured"));
+                shared::personal::put(n.message_, xkit::tr("By xscreenshot (Settings > App Permissions)"));
                 std::strncpy(n.app_name_, "xscreenshot", sizeof(n.app_name_) - 1);
                 NotificationService::post(n);
             }

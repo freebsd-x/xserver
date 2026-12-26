@@ -12,6 +12,8 @@
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
 #include "xserver/ipc_socket.h"
+#include "xkit/translator.h"
+#include "xserver/words.h"
 #include "xserver/netconn_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/wol_service.h"
@@ -528,6 +530,17 @@ TEST_F(ServiceRoundtrip, BacklightGetBrightness) {
 }
 
 // ── Firewall: GetStatus framing + SetEnabled acks via broker-wired path ───────
+
+TEST(Words, AreInTheDesktopsLanguageWithTheirValuesAsTheyAre) {
+    auto& words = fbx::xkit::Translator::global();
+    words.loadFromText("Couldn't join {0}={0} 연결 실패\nOnly: {0}.=관리자만: {0}.\ninstall updates=업데이트 설치\nHome=홈\n");
+    EXPECT_EQ(Words("Couldn't join {0}", "Home").said(), "Home 연결 실패");                 // (a network's name)
+    EXPECT_EQ(Words("Only: {0}.", Words::kSay + std::string("install updates")).said(), "관리자만: 업데이트 설치.");
+    EXPECT_EQ(Words("Home").said(), "홈");
+    words.loadFromText("");
+    EXPECT_EQ(Words("Couldn't join {0}", "Home").said(), "Couldn't join Home");
+    EXPECT_EQ(Words("{0}", "lp: {1} said so").said(), "lp: {1} said so");
+}
 
 TEST_F(ServiceRoundtrip, FirewallGetStatusFraming) {
     auto p = makePipe();

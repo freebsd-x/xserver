@@ -19,6 +19,8 @@ public:
     // One from the desktop itself, past mute and quiet hours as a client's. `opens`: the app
     // clicking it opens ("com.freebsdx.calendar"), and what there. Its id, or 0 if muted.
     static uint32_t post(shared::NotificationPayload payload, const std::string& opens = {}, const std::string& what = {}) noexcept;
+    // Every second: what the services had to tell (xbus_reply.h's tellUser), in the desktop's language.
+    static void sayTold() noexcept;
     // Now and then: those put off whose time has come, and what came during quiet time.
     static void tick() noexcept;
     // The Assistant (it may read the list and clear some: notice_book.h's noticeMay).

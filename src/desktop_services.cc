@@ -1,4 +1,5 @@
 #include "xserver/aside.h"
+#include "xkit/translator.h"
 #include "xserver/fetch_policy.h"
 #include "xserver/mini_json.h"
 #include "xserver/wire_string.h"
@@ -620,8 +621,8 @@ void AppTimeLimitService::tick(const std::string& app_id, uint32_t seconds) noex
             for (const auto& a : installedApps()) if (a.id == app_id) name = a.name;
             LOG_INFO("AppTimeLimit: {} reached its {} min limit", name, it->second);
             if (g_limit_notify)
-                g_limit_notify("Time limit reached",
-                               name + ": today's " + std::to_string(it->second) + "-minute limit is up.");
+                g_limit_notify(xkit::tr("Time limit reached"),
+                               xkit::trf("{0}: today's {1}-minute limit is up.", {xkit::tr(name), std::to_string(it->second)}));
             // The shell's "Time's up" card: close the app or allow more time.
             shared::AppTimeLimitReached r{};
             std::strncpy(r.app_id_, app_id.c_str(), sizeof(r.app_id_) - 1);
