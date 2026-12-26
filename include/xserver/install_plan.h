@@ -205,6 +205,10 @@ inline uint64_t swapBytes(uint64_t memory, uint64_t disk) {
     return std::max(std::min(want, disk / 10 / kGiB * kGiB), kGiB);
 }
 
+// The snapshot's name. (Going back to an earlier version may move it to that one: look for
+// the name in all of ROOT.)
+inline constexpr std::string_view kAsInstalled = "as-installed";
+
 inline std::vector<Step> plan(const Answers& a) {
     std::vector<Step> steps;
     std::string say;
@@ -325,13 +329,16 @@ inline std::vector<Step> plan(const Answers& a) {
                           "xsessiond_enable=\"YES\"\nxsessiond_desktop=\"YES\"\n"
                           "xblued_enable=\"YES\"\nxblued_compositor=\"/usr/local/bin/freebsdx\"\n"
                           "xsessiond_compositor=\"/usr/local/bin/freebsdx\"\n");
+    // A new FreeBSD's root has an empty password: never left so.
+    run({"/usr/sbin/pw", "-R", t, "usermod", "-n", "root", "-h", "-"});
+    // The system as it was installed, for "Reset this computer". Before anybody's account is
+    // in it: what a reset for giving the computer away goes back to holds no one's password.
+    run({"/sbin/zfs", "snapshot", pool + "/ROOT/default@" + std::string(kAsInstalled)});
     run({"/usr/sbin/tzsetup", "-s", "-C", t, a.timezone});
     if (a.clock_local) write("/etc/wall_cmos_clock", "");     // (its being there is what says so)
     run({"/usr/sbin/pw", "-R", t, "useradd", "-n", a.login, "-c", a.full_name.empty() ? a.login : a.full_name,
          "-G", "wheel,video", "-m", "-M", "0700", "-s", "/bin/sh", "-H", "0"}, false, a.password_hash + "\n");
-    // A new FreeBSD's root has an empty password: never left so.
     if (a.root_password) run({"/usr/sbin/pw", "-R", t, "usermod", "-n", "root", "-H", "0"}, false, a.password_hash + "\n");
-    else run({"/usr/sbin/pw", "-R", t, "usermod", "-n", "root", "-h", "-"});
     write("/usr/local/etc/freebsdx/first-start", "locale=" + a.locale + "\nkeyboard=" + a.keyboard + "\n");
 
     if (a.recovery_bytes > 0) {

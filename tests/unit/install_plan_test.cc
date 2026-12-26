@@ -33,8 +33,8 @@ std::string line(const Step& s) {
     return out;
 }
 
-int at(const std::vector<Step>& p, const std::string& what) {
-    for (size_t i = 0; i < p.size(); ++i)
+int at(const std::vector<Step>& p, const std::string& what, size_t from = 0) {
+    for (size_t i = from; i < p.size(); ++i)
         if (line(p[i]).find(what) != std::string::npos || p[i].path.find(what) != std::string::npos) return int(i);
     return -1;
 }
@@ -93,7 +93,7 @@ TEST(InstallPlan, InAnOrderThatWorks) {
     const auto p = plan(good());
     const std::vector<std::string> order{"gpart destroy", "gpart create", "-t efi", "-t freebsd-boot", "-t freebsd-swap",
         "-t freebsd-zfs", "bootcode", "newfs_msdos", "zpool create", "zfs create -o mountpoint=none zroot/ROOT ",
-        "zroot/ROOT/default", "mount -t msdosfs", "install -U -y", "BOOTX64.EFI", "/etc/rc.conf", "useradd", "usermod", "zpool export"};
+        "zroot/ROOT/default", "mount -t msdosfs", "install -U -y", "BOOTX64.EFI", "/etc/rc.conf", "usermod -n root -h -", "as-installed", "useradd", "zpool export"};
     int last = -1;
     for (const auto& o : order) { const int i = at(p, o); EXPECT_GT(i, last) << o; last = i; }
     // FreeBSD's accounts are on the disk before the desktop's package adds its own to them.
@@ -103,6 +103,24 @@ TEST(InstallPlan, InAnOrderThatWorks) {
     EXPECT_NE(line(p[at(p, "bootcode")]).find("-i 2 "), std::string::npos);
     EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p4"), std::string::npos);
     EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3\tnone\tswap"), std::string::npos);
+}
+
+// What "Reset this computer" goes back to: whole, able to start, and with nobody in it.
+TEST(InstallPlan, KeepsTheSystemAsInstalled) {
+    Answers a = good();
+    a.root_password = true;
+    a.recovery_bytes = 2 * kGiB;
+    for (const auto& p : {plan(good()), plan(a)}) {
+        const int shot = at(p, "zfs snapshot zroot/ROOT/default@as-installed");
+        ASSERT_GE(shot, 0);
+        for (const char* before : {"install -U -y freebsd-x ", "BOOTX64.EFI", "/etc/fstab", "/boot/loader.conf", "/etc/rc.conf", "usermod -n root -h -"}) {
+            EXPECT_GE(at(p, before), 0) << before;
+            EXPECT_LT(at(p, before), shot) << before;
+        }
+        EXPECT_GT(at(p, "useradd"), shot);
+        EXPECT_GT(at(p, "first-start"), shot);
+        for (int i = 0; i < shot; ++i) EXPECT_EQ(p[i].input.find(good().password_hash), std::string::npos) << line(p[i]);
+    }
 }
 
 TEST(InstallPlan, RoomForRecovery) {
@@ -166,7 +184,10 @@ TEST(InstallPlan, PasswordsOnlyOnInputAndRootNeverWithout) {
         const auto p = plan(a);
         EXPECT_EQ(describe(p).find(kHash), std::string::npos);
         for (const auto& s : p) { EXPECT_EQ(line(s).find("$6$"), std::string::npos); EXPECT_EQ(s.text.find("$6$"), std::string::npos); }
-        const int r = at(p, "usermod -n root");
+        // Locked before anything else is done to accounts, then with the password if that was asked.
+        const int locked = at(p, "usermod -n root"), r = root ? at(p, "usermod -n root", locked + 1) : locked;
+        EXPECT_LT(locked, at(p, "useradd"));
+        EXPECT_EQ(p[locked].argv.back(), "-");
         ASSERT_GE(r, 0);
         EXPECT_FALSE(p[r].may_fail);
         EXPECT_EQ(p[r].input, root ? kHash + "\n" : "");
