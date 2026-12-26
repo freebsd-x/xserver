@@ -872,6 +872,27 @@ TEST_F(ServiceRoundtrip, ConsentHoldsRequestsAndReplaysThemOnTheAnswer) {
     fbx::xserver::consent::setReplay(nullptr);
 }
 
+// The shell has one card: a second question waits for the first one's answer.
+TEST_F(ServiceRoundtrip, ConsentAsksOneQuestionAfterTheOther) {
+    namespace consent = fbx::xserver::consent;
+    using Question = std::pair<std::string, uint32_t>;
+    auto p = makePipe();
+    auto gone = makePipe();
+    const XBusMessage m = makeReq("com.freebsdx.Camera", 0x01, 0x7c000001);
+    consent::hold("one", "One", 1, p.svc, m);
+    consent::hold("gone", "Gone", 1, gone.svc, m);
+    consent::hold("one", "One", 2, p.svc, m);
+    EXPECT_EQ(consent::shown(), (Question{"one", 1}));
+    gone.svc.reset();                                // that app has ended meanwhile
+    consent::askAgain();                             // the shell started again: the same one
+    EXPECT_EQ(consent::shown(), (Question{"one", 1}));
+    consent::resolve("one", 1);
+    EXPECT_EQ(consent::shown(), (Question{"one", 2}));
+    EXPECT_EQ(consent::pending("gone", 1), 0u);
+    consent::resolve("one", 2);
+    EXPECT_EQ(consent::shown(), Question{});
+}
+
 // ── Screen reader speech: only while on; text cleaned ─────────────────────────
 
 TEST_F(ServiceRoundtrip, SpeechSpeaksOnlyWhileTheReaderIsOn) {

@@ -69,6 +69,8 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
 #include "xserver/files_service.h"
+#include "xserver/consent_broker.h"
+#include "xserver/file_chooser_service.h"
 #include <filesystem>
 #include <libudev.h>
 #include "xserver/config_service.h"
@@ -133,6 +135,9 @@ namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xb
 using namespace fbx::xserver::compositor;
 
 namespace fbx::xserver::compositor {
+
+// The shell has a new surface: until its first frame it can't show what's asked of it.
+static bool g_shell_is_new = false;
 
 void acceptClient(CompositorContext& c) {
     [[maybe_unused]] auto& comp = c.comp;
@@ -375,6 +380,7 @@ void acceptClient(CompositorContext& c) {
                     uint32_t win_w, win_h;
                     if (is_s) {
                         std::cout << "[xserver] Shell Surface CREATED (ID: " << r->surface_id_ << ")\n";
+                        if (r->surface_id_ == 999u) g_shell_is_new = true;
                         if (r->surface_id_ != shared::kDesktopSurfaceId) c_sock->setTrusted(true);   // (the desktop's icons aren't)
                         win_w = full_w; win_h = full_h;
                         // (Logical, as every window's size is: the physical one was 2× too big
@@ -445,6 +451,11 @@ void acceptClient(CompositorContext& c) {
                         std::cout << "[xserver] FrameReady received from ID: " << r->surface_id_ << " (Valid FD: " << (f.isValid() ? "YES" : "NO") << ")"
                                   << (first ? " (its first)" : "") << "\n";
                     ++frame_ready_count;
+                    // The shell, started again after a crash: what was asked of the one before.
+                    if (r->surface_id_ == 999u && std::exchange(g_shell_is_new, false)) {
+                        consent::askAgain();
+                        FileChooserService::askAgain();
+                    }
                     if (!g_surface_clients.contains(r->surface_id_)) {
                         std::cerr << "[xserver] FrameReady for unknown surface " << r->surface_id_ << "; discarding\n";
                         return;

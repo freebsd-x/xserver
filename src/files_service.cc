@@ -34,6 +34,7 @@ struct Job {
     std::condition_variable cv;
     std::optional<fileops::Choice> answer;
     bool for_all = false;
+    std::atomic<bool> asking{false};         // its question waits for an answer
 };
 
 std::mutex g_mu;
@@ -283,7 +284,9 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         putText(ev.text_, name);
         tell(*job, ev, true);
         std::unique_lock lk(job->mu);
+        job->asking = true;
         job->cv.wait(lk, [&] { return job->answer.has_value() || job->stop.load(); });
+        job->asking = false;
         const auto choice = job->stop.load() ? fileops::Choice::Stop : *job->answer;
         if (job->for_all) always = choice;
         return choice;
@@ -499,6 +502,13 @@ void FilesService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) 
 bool FilesService::busy() noexcept {
     std::lock_guard lk(g_mu);
     return !g_jobs.empty();
+}
+
+std::shared_ptr<IpcSocket> FilesService::asking() noexcept {
+    std::lock_guard lk(g_mu);
+    for (const auto& [id, job] : g_jobs)
+        if (job->asking.load()) if (auto c = job->client.lock()) return c;
+    return nullptr;
 }
 
 void FilesService::stopAll() noexcept {

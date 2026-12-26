@@ -16,6 +16,8 @@ public:
     static void onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept;
     // A job is under way.
     static bool busy() noexcept;
+    // Whose job waits for the answer to a question (a name that's taken); null: none does.
+    static std::shared_ptr<IpcSocket> asking() noexcept;
     // The desktop ends: every job does, waited for a moment.
     static void stopAll() noexcept;
 };

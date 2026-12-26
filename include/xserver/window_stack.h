@@ -1602,6 +1602,7 @@ public:
     // Under the windows again. One the desktop doesn't close (a question that stays until it's
     // answered) is still there, on the bare desktop, until the desktop says otherwise.
     void dropLifts() noexcept { dropped_ = std::exchange(lifts_, {}); }
+    void liftAgain() noexcept { if (lifts_.empty()) lifts_ = std::exchange(dropped_, {}); }
     [[nodiscard]] bool lifted(xkit::Offset p) const noexcept { return within(lifts_, p); }
     [[nodiscard]] bool droppedAt(xkit::Offset p) const noexcept { return within(dropped_, p); }
     [[nodiscard]] const std::vector<Lift>& lifts() const noexcept { return lifts_; }

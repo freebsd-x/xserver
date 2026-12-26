@@ -82,6 +82,7 @@ void FileChooserService::requestOpen(
     show.opcode_ = static_cast<uint32_t>(O::Show);
     std::memcpy(show.payload_, &show_req, sizeof(show_req));
     const bool shown = SendToShell(show);
+    if (shown) keep(id, show_req);
 
     shared::FileChooserResponse ack{};
     ack.opcode_      = static_cast<uint32_t>(O::Response);
@@ -121,10 +122,31 @@ bool FileChooserService::askShell(const std::string& title, const std::string& s
     std::strncpy(show.service_name_, "com.freebsdx.FileChooser", sizeof(show.service_name_) - 1);
     show.opcode_ = req.opcode_;
     std::memcpy(show.payload_, &req, sizeof(req));
-    if (SendToShell(show)) return true;
+    if (SendToShell(show)) { keep(id, req); return true; }
     std::lock_guard<std::mutex> lk(mutex_);
     std::erase_if(pending_, [id](const PendingRequest& p) { return p.id == id; });
     return false;
+}
+
+void FileChooserService::keep(uint32_t id, const shared::FileChooserRequest& req) noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (auto& p : pending_) if (p.id == id) p.shown = req;
+}
+
+void FileChooserService::askAgain() noexcept {
+    shared::FileChooserRequest req{};
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        std::erase_if(pending_, [](const PendingRequest& p) { return p.requester.expired(); });
+        // (The shell has one picker: the last asked for was the one shown.)
+        if (pending_.empty() || pending_.back().shown.request_id_ == 0) return;
+        req = pending_.back().shown;
+    }
+    shared::XBusMessage show{};
+    std::strncpy(show.service_name_, "com.freebsdx.FileChooser", sizeof(show.service_name_) - 1);
+    show.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Show);
+    std::memcpy(show.payload_, &req, sizeof(req));
+    if (SendToShell(show)) LOG_INFO("FileChooserService: request {} shown again", req.request_id_);
 }
 
 void FileChooserService::askForFolder(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,

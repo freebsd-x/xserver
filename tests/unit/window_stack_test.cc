@@ -1307,6 +1307,10 @@ TEST(WindowStackDesktop, PopupsAreLiftedOverTheWindows) {
     EXPECT_FALSE(ws.lifted({750, 500}));
     EXPECT_TRUE(ws.droppedAt({750, 500}));                     // but known, for one that stays
     EXPECT_FALSE(ws.droppedAt({650, 500}));
+    ws.liftAgain();
+    EXPECT_TRUE(ws.lifted({750, 500}));
+    EXPECT_FALSE(ws.droppedAt({750, 500}));
+    ws.dropLifts();
     ws.setLifts({});
     EXPECT_FALSE(ws.lifted({750, 500}));
     EXPECT_FALSE(ws.droppedAt({750, 500}));

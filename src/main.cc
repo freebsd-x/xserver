@@ -636,6 +636,7 @@ int main(int argc, char** argv) {
     });
 
     XBusDispatcher::OnRaise([](uint32_t sid) {
+        if (sid == shared::kDesktopSurfaceId) window_stack.liftAgain();   // (its question, over the windows)
         focused_surface = sid;
         g_scene_dirty = true;
         endSwitcher();            // (one of its pictures was clicked)
@@ -671,6 +672,10 @@ int main(int argc, char** argv) {
             } else if (FilesService::busy()) {
                 r.left_ = 1;
                 r.what_ = shared::DesktopCloseReply::FilesJob;
+                // It may wait for an answer itself: the shell brings that question to the front.
+                if (const auto who = FilesService::asking())
+                    for (const auto& [id, client] : g_surface_clients)
+                        if (client == who) { r.what_ = shared::DesktopCloseReply::FilesQuestion; r.window_ = id; }
             }
         }
         return r;

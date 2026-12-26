@@ -40,6 +40,9 @@ public:
     static bool askToSave(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
                           std::function<void(bool chosen, const std::string& path)> done) noexcept;
 
+    // The shell started again, and its picker went with the one before: shown once more.
+    static void askAgain() noexcept;
+
     // Called by dispatcher for Respond (the shell sends the user's selection;
     // apps are refused before this) — answers the requester.
     static void handleRespond(const shared::FileChooserResponse& resp) noexcept;
@@ -56,7 +59,9 @@ private:
         bool                     wants_fd;   // OpenFd / SaveFd: reply with a descriptor
         uint32_t                 tid;        // ...to this Call
         std::function<void(bool, const std::string&)> done{};   // askForFolder's
+        shared::FileChooserRequest shown{};                     // what the shell was told
     };
+    static void keep(uint32_t id, const shared::FileChooserRequest& req) noexcept;
 
     static std::mutex                    mutex_;
     static std::vector<PendingRequest>   pending_;
