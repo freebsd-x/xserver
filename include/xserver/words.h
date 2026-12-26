@@ -13,10 +13,12 @@ struct Words {
     // Before a value that's the desktop's words too ("install updates"), not a name or a title.
     static constexpr const char* kSay = "\x01";
     std::string text, a, b;
+    bool fills = false;                 // there are values, even if they're empty
     Words(const char* words) : text(words) {}
-    Words(std::string words, std::string first = {}, std::string second = {})
-        : text(std::move(words)), a(std::move(first)), b(std::move(second)) {}
-    [[nodiscard]] std::string said() const { return a.empty() && b.empty() ? xkit::tr(text) : xkit::trf(text, {value(a), value(b)}); }
+    Words(std::string words) : text(std::move(words)) {}
+    Words(std::string words, std::string first, std::string second = {})
+        : text(std::move(words)), a(std::move(first)), b(std::move(second)), fills(true) {}
+    [[nodiscard]] std::string said() const { return fills ? xkit::trf(text, {value(a), value(b)}) : xkit::tr(text); }
 
 private:
     static std::string value(const std::string& v) { return v.starts_with(kSay) ? xkit::tr(v.substr(1)) : v; }

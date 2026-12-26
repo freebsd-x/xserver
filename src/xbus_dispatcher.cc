@@ -1785,7 +1785,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Firewall") == 0) {
-        FirewallService::handleMessage(*msg, client);
+        // Off the loop: pfctl and the root helper are asked, and it may be busy.
+        aside([m = *msg, client] { FirewallService::handleMessage(m, client); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DisplayArrange") == 0) {

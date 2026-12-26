@@ -540,6 +540,7 @@ TEST(Words, AreInTheDesktopsLanguageWithTheirValuesAsTheyAre) {
     words.loadFromText("");
     EXPECT_EQ(Words("Couldn't join {0}", "Home").said(), "Couldn't join Home");
     EXPECT_EQ(Words("{0}", "lp: {1} said so").said(), "lp: {1} said so");
+    EXPECT_EQ(Words("Couldn't print “{0}”", "").said(), "Couldn't print “”");              // (a document with no name)
 }
 
 TEST_F(ServiceRoundtrip, FirewallGetStatusFraming) {
