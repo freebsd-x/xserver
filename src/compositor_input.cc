@@ -331,6 +331,7 @@ static bool askedToClose(uint32_t id) {
     if (!g_surface_clients.contains(id) ||
         g_close_requests.onClose(id, CloseRequests::Clock::now()) != CloseRequests::Do::Ask)
         return false;
+    ImeService::finishTyping(g_surface_clients[id]);
     RenderMessage ask{};
     ask.surface_id_ = id;
     ask.status_ = RenderMessageStatus::CloseRequested;
@@ -1132,6 +1133,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         (!dnd_active && msg.type_ == InputEventType::MouseButton)) {
         if (g_surface_clients.contains(focused_surface)) {
             auto& focused_client = g_surface_clients[focused_surface];
+            if (msg.type_ == InputEventType::MouseButton && msg.value_b_ != 0) ImeService::finishTyping(focused_client);
             // IME intercepts KeyPress events — if consumed, do not forward.
             if (msg.type_ == InputEventType::KeyPress &&
                 ImeService::FilterKeyPress(focused_client, msg)) {

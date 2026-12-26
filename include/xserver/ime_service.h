@@ -43,6 +43,10 @@ public:
     static bool FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client,
                                const shared::InputMessage& msg) noexcept;
 
+    // What's being composed goes into the client's field now: a press of the mouse or a
+    // request to close comes next, and it's part of the text.
+    static void finishTyping(const std::shared_ptr<IpcSocket>& client) noexcept;
+
     // XBus handler for "com.freebsdx.IME" service messages.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;

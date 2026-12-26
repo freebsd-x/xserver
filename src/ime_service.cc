@@ -331,6 +331,11 @@ bool ImeService::tryCommitRomaji() noexcept {
     return false;
 }
 
+void ImeService::finishTyping(const std::shared_ptr<IpcSocket>& client) noexcept {
+    // (With the choices open, a click may be on one: it takes the syllable's place.)
+    if (client && active_client_ == client && !list_.isOpen()) commitPending();
+}
+
 // ─── FilterKeyPress ───────────────────────────────────────────────────────────
 
 bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client,
@@ -364,7 +369,11 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
 
     // Never intercept modified keys (Ctrl, Alt, Super)
     query_ = 0;   // (typing on before the field answered: the caret has moved)
-    if (msg.modifiers_ & 0xEu) { closeChoices(); return false; } // bits 1(Ctrl) 2(Alt) 3(Super)
+    if (msg.modifiers_ & 0xEu) {   // bits 1(Ctrl) 2(Alt) 3(Super)
+        closeChoices();
+        commitPending();           // (a shortcut is about the whole text: Ctrl+S saves the last syllable too)
+        return false;
+    }
 
     // The list of choices has the keyboard while it's open; a key it has no use for
     // puts it away and does what it always does.
