@@ -1,3 +1,4 @@
+#include "xserver/xbus_reply.h"
 #include "xserver/wol_service.h"
 #include "shared/app_data.h"
 #include "xserver/net_wol.h"
@@ -79,7 +80,10 @@ void WakeOnLanService::handleMessage(const shared::XBusMessage& msg,
         uint8_t mac[6];
         if (wol::parseMac(req.mac_, mac)) {
             if (sendMagic(mac)) LOG_INFO("WakeOnLanService: sent magic packet to {}", req.mac_);
-            else                LOG_WARN("WakeOnLanService: send failed for {}", req.mac_);
+            else {
+                LOG_WARN("WakeOnLanService: send failed for {}", req.mac_);
+                svc::tellUser("Network", "The computer wasn't woken", "Nothing could be sent. Is this computer connected to the network?");
+            }
         } else {
             LOG_WARN("WakeOnLanService: invalid MAC '{}'", req.mac_);
         }
@@ -126,6 +130,7 @@ void WakeOnLanService::handleMessage(const shared::XBusMessage& msg,
             LOG_INFO("WakeOnLanService: saved target '{}' → {}", req.name_, req.mac_);
         } else {
             LOG_WARN("WakeOnLanService: rejected target '{}' (bad name/MAC)", req.name_);
+            svc::tellUser("Network", "The computer wasn't added", "It needs a name, and an address like 00:11:22:33:44:55.");
         }
         ack(client.get(), msg.transaction_id_, O::AddTarget);
         break;

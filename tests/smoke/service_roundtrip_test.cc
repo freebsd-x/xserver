@@ -532,6 +532,14 @@ TEST_F(ServiceRoundtrip, BacklightGetBrightness) {
 
 // ── Firewall: GetStatus framing + SetEnabled acks via broker-wired path ───────
 
+// What the user was told since it was last asked: "title why|" of each.
+static std::string told() {
+    std::lock_guard lk(svc::g_told_mu);
+    std::string all;
+    for (const auto& t : std::exchange(svc::g_told, {})) all += t.title.text + " " + t.why.text + t.why.a + "|";
+    return all;
+}
+
 TEST(Refused, SaysWhyOnceAndNothingWhenItWorked) {
     const auto why = [](int rc) { const auto w = whyRefused(rc, "It's in use."); return w ? w->text : std::string("nothing"); };
     EXPECT_EQ(why(0), "nothing");
@@ -2700,12 +2708,6 @@ TEST_F(ServiceRoundtrip, EnvVarsSetListUnset) {
         EnvVarsService::handleMessage(req, p.svc);
         recvReply(p.peer, "com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::SetVar), tid);
     };
-    const auto told = [] {                         // what the user is told: its reason
-        std::lock_guard lk(svc::g_told_mu);
-        std::string all;
-        for (const auto& t : std::exchange(svc::g_told, {})) all += t.title.text + " " + t.why.text + t.why.a + "|";
-        return all;
-    };
     (void)told();
     set("FBX_TEST_VAR", "hello", 0x65000001);
     EXPECT_EQ(told(), "");
@@ -2938,7 +2940,9 @@ TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
     };
     EXPECT_EQ(mount("-oexec", "/x", "/tmp", "", 1, 0x6e100001), static_cast<uint32_t>(EINVAL));
     EXPECT_EQ(mount("nas", "/../etc", "/tmp", "", 1, 0x6e100002), static_cast<uint32_t>(EINVAL));
+    (void)told();
     EXPECT_EQ(mount("nas", "media", "/tmp", "secret", 0, 0x6e100003), static_cast<uint32_t>(ENOTSUP));
+    EXPECT_TRUE(told().starts_with("The folder isn't connected A password can't be used from here."));
     uint32_t st = mount("nas", "/export", (home_ + "/no-such-dir").c_str(), "", 1, 0x6e100004);
     EXPECT_TRUE(st == static_cast<uint32_t>(EPERM) || st == static_cast<uint32_t>(ENOTDIR)) << st;
 
@@ -3042,8 +3046,11 @@ TEST_F(ServiceRoundtrip, TextReplacementAddListDelete) {
         recvReply(p.peer, "com.freebsdx.TextReplacement",
                   static_cast<uint32_t>(TextReplacementOpcode::AddShortcut), tid);
     };
+    (void)told();
     add("omw", "On my way!", 0x78000001);
+    EXPECT_EQ(told(), "");
     add("two words", "nope", 0x78000002);           // invalid shortcut: refused
+    EXPECT_TRUE(told().starts_with("The text wasn't added What's typed"));
     add("brb", "Be right back", 0x78000003);
     std::string file = readHomeFile(home_ + "/.config/freebsdx/text-replacements");
     EXPECT_NE(file.find("omw\tOn my way!\n"), std::string::npos);

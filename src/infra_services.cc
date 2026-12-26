@@ -30,15 +30,18 @@ using namespace svc;
 
 // Run argv on a detached worker (it may block on the network), then broadcast
 // `opcode` on `service` so the shell re-polls. timeout(1) bounds a hung
-// mount/umount/podman.
-void runInBackground(std::vector<std::string> argv, const char* service, uint32_t opcode) {
+// mount/umount/podman. One that fails is told: `failed` (nothing if it's empty), and why.
+void runInBackground(std::vector<std::string> argv, const char* service, uint32_t opcode, const char* failed = "", const char* why = "") {
     argv.insert(argv.begin(), {"/usr/bin/timeout", "30"});
-    aside([argv = std::move(argv), service, opcode] {
+    aside([argv = std::move(argv), service, opcode, failed, why] {
         int rc = spawnArgvStatus(argv);
         std::string cmd;
         for (size_t i = 2; i < argv.size(); ++i) cmd += (i > 2 ? " " : "") + argv[i];
         if (rc == 0) LOG_INFO("{}: '{}' done", service, cmd);
-        else         LOG_WARN("{}: '{}' failed (exit {})", service, cmd, rc);
+        else {
+            LOG_WARN("{}: '{}' failed (exit {})", service, cmd, rc);
+            if (*failed) tellUser("Network", failed, why);
+        }
         broadcast<char>(service, opcode, nullptr);
     });
 }
@@ -103,7 +106,8 @@ uint32_t startMount(const shared::NetworkShareMountRequest& r) {
         argv = {"/usr/sbin/mount_smbfs", "-N", "//" + (user.empty() ? "GUEST" : user) + "@" + host + share, mp};
     LOG_INFO("NetworkShareService: mounting {} on {}", argv[argv.size() - 2], mp);
     runInBackground(std::move(argv), "com.freebsdx.NetworkShare",
-                    static_cast<uint32_t>(shared::NetworkShareMountOpcode::ShareChanged));
+                    static_cast<uint32_t>(shared::NetworkShareMountOpcode::ShareChanged),
+                    "The folder isn't connected", "The other computer didn't answer, or refused. Check the names, and that it shares the folder.");
     return 0;
 }
 
@@ -111,10 +115,20 @@ uint32_t startUnmount(uint32_t share_id) {
     for (const auto& s : currentShares()) {
         if (!s.mounted || infra::shareId(s.mountpoint) != share_id) continue;
         runInBackground({"/sbin/umount", s.mountpoint}, "com.freebsdx.NetworkShare",
-                        static_cast<uint32_t>(shared::NetworkShareMountOpcode::ShareChanged));
+                        static_cast<uint32_t>(shared::NetworkShareMountOpcode::ShareChanged),
+                        "The folder is still connected", "Something still uses it. Close what's open in it, then try again.");
         return 0;
     }
     return ENOENT;
+}
+
+const char* whyNotMounted(uint32_t why) {
+    switch (why) {
+    case ENOTSUP: return "A password can't be used from here. Put it in the file .nsmbrc in your home folder, and leave the box empty.";
+    case EPERM:   return "FreeBSD lets only root do it. An administrator can allow it, by setting vfs.usermount to 1.";
+    case ENOTDIR: return "The folder to show it in must be there already, and be yours.";
+    default:      return "Check the names of the computer, the folder and the user.";
+    }
 }
 
 // ── VMs / containers ─────────────────────────────────────────────────────────
@@ -210,7 +224,10 @@ void NetworkShareService::handleMessage(const shared::XBusMessage& msg,
         req.password_[sizeof(req.password_) - 1] = '\0';
         uint32_t st = startMount(req);
         std::memset(req.password_, 0, sizeof(req.password_));
-        if (st) LOG_WARN("NetworkShareService: mount refused ({})", std::strerror(static_cast<int>(st)));
+        if (st) {
+            LOG_WARN("NetworkShareService: mount refused ({})", std::strerror(static_cast<int>(st)));
+            tellUser("Network", "The folder isn't connected", whyNotMounted(st));
+        }
         ackStatus(msg, client, kName, st);
         break;
     }

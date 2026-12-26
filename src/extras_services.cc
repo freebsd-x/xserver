@@ -221,6 +221,8 @@ void FileSyncService::handleMessage(const shared::XBusMessage& msg,
         }
         if (!ok) LOG_WARN("FileSync: can't {} '{}'{}", pause ? "pause" : "resume", req.name_,
                           st.present ? "" : " (Syncthing isn't set up)");
+        if (!ok) tellUser("Network", pause ? "The folder wasn't paused" : "The folder didn't go on",
+                          st.present ? "Syncthing didn't answer. Is it running?" : "Syncthing isn't set up.");
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::JobsChanged), nullptr);
         break;

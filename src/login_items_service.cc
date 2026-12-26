@@ -1,3 +1,4 @@
+#include "xserver/wire_string.h"
 #include "xserver/login_items_service.h"
 #include "xserver/desktop_services.h"
 #include "xserver/ipc_socket.h"
@@ -70,7 +71,10 @@ bool LoginItemsService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             LOG_INFO("LoginItemsService: {} {} at login", a.name, req.enabled_ ? "opens" : "doesn't open");
             break;
         }
-        if (!ok) LOG_WARN("LoginItemsService: can't change '{}'", req.app_name_);
+        if (!ok) {
+            LOG_WARN("LoginItemsService: can't change '{}'", req.app_name_);
+            tellUser("System", {"{0} wasn't changed", Words::kSay + wireString(req.app_name_)}, "Couldn't be saved. Is the disk full?");
+        }
         ack(msg, client, kName);
         if (ok) {
             broadcast<char>(kName, static_cast<uint32_t>(O::ItemsChanged), nullptr);

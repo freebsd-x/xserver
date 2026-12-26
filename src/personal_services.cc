@@ -231,6 +231,7 @@ void TextReplacementService::handleMessage(const shared::XBusMessage& msg,
         bool ok = false;
         if (!shared::textreplace::validShortcut(req.shortcut_) || !shared::textreplace::validPhrase(req.phrase_)) {
             LOG_WARN("TextReplacementService: invalid shortcut '{}'", req.shortcut_);
+            tellUser("System", "The text wasn't added", "What's typed can't have a space in it, and each is one line.");
         } else {
             auto entries = readReplacements();
             bool replaced = false;
@@ -238,6 +239,7 @@ void TextReplacementService::handleMessage(const shared::XBusMessage& msg,
                 if (e.shortcut == req.shortcut_) { e.phrase = req.phrase_; replaced = true; }
             if (!replaced) entries.push_back({req.shortcut_, req.phrase_});
             ok = writeReplacements(entries);
+            if (!ok) tellUser("System", "The text wasn't added", "Couldn't be saved. Is the disk full?");
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ShortcutsChanged), nullptr);
@@ -251,8 +253,12 @@ void TextReplacementService::handleMessage(const shared::XBusMessage& msg,
         std::erase_if(entries, [&](const shared::textreplace::Entry& e) {
             return shared::textreplace::entryId(e.shortcut) == req.entry_id_;
         });
-        bool ok = entries.size() != before && writeReplacements(entries);
-        if (!ok) LOG_WARN("TextReplacementService: no shortcut {:#x}", req.entry_id_);
+        const bool there = entries.size() != before;
+        bool ok = there && writeReplacements(entries);
+        if (!ok) {
+            LOG_WARN("TextReplacementService: shortcut {:#x} wasn't removed ({})", req.entry_id_, there ? "not saved" : "there's none");
+            tellUser("System", "The text wasn't removed", there ? "Couldn't be saved. Is the disk full?" : "It isn't in the list any more.");
+        }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ShortcutsChanged), nullptr);
         break;

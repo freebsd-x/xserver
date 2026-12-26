@@ -84,6 +84,7 @@ void runBackup(desktop::BackupJob job, std::string id) {
         bool ok = rc == 0;
         if (!ok) {
             LOG_WARN("BackupService: '{}' failed (tar exit {})", job.name, rc);
+            svc::tell({"System", {"The backup {0} failed", job.name}, "Is the disk it goes to connected, and is there room on it?", 10000, true});   // (in the list too: it may take an hour)
             ::unlink(archive.c_str());
         }
         ConfigService::set("backup." + id + ".last", localStamp(now, "%Y-%m-%d %H:%M"));
@@ -331,9 +332,10 @@ void BackupService::handleMessage(const shared::XBusMessage& msg,
         shared::BackupJobRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.id_[sizeof(req.id_) - 1] = '\0';
-        bool started = false;
+        bool started = false, there = false;
         for (auto& j : backupJobs()) {
             if (desktop::jobId(j) != req.id_) continue;
+            there = true;
             {
                 std::lock_guard lk(g_backup_mu);
                 if (g_backup_running.count(req.id_)) break;   // already running
@@ -344,6 +346,7 @@ void BackupService::handleMessage(const shared::XBusMessage& msg,
             break;
         }
         if (!started) LOG_WARN("BackupService: not starting job '{}'", req.id_);
+        if (!there) tellUser("System", "The backup didn't start", "It isn't in the list any more.");
         ack(msg, client, kName);
         if (started) broadcast<char>(kName, static_cast<uint32_t>(O::JobStateChanged), nullptr);
         break;
@@ -724,7 +727,11 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
             else ok = limits.erase(a->id) > 0;
             if (ok) ConfigService::set(kLimitsKey, applimit::formatMap(limits));
         }
-        if (!ok) LOG_WARN("AppTimeLimit: can't {} limit for '{}'", set ? "set" : "remove", name_buf);
+        if (!ok) {
+            LOG_WARN("AppTimeLimit: can't {} limit for '{}'", set ? "set" : "remove", name_buf);
+            tellUser("Screen Time", set ? "No limit is set" : "The limit wasn't removed",
+                     !a ? Words("There's no app called {0}.", name_buf) : set ? Words("It needs the name of an app, and 1 to 1440 minutes.") : Words("It isn't in the list any more."));
+        }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::LimitsChanged), nullptr);
         break;

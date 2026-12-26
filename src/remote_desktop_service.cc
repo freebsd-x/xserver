@@ -1,3 +1,4 @@
+#include "xserver/xbus_reply.h"
 #include "xserver/aside.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/vnc_auth.h"
@@ -206,12 +207,19 @@ void RemoteDesktopService::pushInjectedInput(const shared::InputMessage& msg) no
 
 // ─── Server lifecycle ─────────────────────────────────────────────────────────
 
+static void notStarted(int why) {
+    svc::tellUser("Network", "Remote desktop didn't start", why == EADDRINUSE ? Words("Another program uses its port (5900). Is another VNC server running?")
+                                                                             : Words("{0}", std::strerror(why)));
+}
+
 void RemoteDesktopService::startServer() noexcept {
     if (running_.load()) return;
 
     listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
-        std::cerr << "[RemoteDesktop] socket() failed: " << strerror(errno) << "\n";
+        const int why = errno;
+        std::cerr << "[RemoteDesktop] socket() failed: " << strerror(why) << "\n";
+        notStarted(why);
         return;
     }
 
@@ -224,14 +232,18 @@ void RemoteDesktopService::startServer() noexcept {
     addr.sin_port        = htons(kPort);
 
     if (::bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        std::cerr << "[RemoteDesktop] bind() failed: " << strerror(errno) << "\n";
+        const int why = errno;
+        std::cerr << "[RemoteDesktop] bind() failed: " << strerror(why) << "\n";
+        notStarted(why);
         ::close(listen_fd_);
         listen_fd_ = -1;
         return;
     }
 
     if (::listen(listen_fd_, 8) < 0) {
-        std::cerr << "[RemoteDesktop] listen() failed: " << strerror(errno) << "\n";
+        const int why = errno;
+        std::cerr << "[RemoteDesktop] listen() failed: " << strerror(why) << "\n";
+        notStarted(why);
         ::close(listen_fd_);
         listen_fd_ = -1;
         return;

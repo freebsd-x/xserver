@@ -1,3 +1,4 @@
+#include "xserver/refused.h"
 #include "xserver/fs_noexcept.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/adblock_service.h"
@@ -103,14 +104,19 @@ bool updateList() {
     std::filesystem::create_directories(listDir(), ec);
     const std::string tmp = listDir() + "/download.tmp";
     bool ok = false;
+    const auto refused = [](const char* why) { tellUser("Network", "The advertising list wasn't updated", why); };
     if (!b.download(listUrl(), tmp)) {
+        refused("It couldn't be downloaded. Is this computer online?");
         LOG_WARN("AdBlock: couldn't download the blocklist from {}", listUrl());
     } else if (auto raw = userfiles::readFile(tmp); !raw || raw->size() > adblock::kMaxListBytes) {
         LOG_WARN("AdBlock: the downloaded blocklist is missing or too large");
+        refused("What came isn't a list that can be used.");
     } else if (auto domains = adblock::parseList(*raw); domains.empty()) {
         LOG_WARN("AdBlock: the downloaded blocklist has no usable entries");
+        refused("What came isn't a list that can be used.");
     } else if (!userfiles::writeFileAtomic(listPath(), adblock::formatList(domains), 0644)) {
         LOG_WARN("AdBlock: couldn't save the blocklist to {}", listPath());
+        refused("Couldn't be saved. Is the disk full?");
     } else {
         ConfigService::set("adblock.list_date", adblock::formatListDate(std::time(nullptr)));
         ConfigService::set("adblock.list_count", std::to_string(domains.size()));
@@ -127,6 +133,8 @@ bool applyHosts(bool on) {
     if (rc != 0)
         LOG_WARN("AdBlock: couldn't {} the /etc/hosts block ({}){}", on ? "write" : "remove", rc,
                  rc == -EINVAL ? " — reinstall xsessiond (sudo sh scripts/xsessiond-install.sh) for adblock.apply" : "");
+    tellRefused("Network", on ? "Advertising isn't blocked" : "Advertising is still blocked", rc,
+                rc == -EINVAL ? "Restart the computer first, to finish the last update." : "FreeBSD refused. The system log may say why.");
     return rc == 0;
 }
 
