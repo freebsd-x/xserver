@@ -35,7 +35,6 @@
 #include "xserver/idle_service.h"
 #include "xserver/terminal_service.h"
 #include "xserver/pkg_signing_service.h"
-#include "xserver/xwayland_service.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/bookmark_service.h"
 #include "xserver/calendar_service.h"
@@ -1052,16 +1051,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         } else {
             RemoteDesktopService::ProcessMessage(client, *msg);
         }
-        return {true};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.XWayland") == 0) {
-        // (Off, all the X11 programs end: the user's to do.)
-        if (!trusted && (msg->opcode_ == static_cast<uint32_t>(shared::XWaylandOpcode::Enable) || msg->opcode_ == static_cast<uint32_t>(shared::XWaylandOpcode::Disable)) &&
-            !peer::isOneOf(client->fd(), {"settings"})) {
-            std::cerr << "[XBusDispatcher] DENIED: an app asked to start or stop X11 support\n";
-            return {true};
-        }
-        XWaylandService::ProcessMessage(client, *msg);
         return {true};
     }
     // Login service (pre-session greeter)

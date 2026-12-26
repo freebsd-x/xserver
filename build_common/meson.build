@@ -203,7 +203,6 @@ xbus_service_srcs = files(
   '../src/xsessiond_client.cc',
   '../src/xsessiond_device.cc',
   '../src/idle_service.cc',
-  '../src/xwayland_service.cc',
   '../src/remote_desktop_service.cc',
   '../src/bookmark_service.cc',
   '../src/calendar_service.cc',
