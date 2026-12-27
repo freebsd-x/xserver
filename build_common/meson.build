@@ -247,6 +247,7 @@ xbus_service_srcs = files(
   '../src/files_service.cc',
   '../src/media_folder_service.cc',
   '../src/sticks_service.cc',
+  '../src/net_shares.cc',
   '../src/consent_broker.cc',
   '../src/extras_services.cc',
   '../src/battery_health_service.cc',

@@ -93,7 +93,7 @@ public:
         std::vector<Item> top;
         const int e = list("", top);
         g_who = nullptr;
-        return e;
+        return e == EINVAL ? EHOSTUNREACH : e;                   // (its word for a computer nobody knows; the names were looked at)
     }
 
     int list(const std::string& path, std::vector<Item>& out) {

@@ -2,6 +2,7 @@
 // helper is: the made-up one (xsmb_fake.cc), or the real one with a Samba server of the test's
 // own (tests/smb/real_share.py, which says so with SHARE_PORT).
 #include "xserver/media_ops.h"
+#include "xserver/net_shares.h"
 #include "xserver/share_names.h"
 
 #include <cstdlib>
@@ -215,11 +216,68 @@ TEST_F(Shares, ALostConnectionIsSaid) {
     open();
     write(there + ".lost", "");
     std::vector<fileops::Entry> got;
+    EXPECT_FALSE(mediaops::lost(root));
     EXPECT_EQ(ENOTCONN, mediaops::list(root, got, false));
+    EXPECT_TRUE(mediaops::lost(root));
     write(home + "/b", "b");
     const auto o = mediaops::copy(*areas, {home + "/b"}, root, replace, false);
     EXPECT_EQ(1u, o.failed);
     EXPECT_EQ("b", read(home + "/b"));
+}
+
+// The list of them (net_shares.h).
+struct Listed : Shares {
+    void SetUp() override { Shares::SetUp(); netshares::setFile(top + "/list"); }
+    void TearDown() override { netshares::setFile(""); Shares::TearDown(); }
+};
+
+TEST_F(Listed, OnceOpenedItsKeptButNotItsPassword) {
+    std::string path;
+    ASSERT_EQ(0, netshares::open(share, path));
+    EXPECT_EQ("/network/Papers (" + share.computer + ")", path);
+    auto all = netshares::list();
+    ASSERT_EQ(1u, all.size());
+    EXPECT_EQ(path, all[0].path);
+    EXPECT_EQ(share.user, all[0].user);
+    EXPECT_EQ(std::string::npos, read(top + "/list").find(share.password));
+    EXPECT_EQ(fs::perms::none, fs::status(top + "/list").permissions() & fs::perms(077)) << "others can read it";
+    EXPECT_TRUE(netshares::owns(path + "/a"));
+    EXPECT_EQ(0, netshares::close(path));
+    EXPECT_EQ(ENOENT, netshares::close(path));
+    all = netshares::list();
+    ASSERT_EQ(1u, all.size());
+    EXPECT_EQ("", all[0].path);
+    EXPECT_EQ(0, netshares::forget(share.computer, "PAPERS"));
+    EXPECT_TRUE(netshares::list().empty());
+    EXPECT_EQ(ENOENT, netshares::forget(share.computer, share.folder));
+}
+
+TEST_F(Listed, OneThatDidntOpenIsntKept) {
+    std::string path;
+    share.password = "wrong";
+    EXPECT_EQ(EACCES, netshares::open(share, path));
+    EXPECT_TRUE(netshares::list().empty());
+}
+
+TEST_F(Listed, WhatIsntAShareInTheFileIsLeftOut) {
+    write(top + "/list", "+\ncomputer=nas.local\nfolder=Papers\nuser=sam\n+\ncomputer=-N\nfolder=x\n+\ncomputer=nas.local\nfolder=../etc\n+\ncomputer=NAS.local\nfolder=papers\n+\nfolder=y\nrubbish\n");
+    const auto all = netshares::list();
+    ASSERT_EQ(1u, all.size());
+    EXPECT_EQ("Papers", all[0].folder);
+}
+
+TEST_F(Listed, ALostOneIsClosedAndCanBeOpenedAgain) {
+    if (real) GTEST_SKIP() << "the made-up one's";
+    std::string path;
+    ASSERT_EQ(0, netshares::open(share, path));
+    write(there + ".lost", "");
+    std::vector<fileops::Entry> got;
+    EXPECT_EQ(ENOTCONN, mediaops::list(path, got, false));
+    ASSERT_EQ(1u, netshares::list().size());
+    EXPECT_EQ("", netshares::list()[0].path);
+    fs::remove(there + ".lost");
+    EXPECT_EQ(0, netshares::open(share, path));
+    EXPECT_EQ(path, netshares::list()[0].path);
 }
 
 }  // namespace

@@ -1087,7 +1087,8 @@ std::string errorText(int e) {
         case ENOTEMPTY:    return "Something in it changed meanwhile, and was left where it was.";
         case EBUSY:        return "It's in use.";
         case ENXIO:        return "It isn't available now. If it's a phone, unlock it and check it's set to File transfer.";   // (media_ops)
-        case EXDEV:        return "That can't be done between two phones or cameras. Copy it here first.";
+        case EXDEV:        return "That can't be done between two of these. Copy it here first.";
+        case ENOTCONN:     return "The connection to that computer was lost. Open the folder again, at the left in Files.";   // (a share)
         case EIO:          return "It stopped answering. Check the cable, then try again.";
         default:           return std::string(std::strerror(e)) + ".";
     }

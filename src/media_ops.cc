@@ -8,6 +8,7 @@
 #include "xserver/spawn_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -50,7 +51,8 @@ struct Device {
     pid_t pid = -1;
     UniqueFd sock;
     std::mutex mu;
-    bool broken = false;
+    std::atomic<bool> broken{false};
+    bool share = false;                                          // another computer's (xsmb), not a phone
 
     ~Device() {
         sock = UniqueFd{};                                       // (it ends when nobody's asking)
@@ -58,6 +60,8 @@ struct Device {
         for (int i = 0; i < 20 && ::waitpid(pid, nullptr, WNOHANG) == 0; ++i) ::usleep(50000);
         if (::waitpid(pid, nullptr, WNOHANG) == 0) { ::kill(pid, SIGKILL); while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} }
     }
+    // It doesn't answer any more: a cable, or the network.
+    [[nodiscard]] int gone() const { return share ? ENOTCONN : EIO; }
     bool ask(Op op, const std::vector<std::string>& words, uint64_t size = 0) {
         std::string body = mtpwire::strings(words);
         mtpwire::Ask a;
@@ -69,14 +73,15 @@ struct Device {
         if (!sent) broken = true;
         return sent;
     }
-    // The reply to an ask: its rc (EIO if xmtp has gone).
+    // The reply to an ask: its rc (gone() if its helper has).
     int reply(mtpwire::Said& s, std::vector<uint8_t>& body) {
-        if (broken || !mtpwire::hear(sock.get(), s, body)) { broken = true; return EIO; }
+        if (broken || !mtpwire::hear(sock.get(), s, body)) { broken = true; return gone(); }
+        if (share && s.rc == ENOTCONN) broken = true;             // (xsmb can't connect again: another one can)
         return s.rc;
     }
     int simple(Op op, const std::vector<std::string>& words, uint64_t* size = nullptr, std::vector<uint8_t>* out = nullptr, uint64_t with = 0) {
-        if (broken) return EIO;
-        if (!ask(op, words, with)) return EIO;
+        if (broken) return gone();
+        if (!ask(op, words, with)) return gone();
         mtpwire::Said s;
         std::vector<uint8_t> body;
         const int e = reply(s, body);
@@ -141,15 +146,15 @@ int listOn(Device& d, const std::string& on, std::vector<Listed>& out) {
 int getOn(Device& d, const std::string& on, int fd, const std::function<void(size_t)>& each, const std::atomic<bool>* stop,
           size_t most = 0, std::string* into = nullptr) {
     std::lock_guard lk(d.mu);
-    if (d.broken || !d.ask(Op::Get, {on})) return EIO;
+    if (d.broken || !d.ask(Op::Get, {on})) return d.gone();
     mtpwire::Said s;
     std::vector<uint8_t> body;
     if (const int e = d.reply(s, body)) return e;
     int trouble = 0;
     uint64_t got = 0;
     for (;;) {
-        if (!mtpwire::hear(d.sock.get(), s, body, mtpwire::kChunk)) { d.broken = true; return EIO; }
-        if (s.what == What::End) return trouble ? trouble : s.rc;
+        if (!mtpwire::hear(d.sock.get(), s, body, mtpwire::kChunk)) { d.broken = true; return d.gone(); }
+        if (s.what == What::End) { if (d.share && s.rc == ENOTCONN) d.broken = true; return trouble ? trouble : s.rc; }
         if (s.what != What::Data) { d.broken = true; return EBADMSG; }
         if (trouble) continue;                                   // (the rest comes anyway: let go)
         got += body.size();
@@ -170,7 +175,7 @@ int getOn(Device& d, const std::string& on, int fd, const std::function<void(siz
 int putOn(Device& d, const std::string& folder, const std::string& name, int fd, uint64_t size,
           const std::function<void(size_t)>& each, const std::atomic<bool>* stop) {
     std::lock_guard lk(d.mu);
-    if (d.broken || !d.ask(Op::Put, {folder, name}, size)) return EIO;
+    if (d.broken || !d.ask(Op::Put, {folder, name}, size)) return d.gone();
     std::vector<uint8_t> chunk(mtpwire::kChunk);
     int trouble = 0;
     for (uint64_t left = size; left > 0;) {
@@ -178,11 +183,11 @@ int putOn(Device& d, const std::string& folder, const std::string& name, int fd,
         const ssize_t r = ::read(fd, chunk.data(), static_cast<size_t>(std::min<uint64_t>(left, chunk.size())));
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) { trouble = r < 0 ? errno : EIO; break; }    // (it got shorter while being copied)
-        if (!mtpwire::say(d.sock.get(), What::Data, 0, 0, chunk.data(), static_cast<size_t>(r))) { d.broken = true; return EIO; }
+        if (!mtpwire::say(d.sock.get(), What::Data, 0, 0, chunk.data(), static_cast<size_t>(r))) { d.broken = true; return d.gone(); }
         left -= static_cast<uint64_t>(r);
         if (each) each(static_cast<size_t>(r));
     }
-    if (trouble && !mtpwire::say(d.sock.get(), What::End, trouble)) { d.broken = true; return EIO; }
+    if (trouble && !mtpwire::say(d.sock.get(), What::End, trouble)) { d.broken = true; return d.gone(); }
     mtpwire::Said s;
     std::vector<uint8_t> body;
     const int e = d.reply(s, body);
@@ -431,6 +436,7 @@ int openShare(const std::string& root, const Share& s) {
     if (path.empty()) return ENOTSUP;
     std::shared_ptr<Device> d;
     if (const int e = startOne(root, path, "xsmb", {}, d)) return e;
+    d->share = true;
     // (The password goes over the socket: never on a command line, in the environment or a file.)
     if (const int e = d->simple(Op::SignIn, {s.computer, s.folder, s.user, s.password}, nullptr, nullptr, s.port)) return e;
     return greet(root, std::move(d));
@@ -456,6 +462,15 @@ bool owns(const std::string& path) {
 }
 bool anyOwned(const std::vector<std::string>& paths) {
     return std::any_of(paths.begin(), paths.end(), [](const std::string& p) { return owns(p); });
+}
+
+bool lost(const std::string& root) {
+    std::shared_ptr<Device> d;
+    {
+        std::lock_guard lk(g_mu);
+        if (const auto it = g_open.find(root); it != g_open.end()) d = it->second;
+    }
+    return !d || d->broken;
 }
 
 void setProgram(std::string path) { g_program = std::move(path); }

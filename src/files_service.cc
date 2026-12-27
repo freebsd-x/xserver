@@ -3,6 +3,7 @@
 #include "xserver/archive_ops.h"
 #include "xserver/file_ops.h"
 #include "xserver/media_ops.h"
+#include "xserver/net_shares.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
 #include <chrono>
@@ -140,7 +141,31 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         replyWith(client, msg, out, n);
         return;
     }
-    // A phone or camera (media_ops.h): not on disk.
+    if (op == FilesOpcode::Shares) {
+        std::string out;
+        const auto all = netshares::list();
+        for (const auto& s : all)
+            for (const std::string& t : {s.name(), s.path, s.computer, s.folder, s.user}) out.append(t.c_str(), t.size() + 1);
+        replyWith(client, msg, out, static_cast<uint32_t>(all.size()));
+        return;
+    }
+    if (op == FilesOpcode::ShareOpen || op == FilesOpcode::ShareClose || op == FilesOpcode::ShareForget) {
+        std::string path;
+        int e = EINVAL;
+        if (op == FilesOpcode::ShareOpen && text.size() == 4) {
+            mediaops::Share s{text[0], text[1], text[2], text[3]};
+            e = netshares::open(s, path);
+            ::explicit_bzero(s.password.data(), s.password.size());
+        } else if (op == FilesOpcode::ShareClose && text.size() == 1) e = netshares::close(text[0]);
+        else if (op == FilesOpcode::ShareForget && text.size() == 2) e = netshares::forget(text[0], text[1]);
+        shared::FilesReply r{};
+        r.error_ = e;
+        putText(r.text_, !e ? path : op == FilesOpcode::ShareOpen ? netshares::openText(e) : fileops::errorText(e));
+        if (!e && path.size() >= sizeof(r.text_)) r.text_[0] = '\0';   // (never half a path: it's in the list)
+        send(client, msg.transaction_id_, msg.opcode_, &r);
+        return;
+    }
+    // A phone, a camera or a share (media_ops.h): not on disk.
     if (op != FilesOpcode::ListTrash && !text.empty() && mediaops::owns(text[0])) {
         switch (op) {
         case FilesOpcode::List: {
@@ -181,7 +206,8 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         default: {                                               // (renamed, a new file, an archive: not on one)
             shared::FilesReply r{};
             r.error_ = ENOTSUP;
-            putText(r.text_, "That can't be done on a phone or camera. Copy it here, and do it here.");
+            putText(r.text_, netshares::owns(text[0]) ? "That can't be done in a shared folder. Copy it here, and do it here."
+                                                      : "That can't be done on a phone or camera. Copy it here, and do it here.");
             send(client, msg.transaction_id_, msg.opcode_, &r);
             return;
         }
@@ -414,7 +440,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         }
         case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
         case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
-        case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch: break;
+        case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch:
+        case FilesOpcode::Shares: case FilesOpcode::ShareOpen: case FilesOpcode::ShareClose: case FilesOpcode::ShareForget: break;
         default: refuse(EINVAL); return;
         }
 
@@ -422,7 +449,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         shared::FilesJob want{};
         std::memcpy(&want, msg.payload_, sizeof(want));
         const bool job_like = op == FilesOpcode::Start || op == FilesOpcode::Hold;
-        const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places ||
+        const bool wordless = op == FilesOpcode::ListTrash || op == FilesOpcode::Places || op == FilesOpcode::Shares ||
                               (op == FilesOpcode::Start && (want.verb_ == FilesVerb::Empty || want.verb_ == FilesVerb::Undo));
         // (Emptying the Trash: what the person was asked about, if that came along.)
         if (!wordless || (op == FilesOpcode::Start && want.verb_ == FilesVerb::Empty && fd >= 0)) {
@@ -477,8 +504,10 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             ++g_small;
         }
         try {
-            aside([client, msg, text = std::move(text)] {
+            aside([client, msg, text = std::move(text)]() mutable {
                 try { small(client, msg, text); } catch (...) {}
+                if (static_cast<FilesOpcode>(msg.opcode_) == FilesOpcode::ShareOpen)
+                    for (auto& t : text) ::explicit_bzero(t.data(), t.size());   // (a password's among them)
                 std::lock_guard lk(g_mu);
                 --g_small;
             });

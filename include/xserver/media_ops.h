@@ -32,6 +32,8 @@ struct Share {
 int openShare(const std::string& root, const Share& share);
 void close(const std::string& root);
 void closeAll();
+// It isn't open, or doesn't answer any more (the next ask of it would say so).
+bool lost(const std::string& root);
 
 [[nodiscard]] bool owns(const std::string& path);           // in an open one (or its top)
 [[nodiscard]] bool anyOwned(const std::vector<std::string>& paths);
