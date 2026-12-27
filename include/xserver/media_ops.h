@@ -21,6 +21,15 @@ namespace fbx::xserver::mediaops {
 // shown at `root`. 0; ENXIO if it shows nothing (a phone that's locked, or not set to File
 // transfer); else an errno.
 int open(const std::string& root, const std::vector<std::string>& how);
+// The same for a folder another computer shares (SMB 2 and 3), through xsmb. Besides the
+// errnos of the network: EINVAL (a name that can't be one), EACCES (the name or the password
+// isn't right, or the folder isn't for them), ENOENT (no such folder there), ENOTSUP (no xsmb:
+// it isn't installed). What's asked of it once the connection is lost: ENOTCONN.
+struct Share {
+    std::string computer, folder, user, password;                // user "WORK\\name": in a domain; "": as a guest
+    uint16_t    port = 445;
+};
+int openShare(const std::string& root, const Share& share);
 void close(const std::string& root);
 void closeAll();
 
@@ -44,5 +53,6 @@ fileops::Outcome remove(const std::vector<std::string>& items, const fileops::Ho
 [[nodiscard]] std::string sayRemoved(const fileops::Outcome& o);
 
 void setProgram(std::string path);                          // xmtp, for tests
+void setShareProgram(std::string path);                     // xsmb
 
 }  // namespace fbx::xserver::mediaops

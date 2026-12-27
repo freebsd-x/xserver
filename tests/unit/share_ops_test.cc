@@ -1,0 +1,225 @@
+// Another computer's shared folder in Files (media_ops.h's openShare). XSMB says where the
+// helper is: the made-up one (xsmb_fake.cc), or the real one with a Samba server of the test's
+// own (tests/smb/real_share.py, which says so with SHARE_PORT).
+#include "xserver/media_ops.h"
+#include "xserver/share_names.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <sstream>
+
+using namespace fbx::xserver;
+namespace fs = std::filesystem;
+using fileops::Choice;
+
+namespace {
+
+void write(const std::string& path, const std::string& text) {
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+std::string read(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+std::string said(const char* name) { const char* v = std::getenv(name); return v ? v : ""; }
+size_t in(const std::string& folder) { return static_cast<size_t>(std::distance(fs::directory_iterator(folder), fs::directory_iterator{})); }
+
+struct Shares : ::testing::Test {
+    const bool real = !said("SHARE_PORT").empty();
+    std::string top, home, there, root;          // `there`: the shared folder, as its own computer has it
+    mediaops::Share share{"nas.local", "Papers", "sam", "made-up-52!", 445};
+    std::unique_ptr<fileops::Areas> areas;
+    fileops::Hooks replace;
+
+    void SetUp() override {
+        char t[] = "/tmp/fbx-shares-XXXXXX";
+        top = fs::canonical(::mkdtemp(t)).string();
+        home = top + "/home";
+        root = top + "/net/Papers on nas.local";
+        fs::create_directories(home);
+        ::setenv("HOME", home.c_str(), 1);
+        if (real) {
+            there = said("SHARE_DISK");
+            share = {"127.0.0.1", "Papers", said("SHARE_USER"), said("SHARE_PASSWORD"), static_cast<uint16_t>(std::atoi(said("SHARE_PORT").c_str()))};
+            for (const auto& x : fs::directory_iterator(there)) fs::remove_all(x.path());
+        } else {
+            there = top + "/shares/Papers";
+            fs::create_directories(there);
+            write(there + ".password", share.password);
+            ::setenv("FBX_FAKE_SHARES", (top + "/shares").c_str(), 1);
+        }
+        areas = std::make_unique<fileops::Areas>(home, std::vector<fileops::Area>{});
+        replace.ask = [](const std::string&, bool) { return Choice::Replace; };
+    }
+    void TearDown() override {
+        mediaops::closeAll();
+        std::error_code e;
+        fs::remove_all(top, e);
+    }
+    void open() { ASSERT_EQ(0, mediaops::openShare(root, share)); }
+    std::vector<std::string> names(const std::string& path, bool hidden = true) {
+        std::vector<fileops::Entry> got;
+        EXPECT_EQ(0, mediaops::list(path, got, hidden));
+        std::vector<std::string> out;
+        for (const auto& x : got) out.push_back(x.name);
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+};
+using Names = std::vector<std::string>;
+
+TEST(ShareNames, WhatCantBeOneIsRefused) {
+    for (const char* good : {"nas.local", "192.168.0.7", "NAS", "my-nas_2"}) EXPECT_TRUE(shares::goodComputer(good)) << good;
+    for (const char* bad : {"", "-N", ".", "a..b", "a/b", "a b", "user@nas", "nas:445", "a%2f", "[::1]"}) EXPECT_FALSE(shares::goodComputer(bad)) << bad;
+    for (const char* good : {"Papers", "한글 폴더", "C$", "a%b", "it's"}) EXPECT_TRUE(shares::goodFolder(good)) << good;
+    for (const char* bad : {"", ".", "..", "a/b", "a\\b", "a:b", "a?b", "a\nb"}) EXPECT_FALSE(shares::goodFolder(bad)) << bad;
+    for (const char* good : {"", "sam", "WORK\\sam", "sam@work.example"}) EXPECT_TRUE(shares::goodUser(good)) << good;
+    for (const char* bad : {"\\sam", "WORK\\", "a\\b\\c", "a/b", "a\tb"}) EXPECT_FALSE(shares::goodUser(bad)) << bad;
+}
+
+TEST(ShareNames, NothingInANameMeansAnythingInItsAddress) {
+    EXPECT_EQ("smb://nas/Papers", shares::address("nas", "Papers", ""));
+    EXPECT_EQ("smb://nas/a%20b/50%25/x%3Fy%23z", shares::address("nas", "a b", "50%/x?y#z"));
+    EXPECT_EQ("smb://nas/P/%ED%95%9C", shares::address("nas", "P", "한"));
+}
+
+TEST_F(Shares, WhyItDoesntOpen) {
+    auto s = share;
+    s.password = "wrong";
+    EXPECT_EQ(EACCES, mediaops::openShare(root, s));
+    s = share;
+    s.folder = "Nothing";
+    EXPECT_EQ(ENOENT, mediaops::openShare(root, s));
+    s = share;
+    s.computer = "-N";
+    EXPECT_EQ(EINVAL, mediaops::openShare(root, s));
+    s = share;
+    s.password = std::string(1001, 'x');
+    EXPECT_EQ(EINVAL, mediaops::openShare(root, s));
+    EXPECT_FALSE(mediaops::owns(root));
+}
+
+TEST_F(Shares, WithNoHelperItSaysSo) {
+    mediaops::setShareProgram("/nonexistent/xsmb");
+    EXPECT_NE(0, mediaops::openShare(root, share));
+    mediaops::setShareProgram("");
+    open();
+}
+
+TEST_F(Shares, ItsFilesAreListed) {
+    write(there + "/hello.txt", "hello");
+    write(there + "/.hidden", "h");
+    write(there + "/한글 폴더/50% #1?.txt", "odd");
+    open();
+    EXPECT_TRUE(mediaops::owns(root + "/hello.txt"));
+    EXPECT_EQ((Names{".hidden", "hello.txt", "한글 폴더"}), names(root));
+    EXPECT_EQ((Names{"hello.txt", "한글 폴더"}), names(root, false));
+    std::vector<fileops::Entry> got;
+    ASSERT_EQ(0, mediaops::list(root, got, false));
+    for (const auto& x : got) {
+        if (x.name == "hello.txt") { EXPECT_EQ(5, x.size); EXPECT_EQ(fileops::Kind::File, x.kind); EXPECT_NEAR(static_cast<double>(::time(nullptr)), static_cast<double>(x.mtime), 30); }
+        else EXPECT_EQ(fileops::Kind::Folder, x.kind);
+    }
+    if (!real) EXPECT_EQ((Names{"50% #1?.txt"}), names(root + "/한글 폴더"));   // (Windows allows no "?": Samba gives such a name another)
+    EXPECT_GT(mediaops::space(root), 1u << 20);
+    EXPECT_EQ(ENOENT, mediaops::list(root + "/not there", got, false));
+}
+
+TEST_F(Shares, CopiedBothWaysTheyreTheSame) {
+    std::string big(5 << 20, '\0');
+    uint32_t x = 2463534242u;
+    for (auto& c : big) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; c = static_cast<char>(x); }
+    write(home + "/album/big", big);
+    write(home + "/album/inner/empty", "");
+    open();
+    auto o = mediaops::copy(*areas, {home + "/album"}, root, replace, false);
+    EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
+    EXPECT_EQ(big, read(there + "/album/big"));
+    EXPECT_TRUE(fs::exists(there + "/album/inner/empty"));
+    EXPECT_EQ(2u, in(there + "/album")) << "something hidden was left";
+    fs::create_directories(home + "/back");
+    o = mediaops::copy(*areas, {root + "/album"}, home + "/back", replace, false);
+    EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
+    EXPECT_EQ(big, read(home + "/back/album/big"));
+}
+
+TEST_F(Shares, WhatsReplacedThereIsInTheTrashHere) {
+    write(there + "/memo.txt", "the old one");
+    write(home + "/memo.txt", "new");
+    open();
+    const auto o = mediaops::copy(*areas, {home + "/memo.txt"}, root, replace, false);
+    EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
+    EXPECT_EQ("new", read(there + "/memo.txt"));
+    EXPECT_EQ(1u, in(there));
+    std::vector<fileops::Entry> trash;
+    ASSERT_EQ(0, fileops::listTrash(*areas, trash));
+    ASSERT_EQ(1u, trash.size());
+    EXPECT_EQ("the old one", read(trash[0].path));
+}
+
+TEST_F(Shares, NothingsReplacedUnasked) {
+    write(there + "/memo.txt", "the old one");
+    write(home + "/memo.txt", "new");
+    open();
+    fileops::Hooks keep;
+    keep.ask = [](const std::string&, bool) { return Choice::Skip; };
+    (void)mediaops::copy(*areas, {home + "/memo.txt"}, root, keep, false);
+    EXPECT_EQ("the old one", read(there + "/memo.txt"));
+}
+
+TEST_F(Shares, StoppedNothingsLeftThere) {
+    write(home + "/big", std::string(8 << 20, 'x'));
+    open();
+    std::atomic<bool> stop{false};
+    fileops::Hooks h;
+    h.stop = &stop;
+    h.progress = [&](const fileops::Progress& p) { if (p.bytes > (2u << 20)) stop = true; };
+    const auto o = mediaops::copy(*areas, {home + "/big"}, root, h, false);
+    EXPECT_TRUE(o.stopped);
+    EXPECT_EQ(0u, in(there));
+    stop = false;
+    EXPECT_TRUE(names(root).empty()) << "it doesn't answer any more";
+}
+
+TEST_F(Shares, MovedFromThereItsGoneThere) {
+    write(there + "/letters/a", "a");
+    open();
+    const auto o = mediaops::copy(*areas, {root + "/letters"}, home, replace, true);
+    EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
+    EXPECT_EQ("a", read(home + "/letters/a"));
+    EXPECT_FALSE(fs::exists(there + "/letters"));
+}
+
+TEST_F(Shares, FoldersMadeAndDeleted) {
+    write(there + "/old/in/a", "a");
+    open();
+    std::string name = "New";
+    EXPECT_EQ(0, mediaops::makeFolder(root, name));
+    EXPECT_TRUE(fs::is_directory(there + "/New"));
+    name = "New";
+    EXPECT_EQ(0, mediaops::makeFolder(root, name));
+    EXPECT_NE("New", name);
+    const auto o = mediaops::remove({root + "/old"}, fileops::Hooks{});
+    EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
+    EXPECT_FALSE(fs::exists(there + "/old"));
+}
+
+TEST_F(Shares, ALostConnectionIsSaid) {
+    if (real) GTEST_SKIP() << "the made-up one's";
+    write(there + "/a", "a");
+    open();
+    write(there + ".lost", "");
+    std::vector<fileops::Entry> got;
+    EXPECT_EQ(ENOTCONN, mediaops::list(root, got, false));
+    write(home + "/b", "b");
+    const auto o = mediaops::copy(*areas, {home + "/b"}, root, replace, false);
+    EXPECT_EQ(1u, o.failed);
+    EXPECT_EQ("b", read(home + "/b"));
+}
+
+}  // namespace

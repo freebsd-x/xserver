@@ -4,11 +4,13 @@
 
 #include "xserver/mtp_wire.h"
 #include "xserver/peer_identity.h"
+#include "xserver/share_names.h"
 #include "xserver/spawn_util.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <map>
@@ -35,6 +37,12 @@ std::string program() {
     if (const char* e = std::getenv("XMTP"); e && *e) return e;
     return spawn::firstExecutable({peer::ownDirectory() + "xmtp", "/usr/local/bin/xmtp"});
 }
+std::string g_share_program;
+std::string shareProgram() {
+    if (!g_share_program.empty()) return g_share_program;
+    if (const char* e = std::getenv("XSMB"); e && *e) return e;
+    return spawn::firstExecutable({peer::ownDirectory() + "xsmb", "/usr/local/bin/xsmb"});
+}
 
 // One that's open: its xmtp, and the socket to it. One ask at a time.
 struct Device {
@@ -51,22 +59,24 @@ struct Device {
         if (::waitpid(pid, nullptr, WNOHANG) == 0) { ::kill(pid, SIGKILL); while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} }
     }
     bool ask(Op op, const std::vector<std::string>& words, uint64_t size = 0) {
-        const std::string body = mtpwire::strings(words);
+        std::string body = mtpwire::strings(words);
         mtpwire::Ask a;
         a.op = op;
         a.size = size;
         a.len = static_cast<uint32_t>(body.size());
-        if (!mtpwire::putAll(sock.get(), &a, sizeof(a)) || !mtpwire::putAll(sock.get(), body.data(), body.size())) return !(broken = true);
-        return true;
+        const bool sent = mtpwire::putAll(sock.get(), &a, sizeof(a)) && mtpwire::putAll(sock.get(), body.data(), body.size());
+        if (op == Op::SignIn) ::explicit_bzero(body.data(), body.size());
+        if (!sent) broken = true;
+        return sent;
     }
     // The reply to an ask: its rc (EIO if xmtp has gone).
     int reply(mtpwire::Said& s, std::vector<uint8_t>& body) {
         if (broken || !mtpwire::hear(sock.get(), s, body)) { broken = true; return EIO; }
         return s.rc;
     }
-    int simple(Op op, const std::vector<std::string>& words, uint64_t* size = nullptr, std::vector<uint8_t>* out = nullptr) {
+    int simple(Op op, const std::vector<std::string>& words, uint64_t* size = nullptr, std::vector<uint8_t>* out = nullptr, uint64_t with = 0) {
         if (broken) return EIO;
-        if (!ask(op, words)) return EIO;
+        if (!ask(op, words, with)) return EIO;
         mtpwire::Said s;
         std::vector<uint8_t> body;
         const int e = reply(s, body);
@@ -369,10 +379,10 @@ uint64_t sizeHere(int at, const std::string& name, int depth = 0) {
 
 // ── Open and closed ─────────────────────────────────────────────────────────
 
-int open(const std::string& root, const std::vector<std::string>& how) {
-    close(root);
-    const std::string path = program();
-    if (path.empty()) return ENOENT;
+namespace {
+
+// `path` started, answering on its descriptor 0.
+int startOne(const std::string& root, const std::string& path, const char* name, const std::vector<std::string>& how, std::shared_ptr<Device>& out) {
     int sv[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return errno;
     UniqueFd ours(sv[0]), theirs(sv[1]);
@@ -382,11 +392,17 @@ int open(const std::string& root, const std::vector<std::string>& how) {
     o.stdin_fd = high.get();
     auto d = std::make_shared<Device>();
     d->root = root;
-    d->pid = spawn::start(path, "xmtp", how, o);
+    d->pid = spawn::start(path, name, how, o);
     if (d->pid < 0) return ENOENT;
     d->sock = std::move(ours);
     timeval wait{30, 0};                                         // (a phone's first answer can be slow; never forever)
     (void)::setsockopt(d->sock.get(), SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+    out = std::move(d);
+    return 0;
+}
+
+// It says what it is, and is there from now on.
+int greet(const std::string& root, std::shared_ptr<Device> d) {
     uint64_t storages = 0;
     if (const int e = d->simple(Op::Hello, {}, &storages)) return e;
     if (storages == 0) return ENXIO;
@@ -395,6 +411,29 @@ int open(const std::string& root, const std::vector<std::string>& how) {
     std::lock_guard lk(g_mu);
     g_open[root] = std::move(d);
     return 0;
+}
+
+}  // namespace
+
+int open(const std::string& root, const std::vector<std::string>& how) {
+    close(root);
+    const std::string path = program();
+    if (path.empty()) return ENOENT;
+    std::shared_ptr<Device> d;
+    if (const int e = startOne(root, path, "xmtp", how, d)) return e;
+    return greet(root, std::move(d));
+}
+
+int openShare(const std::string& root, const Share& s) {
+    if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || !shares::goodPassword(s.password) || s.port == 0) return EINVAL;
+    close(root);
+    const std::string path = shareProgram();
+    if (path.empty()) return ENOTSUP;
+    std::shared_ptr<Device> d;
+    if (const int e = startOne(root, path, "xsmb", {}, d)) return e;
+    // (The password goes over the socket: never on a command line, in the environment or a file.)
+    if (const int e = d->simple(Op::SignIn, {s.computer, s.folder, s.user, s.password}, nullptr, nullptr, s.port)) return e;
+    return greet(root, std::move(d));
 }
 
 void close(const std::string& root) {
@@ -420,6 +459,7 @@ bool anyOwned(const std::vector<std::string>& paths) {
 }
 
 void setProgram(std::string path) { g_program = std::move(path); }
+void setShareProgram(std::string path) { g_share_program = std::move(path); }
 
 // ── What Files asks ─────────────────────────────────────────────────────────
 

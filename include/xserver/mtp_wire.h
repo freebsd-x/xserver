@@ -12,6 +12,7 @@
 //   Folder [folder, name]    → Reply
 //   Remove [path]            → Reply
 //   Space  [path]            → Reply: size_ free bytes where it is (0: not known)
+//   SignIn [computer, folder, user, password]   size_ its port: xsmb's first ask, before Hello → Reply
 // rc_: 0, or an errno.
 
 #include <cerrno>
@@ -23,7 +24,7 @@
 
 namespace fbx::xserver::mtpwire {
 
-enum class Op : uint32_t { Hello = 1, List = 2, Get = 3, Put = 4, Folder = 5, Remove = 6, Space = 7 };
+enum class Op : uint32_t { Hello = 1, List = 2, Get = 3, Put = 4, Folder = 5, Remove = 6, Space = 7, SignIn = 8 };
 enum class What : uint32_t { Reply = 0, Data = 1, End = 2 };
 
 inline constexpr uint32_t kMagic = 0x3150544D;          // "MTP1"

@@ -8,6 +8,7 @@
 //                            its storages; a file "locked" in it: it shows none.
 
 #include "xserver/mtp_fake.h"
+#include "xserver/mtp_serve.h"
 #include "xserver/mtp_tree.h"
 #include "xserver/mtp_wire.h"
 #include "xserver/usb_media.h"
@@ -20,7 +21,6 @@
 #include <unistd.h>
 
 using namespace fbx::xserver;
-using mtpwire::Op;
 using mtpwire::What;
 
 namespace {
@@ -113,103 +113,6 @@ private:
     size_t packet_ = 512;
 };
 
-std::string firstText(const std::vector<uint8_t>& b, size_t i = 0) {
-    const auto all = mtpwire::split(b);
-    return i < all.size() ? all[i] : std::string{};
-}
-
-void serve(mtp::Tree& tree, const std::string& model, size_t storages) {
-    for (;;) {
-        mtpwire::Ask a;
-        if (!mtpwire::getAll(kSock, &a, sizeof(a)) || a.magic != mtpwire::kMagic || a.len > 64 * 1024) return;
-        std::vector<uint8_t> body(a.len);
-        if (a.len && !mtpwire::getAll(kSock, body.data(), a.len)) return;
-        const auto words = mtpwire::split(body);
-        const auto word = [&](size_t i) { return i < words.size() ? words[i] : std::string{}; };
-        bool fine = true;
-        switch (a.op) {
-        case Op::Hello:
-            fine = mtpwire::say(kSock, What::Reply, 0, storages, model.data(), model.size());
-            break;
-        case Op::List: {
-            std::vector<mtp::Item> in;
-            const int e = tree.list(word(0), in);
-            std::string out;
-            for (const auto& i : in) {
-                mtpwire::Entry r;
-                r.folder = i.folder ? 1 : 0;
-                r.size = i.size;
-                r.mtime = i.mtime;
-                out.append(reinterpret_cast<const char*>(&r), sizeof(r));
-                out.append(i.name.c_str(), i.name.size() + 1);
-            }
-            fine = e ? mtpwire::say(kSock, What::Reply, e) : mtpwire::say(kSock, What::Reply, 0, in.size(), out.data(), out.size());
-            break;
-        }
-        case Op::Get: {
-            mtp::Item file;
-            int e = tree.get(word(0), file);
-            if (e == 0 && file.folder) e = EISDIR;
-            if (!mtpwire::say(kSock, What::Reply, e, file.size)) return;
-            if (e) break;
-            // (A file over 4 GB says 0xFFFFFFFF: the desktop counts what comes.)
-            e = tree.download(file, [&](const uint8_t* p, size_t n) {
-                for (size_t at = 0; at < n; at += mtpwire::kChunk)
-                    if (!mtpwire::say(kSock, What::Data, 0, 0, p + at, std::min<size_t>(mtpwire::kChunk, n - at))) { fine = false; return false; }
-                return true;
-            });
-            if (!fine) return;
-            fine = mtpwire::say(kSock, What::End, e);
-            break;
-        }
-        case Op::Put: {
-            uint64_t left = a.size;
-            std::vector<uint8_t> chunk;
-            size_t at = 0;
-            bool ended = false;
-            const auto source = [&](uint8_t* p, size_t n) -> size_t {
-                while (at == chunk.size()) {
-                    if (ended || left == 0) return 0;
-                    mtpwire::Said s;
-                    if (!mtpwire::hear(kSock, s, chunk, mtpwire::kChunk)) { fine = false; ended = true; return 0; }
-                    at = 0;
-                    if (s.what != What::Data || chunk.size() > left) { ended = true; chunk.clear(); return 0; }
-                    left -= chunk.size();
-                }
-                const size_t k = std::min(n, chunk.size() - at);
-                std::memcpy(p, chunk.data() + at, k);
-                at += k;
-                return k;
-            };
-            int e = tree.make(word(0), word(1), false, a.size, source);
-            if (!fine) return;
-            // What wasn't read (it was refused before), read and let go: the next ask follows it.
-            while (!ended && left > 0) {
-                mtpwire::Said s;
-                if (!mtpwire::hear(kSock, s, chunk, mtpwire::kChunk)) return;
-                if (s.what != What::Data || chunk.size() > left) break;
-                left -= chunk.size();
-            }
-            if (e == 0 && (ended && left > 0)) e = EIO;
-            fine = mtpwire::say(kSock, What::Reply, e);
-            break;
-        }
-        case Op::Folder:
-            fine = mtpwire::say(kSock, What::Reply, tree.make(word(0), word(1), true, 0, {}));
-            break;
-        case Op::Remove:
-            fine = mtpwire::say(kSock, What::Reply, tree.remove(word(0)));
-            break;
-        case Op::Space:
-            fine = mtpwire::say(kSock, What::Reply, 0, tree.space(word(0)));
-            break;
-        default:
-            fine = mtpwire::say(kSock, What::Reply, ENOTSUP);
-        }
-        if (!fine) return;
-    }
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -246,7 +149,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::string model = session.device().model;
-    serve(tree, model, storages);
+    mtpwire::serve(kSock, tree, model, storages);
     (void)session.close();
     return 0;
 }

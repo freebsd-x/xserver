@@ -48,6 +48,7 @@ inline std::string fileName(const std::string& s) {
 
 class Tree {
 public:
+    using Item = mtp::Item;
     explicit Tree(Session& s) : s_(s) {}
 
     int list(const std::string& path, std::vector<Item>& out) {
