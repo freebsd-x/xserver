@@ -2281,7 +2281,7 @@ TEST_F(ServiceRoundtrip, InputDeviceListAndPerDeviceSpeed) {
     InputDeviceService::init(nullptr, nullptr);
 }
 
-// ── Batch 4: NetworkShare(s) / VirtualMachines / Containers / GpuStats ────────
+// ── NetworkShare ─────────────────────────────────────────────────────────────
 
 // Every request here is refused before anything is spawned, so nothing mounts.
 TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
