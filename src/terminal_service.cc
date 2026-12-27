@@ -125,13 +125,13 @@ uint32_t TerminalService::doCreate(const std::string& name,
         ::setenv("TERM", "xterm-256color", 1);
         ::setenv("COLORTERM", "truecolor", 1);   // (the terminal draws 24-bit colour)
         // A program opening a browser (Claude Code's sign-in, xdg-open) opens this
-        // desktop's: fbx-open, beside the compositor, asks the shell for the Browser.
+        // desktop's: xopen, beside the compositor, asks the shell for the Browser.
         if (!::getenv("BROWSER")) {
             char exe[1024];
             const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
             std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string();
             if (const size_t slash = dir.rfind('/'); slash != std::string::npos) dir.resize(slash);
-            const std::string opener = dir + "/fbx-open";
+            const std::string opener = dir + "/xopen";
             if (!dir.empty() && ::access(opener.c_str(), X_OK) == 0) ::setenv("BROWSER", opener.c_str(), 1);
         }
         // (XBUS_SOCKET: inherited from the compositor, which set it to its own.)
@@ -231,7 +231,7 @@ std::string TerminalService::busyWith() noexcept {
 // ── ProcessMessage ─────────────────────────────────────────────────────────────
 
 namespace {
-// fbx-open, beside the compositor (as BROWSER is set to in sessions), or "".
+// xopen, beside the compositor (as BROWSER is set to in sessions), or "".
 std::string opener() {
     char exe[1024];
     const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
@@ -239,7 +239,7 @@ std::string opener() {
     const size_t slash = dir.rfind('/');
     if (slash == std::string::npos) return {};
     dir.resize(slash);
-    const std::string path = dir + "/fbx-open";
+    const std::string path = dir + "/xopen";
     return ::access(path.c_str(), X_OK) == 0 ? path : std::string();
 }
 }  // namespace
@@ -249,8 +249,8 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     if (std::strcmp(msg.service_name_, "com.freebsdx.Terminal") != 0)
         return false;
 
-    // A link clicked in the terminal (the app is sandboxed: it can't run fbx-open,
-    // nor write the page fbx-open makes for a long address). http(s) only, no
+    // A link clicked in the terminal (the app is sandboxed: it can't run xopen,
+    // nor write the page xopen makes for a long address). http(s) only, no
     // control characters; argv, no shell; off the event loop.
     if (static_cast<TerminalOpcode>(msg.opcode_) == TerminalOpcode::OpenUrl) {
         std::string url;
