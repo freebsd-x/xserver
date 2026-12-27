@@ -1885,7 +1885,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (comp) comp->setWallpaper(req.path_, req.fit_mode_);
             if (redraw_cb_) redraw_cb_();  // mark scene dirty → recomposite
             // Broadcast to all clients so other listeners (e.g. lock screen) update.
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
             shared::XBusMessage bcast = *msg;
+            bcast.transaction_id_ = 0;                  // (the rest: news, not the answer to a question of theirs)
             BroadcastXBusMessage(bcast);
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::WallpaperOpcode::GetWallpaper)) {
             shared::XBusMessage resp = *msg;
@@ -1907,7 +1909,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (comp) comp->setWallpaper(req.path_, req.fit_mode_);
             if (redraw_cb_) redraw_cb_();  // mark scene dirty → recomposite
             // Broadcast so other listeners can react if this is the active workspace
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
             shared::XBusMessage bcast = *msg;
+            bcast.transaction_id_ = 0;                  // (the rest: news, not the answer to a question of theirs)
             BroadcastXBusMessage(bcast);
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::WallpaperOpcode::GetWorkspaceWallpaper)) {
             shared::WallpaperWorkspaceRequest req{};

@@ -37,6 +37,7 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
             has_state_ = true;
         }
         XBusMessage out = msg;
+        out.transaction_id_ = 0;   // (not the number of the sender's question: another app may be waiting for one like it)
         out.opcode_ = static_cast<uint32_t>(MediaPlayerOpcode::StateChanged);
         BroadcastXBusMessage(out);
         return;
@@ -44,7 +45,9 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
 
     // All other opcodes (Play/Pause/Stop/Next/Previous/Seek/SetVolume) are
     // relayed as-is so the active player receives them.
-    BroadcastXBusMessage(msg);
+    XBusMessage out = msg;
+    out.transaction_id_ = 0;
+    BroadcastXBusMessage(out);
 }
 
 void MediaPlayerService::broadcastMediaKey(uint32_t key) noexcept {
