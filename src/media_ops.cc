@@ -433,7 +433,7 @@ int openShare(const std::string& root, const Share& s) {
     if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || !shares::goodPassword(s.password) || s.port == 0) return EINVAL;
     close(root);
     const std::string path = shareProgram();
-    if (path.empty()) return ENOTSUP;
+    if (!canOpenShares()) return ENOTSUP;
     std::shared_ptr<Device> d;
     if (const int e = startOne(root, path, "xsmb", {}, d)) return e;
     d->share = true;
@@ -477,6 +477,7 @@ bool lost(const std::string& root) {
 }
 
 void setProgram(std::string path) { g_program = std::move(path); }
+bool canOpenShares() { const std::string p = shareProgram(); return !p.empty() && ::access(p.c_str(), X_OK) == 0; }
 void setShareProgram(std::string path) { g_share_program = std::move(path); }
 
 // ── What Files asks ─────────────────────────────────────────────────────────

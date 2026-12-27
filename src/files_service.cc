@@ -3,6 +3,7 @@
 #include "xserver/archive_ops.h"
 #include "xserver/file_ops.h"
 #include "xserver/media_ops.h"
+#include "xserver/pkgupdates_service.h"
 #include "xserver/net_shares.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
@@ -167,6 +168,12 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         putText(r.text_, !e ? path : op == FilesOpcode::ShareOpen ? netshares::openText(e) : fileops::errorText(e));
         if (!e && path.size() >= sizeof(r.text_)) r.text_[0] = '\0';   // (never half a path: it's in the list)
         send(client, msg.transaction_id_, msg.opcode_, &r);
+        return;
+    }
+    if (op == FilesOpcode::ShareHelper) {
+        std::string why;
+        const int e = text.size() == 1 && (text[0] == "install" || text[0] == "wait") ? shareHelper(text[0] == "install", why) : EINVAL;
+        reply(client, msg, e, why);
         return;
     }
     // A phone, a camera or a share (media_ops.h): not on disk.
@@ -445,7 +452,8 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         case FilesOpcode::List: case FilesOpcode::ListTrash: case FilesOpcode::Places:
         case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
         case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch:
-        case FilesOpcode::Shares: case FilesOpcode::ShareOpen: case FilesOpcode::ShareClose: case FilesOpcode::ShareForget: break;
+        case FilesOpcode::Shares: case FilesOpcode::ShareOpen: case FilesOpcode::ShareClose: case FilesOpcode::ShareForget:
+        case FilesOpcode::ShareHelper: break;
         default: refuse(EINVAL); return;
         }
 

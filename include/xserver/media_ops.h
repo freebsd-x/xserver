@@ -56,5 +56,6 @@ fileops::Outcome remove(const std::vector<std::string>& items, const fileops::Ho
 
 void setProgram(std::string path);                          // xmtp, for tests
 void setShareProgram(std::string path);                     // xsmb
+bool canOpenShares();                                      // whether there's an xsmb
 
 }  // namespace fbx::xserver::mediaops

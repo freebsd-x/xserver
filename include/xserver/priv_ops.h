@@ -36,6 +36,7 @@ inline constexpr const char* kAdBlockApply     = "adblock.apply";      // arg = 
 inline constexpr const char* kPowerSuspend     = "power.suspend";      // arg = "3": sleep (S3)
 inline constexpr const char* kUpdateCheck      = "update.check";       // arg = "1": look for a new FreeBSD-X
 inline constexpr const char* kUpdateInstall    = "update.install";     // arg = "1": install it
+inline constexpr const char* kSharesInstall    = "shares.install";     // arg = "1": install freebsd-x-shares
 inline constexpr const char* kUsbEject         = "usb.eject";          // arg = "bus.address" of a USB drive
 inline constexpr const char* kWifiForget       = "wifi.forget";        // arg = the network's name in hex
 inline constexpr const char* kWifiAuto         = "wifi.autoconnect";   // arg = "0:" / "1:" + the name in hex
@@ -80,7 +81,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
            v == kJailRemove      || v == kFirewallBlockIn || v == kWlanState ||
            v == kAdBlockApply    || v == kPowerSuspend ||
-           v == kUpdateCheck     || v == kUpdateInstall ||
+           v == kUpdateCheck     || v == kUpdateInstall || v == kSharesInstall ||
            v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
            v == kPowerOff        || v == kPowerRestart ||
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName || v == kDiskPassword ||
@@ -165,6 +166,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
     struct Need { const char* verb; const char* what; };
     static constexpr Need kNeeds[] = {
         {kUpdateInstall,   "install updates"},
+        {kSharesInstall,   "install the part that opens shared folders"},
         {kInstallStart,    "install FreeBSD-X on a disk"},
         {kInstallCancel,   "stop an installation"},
         {kRecoveryLook,    "repair the installed system"},
@@ -279,7 +281,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         // S3 only: the one sleep state FreeBSD resumes from dependably.
         return arg == "3";
     }
-    if (verb == kUpdateCheck || verb == kUpdateInstall) {
+    if (verb == kUpdateCheck || verb == kUpdateInstall || verb == kSharesInstall) {
         // Triggers: what is installed and from where is root's configuration alone
         // (freebsdx-update, and the FreeBSD-X repository's key).
         return arg == "1";

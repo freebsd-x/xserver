@@ -21,6 +21,9 @@
 using namespace fbx;
 using namespace fbx::shared;
 using namespace fbx::xserver;
+// (The one that's got from the updater: pkgupdates_service.cc.)
+namespace fbx::xserver { int shareHelper(bool, std::string&) { return ENOENT; } }
+
 namespace fs = std::filesystem;
 
 namespace {

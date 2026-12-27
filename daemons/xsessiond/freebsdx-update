@@ -2,7 +2,11 @@
 # Looks for a new version of FreeBSD-X, or installs it, from its own signed
 # repository. xsessiond runs this as root when the desktop asks; it can be run by
 # hand too:
-#   freebsdx-update check | install | recovery
+#   freebsdx-update check | install | shares | recovery
+#
+# (shares: installs the package freebsd-x-shares, with which Files opens the folders of
+# Windows computers and network disks, and what it needs. How that went is in
+# /var/run/freebsdx-shares, and pkg's words in /var/log/freebsdx-shares.log.)
 #
 # Only the package freebsd-x, with the libraries it needs, and its drivers
 # (freebsd-x-kmod) where they're installed. Never from another
@@ -24,10 +28,12 @@ set -u
 
 NAME=freebsd-x
 DRIVERS=freebsd-x-kmod
+SHARES=freebsd-x-shares
 REPO=FreeBSD-X
 # (A test runs it as a normal user, with its own pkg database and no bectl.)
 : "${FBX_UPDATE_PKG:=pkg}" "${FBX_UPDATE_BECTL:=bectl}"
 : "${FBX_UPDATE_STATUS:=/var/run/freebsdx-update}" "${FBX_UPDATE_LOG:=/var/log/freebsdx-update.log}"
+: "${FBX_SHARES_STATUS:=/var/run/freebsdx-shares}" "${FBX_SHARES_LOG:=/var/log/freebsdx-shares.log}"
 : "${FBX_UPDATE_BASE:=}"            # (a test's own: a folder with FreeBSD-base's configuration)
 : "${FBX_UPDATE_EFI:=}" "${FBX_UPDATE_LOADER:=/boot/loader.efi}" "${FBX_UPDATE_PENDING:=/var/db/freebsdx-loader}"
 : "${FBX_UPDATE_RECOVERY:=}" "${FBX_UPDATE_RPKG:=}" "${FBX_UPDATE_BOOTED:=}"     # (a test's own: a folder for the partition, a pkg for it, when this system started)
@@ -91,11 +97,9 @@ signed() {
         END { exit !(on && sig) }'
 }
 
-# Fetches the list of versions and sets $new to the newest, "" if there's nothing newer.
-look() {
-    old=$(installed)
-    status "$1"
-    [ -n "$old" ] || fail "FreeBSD-X isn't installed as a package."
+# FreeBSD-X's own list of versions, signed.
+fetch_list() {
+    [ -n "$(installed)" ] || fail "FreeBSD-X isn't installed as a package."
     signed || fail "No signed update source is set up yet."
     # One repository only: the others' state is the user's business. A failed update
     # leaves the last list, so ask pkg whether it went well.
@@ -105,6 +109,13 @@ look() {
     [ $rc -eq 0 ] || fail "The list of updates couldn't be fetched: $(complaint)"
     grep -qi 'invalid signature\|signature verification' "$FBX_UPDATE_LOG.list" &&
         fail "The list of updates isn't signed by the right key."
+}
+
+# Fetches the list of versions and sets $new to the newest, "" if there's nothing newer.
+look() {
+    old=$(installed)
+    status "$1"
+    fetch_list
     best=""
     for v in $(pkgcmd rquery -U -r "$REPO" %v "$NAME" 2>> "$FBX_UPDATE_LOG"); do
         [ -n "$best" ] && [ "$(pkgcmd version -t "$v" "$best")" != ">" ] || best=$v
@@ -429,10 +440,40 @@ if [ "${1:-}" = recovery ]; then
     exit
 fi
 
+# The package that opens shared folders. It's FreeBSD-X's own, or none; what it needs (Samba)
+# comes from where this computer has its other packages from. Nothing is removed for it, and
+# the desktop isn't changed by it.
+install_shares() {
+    old=$(pkgcmd query %v "$SHARES" 2>/dev/null)
+    status installing
+    fetch_list
+    pkgcmd update >> "$FBX_UPDATE_LOG" 2>&1 || true       # (the others' lists: Samba's in one)
+    from=$(pkgcmd rquery -U %R "$SHARES" 2>> "$FBX_UPDATE_LOG")
+    [ -n "$from" ] || fail "The update source doesn't have $SHARES."
+    for r in $from; do
+        [ "$r" = "$REPO" ] || fail "Another package source ($r) has a $SHARES too, so it wasn't installed."
+    done
+    plan=$(pkgcmd install -n "$SHARES" 2>&1)
+    echo "$plan" >> "$FBX_UPDATE_LOG"
+    case $plan in
+    *"New version of pkg detected"*) fail "pkg itself has an update to install first: sudo pkg upgrade pkg" ;;
+    *REMOVED*) fail "It would remove other packages, so it wasn't installed." ;;
+    *"$NAME: "*" -> "*) fail "Install FreeBSD-X's own updates first, in Settings." ;;
+    esac
+    pkgcmd install -y -U "$SHARES" >> "$FBX_UPDATE_LOG" 2>&1
+    rc=$?
+    old=$(pkgcmd query %v "$SHARES" 2>/dev/null)
+    [ $rc -eq 0 ] && [ -n "$old" ] || fail "It wasn't installed: $(complaint)"
+    status installed
+}
+
+# (Its own log: when the other one was written is when updates were last looked for.)
+[ "${1:-}" != shares ] || { FBX_UPDATE_STATUS=$FBX_SHARES_STATUS; FBX_UPDATE_LOG=$FBX_SHARES_LOG; }
 : > "$FBX_UPDATE_LOG" || exit 1
 case ${1:-} in
 check)   check; recovery_later ;;
 install) install_new ;;
-*)       sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+shares)  install_shares ;;
+*)       sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 exit 0

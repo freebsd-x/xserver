@@ -202,7 +202,7 @@ TEST(PrivOps, ServiceStopRefusesSecurityServices) {
 // over many random arguments. (resolv.conf's body is the one multi-line arg;
 // its lines are checked as nameserver lines instead.)
 TEST(PrivOps, UpdatesTakeNothingFromTheCaller) {
-    for (const char* verb : {kUpdateCheck, kUpdateInstall}) {
+    for (const char* verb : {kUpdateCheck, kUpdateInstall, kSharesInstall}) {
         EXPECT_TRUE(knownVerb(verb));
         EXPECT_TRUE(validateOp(verb, "1"));
         for (const char* arg : {"", "0", "11", "freebsd-x", "-r", "/tmp/x.pkg"}) EXPECT_FALSE(validateOp(verb, arg)) << arg;
@@ -364,7 +364,7 @@ TEST(PrivOps, WhoMayRemoveWhom) {
 }
 
 TEST(PrivOps, WhatOnlyAnAdministratorMayDo) {
-    for (const char* v : {kUpdateInstall, kResolvConfWrite, kFirewallEnable, kFirewallBlockIn, kAdBlockApply,
+    for (const char* v : {kUpdateInstall, kSharesInstall, kResolvConfWrite, kFirewallEnable, kFirewallBlockIn, kAdBlockApply,
                           kKmodUnload, kServiceStart, kServiceStop, kZfsScrub, kBeActivate, kBeDestroy,
                           kJailRemove, kVpnImport, kAccountAdd, kAccountRemove})
         EXPECT_FALSE(needsAdministrator(v).empty()) << v;

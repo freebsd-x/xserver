@@ -265,7 +265,7 @@ int runFixed(const char* path, std::vector<const char*> argv, const char* stdin_
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-// update.check / update.install run freebsdx-update beside the daemon, which goes on
+// update.check / update.install / shares.install run freebsdx-update beside the daemon, which goes on
 // serving the seat: pkg can take minutes. It leaves what happened in
 // /var/run/freebsdx-update. One at a time.
 std::string g_update_helper = "/usr/local/libexec/freebsdx-update";
@@ -1425,6 +1425,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kPowerRestart) return arg == "recovery" ? restartToRecovery() : shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
+    if (verb == kSharesInstall) return startUpdate("shares");
     if (verb == kInstallStart)   return g_install.start(arg);
     if (verb == kInstallCancel)  return g_install.cancel();
     if (verb == kRecoveryStart)  return g_recovery.start(arg);

@@ -3,6 +3,7 @@
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
 #include <memory>
+#include <string>
 
 namespace fbx::xserver {
 
@@ -15,5 +16,10 @@ public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
+
+// The package freebsd-x-shares, with which Files opens shared folders: installs it if it's to,
+// or says how that goes, waiting for a change for a second or two (not for the compositor's own
+// thread). 0: it's here; EINPROGRESS; ENOENT: it isn't; ECANCELED: it couldn't be, and `why`.
+int shareHelper(bool install, std::string& why);
 
 }  // namespace fbx::xserver

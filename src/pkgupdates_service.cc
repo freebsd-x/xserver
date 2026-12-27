@@ -1,6 +1,7 @@
 #include "xserver/aside.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/desktop_update.h"
+#include "xserver/media_ops.h"
 #include "xserver/pkg_parse.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
@@ -130,6 +131,55 @@ shared::DesktopUpdateState lookDaily() noexcept {
     return start(privops::kUpdateCheck, shared::DesktopUpdate::Checking);
 }
 }  // namespace
+
+int shareHelper(bool install, std::string& why) {
+    static std::atomic<int64_t> began{0};                   // when it was last asked for, 0 never
+    static std::atomic<long> before{0};                     // whose words were there then (each run's its own process)
+    const auto state = [] {
+        std::ifstream f(or_("FBX_SHARES_STATUS", "/var/run/freebsdx-shares"));
+        auto s = desktopupdate::parse(std::string{std::istreambuf_iterator<char>(f), {}}, 0);
+        if (desktopupdate::busy(s.state.state_) && s.pid > 0 && ::kill(static_cast<pid_t>(s.pid), 0) != 0 && errno == ESRCH) {
+            s.state.state_ = shared::DesktopUpdate::Failed;
+            desktopupdate::copy(s.state.note_, sizeof(s.state.note_), "It was interrupted. Try again.");
+        }
+        return s;
+    };
+    // (Its program is there a little before pkg has finished.)
+    const auto here = [](const desktopupdate::Status& s) { return mediaops::canOpenShares() && !desktopupdate::busy(s.state.state_); };
+    const auto was = state();
+    if (here(was)) return 0;
+    if (install && !desktopupdate::busy(was.state.state_)) {
+        if (!administrator()) { why = "Only an administrator can install it."; return ECANCELED; }
+        const std::string made_up = or_("FBX_SHARES_HELPER", "");
+        before = was.pid;
+        began = ::time(nullptr);
+        if (!made_up.empty()) aside([made_up] { (void)spawnArgvStatus({made_up, "shares"}); });
+        const int rc = made_up.empty() ? runPrivilegedOp(privops::kSharesInstall, "1") : 0;
+        if (rc != 0) began = 0;
+        why = rc == 0 ? ""
+            : rc == kBrokerUnreachable ? "The system service (xsessiond) isn't running."
+            : rc == -EINVAL ? "The system service is an older version. Restart the computer, then try again."
+            : rc == -EBUSY ? "An update is being installed. Try again when it has finished."
+            : rc == -ENEEDAUTH ? "Only an administrator can install it."
+            : "The updater couldn't be started. Install FreeBSD-X from its package.";
+        return rc == 0 ? EINPROGRESS : ECANCELED;
+    }
+    for (int tenth = 0;; ++tenth) {
+        const auto now = state();
+        if (here(now)) return 0;
+        const auto& st = now.state;
+        const int64_t asked = began;
+        const bool last = asked && now.pid == before;       // (what's said is of the time before)
+        if (!desktopupdate::busy(st.state_) && !(last && ::time(nullptr) - asked < 15)) {
+            if (!asked || last) { why = "It was interrupted. Try again."; return ENOENT; }
+            why.assign(st.note_, ::strnlen(st.note_, sizeof(st.note_)));
+            if (why.empty()) why = "It was installed, but isn't where the desktop looks for it.";
+            return ECANCELED;
+        }
+        if (tenth >= 15) return EINPROGRESS;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
 
 void PkgUpdatesService::handleMessage(const shared::XBusMessage& msg,
                                       std::shared_ptr<IpcSocket> client) noexcept {
