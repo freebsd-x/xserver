@@ -54,9 +54,5 @@ TEST(InfraShares, ArgumentValidation) {
     EXPECT_FALSE(validSharePath("export"));
     EXPECT_FALSE(validSharePath("/export/../etc"));
     EXPECT_FALSE(validSharePath("/a b"));
-    EXPECT_TRUE(validUser(""));
-    EXPECT_TRUE(validUser("wheel"));
-    EXPECT_FALSE(validUser("-N"));
-    EXPECT_FALSE(validUser("me@nas"));
 }
 

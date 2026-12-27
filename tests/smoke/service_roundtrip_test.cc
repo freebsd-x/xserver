@@ -2306,8 +2306,8 @@ TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
     EXPECT_EQ(mount("-oexec", "/x", "/tmp", "", 1, 0x6e100001), static_cast<uint32_t>(EINVAL));
     EXPECT_EQ(mount("nas", "/../etc", "/tmp", "", 1, 0x6e100002), static_cast<uint32_t>(EINVAL));
     (void)told();
-    EXPECT_EQ(mount("nas", "media", "/tmp", "secret", 0, 0x6e100003), static_cast<uint32_t>(ENOTSUP));
-    EXPECT_TRUE(told().starts_with("The folder isn't connected A password can't be used from here."));
+    EXPECT_EQ(mount("nas", "/media", "/tmp", "", 0, 0x6e100003), static_cast<uint32_t>(ENOTSUP));   // (SMB)
+    EXPECT_TRUE(told().starts_with("The folder isn't connected Folders shared by Windows"));
     uint32_t st = mount("nas", "/export", (home_ + "/no-such-dir").c_str(), "", 1, 0x6e100004);
     EXPECT_TRUE(st == static_cast<uint32_t>(EPERM) || st == static_cast<uint32_t>(ENOTDIR)) << st;
 

@@ -80,26 +80,17 @@ std::string ownedMountpoint(std::string mp) {
 }
 
 uint32_t startMount(const shared::NetworkShareMountRequest& r) {
-    std::string host = wireString(r.host_), share = wireString(r.share_), user = wireString(r.user_);
-    if (r.protocol_ == infra::kSmb && !share.empty() && share[0] != '/') share = "/" + share;
-    if (!infra::validHost(host) || !infra::validSharePath(share) || !infra::validUser(user) ||
-        r.protocol_ > infra::kNfs)
-        return EINVAL;
-    if (r.protocol_ == infra::kSmb && r.password_[0]) {
-        LOG_WARN("NetworkShareService: SMB passwords go in ~/.nsmbrc (mount_smbfs -N), not the form");
-        return ENOTSUP;
-    }
+    // (Not Windows's: FreeBSD's own only knows SMB1, which isn't safe. Files opens those, net_shares.h.)
+    if (r.protocol_ != infra::kNfs) return ENOTSUP;
+    const std::string host = wireString(r.host_), share = wireString(r.share_);
+    if (!infra::validHost(host) || !infra::validSharePath(share)) return EINVAL;
     if (!userMountAllowed()) {
         LOG_WARN("NetworkShareService: mounting as a user needs vfs.usermount=1");
         return EPERM;
     }
     std::string mp = ownedMountpoint(r.mountpoint_);
     if (mp.empty()) return ENOTDIR;
-    std::vector<std::string> argv;
-    if (r.protocol_ == infra::kNfs)
-        argv = {"/sbin/mount_nfs", "-o", "noresvport,nosuid,soft,retrycnt=1", host + ":" + share, mp};
-    else
-        argv = {"/usr/sbin/mount_smbfs", "-N", "//" + (user.empty() ? "GUEST" : user) + "@" + host + share, mp};
+    std::vector<std::string> argv{"/sbin/mount_nfs", "-o", "noresvport,nosuid,soft,retrycnt=1", host + ":" + share, mp};
     LOG_INFO("NetworkShareService: mounting {} on {}", argv[argv.size() - 2], mp);
     runInBackground(std::move(argv), "com.freebsdx.NetworkShare",
                     static_cast<uint32_t>(shared::NetworkShareMountOpcode::ShareChanged),
@@ -120,10 +111,10 @@ uint32_t startUnmount(uint32_t share_id) {
 
 const char* whyNotMounted(uint32_t why) {
     switch (why) {
-    case ENOTSUP: return "A password can't be used from here. Put it in the file .nsmbrc in your home folder.";
+    case ENOTSUP: return "Folders shared by Windows or a network disk are opened in Files.";
     case EPERM:   return "FreeBSD lets only root do it. An administrator can allow it, by setting vfs.usermount to 1.";
     case ENOTDIR: return "The folder to show it in must be there already, and be yours.";
-    default:      return "Check the names of the computer, the folder and the user.";
+    default:      return "Check the names of the computer and the folder.";
     }
 }
 

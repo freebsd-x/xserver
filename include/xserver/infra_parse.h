@@ -121,8 +121,5 @@ inline bool validSharePath(std::string_view p) {
     if (p.find("/../") != std::string_view::npos || p.ends_with("/..")) return false;
     return detail::charsIn(p, "._-/");
 }
-inline bool validUser(std::string_view u) {
-    return u.size() <= 31 && (u.empty() || u[0] != '-') && detail::charsIn(u, "._-");
-}
 
 }  // namespace fbx::xserver::infra
