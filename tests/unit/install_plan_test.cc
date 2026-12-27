@@ -317,6 +317,7 @@ TEST(InstallPlan, TheGraphicsDriver) {
     a.drivers = driversFor(0x8086, 0x5917);
     EXPECT_TRUE(problems(a, disks()).empty());
     EXPECT_NE(file("/etc/rc.conf").find("kld_list=\"xdrm xdrm_intel xdrm_fb\""), std::string::npos);
+    EXPECT_NE(file("/etc/rc.conf").find("freebsdx_wifi_enable=\"YES\""), std::string::npos);     // (or no Wi-Fi at all)
     EXPECT_NE(file("/boot/loader.conf").find("hw.xdrm_intel.gt=\"1\""), std::string::npos);
     EXPECT_NE(file("/boot/loader.conf").find("zfs_load"), std::string::npos);
 }

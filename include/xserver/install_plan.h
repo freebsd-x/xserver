@@ -338,6 +338,7 @@ inline std::vector<Step> plan(const Answers& a) {
     for (const auto& k : a.drivers) klds += (klds.empty() ? "" : " ") + k;
     write("/etc/rc.conf", "hostname=\"" + a.hostname + "\"\n"
                           "ifconfig_DEFAULT=\"DHCP\"\nbackground_dhclient=\"YES\"\n"
+                          "freebsdx_wifi_enable=\"YES\"\n"
                           "zfs_enable=\"YES\"\nkld_list=\"" + klds + "\"\n"
                           "ntpd_enable=\"YES\"\nntpd_sync_on_start=\"YES\"\n"
                           "xsessiond_enable=\"YES\"\nxsessiond_desktop=\"YES\"\n"
@@ -372,7 +373,7 @@ inline std::vector<Step> plan(const Answers& a) {
         run({"/bin/mkdir", "-p", at + "/var/run/dhclient", at + "/var/run/wpa_supplicant", at + "/var/run/ppp", at + "/var/run/dbus"});
         write("/mnt/etc/fstab", "/dev/gpt/fbx-recovery\t/\tufs\trw,noatime\t1\t1\ntmpfs\t/tmp\ttmpfs\trw,mode=1777\t0\t0\n");
         write("/mnt/boot/loader.conf", "vfs.root.mountfrom=\"ufs:/dev/gpt/fbx-recovery\"\n");
-        write("/mnt/etc/rc.conf", "hostname=\"recovery\"\nifconfig_DEFAULT=\"DHCP\"\nbackground_dhclient=\"YES\"\n"
+        write("/mnt/etc/rc.conf", "hostname=\"recovery\"\nifconfig_DEFAULT=\"DHCP\"\nbackground_dhclient=\"YES\"\nfreebsdx_wifi_enable=\"YES\"\n"
                                   "kld_list=\"" + klds + "\"\nsendmail_enable=\"NONE\"\n"
                                   "xsessiond_enable=\"YES\"\nxsessiond_desktop=\"YES\"\n"
                                   "xsessiond_compositor=\"/usr/local/bin/freebsdx\"\nxsessiond_autologin=\"live\"\n");

@@ -1,0 +1,62 @@
+#!/bin/sh
+#
+# PROVIDE: freebsdx_wifi
+# REQUIRE: netif devmatch
+# BEFORE: xsessiond
+# KEYWORD: nojail
+#
+# Wi-Fi without anybody editing rc.conf. FreeBSD finds an adapter (iwm0) but makes no
+# interface of it (wlan0) unless rc.conf says so, and joins nothing without
+# /etc/wpa_supplicant.conf. For each adapter rc.conf says nothing of, both are made here, the
+# first time it's seen; what's there already is never changed. On the installer's systems
+# (freebsdx_wifi_enable="YES"): a FreeBSD that's set up by hand is its owner's.
+
+. /etc/rc.subr
+
+name="freebsdx_wifi"
+desc="Set up Wi-Fi adapters that nobody has set up"
+rcvar="freebsdx_wifi_enable"
+start_cmd="freebsdx_wifi_start"
+stop_cmd=":"
+
+# (A test's own: where /etc and /var are, the adapters, and what starts an interface.)
+: ${FBX_WIFI_ROOT:=} ${FBX_WIFI_NETIF:="/etc/rc.d/netif quietstart"}
+
+fbx_rc() { sysrc ${FBX_WIFI_ROOT:+-f "$FBX_WIFI_ROOT/etc/rc.conf"} "$@"; }
+
+# Where the computer is, by its time zone: which channels may be used. Only a country the
+# system knows, or the interface couldn't be made at all.
+fbx_country() {
+    local zone cc
+    zone=$(cat "$FBX_WIFI_ROOT/var/db/zoneinfo" 2>/dev/null)
+    cc=$(awk -v z="$zone" '$3 == z { print $1; exit }' /usr/share/zoneinfo/zone.tab 2>/dev/null)
+    [ -n "$cc" ] && grep -q "<country id=\"$cc\">" /etc/regdomain.xml && echo "country $cc"
+}
+
+freebsdx_wifi_start() {
+    local dev n country made
+    set -- ${FBX_WIFI_DEVICES-$(sysctl -n net.wlan.devices 2>/dev/null)}
+    [ $# -gt 0 ] || return 0
+    # Read by wpa_supplicant, written by xsessiond: the networks' passwords will be in it. Its
+    # socket is for whoever has a desktop here (group video: account_ops.h).
+    if [ ! -e "$FBX_WIFI_ROOT/etc/wpa_supplicant.conf" ]; then
+        ( umask 077
+          printf 'ctrl_interface=/var/run/wpa_supplicant\nctrl_interface_group=video\n' > "$FBX_WIFI_ROOT/etc/wpa_supplicant.conf" )
+    fi
+    made=""
+    for dev; do
+        case $dev in *[!a-z0-9]*) continue ;; esac
+        [ -z "$(fbx_rc -n -i "wlans_$dev" 2>/dev/null)" ] || continue
+        n=0
+        while fbx_rc -a 2>/dev/null | grep -qE "^(ifconfig_wlan$n:|wlans_[a-z0-9]*:.*wlan$n( |\$))"; do n=$((n + 1)); done
+        country=$(fbx_country)
+        fbx_rc "ifconfig_wlan$n=WPA DHCP" ${country:+"create_args_wlan$n=$country"} "wlans_$dev=wlan$n" > /dev/null || continue
+        made="$made wlan$n"
+    done
+    # (netif had its turn before rc.conf said this.)
+    for dev in $made; do echo "Wi-Fi: $dev"; $FBX_WIFI_NETIF "$dev"; done
+}
+
+load_rc_config $name
+: ${freebsdx_wifi_enable:="NO"}
+run_rc_command "$1"
