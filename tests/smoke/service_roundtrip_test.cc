@@ -1926,74 +1926,67 @@ TEST_F(ServiceRoundtrip, FocusModeExpiredSessionAutoClears) {
     EXPECT_EQ(st.active_, 0u) << "a timed session past its end auto-expires";
 }
 
-TEST_F(ServiceRoundtrip, RefreshRateReportsSupportedAndRejectsUnsupported) {
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.RefreshRate",
-                              static_cast<uint32_t>(RefreshRateOpcode::GetRate), 0x52000001);
-    RefreshRateService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.RefreshRate",
-                                static_cast<uint32_t>(RefreshRateOpcode::GetRate), 0x52000001);
-    RefreshRateState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_NE(st.supported_mask_ & 0x1u, 0u) << "60 Hz is always supported";
+TEST_F(ServiceRoundtrip, RefreshRateGoesBackUnlessItsKept) {
+    using namespace std::chrono_literals;
+    std::vector<uint32_t> rates{60, 144, 165};
+    uint32_t now = 60, tid = 0x52000001;
+    bool takes = true;
+    auto start = [&] {
+        RefreshRateService::init({.rates = [&] { return rates; }, .current = [&] { return now; },
+                                  .apply = [&](uint32_t hz) { if (takes) now = hz; return takes; }});
+    };
+    auto ask = [&](RefreshRateOpcode op, uint32_t hz = 0) {
+        auto p = makePipe();
+        RefreshRateRequest req{}; req.hz_ = hz;
+        XBusMessage m = makeReq("com.freebsdx.RefreshRate", static_cast<uint32_t>(op), ++tid, &req, sizeof(req));
+        RefreshRateService::handleMessage(m, p.svc);
+        XBusMessage rep = recvReply(p.peer, "com.freebsdx.RefreshRate", static_cast<uint32_t>(op), tid);
+        RefreshRateState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
+        return st;
+    };
+    const auto later = [] { return std::chrono::steady_clock::now() + std::chrono::seconds(kRefreshRateKeepSecs + 1); };
+    start();
+    auto st = ask(RefreshRateOpcode::GetRate);
     EXPECT_EQ(st.current_hz_, 60u);
+    ASSERT_EQ(st.count_, 3u);
+    EXPECT_EQ(st.rates_[2], 165u);
+    EXPECT_EQ(ask(RefreshRateOpcode::SetRate, 240).current_hz_, 60u);          // not one of its own
 
-    // Attempt an unsupported rate → stays at a supported one.
-    RefreshRateRequest req{}; req.hz_ = 240;
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.RefreshRate",
-                              static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000002,
-                              &req, sizeof(req));
-    RefreshRateService::handleMessage(set, p.svc);
-    XBusMessage sr = recvReply(p.peer, "com.freebsdx.RefreshRate",
-                               static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000002);
-    std::memcpy(&st, sr.payload_, sizeof(st));
-    EXPECT_EQ(st.current_hz_, 60u) << "unsupported 240 Hz rejected, stays 60";
-}
+    // Nobody keeps it: back, and not before the time is up; nothing saved.
+    EXPECT_EQ(ask(RefreshRateOpcode::SetRate, 144).back_to_hz_, 60u);
+    RefreshRateService::poll();
+    EXPECT_EQ(now, 144u);
+    EXPECT_EQ(ask(RefreshRateOpcode::SetRate, 165).back_to_hz_, 60u);          // (another tried: still the kept one)
+    takes = false;                                                             // (a text console has the screen)
+    RefreshRateService::poll(later());
+    EXPECT_EQ(now, 165u);
+    takes = true;
+    RefreshRateService::poll(later() + 4s);
+    EXPECT_EQ(now, 60u);
+    EXPECT_EQ(ask(RefreshRateOpcode::KeepRate).back_to_hz_, 0u);               // too late to keep
+    EXPECT_EQ(ConfigService::get("display.refresh_hz", ""), "");
 
-TEST_F(ServiceRoundtrip, RefreshRateAppliesSupportedViaHook) {
-    // Advertise 60+120 and record the modeset hook.
-    int applied_hz = 0;
-    RefreshRateService::init(0b0011u, [&applied_hz](uint32_t hz) { applied_hz = hz; return true; });
+    // Kept: it stays, and is there at the next start.
+    ask(RefreshRateOpcode::SetRate, 144);
+    EXPECT_EQ(ask(RefreshRateOpcode::KeepRate).back_to_hz_, 0u);
+    RefreshRateService::poll(later());
+    EXPECT_EQ(now, 144u);
+    now = 60;
+    start();
+    EXPECT_EQ(now, 144u);
 
-    // 120 is supported → hook fires, state reflects it.
-    RefreshRateRequest req{}; req.hz_ = 120;
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.RefreshRate",
-                              static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000101,
-                              &req, sizeof(req));
-    RefreshRateService::handleMessage(set, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.RefreshRate",
-                                static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000101);
-    RefreshRateState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(applied_hz, 120) << "supported rate drives the modeset hook";
-    EXPECT_EQ(st.current_hz_, 120u);
-
-    // 240 not in the mask → hook not called, stays 120.
-    applied_hz = 0;
-    RefreshRateRequest bad{}; bad.hz_ = 240;
-    auto p2 = makePipe();
-    XBusMessage set2 = makeReq("com.freebsdx.RefreshRate",
-                               static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000102,
-                               &bad, sizeof(bad));
-    RefreshRateService::handleMessage(set2, p2.svc);
-    (void)recvReply(p2.peer, "com.freebsdx.RefreshRate",
-                    static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000102);
-    EXPECT_EQ(applied_hz, 0) << "unsupported rate never reaches the hook";
-
-    // A failing modeset (hook returns false) must not persist the change.
-    RefreshRateService::init(0b0011u, [](uint32_t) { return false; });
-    RefreshRateRequest r3{}; r3.hz_ = 60;
-    auto p3 = makePipe();
-    XBusMessage set3 = makeReq("com.freebsdx.RefreshRate",
-                               static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000103,
-                               &r3, sizeof(r3));
-    RefreshRateService::handleMessage(set3, p3.svc);
-    XBusMessage rep3 = recvReply(p3.peer, "com.freebsdx.RefreshRate",
-                                 static_cast<uint32_t>(RefreshRateOpcode::SetRate), 0x52000103);
-    std::memcpy(&st, rep3.payload_, sizeof(st));
-    EXPECT_EQ(st.current_hz_, 120u) << "failed modeset keeps the previous rate";
-
-    RefreshRateService::init(0x1u, nullptr);   // reset to default for other tests
+    // Going back by hand asks nothing; a screen that can't, or one without the saved rate, is left alone.
+    ask(RefreshRateOpcode::SetRate, 60);
+    EXPECT_EQ(ask(RefreshRateOpcode::SetRate, 144).back_to_hz_, 0u);
+    takes = false;
+    EXPECT_EQ(ask(RefreshRateOpcode::SetRate, 60).back_to_hz_, 0u);
+    EXPECT_EQ(now, 144u);
+    takes = true;
+    rates = {60}; now = 60;
+    start();
+    EXPECT_EQ(now, 60u);
+    ConfigService::set("display.refresh_hz", "");
+    RefreshRateService::init({});
 }
 
 // ── Gesture / AccessibilitySettings ────────────────────────────────────

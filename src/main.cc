@@ -1198,12 +1198,6 @@ int main(int argc, char** argv) {
                          .delay = std::chrono::milliseconds(std::clamp(s.slow_keys_delay_ms_, 50u, 2000u))};
         g_scene_dirty = true;
     });
-    // Refresh rate: advertise the primary output's real supported modes and apply
-    // a requested rate via a DRM modeset.
-    RefreshRateService::init(drm_ptr ? drm_ptr->supportedRefreshMask(0) : 0x1u,
-        [drm_ptr](uint32_t hz) {
-            return drm_ptr && drm_ptr->setRefreshRate(0, hz).has_value();
-        });
     // Colour pipeline: ColorFilter (colour-blindness/monochrome) and NightLight
     // (warm tint) both drive the single CRTC CTM, so compose them instead of
     // letting the last writer clobber the other. Each service updates its own
@@ -1340,6 +1334,13 @@ int main(int argc, char** argv) {
         }
 
 
+        // The primary screen's refresh rate: its own rates, and a modeset to one.
+        RefreshRateService::init({
+            .rates = [drm_ptr] { return drm_ptr->refreshRates(0); },
+            .current = [drm_ptr] { return drm_ptr->outputs().empty() ? 0u : drm_ptr->outputs()[0].mode.refresh_rate_; },
+            .apply = [drm_ptr](uint32_t hz) { return drm_ptr->setRefreshRate(0, hz).has_value(); },
+        });
+
         // Upload the hardware cursor scaled to the primary output's DPI.
         (void)drm->initCursor(window_stack.getOutputScale(0) * g_cursor_size_factor);
 
@@ -1383,6 +1384,15 @@ int main(int argc, char** argv) {
         DisplayScaleService::init([](uint32_t pct) {   // the saved one, as on a real screen
             DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(pct) / 100.0f);
         });
+        // (FBX_TEST_REFRESH="60 144": a screen with these rates, for the tests; at the first of them.)
+        if (const char* test = std::getenv("FBX_TEST_REFRESH")) {
+            static std::vector<uint32_t> rates;
+            std::istringstream in(test);
+            for (uint32_t hz; in >> hz;) rates.push_back(hz);
+            static uint32_t now = rates.empty() ? 0 : rates.front();
+            RefreshRateService::init({.rates = [] { return rates; }, .current = [] { return now; },
+                                      .apply = [](uint32_t hz) { now = hz; return true; }});
+        }
         if (headless_scale_pct != 100)
             DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(headless_scale_pct) / 100.0f);
 
@@ -1607,6 +1617,7 @@ int main(int argc, char** argv) {
         tend_shell();
         ClockService::tick();
         CalendarService::pollReminders();
+        RefreshRateService::poll();     // one nobody kept goes back
         PrintService::poll();           // how printing went
         NotificationService::sayTold(); // what couldn't be done
     });

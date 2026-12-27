@@ -82,6 +82,8 @@ public:
     std::expected<void, std::error_code> rescan() noexcept;
 
     ConnectorInfo getNativeResolution(uint32_t connector_id) noexcept;
+    [[nodiscard]] int startMode(const drmModeConnector& conn) const noexcept;
+    std::map<uint32_t, uint32_t> chosen_hz_;             // connector → the rate chosen for it
 
     [[nodiscard]] drmModeAtomicReqPtr allocateAtomicReq() const noexcept;
     [[nodiscard]] bool commitAtomic(drmModeAtomicReqPtr req, uint32_t flags, void* user_data) noexcept;
@@ -132,12 +134,10 @@ public:
     [[nodiscard]] bool isVrrCapable(size_t output_idx) const noexcept;
     [[nodiscard]] std::expected<void, std::error_code> setVrrEnabled(size_t output_idx, bool enable) noexcept;
 
-    // Refresh rate (com.freebsdx.RefreshRate). supportedRefreshMask: bitmask of
-    // {bit0=60,bit1=120,bit2=144,bit3=240} Hz modes this output offers at its
-    // current resolution (always includes 60 as a floor). setRefreshRate: modeset
-    // to a same-resolution mode at the requested Hz (ALLOW_MODESET atomic commit);
-    // fails cleanly if no such mode exists.
-    [[nodiscard]] uint32_t supportedRefreshMask(size_t output_idx) noexcept;
+    // Refresh rate (com.freebsdx.RefreshRate). refreshRates: those this output offers
+    // at its size, slowest first. setRefreshRate: a modeset to one of them, kept for
+    // this connector when the outputs are enabled again; fails cleanly without such a mode.
+    [[nodiscard]] std::vector<uint32_t> refreshRates(size_t output_idx) noexcept;
     [[nodiscard]] std::expected<void, std::error_code> setRefreshRate(size_t output_idx, uint32_t hz) noexcept;
 
     // Colour transform (com.freebsdx.ColorFilter): set the CRTC's 3x3 CTM from a

@@ -1,4 +1,5 @@
 #include "xserver/drm_device.h"
+#include "xserver/refresh_rates.h"
 #include <poll.h>
 #include "xserver/console_screen.h"
 #include "xserver/cursor_glyphs.h"
@@ -338,13 +339,30 @@ std::expected<void, std::error_code> DrmDevice::rescan() noexcept {
     return discoverResources();
 }
 
+// The connector's modes, as refresh_rates.h takes them.
+static std::vector<refresh::Mode> modesOf(const drmModeConnector& conn) {
+    std::vector<refresh::Mode> v;
+    for (int i = 0; i < conn.count_modes; ++i) {
+        const auto& m = conn.modes[i];
+        v.push_back({m.hdisplay, m.vdisplay, m.vrefresh, (m.flags & DRM_MODE_FLAG_INTERLACE) != 0});
+    }
+    return v;
+}
+
+// The preferred mode; at the rate chosen for this connector, if its screen has that.
+int DrmDevice::startMode(const drmModeConnector& conn) const noexcept {
+    const auto chosen = chosen_hz_.find(conn.connector_id);
+    if (chosen == chosen_hz_.end() || conn.count_modes == 0) return 0;
+    return std::max(0, refresh::find(modesOf(conn), conn.modes[0].hdisplay, conn.modes[0].vdisplay, chosen->second));
+}
+
 ConnectorInfo DrmDevice::getNativeResolution(uint32_t connector_id) noexcept {
     ConnectorInfo info{1920, 1080, 60, false};
     drmModeConnector* conn = drmModeGetConnector(fd_.get(), connector_id);
     if (!conn) return info;
     if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0) {
         info.connected_ = true;
-        info.width_ = conn->modes[0].hdisplay; info.height_ = conn->modes[0].vdisplay; info.refresh_rate_ = conn->modes[0].vrefresh;
+        info.width_ = conn->modes[0].hdisplay; info.height_ = conn->modes[0].vdisplay; info.refresh_rate_ = conn->modes[startMode(*conn)].vrefresh;
         std::cout << "[xserver] Monitor Detected: " << info.width_ << "x" << info.height_ << "@" << info.refresh_rate_ << "Hz\n";
     }
     drmModeFreeConnector(conn);
@@ -561,11 +579,11 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
         // won't do, another size say, ours then).
         uint32_t kept_fb = 0;
         if (auto h = handed_.find(out.crtc_id); h != handed_.end()) { kept_fb = h->second; handed_.erase(h); }
-        // Create mode blob from the connector's preferred mode.
+        // Create mode blob from the connector's preferred mode, at the rate chosen for it.
         uint32_t mode_blob_id = 0;
         drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);
         if (conn && conn->count_modes > 0) {
-            if (drmModeCreatePropertyBlob(fd_.get(), &conn->modes[0],
+            if (drmModeCreatePropertyBlob(fd_.get(), &conn->modes[startMode(*conn)],
                                           sizeof(drmModeModeInfo), &mode_blob_id) != 0) {
                 std::cerr << "[xserver] Failed to create Mode Blob for connector "
                           << out.connector_id << "\n";
@@ -631,33 +649,14 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
     return {};
 }
 
-// Map a vrefresh value to the RefreshRate bit index {60→0,120→1,144→2,240→3},
-// with ±1 Hz tolerance (DRM reports e.g. 59/60, 143/144); -1 if not a known step.
-static int refreshBit(uint32_t hz) noexcept {
-    if (hz >= 59  && hz <= 61)  return 0;
-    if (hz >= 119 && hz <= 121) return 1;
-    if (hz >= 143 && hz <= 145) return 2;
-    if (hz >= 239 && hz <= 241) return 3;
-    return -1;
-}
-
-uint32_t DrmDevice::supportedRefreshMask(size_t output_idx) noexcept {
-    if (output_idx >= outputs_.size()) return 0x1;
+std::vector<uint32_t> DrmDevice::refreshRates(size_t output_idx) noexcept {
+    if (output_idx >= outputs_.size()) return {};
     const auto& out = outputs_[output_idx];
-    uint32_t mask = 0;
     drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);
-    if (conn) {
-        for (int i = 0; i < conn->count_modes; ++i) {
-            // Only count modes at the current resolution.
-            if (conn->modes[i].hdisplay == out.mode.width_ &&
-                conn->modes[i].vdisplay == out.mode.height_) {
-                int b = refreshBit(conn->modes[i].vrefresh);
-                if (b >= 0) mask |= (1u << b);
-            }
-        }
-        drmModeFreeConnector(conn);
-    }
-    return mask == 0 ? 0x1u : mask;   // 60 Hz floor
+    if (!conn) return {};
+    auto rates = refresh::offered(modesOf(*conn), out.mode.width_, out.mode.height_);
+    drmModeFreeConnector(conn);
+    return rates;
 }
 
 std::expected<void, std::error_code> DrmDevice::setRefreshRate(size_t output_idx, uint32_t hz) noexcept {
@@ -668,13 +667,7 @@ std::expected<void, std::error_code> DrmDevice::setRefreshRate(size_t output_idx
     drmModeConnector* conn = drmModeGetConnector(fd_.get(), out.connector_id);
     if (!conn) return std::unexpected(std::make_error_code(std::errc::io_error));
 
-    // Find a mode at the current resolution with the requested refresh (±1 Hz).
-    int found = -1;
-    for (int i = 0; i < conn->count_modes; ++i) {
-        const auto& m = conn->modes[i];
-        if (m.hdisplay == out.mode.width_ && m.vdisplay == out.mode.height_ &&
-            m.vrefresh + 1 >= hz && m.vrefresh <= hz + 1) { found = i; break; }
-    }
+    const int found = refresh::find(modesOf(*conn), out.mode.width_, out.mode.height_, hz);
     if (found < 0) {
         drmModeFreeConnector(conn);
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
@@ -711,6 +704,7 @@ std::expected<void, std::error_code> DrmDevice::setRefreshRate(size_t output_idx
     drmModeDestroyPropertyBlob(fd_.get(), blob);
     if (!success) return std::unexpected(std::make_error_code(std::errc::io_error));
     out.mode.refresh_rate_ = chosen_hz;
+    chosen_hz_[out.connector_id] = chosen_hz;            // (when the outputs are enabled again, too)
     return {};
 }
 

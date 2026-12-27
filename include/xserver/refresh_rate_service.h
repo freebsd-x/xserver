@@ -1,20 +1,30 @@
 #pragma once
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
-#include <memory>
+#include <chrono>
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <vector>
+
 namespace fbx::xserver {
-// com.freebsdx.RefreshRate — primary-display refresh rate. The real DRM mode mask
-// and an apply hook (a modeset) are supplied by init(); GetRate reports the live
-// supported set, SetRate performs the modeset via the hook and persists on success.
+
+// com.freebsdx.RefreshRate — the primary screen's refresh rate. A new one goes back
+// by itself unless it's kept in time (protocol/display.h); only a kept one is saved.
 class RefreshRateService {
 public:
-    // supported_mask: bits {0=60,1=120,2=144,3=240} this display offers.
-    // apply(hz) performs the modeset and returns true on success. Pass {} / nullptr
-    // to fall back to the 60 Hz floor with no real switching.
-    static void init(uint32_t supported_mask, std::function<bool(uint32_t)> apply) noexcept;
+    struct Hooks {
+        std::function<std::vector<uint32_t>()> rates;    // the screen's, now (another may be plugged in)
+        std::function<uint32_t()>              current;
+        std::function<bool(uint32_t)>          apply;    // whether the screen took it
+    };
+    // Applies the saved rate, where the screen has it.
+    static void init(Hooks hooks) noexcept;
+    // Once a second: goes back when nobody kept it.
+    static void poll(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept;
 
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
+
 }  // namespace fbx::xserver

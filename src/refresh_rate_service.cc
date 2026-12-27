@@ -1,81 +1,101 @@
 #include "xserver/refresh_rate_service.h"
+#include "shared/logger.h"
 #include "xserver/config_service.h"
-#include <cstring>
-#include <cstdlib>
-#include <string>
-#include <functional>
-namespace fbx::xserver {
-void BroadcastXBusMessage(const shared::XBusMessage&);
-namespace {
-constexpr const char* kService = "com.freebsdx.RefreshRate";
-constexpr const char* kKey     = "display.refresh_hz";
-uint32_t g_supported_mask = 0x1;          // real mask supplied by init()
-std::function<bool(uint32_t)> g_apply;    // performs the modeset; returns success
+#include "xserver/xbus_reply.h"
 
-// Bit index for a rate, or -1 if not one of the known steps.
-int rateBit(uint32_t hz) {
-    switch (hz) { case 60: return 0; case 120: return 1; case 144: return 2; case 240: return 3; }
-    return -1;
-}
-bool supported(uint32_t hz) {
-    int b = rateBit(hz);
-    return b >= 0 && (g_supported_mask & (1u << b));
-}
-uint32_t currentHz() {
-    std::string v = ConfigService::get(kKey, "60");
-    uint32_t hz = 60;
-    try { hz = static_cast<uint32_t>(std::stoul(v)); } catch (...) { hz = 60; }
-    return supported(hz) ? hz : 60u;
-}
-shared::RefreshRateState build() {
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+
+namespace fbx::xserver {
+
+namespace {
+
+using namespace svc;
+using Clock = std::chrono::steady_clock;
+using O     = shared::RefreshRateOpcode;
+
+constexpr const char* kName = "com.freebsdx.RefreshRate";
+constexpr const char* kKey  = "display.refresh_hz";
+
+RefreshRateService::Hooks g_screen;
+uint32_t                  g_back_to = 0;   // the rate before, while the new one isn't kept
+Clock::time_point         g_until;
+
+std::vector<uint32_t> rates() { return g_screen.rates ? g_screen.rates() : std::vector<uint32_t>{}; }
+uint32_t current() { return g_screen.current ? g_screen.current() : 0; }
+bool has(uint32_t hz) { return hz != 0 && std::ranges::contains(rates(), hz); }
+
+shared::RefreshRateState state() {
     shared::RefreshRateState st{};
-    st.current_hz_     = currentHz();
-    st.supported_mask_ = g_supported_mask;
+    st.current_hz_ = current();
+    st.back_to_hz_ = g_back_to;
+    for (uint32_t hz : rates())
+        if (st.count_ < std::size(st.rates_)) st.rates_[st.count_++] = hz;
     return st;
 }
-void send(std::shared_ptr<IpcSocket>& c, uint32_t tid, uint32_t op, const shared::RefreshRateState& st) {
-    if (!c) return;
-    shared::XBusMessage m{}; m.transaction_id_ = tid;
-    std::strncpy(m.service_name_, kService, sizeof(m.service_name_) - 1);
-    m.opcode_ = op; std::memcpy(m.payload_, &st, sizeof(st));
-    c->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+void changed() {
+    const auto st = state();
+    broadcast(kName, static_cast<uint32_t>(O::RateChanged), &st);
 }
-void bcast(const shared::RefreshRateState& st) {
-    shared::XBusMessage b{};
-    std::strncpy(b.service_name_, kService, sizeof(b.service_name_) - 1);
-    b.opcode_ = static_cast<uint32_t>(shared::RefreshRateOpcode::RateChanged);
-    std::memcpy(b.payload_, &st, sizeof(st)); BroadcastXBusMessage(b);
+
+void set(uint32_t hz) {
+    const uint32_t was = current();
+    if (hz == was || !has(hz)) return;
+    if (!g_screen.apply || !g_screen.apply(hz)) {
+        LOG_WARN("RefreshRateService: the screen didn't take {} Hz", hz);
+        return;
+    }
+    // (One tried after another goes back to the one that was kept, not to one nobody has seen work.)
+    const uint32_t kept = g_back_to ? g_back_to : was;
+    g_back_to = hz == kept ? 0 : kept;
+    g_until   = Clock::now() + std::chrono::seconds(shared::kRefreshRateKeepSecs);
+    LOG_INFO("RefreshRateService: {} Hz{}", hz, g_back_to ? ", if it's kept" : "");
+    changed();
 }
+
 }  // namespace
-void RefreshRateService::init(uint32_t supported_mask, std::function<bool(uint32_t)> apply) noexcept {
-    g_supported_mask = supported_mask ? supported_mask : 0x1u;
-    g_apply = std::move(apply);
-    // Re-apply the persisted rate if it is supported and differs from the current.
-    uint32_t hz = currentHz();
-    if (g_apply && hz != 60) g_apply(hz);
+
+void RefreshRateService::init(Hooks hooks) noexcept {
+    g_screen  = std::move(hooks);
+    g_back_to = 0;
+    const auto saved = static_cast<uint32_t>(std::strtoul(ConfigService::get(kKey, "0").c_str(), nullptr, 10));
+    if (has(saved) && saved != current() && g_screen.apply && !g_screen.apply(saved))
+        LOG_WARN("RefreshRateService: the screen didn't take the saved {} Hz", saved);
 }
+
+void RefreshRateService::poll(Clock::time_point now) noexcept {
+    if (!g_back_to || now < g_until) return;
+    if (has(g_back_to) && !(g_screen.apply && g_screen.apply(g_back_to))) {   // (another screen by now: its own)
+        g_until = now + std::chrono::seconds(3);         // (a text console has the screen, say: later, then)
+        return;
+    }
+    LOG_INFO("RefreshRateService: not kept, back to {} Hz", g_back_to);
+    g_back_to = 0;
+    changed();
+}
+
 void RefreshRateService::handleMessage(const shared::XBusMessage& msg,
                                        std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::RefreshRateOpcode;
     switch (static_cast<O>(msg.opcode_)) {
-    case O::GetRate:
-        send(client, msg.transaction_id_, static_cast<uint32_t>(O::GetRate), build());
-        break;
+    case O::GetRate: break;
     case O::SetRate: {
-        shared::RefreshRateRequest req{}; std::memcpy(&req, msg.payload_, sizeof(req));
-        if (supported(req.hz_)) {
-            // Perform the modeset (no hook in tests → treat as accepted); persist +
-            // broadcast only when it actually took.
-            bool ok = g_apply ? g_apply(req.hz_) : true;
-            if (ok) {
-                ConfigService::set(kKey, std::to_string(req.hz_));
-                bcast(build());
-            }
-        }
-        send(client, msg.transaction_id_, static_cast<uint32_t>(O::SetRate), build());
+        shared::RefreshRateRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        set(req.hz_);
         break;
     }
-    default: break;
+    case O::KeepRate:
+        if (!g_back_to) break;                           // (too late, or nothing to keep)
+        g_back_to = 0;
+        ConfigService::set(kKey, std::to_string(current()));
+        changed();
+        break;
+    default: return;
     }
+    const auto st = state();
+    if (client) reply(msg, client, kName, msg.opcode_, &st);
 }
+
 }  // namespace fbx::xserver
