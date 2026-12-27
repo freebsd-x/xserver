@@ -8,7 +8,8 @@
 # (freebsd-x-kmod) where they're installed. Never from another
 # repository or an unsigned one, and never if it would remove a package.
 # And FreeBSD's own security updates, where FreeBSD itself is packages (as on a computer
-# installed from the stick), from FreeBSD's signed repository of this very release. A ZFS boot
+# installed from the stick), from FreeBSD's signed repository of this very release; or of the
+# next one, once FreeBSD-X was tried on it and says so (share/freebsdx/freebsd-releases). A ZFS boot
 # environment is made first, freebsdx-<old version>: choose it in the boot menu to
 # go back. The newest two are kept. The desktop isn't restarted.
 # When FreeBSD's loader is newer afterwards, so are its copies on the EFI partition, which
@@ -32,6 +33,7 @@ REPO=FreeBSD-X
 : "${FBX_UPDATE_RECOVERY:=}" "${FBX_UPDATE_RPKG:=}" "${FBX_UPDATE_BOOTED:=}"     # (a test's own: a folder for the partition, a pkg for it, when this system started)
 : "${FBX_UPDATE_NETS:=/etc/wpa_supplicant.conf}" "${FBX_UPDATE_ZPOOL:=zpool}"
 : "${FBX_UPDATE_RDONE:=/var/db/freebsdx-recovery-has}" "${FBX_UPDATE_RLOG:=/var/log/freebsdx-recovery.log}"
+: "${FBX_UPDATE_RELEASES:=/usr/local/share/freebsdx/freebsd-releases}" "${FBX_UPDATE_RUNNING:=}"
 umask 022
 export LC_ALL=C ASSUME_ALWAYS_YES=no
 old=""
@@ -40,6 +42,8 @@ sys=""         # FreeBSD: "" nothing newer (or not asked), available, installed,
 syswhy=""
 SYS_CAN="Security updates for FreeBSD can be installed."
 SYS_DID="Security updates for FreeBSD are installed. Restart the computer to use them."
+REL_CAN="A new release of FreeBSD can be installed."
+REL_DID="A new release of FreeBSD is installed. Restart the computer to use it."
 
 made=""
 rmnt=""        # where the recovery partition is mounted, while it is
@@ -127,7 +131,22 @@ tidy() {
 }
 
 # ── FreeBSD itself ────────────────────────────────────────────────────────────
-base() { $FBX_UPDATE_PKG -o REPOS_DIR="$FBX_UPDATE_BASE" "$@"; }
+basedir=""
+moving=""      # to another release: which one
+# (Its packages are for a newer kernel than the one that runs: that's the point.)
+base() { $FBX_UPDATE_PKG -o REPOS_DIR="$basedir" ${moving:+-o IGNORE_OSVERSION=yes} "$@"; }
+# The release to have: "15.3" if there's a newer one to move to, then the one that's here.
+releases() {
+    cur=${FBX_UPDATE_RUNNING:-$(freebsd-version -u)}
+    cur=${cur%%-*}
+    awk -v cur="$cur" '
+        BEGIN { split(cur, c, "."); best = c[2] + 0 }
+        /^[0-9]+\.[0-9]+[ \t]*$/ { split($1, r, "."); if (r[1] == c[1] && r[2] + 0 > best) best = r[2] + 0 }
+        END { if (best > c[2] + 0) print c[1] "." best }' "$FBX_UPDATE_RELEASES" 2>/dev/null
+    echo "$cur"
+}
+# The packages a plan would remove that aren't FreeBSD's own (a new release may split or drop one).
+foreign() { awk '/REMOVED:/ { on = 1; next } on && !/^[ \t]+[^ \t]/ { on = 0 } on && $1 !~ /^FreeBSD-/ { print $1 }'; }
 # What would be newer: "name: old -> new" lines. (pkg also likes to reinstall what's the
 # same version with another flag: that's no update.)
 newer() { sed -n 's/^[[:space:]]*\(FreeBSD-[^ :]*: [^ ]* -> [^ ]*\).*/\1/p'; }
@@ -139,17 +158,33 @@ look_system() {
     pkgcmd query %v FreeBSD-runtime > /dev/null 2>&1 || return 0
     old=$(installed)
     status "$1"
+    set -- $(releases)
+    if [ $# -gt 1 ]; then
+        moving=$1
+        look_release "$1" && { [ "$sys" != available ] || return 0; }
+        # (No such release after all, or nothing of it: this one's updates, then.)
+        echo "FreeBSD $1 can't be had now${syswhy:+: $syswhy}" >> "$FBX_UPDATE_LOG"
+        moving="" sys="" syswhy=""
+        shift
+    fi
+    look_release "$1"
+}
+look_release() {
     if [ -z "$FBX_UPDATE_BASE" ]; then
-        FBX_UPDATE_BASE=$(mktemp -d /var/run/freebsdx-base.XXXXXX) || { sysfail "There's no room to look for FreeBSD's updates."; return; }
-        made=$FBX_UPDATE_BASE
+        [ -n "$made" ] || made=$(mktemp -d /var/run/freebsdx-base.XXXXXX) || { made=""; sysfail "There's no room to look for FreeBSD's updates."; return; }
+        basedir=$made/$1
+        mkdir -p "$basedir" || { sysfail "There's no room to look for FreeBSD's updates."; return; }
         # As in /etc/pkg/FreeBSD.conf, where it's off; the system's own pkg isn't changed by this.
-        cat > "$FBX_UPDATE_BASE/base.conf" <<'C'
+        cat > "$basedir/base.conf" <<C
 FreeBSD-base: {
-  url: "pkg+https://pkg.FreeBSD.org/${ABI}/base_release_${VERSION_MINOR}",
+  url: "pkg+https://pkg.FreeBSD.org/\${ABI}/base_release_${1#*.}",
   mirror_type: "srv", signature_type: "fingerprints",
-  fingerprints: "/usr/share/keys/pkgbase-${VERSION_MAJOR}", enabled: yes
+  fingerprints: "/usr/share/keys/pkgbase-${1%.*}", enabled: yes
 }
 C
+    else
+        basedir=$FBX_UPDATE_BASE
+        [ ! -d "$FBX_UPDATE_BASE/$1" ] || basedir=$FBX_UPDATE_BASE/$1
     fi
     base update -f > "$FBX_UPDATE_LOG.list" 2>&1
     rc=$?
@@ -208,7 +243,11 @@ loader_renew() {
 }
 
 install_system() {
-    if echo "$sysplan" | grep -q 'REMOVED'; then
+    if [ -n "$moving" ]; then
+        SYS_CAN=$REL_CAN SYS_DID=$REL_DID
+        echo "Moving to FreeBSD $moving" >> "$FBX_UPDATE_LOG"
+    fi
+    if { [ -z "$moving" ] && echo "$sysplan" | grep -q 'REMOVED'; } || [ -n "$(echo "$sysplan" | foreign)" ]; then
         sysfail "FreeBSD's update would remove other packages, so it wasn't installed."; return
     fi
     restore_point "-$(date +%Y%m%d%H%M%S)" || { sysfail "A restore point couldn't be made, so nothing was installed."; return; }
@@ -223,6 +262,7 @@ install_system() {
 
 check() {
     look_system checking || true
+    [ -z "$moving" ] || SYS_CAN=$REL_CAN
     look checking
     if [ "$sys" = available ]; then status available "$SYS_CAN"
     elif [ -n "$new" ]; then status available
