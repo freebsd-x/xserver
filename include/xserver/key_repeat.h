@@ -79,4 +79,25 @@ private:
     Clock::time_point next_{};
 };
 
+// Whether a key's still held can be told only once what the keyboard said has been read. After
+// a pause (something kept the loop for a while) a key's release may be waiting, unread: no
+// repeat then, until the loop has gone round once more. (Once: a loop that's always this slow
+// still repeats, and has read everything there was in between.)
+class HeldForSure {
+public:
+    using Clock = KeyRepeat::Clock;
+    static constexpr std::chrono::milliseconds kPause{100};      // (it's asked every 16 ms)
+
+    [[nodiscard]] bool ask(Clock::time_point now) noexcept {
+        const bool paused = asked_ && now - *asked_ > kPause;
+        asked_ = now;
+        waited_ = paused && !waited_;
+        return !waited_;
+    }
+
+private:
+    std::optional<Clock::time_point> asked_;
+    bool waited_ = false;
+};
+
 } // namespace fbx::xserver

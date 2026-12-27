@@ -127,4 +127,27 @@ TEST(KeyRepeatTest, TheDelayAndRateCanBeSet) {
     EXPECT_TRUE(r.due(at(300)));
 }
 
+// A tap, and the loop kept from reading its release: not a held key.
+TEST(KeyRepeatTest, APauseIsntAHeldKey) {
+    KeyRepeat r;
+    HeldForSure sure;
+    EXPECT_TRUE(sure.ask(at(0)));
+    r.note(key(32, 1), at(10));                    // d
+    EXPECT_TRUE(sure.ask(at(16)));
+    EXPECT_FALSE(sure.ask(at(700)));               // (its release is still unread)
+    r.note(key(32, 0), at(701));
+    EXPECT_TRUE(sure.ask(at(716)));
+    EXPECT_FALSE(r.due(at(716)));
+}
+
+// Every round slow: a held key repeats all the same.
+TEST(KeyRepeatTest, ASlowLoopStillRepeats) {
+    KeyRepeat r;
+    HeldForSure sure;
+    r.note(key(14, 1), at(0));
+    int n = 0;
+    for (int t = 0; t <= 4000; t += 200) if (sure.ask(at(t)) && r.due(at(t))) ++n;
+    EXPECT_GE(n, 7);
+}
+
 }  // namespace fbx::xserver

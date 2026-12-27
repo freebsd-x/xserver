@@ -60,6 +60,9 @@ void acceptClient(CompositorContext& c);
 // compositor_frames.cc
 void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new);
 void gpuStopped();
+// A held key's repeats, and slow keys held long enough, as if typed. By the frame timer only:
+// once a round, with all that waited read in between (HeldForSure).
+void typeHeldKeys(CompositorContext& c);
 void renderTick(CompositorContext& c);
 void displayEvent(CompositorContext& c);
 // compositor_snap.cc: snap layouts, snap assist and snap groups (#38).

@@ -1661,6 +1661,7 @@ int main(int argc, char** argv) {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
         swapsOverdue();
         endsOverdue();
+        typeHeldKeys(ctx);
         renderTick(ctx);
         switchUserTick();
     });

@@ -273,6 +273,16 @@ static void followFullscreen(DrmDevice* drm) {
 }
 
 
+void typeHeldKeys(CompositorContext& c) {
+    if (!g_seat_active) return;
+    if (c.input) c.input->setKeyFilters(g_key_filters);          // (accessibility's: as set now)
+    static HeldForSure sure;
+    const auto now = fbx::xserver::KeyRepeat::Clock::now();
+    if (!sure.ask(now)) return;
+    if (auto again = g_key_repeat.due(now)) handleInput(c, *again);
+    if (c.input) for (auto& m : c.input->dueKeys()) handleInput(c, m);
+}
+
 void renderTick(CompositorContext& c) {
     c.tick_waits = false;
     [[maybe_unused]] auto& comp = c.comp;
@@ -302,13 +312,6 @@ void renderTick(CompositorContext& c) {
     }
     RebuildAndBroadcastWindowList(&window_stack);   // (if anything about them changed)
     if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
-    // A held key's repeat, as if typed (before anything here can wait on a frame).
-    if (auto again = g_key_repeat.due(fbx::xserver::KeyRepeat::Clock::now())) handleInput(c, *again);
-    // Accessibility key filters: as set now; slow keys held long enough, typed.
-    if (input) {
-        input->setKeyFilters(g_key_filters);
-        for (auto& m : input->dueKeys()) handleInput(c, m);
-    }
     if (comp->frameBusy()) return;   // the last one's still being drawn
     if (g_flip_pending) {
         // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
