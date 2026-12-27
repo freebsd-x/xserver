@@ -11,6 +11,8 @@
 # installed from the stick), from FreeBSD's signed repository of this very release. A ZFS boot
 # environment is made first, freebsdx-<old version>: choose it in the boot menu to
 # go back. The newest two are kept. The desktop isn't restarted.
+# When FreeBSD's loader is newer afterwards, so are its copies on the EFI partition, which
+# is what the computer's firmware starts.
 #
 # What happened is in /var/run/freebsdx-update (key=value lines), with pkg's own
 # words in /var/log/freebsdx-update.log.
@@ -23,6 +25,7 @@ REPO=FreeBSD-X
 : "${FBX_UPDATE_PKG:=pkg}" "${FBX_UPDATE_BECTL:=bectl}"
 : "${FBX_UPDATE_STATUS:=/var/run/freebsdx-update}" "${FBX_UPDATE_LOG:=/var/log/freebsdx-update.log}"
 : "${FBX_UPDATE_BASE:=}"            # (a test's own: a folder with FreeBSD-base's configuration)
+: "${FBX_UPDATE_EFI:=}" "${FBX_UPDATE_LOADER:=/boot/loader.efi}" "${FBX_UPDATE_PENDING:=/var/db/freebsdx-loader}"
 umask 022
 export LC_ALL=C ASSUME_ALWAYS_YES=no
 old=""
@@ -148,16 +151,62 @@ C
     [ -z "$(echo "$sysplan" | newer)" ] || sys=available
 }
 
+# ── The loader on the EFI partition ───────────────────────────────────────────
+# The installer puts FreeBSD's there twice: for the firmware's own list, and where firmware
+# looks when it has none. Nothing here may keep a computer from starting, or an update from
+# being finished: only a copy known to be FreeBSD's is written over (not one that somebody
+# signed, or another system's), one at a time, and only once the new one is there whole.
+LOADERS="EFI/freebsd/loader.efi EFI/BOOT/BOOTX64.EFI"
+OURS=EFI/freebsd/loader.sha256       # (on that partition: every restore point has the same one)
+note() { echo "The loader: $1" >> "$FBX_UPDATE_LOG"; }
+efi_partition() {
+    [ -z "$FBX_UPDATE_EFI" ] || { echo "$FBX_UPDATE_EFI"; return; }
+    mount -p | awk '$2 == "/boot/efi" && $3 == "msdosfs" && $4 !~ /(^|,)ro(,|$)/ { print $2; exit }'
+}
+# Before FreeBSD's update: which copies are the system's own, now.
+loader_known() {
+    efi=$(efi_partition)
+    [ -n "$efi" ] && [ -f "$FBX_UPDATE_LOADER" ] || return 0
+    for f in $LOADERS; do
+        if cmp -s "$FBX_UPDATE_LOADER" "$efi/$f"; then
+            sha256 -q "$FBX_UPDATE_LOADER" > "$efi/$OURS" 2>> "$FBX_UPDATE_LOG" && : > "$FBX_UPDATE_PENDING"
+            return 0
+        fi
+    done
+}
+# After it. (Stopped halfway, it goes on with the next update: the pending mark.)
+loader_renew() {
+    [ -e "$FBX_UPDATE_PENDING" ] || return 0
+    efi=$(efi_partition)
+    [ -n "$efi" ] && [ -s "$efi/$OURS" ] && [ -s "$FBX_UPDATE_LOADER" ] || return 0
+    known=$(cat "$efi/$OURS")
+    for f in $LOADERS; do
+        [ -f "$efi/$f" ] && ! cmp -s "$FBX_UPDATE_LOADER" "$efi/$f" || continue
+        if [ "$(sha256 -q "$efi/$f")" != "$known" ]; then note "$f isn't FreeBSD's, so it stays"; continue; fi
+        if cp "$FBX_UPDATE_LOADER" "$efi/$f.new" 2>> "$FBX_UPDATE_LOG" && fsync "$efi/$f.new" && cmp -s "$FBX_UPDATE_LOADER" "$efi/$f.new" &&
+            mv -f "$efi/$f.new" "$efi/$f" 2>> "$FBX_UPDATE_LOG" && sync; then
+            note "$f is the new one"
+        else
+            rm -f "$efi/$f.new"
+            note "$f couldn't be renewed; the old one stays"
+            return 0                 # (and the other one isn't tried)
+        fi
+    done
+    sha256 -q "$FBX_UPDATE_LOADER" > "$efi/$OURS" && rm -f "$FBX_UPDATE_PENDING"
+}
+
 install_system() {
     if echo "$sysplan" | grep -q 'REMOVED'; then
         sysfail "FreeBSD's update would remove other packages, so it wasn't installed."; return
     fi
     restore_point "-$(date +%Y%m%d%H%M%S)" || { sysfail "A restore point couldn't be made, so nothing was installed."; return; }
     status installing
+    loader_known
     base upgrade -y -U >> "$FBX_UPDATE_LOG" 2>&1
     left=$(base upgrade -n -U 2>&1 | newer)
     [ -z "$left" ] || { sysfail "FreeBSD's update wasn't installed: $(complaint)"; return; }
     sys=installed
+    loader_renew
 }
 
 check() {
