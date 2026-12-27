@@ -196,6 +196,27 @@ TEST(Nearby, FindsThemBothWays) {
     EXPECT_EQ(1, c.named_) << "its name is asked for once";
 }
 
+TEST(Nearby, NoNamesFromOutside) {
+    for (const char* good : {"nas.local", "NAS.Local", "OFFICE-PC", "disk_2", "2nd"}) EXPECT_TRUE(nearby::nameOfHere(good)) << good;
+    for (const char* bad : {"evil.example.com", "8.8.8.8", "16909060", "0x1020304", ".local", "a.local.example.com", "a b", ""}) EXPECT_FALSE(nearby::nameOfHere(bad)) << bad;
+    EXPECT_EQ("", nearby::cleaned("\u3164\u00A0\u3000\u115F"));
+    Computers c;
+    c.name = "<Computer>evil.example.com/Workgroup:X</Computer>";
+    c.run();
+    const auto all = nearby::look(nearby::Way::Windows);
+    ASSERT_EQ(1u, all.size());
+    EXPECT_EQ("127.0.0.1", all[0].computer);
+}
+
+TEST(Nearby, WhereItsExpectedItsFoundAtOnce) {
+    Computers c;
+    c.run();
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ("127.0.0.1", nearby::addressOf("NAS", "127.0.0.1"));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(1700));
+    EXPECT_EQ("", nearby::addressOf("other", "127.0.0.1"));
+}
+
 TEST(Nearby, OnlyOneOfThatNameIsIt) {
     Computers c;
     c.run();

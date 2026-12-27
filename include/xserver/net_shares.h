@@ -29,9 +29,10 @@ struct Password {
     bool keep = false;                                           // keep it, once it has opened the folder
     std::string keychain{};                                      // the keychain's, if it's to be unlocked with it
 };
-// A computer that was found nearby has an address, and is looked for again when it isn't there
-// any more. A kept password doesn't go to a new address unasked (anybody could say they're it):
-// kShareMoved, and `path` is that address. To go on: the same again, with that as the share's.
+// A computer that was found nearby has an address. It's kept, but on another network somebody
+// else's computer has it: so no password goes there before the one of that name has answered
+// from there. If it answers from elsewhere, or doesn't and something's there all the same:
+// kShareMoved, and `path` is the address. To go on: the same again, with that as the share's.
 int  open(const mediaops::Share& share, std::string& path, const Password& how = {});
 int  close(const std::string& path);
 int  forget(const std::string& computer, const std::string& folder);

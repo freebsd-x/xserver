@@ -68,7 +68,7 @@ std::string random() {
 
 void add(std::vector<Found>& all, Found f) {
     if (all.size() >= kMost || f.address.empty()) return;
-    if (!shares::goodComputer(f.computer)) f.computer = f.address;
+    if (!nameOfHere(f.computer)) f.computer = f.address;
     f.shown = cleaned(f.shown);
     if (f.shown.empty()) f.shown = f.computer;
     if (std::none_of(all.begin(), all.end(), [&](const Found& o) { return o.address == f.address; })) all.push_back(std::move(f));
@@ -113,7 +113,7 @@ Test test() {
     return t;
 }
 
-std::vector<Found> look(Way way) {
+std::vector<Found> look(Way way, const std::function<void(const Found&)>& each, const std::atomic<bool>* stop) {
     std::vector<Found> all;
     const Test made_up = test();
     if (made_up.none) return all;
@@ -149,8 +149,9 @@ std::vector<Found> look(Way way) {
     std::vector<std::string> asked;                              // each once, though it answers twice
     const auto start = Clock::now(), again = start + std::chrono::milliseconds(500), heard = start + std::chrono::milliseconds(bonjour ? 1800 : 4500);
     bool twice = false;
+    size_t told = 0;
     ask();                                                       // (twice: a packet may be lost)
-    for (auto now = start; now < heard || !asks.empty(); now = Clock::now()) {
+    for (auto now = start; (now < heard || !asks.empty()) && !(stop && *stop); now = Clock::now()) {
         if (!twice && now >= again) { twice = true; ask(); }
         std::vector<pollfd> p;
         if (now < heard) p.push_back({fd.get(), POLLIN, 0});
@@ -195,16 +196,23 @@ std::vector<Found> look(Way way) {
             add(all, {name, name, a.address});                   // (it didn't say: its address is something to choose too)
             return true;
         });
+        for (; told < all.size(); ++told) if (each) each(all[told]);
     }
     return all;
 }
 
-std::string addressOf(const std::string& computer) {
-    std::vector<Found> windows;
-    std::thread other([&] { try { windows = look(Way::Windows); } catch (...) {} });
-    std::vector<Found> all;
-    try { all = look(Way::Bonjour); } catch (...) {}
-    other.join();
+std::string addressOf(const std::string& computer, const std::string& expected) {
+    std::atomic<bool> there{false};
+    const auto each = [&](const Found& f) { if (!expected.empty() && f.address == expected && sameName(f.computer, computer)) there = true; };
+    std::vector<Found> windows, all;
+    const auto one = [&](Way way, std::vector<Found>& to) { try { to = look(way, each, &there); } catch (...) {} };
+    std::thread other;
+    try { other = std::thread([&] { one(Way::Windows, windows); }); } catch (...) {}
+    const bool both = other.joinable();
+    one(Way::Bonjour, all);
+    if (both) other.join();
+    else if (!there) one(Way::Windows, windows);                 // (no thread to be had: one after the other)
+    if (there) return expected;
     all.insert(all.end(), windows.begin(), windows.end());
     std::string at;
     for (const Found& f : all) {
@@ -213,6 +221,28 @@ std::string addressOf(const std::string& computer) {
         at = f.address;
     }
     return at;
+}
+
+bool answers(const std::string& address) {
+    if (test().on) return true;
+    const UniqueFd fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    auto a = to(0, 445);
+    if (!fd.isValid() || ::inet_pton(AF_INET, address.c_str(), &a.sin_addr) != 1) return false;
+    if (::connect(fd.get(), reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) return true;
+    if (errno != EINPROGRESS) return false;
+    pollfd p{fd.get(), POLLOUT, 0};
+    int e = 0;
+    socklen_t n = sizeof(e);
+    return ::poll(&p, 1, 3000) == 1 && ::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &e, &n) == 0 && e == 0;
+}
+
+bool nameOfHere(std::string_view name) {
+    constexpr std::string_view kLocal = ".local";
+    if (!shares::goodComputer(name)) return false;
+    in_addr a{};
+    if (::inet_aton(std::string(name).c_str(), &a) != 0) return false;       // (it reads "16909060" and "0x1020304" too)
+    if (name.find('.') == name.npos) return true;
+    return name.size() > kLocal.size() && ::strncasecmp(name.data() + name.size() - kLocal.size(), kLocal.data(), kLocal.size()) == 0;
 }
 
 std::string cleaned(std::string_view s) {
@@ -235,8 +265,11 @@ std::string cleaned(std::string_view s) {
         if ((n == 3 && u < 0x800) || (n == 4 && u < 0x10000) || u > 0x10FFFF || (u >= 0xD800 && u < 0xE000)) continue;
         if (u < 0x20 || (u >= 0x7F && u < 0xA0) || u == 0xAD || u == 0x61C || u == 0x180E || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) ||
             (u >= 0x2060 && u <= 0x206F) || (u >= 0xE000 && u < 0xF900) || u == 0xFEFF || (u >= 0xFFF0 && u <= 0xFFFF) || u >= 0xE0000) continue;
-        if (u == ' ' && (out.empty() || out.back() == ' ')) continue;
-        out += one;
+        if (u == 0x115F || u == 0x1160 || u == 0x3164 || u == 0xFFA0) continue;                    // (Hangul's empty letters)
+        const bool space = u == ' ' || u == 0xA0 || u == 0x1680 || (u >= 0x2000 && u <= 0x200A) || u == 0x202F || u == 0x205F || u == 0x3000 || u == 0x2800;
+        if (space && (out.empty() || out.back() == ' ')) continue;
+        if (space) out += ' ';
+        else out += one;
         ++letters;
     }
     while (!out.empty() && out.back() == ' ') out.pop_back();

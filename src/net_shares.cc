@@ -125,15 +125,22 @@ int open(const mediaops::Share& share, std::string& path, const Password& how) {
             with.password = *kept;
             ::explicit_bzero(kept->data(), kept->size());
         }
+        const bool secret = how.use_kept || !with.password.empty(), chosen = !share.address.empty();
+        bool looked = false;
+        if (secret && !chosen && !it.address.empty()) {
+            const std::string now = nearby::addressOf(it.computer, it.address);
+            looked = true;
+            if (now != it.address) {
+                if (!now.empty() || nearby::answers(it.address)) { path = now.empty() ? it.address : now; return shared::kShareMoved; }
+                it.address.clear();                              // (nobody's there: its name may be one that can be looked up)
+            }
+        }
         with.address = it.address;
         int e = mediaops::openShare(root, with);
-        if (notThere(e)) {
+        if (notThere(e) && !looked && !chosen) {
             if (const std::string now = nearby::addressOf(it.computer); !now.empty() && now != it.address) {
                 if (how.use_kept) { path = now; return shared::kShareMoved; }
                 with.address = it.address = now;
-                e = mediaops::openShare(root, with);
-            } else if (!it.address.empty() && share.address.empty() && !how.use_kept) {
-                with.address = it.address = "";                  // (its name may be one that can be looked up)
                 e = mediaops::openShare(root, with);
             }
         }

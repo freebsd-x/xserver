@@ -307,14 +307,15 @@ TEST_F(Listed, FoundNearbyItsAddressIsKept) {
     ASSERT_EQ(0, netshares::open(share, path));
     netshares::close(path);
     share.address = "";
-    EXPECT_EQ(0, netshares::open(share, path)) << "it isn't known where it was";
+    path.clear();
+    EXPECT_EQ(fbx::shared::kShareMoved, netshares::open(share, path)) << "a password went where nobody said they're it";
+    EXPECT_EQ("192.0.2.7", path);
+    share.address = path;                                        // (a yes to that)
+    EXPECT_EQ(0, netshares::open(share, path));
     ASSERT_EQ(1u, netshares::list().size());
     EXPECT_EQ("192.0.2.7", netshares::list()[0].address);
     EXPECT_EQ("Papers (nas.local)", netshares::list()[0].name());
     netshares::close(path);
-    write(top + "/shares/.at", "nas.local\n");                     // (now it can)
-    EXPECT_EQ(0, netshares::open(share, path));
-    EXPECT_EQ("", netshares::list()[0].address);
     share.address = "nas/x";
     EXPECT_EQ(EINVAL, netshares::open(share, path));
 }

@@ -9,6 +9,7 @@
 #include "xserver/firewall_service.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -175,6 +176,10 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     }
     if (op == FilesOpcode::Nearby) {
         if (text.size() != 1 || (text[0] != "bonjour" && text[0] != "windows")) { reply(client, msg, EINVAL); return; }
+        // (Not so many at once that a folder couldn't be listed meanwhile.)
+        static std::atomic<int> looking{0};
+        struct One { bool good = ++looking <= 4; ~One() { --looking; } } one;
+        if (!one.good) { reply(client, msg, EBUSY); return; }
         const auto all = nearby::look(text[0] == "bonjour" ? nearby::Way::Bonjour : nearby::Way::Windows);
         std::string out;
         for (const auto& f : all)
