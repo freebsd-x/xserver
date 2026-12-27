@@ -1073,8 +1073,10 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return;
     }
 
-    case O::ClearCookies: {
-        // xfetch keeps the jar: told to empty it, the answer relayed back as a Get's.
+    case O::ClearCookies:
+    case O::ClearKept: {
+        // xfetch keeps them: told to empty it, the answer relayed back as a Get's.
+        const bool files = static_cast<O>(msg.opcode_) == O::ClearKept;
         auto provider = g_provider.lock();
         if (!peer::isOneOf(client->fd(), {"browser"})) {
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
@@ -1091,7 +1093,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
         fwd.opcode_ = static_cast<uint32_t>(O::Get);
         shared::FetchRequest out{};
-        out.flags_ = shared::kFetchWeb | shared::kFetchClearCookies;
+        out.flags_ = shared::kFetchWeb | (files ? shared::kFetchClearKept : shared::kFetchClearCookies);
         std::memcpy(fwd.payload_, &out, sizeof(out));
         if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)})) {
             fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
@@ -1101,7 +1103,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         p.client = client;
         p.txn = msg.transaction_id_;
         g_pending[id] = p;
-        std::cout << "[Fetch] cookies cleared (asked)\n";
+        std::cout << (files ? "[Fetch] kept files cleared (asked)\n" : "[Fetch] cookies cleared (asked)\n");
         return;
     }
 
@@ -1198,8 +1200,9 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
         const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
         if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
-        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies | shared::kFetchWebSocket);   // (ours to say)
+        req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies | shared::kFetchClearKept | shared::kFetchWebSocket);   // (ours to say)
         if (!web) req.flags_ &= ~shared::kFetchNavigate;
+        if (!web || post || doc_cookie || (req.flags_ & shared::kFetchNavigate)) req.flags_ &= ~shared::kFetchKeep;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {
             // "<page url>\nR" or "<page url>\nW<cookie>": the page's address checked like
@@ -1304,6 +1307,19 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
                     fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
                     return;
                 }
+            }
+        }
+        if (req.flags_ & shared::kFetchKeep) {
+            // For which site's page, said here and not by the process: what one site loaded
+            // isn't another's to find out.
+            const std::string site = webClientLocked(client).site;
+            if (!url_copy && !site.empty()) url_copy = textFd(url);
+            if (site.empty() || site.size() >= sizeof(req.url_) || !url_copy) {
+                req.flags_ &= ~shared::kFetchKeep;
+            } else {
+                if (!script) req.flags_ |= shared::kFetchUrlInFd;
+                std::memset(req.url_, 0, sizeof(req.url_));
+                std::memcpy(req.url_, site.data(), site.size());
             }
         }
         auto provider = g_provider.lock();

@@ -5,7 +5,10 @@
 // the host is one the policy knows, so it is never an open proxy), keeps a
 // disk cache for cacheable hosts (map tiles), and answers with the body in a
 // read-only anonymous shared-memory fd. It only moves bytes: decoding (PNG,
-// JSON) stays in the sandboxed app.
+// JSON) stays in the sandboxed app. The files of the Browser's pages are kept between
+// visits as their servers allow (web_cache.h).
+#include "web_cache.h"
+
 #include "shared/aside.h"
 #include "shared/logger.h"
 #include "shared/app_data.h"
@@ -62,6 +65,7 @@ constexpr const char* kUserAgent = "FreeBSD-X/1.0 (xfetch; +https://github.com/f
 std::shared_ptr<xserver::IpcSocket> g_sock;
 std::mutex                          g_send_mu;
 fs::path                            g_cache_dir;
+xfetch::WebCache                    g_kept;        // the pages' files
 
 // Requests queue here for the network thread, which runs every transfer in
 // ONE curl multi handle: requests to a host share its connection (HTTP/2
@@ -88,6 +92,10 @@ struct Job {
     bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
     bool clear_cookies = false;  // every cookie forgotten (the compositor's, for the Browser's settings)
+    bool clear_kept = false;     // the pages' files kept, all removed (the same)
+    // A page's file (web): the site whose page it's for (the compositor's word), and it may
+    // come from those kept, and be kept. Empty: neither.
+    std::string keep_for;
     bool navigate = false;       // a page gone to (web): a file to keep is answered Download
     // A download (web): the file it's written to, the compositor's (see kFetchDownload).
     std::shared_ptr<xserver::UniqueFd> download;
@@ -370,6 +378,7 @@ void finish(const Job& job, shared::FetchReply r, const std::string& body,
 
 struct Transfer {
     Job         job;
+    std::optional<xfetch::KeptFile> kept;   // the one kept, its server asked whether it's still good
     Sink        body;
     bool        cacheable = false;
     std::chrono::steady_clock::time_point started;
@@ -385,6 +394,42 @@ struct Transfer {
     std::chrono::steady_clock::time_point looked;
     bool        write_failed = false;
 };
+
+// A page's file among the kept: what a reply holds depends on how it was asked for (a
+// script's request has the headers too), and what a server sends may on the cookies.
+xfetch::WebKey keptKey(const Job& job) {
+    return {job.keep_for, job.url, std::string(job.script ? "script" : "plain") + (job.cookies ? "+cookies" : "")};
+}
+
+// What the last response said, for whether to keep it.
+xfetch::Said saidBy(CURL* c) {
+    const auto header = [c](const char* name) {
+        std::string all;
+        curl_header* h = nullptr;
+        for (size_t i = 0; curl_easy_header(c, name, i, CURLH_HEADER, -1, &h) == CURLHE_OK; ++i) {
+            if (i) all += ", ";
+            all += h->value;
+            if (i + 1 >= h->amount) break;
+        }
+        return all;
+    };
+    const auto one = [c](const char* name) {
+        curl_header* h = nullptr;
+        return curl_easy_header(c, name, 0, CURLH_HEADER, -1, &h) == CURLHE_OK ? std::string(h->value) : std::string{};
+    };
+    xfetch::Said s;
+    s.cache_control = header("Cache-Control");
+    s.vary = header("Vary");
+    s.pragma = one("Pragma");
+    s.expires = one("Expires");
+    s.date = one("Date");
+    s.age = one("Age");
+    s.etag = one("ETag");
+    s.last_modified = one("Last-Modified");
+    s.content_type = one("Content-Type");
+    s.set_cookie = !one("Set-Cookie").empty();
+    return s;
+}
 
 // Whether a response is a file to keep rather than a page to show: an attachment, or a
 // type the engine doesn't show (it shows text, HTML and XML, JSON and scripts, pictures).
@@ -1001,6 +1046,7 @@ void networkLoop() {
             bool cacheable = false;
             size_t limit = 0;
             std::string body;
+            std::optional<xfetch::KeptFile> kept;
             if (job.web) {
                 limit = xserver::fetch_policy::kWebMaxBytes;   // the compositor checked who's asking
             }
@@ -1017,6 +1063,13 @@ void networkLoop() {
                     LOG_INFO("cookies cleared");
                 }
                 r.status_ = static_cast<int32_t>(g_cookie_jar ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+                r.http_status_ = 200;
+                body = "\ntext/plain\n";
+                finish(job, r, body, now);
+            } else if (job.clear_kept) {
+                const bool all = g_kept.clear();
+                LOG_INFO("kept files {}", all ? "cleared" : "not all cleared");
+                r.status_ = static_cast<int32_t>(all ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
                 r.http_status_ = 200;
                 body = "\ntext/plain\n";
                 finish(job, r, body, now);
@@ -1040,8 +1093,13 @@ void networkLoop() {
                 r.http_status_ = 200;
                 r.from_cache_ = 1;
                 finish(job, r, body, now);
+            } else if (!job.keep_for.empty() && (kept = g_kept.find(keptKey(job))) && kept->fresh_until > std::time(nullptr)) {
+                r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                r.http_status_ = 200;
+                r.from_cache_ = 1;
+                finish(job, r, kept->payload, now);
             } else if (CURL* c = curl_easy_init()) {
-                auto* t = new Transfer{std::move(job), {{}, limit}, cacheable, now};
+                auto* t = new Transfer{std::move(job), std::move(kept), {{}, limit}, cacheable, now};
                 t->curl = c;
                 setOptions(c, t->job.url, &t->body);
                 if (t->job.web) setWebOptions(c);
@@ -1086,6 +1144,12 @@ void networkLoop() {
                     t->headers = curl_slist_append(nullptr, ("Content-Type: " + t->job.content_type).c_str());
                     curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->headers);
                 }
+                if (t->kept) {
+                    // Is it still good? (Neither, and it wouldn't have been kept past its time.)
+                    if (!t->kept->etag.empty()) t->headers = curl_slist_append(t->headers, ("If-None-Match: " + t->kept->etag).c_str());
+                    if (!t->kept->last_modified.empty()) t->headers = curl_slist_append(t->headers, ("If-Modified-Since: " + t->kept->last_modified).c_str());
+                    curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->headers);
+                }
                 curl_easy_setopt(c, CURLOPT_PRIVATE, t);
                 curl_multi_add_handle(multi, c);
             } else {
@@ -1122,6 +1186,33 @@ void networkLoop() {
             const CURLcode rc = msg->data.result;
             shared::FetchReply r{};
             r.http_status_ = static_cast<uint32_t>(code);
+            long hops = t->job.hops;
+            if (long followed = 0; curl_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &followed) == CURLE_OK) hops += followed;
+            if (rc == CURLE_OK && code == 304 && t->kept) {
+                if (hops == 0) {
+                    // Still good, its server says, and for how long now.
+                    xfetch::Said said = saidBy(c);
+                    if (said.etag.empty()) said.etag = t->kept->etag;
+                    if (said.last_modified.empty()) said.last_modified = t->kept->last_modified;
+                    if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep) g_kept.freshen(keptKey(t->job), v.fresh_until);
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                    r.http_status_ = 200;
+                    r.from_cache_ = 1;
+                    finish(t->job, r, t->kept->payload, t->started);
+                } else {
+                    // Another address's answer, about its own file: asked for afresh.
+                    Job again = std::move(t->job);
+                    again.keep_for.clear();
+                    std::lock_guard<std::mutex> lk(g_jobs_mu);
+                    g_jobs.push_front(std::move(again));
+                }
+                if (t->job.cookies) g_cookies_dirty = true;
+                curl_multi_remove_handle(multi, c);
+                curl_easy_cleanup(c);
+                if (t->headers) curl_slist_free_all(t->headers);
+                delete t;
+                continue;
+            }
             if (rc == CURLE_OK && !t->job.cookie_site.empty() && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
                 char* location = nullptr;
                 curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &location);
@@ -1133,6 +1224,7 @@ void networkLoop() {
                     } else {
                         Job next = std::move(t->job);
                         next.url = location;
+                        next.keep_for.clear();   // (kept under the address asked for, or not at all)
                         ++next.hops;
                         next.cookies = xserver::fetch_policy::webSite(next.url) == next.cookie_site;
                         redirected(next, code);
@@ -1204,6 +1296,11 @@ void networkLoop() {
                 t->body.data.size() <= kMaxCached)
                 writeCache(t->job.url, t->body.data);
             finish(t->job, r, t->body.data, t->started);
+            if (!t->job.keep_for.empty() && r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && code == 200 && hops == 0) {
+                const xfetch::Said said = saidBy(c);
+                if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep)
+                    g_kept.keep(keptKey(t->job), {std::move(t->body.data), said.etag, said.last_modified, v.fresh_until});
+            }
             curl_multi_remove_handle(multi, c);
             if (t->job.cookies) g_cookies_dirty = true;
             curl_easy_cleanup(c);
@@ -1230,6 +1327,7 @@ int main() {
         fs::path dir = fs::path(home) / ".cache" / "freebsdx" / "fetch";
         fs::create_directories(dir, ec);
         if (!ec) g_cache_dir = dir;
+        if (!g_kept.open(fs::path(home) / ".cache" / "freebsdx" / "web")) LOG_WARN("no folder for the pages' files: none is kept");
         fbx::shared::appdata::moveOld(fbx::shared::appdata::kDesktop);   // (cookies.txt was one up)
         g_cookie_file = fbx::shared::appdata::desktop("cookies.txt");
     }
@@ -1276,6 +1374,8 @@ int main() {
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
         job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);
         job.clear_cookies = job.web && (req.flags_ & shared::kFetchClearCookies);
+        job.clear_kept = job.web && (req.flags_ & shared::kFetchClearKept);
+        if (job.web && (req.flags_ & shared::kFetchKeep)) job.keep_for = req.url_;   // (the site; the address is in the descriptor)
         job.navigate = job.web && (req.flags_ & shared::kFetchNavigate) && !(req.flags_ & (shared::kFetchPost | shared::kFetchScript));
         if ((req.flags_ & shared::kFetchDownload) && job.web) {
             // The file to write it to, holding "<url>\n" (the compositor's checked copy):
@@ -1326,6 +1426,8 @@ int main() {
                 at = eol + 1;
             }
             job.body = request.substr(std::min(at, request.size()));
+            const auto referer = [](const std::string& h) { return h.starts_with("Referer:"); };
+            if (job.method != "GET" || !job.body.empty() || !std::ranges::all_of(job.headers, referer)) job.keep_for.clear();
         } else if ((req.flags_ & shared::kFetchPost) && job.web) {
             // The compositor's own copy, already checked: "<url>\n<content type>\n<body>".
             struct stat st{};

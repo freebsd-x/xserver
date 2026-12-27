@@ -1,0 +1,279 @@
+// Unit tests for xfetch's web_cache: which of a page's files are kept between visits, for
+// how long, and the folder they're in.
+#include "../../daemons/xfetch/web_cache.h"
+
+#include <gtest/gtest.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <fstream>
+#include <thread>
+
+namespace fs = std::filesystem;
+using namespace fbx::xfetch;
+
+namespace {
+
+constexpr time_t kNow = 1798329600;   // Sun, 27 Dec 2026 00:00:00 GMT
+constexpr time_t kDay = 24 * 3600;
+
+Said control(std::string cc) {
+    Said s;
+    s.content_type = "text/javascript";
+    s.cache_control = std::move(cc);
+    return s;
+}
+
+struct Folder {
+    fs::path path;
+    Folder() {
+        char name[] = "/tmp/webcacheXXXXXX";
+        path = fs::path(::mkdtemp(name)) / "web";
+    }
+    ~Folder() {
+        std::error_code ec;
+        fs::remove_all(path.parent_path(), ec);
+    }
+    size_t files() const {
+        size_t n = 0;
+        for ([[maybe_unused]] const auto& e : fs::directory_iterator(path)) ++n;
+        return n;
+    }
+};
+
+const WebKey kKey{"youtube.com", "https://www.youtube.com/s/base.js", "file"};
+KeptFile file(std::string what, time_t until = kNow + kDay) { return {std::move(what), "\"e1\"", "Tue, 22 Dec 2026 08:17:02 GMT", until}; }
+
+}  // namespace
+
+TEST(WebCacheRules, AsLongAsItSays) {
+    const Verdict v = judge(control("public, max-age=31536000"), kNow);
+    EXPECT_TRUE(v.keep);
+    EXPECT_EQ(v.fresh_until, kNow + 365 * kDay);
+    EXPECT_EQ(judge(control("Max-Age=60"), kNow).fresh_until, kNow + 60);
+    EXPECT_EQ(judge(control("max-age=\"60\""), kNow).fresh_until, kNow + 60);
+    EXPECT_EQ(judge(control("max-age=99999999999999999999999"), kNow).fresh_until, kNow + 365 * kDay);
+}
+
+TEST(WebCacheRules, TimeSpentOnTheWayCounts) {
+    Said s = control("max-age=100");
+    s.age = "40";
+    EXPECT_EQ(judge(s, kNow).fresh_until, kNow + 60);
+    s.age = "100";
+    EXPECT_FALSE(judge(s, kNow).keep);   // used up, and nothing to ask with
+    s.etag = "\"x\"";
+    EXPECT_TRUE(judge(s, kNow).keep);
+    EXPECT_EQ(judge(s, kNow).fresh_until, 0);
+}
+
+TEST(WebCacheRules, NotWhatIsPrivateOrRefused) {
+    for (const char* cc : {"no-store", "private", "private, max-age=600", "max-age=600, No-Store", "max-age=600, private=\"set-cookie, x\""}) {
+        Said s = control(cc);
+        s.etag = "\"x\"";
+        EXPECT_FALSE(judge(s, kNow).keep) << cc;
+    }
+    Said s = control("public, max-age=600");
+    s.set_cookie = true;
+    EXPECT_FALSE(judge(s, kNow).keep);
+}
+
+TEST(WebCacheRules, NotAPage) {
+    Said s = control("public, max-age=600");
+    s.content_type = "Text/HTML; charset=utf-8";
+    EXPECT_FALSE(judge(s, kNow).keep);
+    s.content_type = "application/xhtml+xml";
+    EXPECT_FALSE(judge(s, kNow).keep);
+    s.content_type = "text/css";
+    EXPECT_TRUE(judge(s, kNow).keep);
+}
+
+TEST(WebCacheRules, NotWhatDependsOnWhoAsks) {
+    Said s = control("max-age=600");
+    for (const char* v : {"*", "Cookie", "Accept-Encoding, cookie", "Referer"}) {
+        s.vary = v;
+        EXPECT_FALSE(judge(s, kNow).keep) << v;
+    }
+    s.vary = "Accept-Encoding, Origin";
+    EXPECT_TRUE(judge(s, kNow).keep);
+}
+
+TEST(WebCacheRules, AskedEachTime) {
+    Said s = control("no-cache");
+    EXPECT_FALSE(judge(s, kNow).keep);   // nothing to ask with
+    s.etag = "\"x\"";
+    EXPECT_TRUE(judge(s, kNow).keep);
+    EXPECT_EQ(judge(s, kNow).fresh_until, 0);
+    s.cache_control = "no-cache, max-age=600";
+    EXPECT_EQ(judge(s, kNow).fresh_until, 0);
+    s.cache_control = "";
+    s.pragma = "no-cache";
+    s.expires = "Mon, 28 Dec 2026 00:00:00 GMT";
+    EXPECT_EQ(judge(s, kNow).fresh_until, 0);
+}
+
+TEST(WebCacheRules, Expires) {
+    Said s = control("");
+    s.date = "Sun, 27 Dec 2026 00:00:00 GMT";
+    s.expires = "Mon, 28 Dec 2026 00:00:00 GMT";
+    EXPECT_EQ(judge(s, kNow).fresh_until, kNow + kDay);
+    // By the server's clock, not ours.
+    EXPECT_EQ(judge(s, kNow + 5000).fresh_until, kNow + 5000 + kDay);
+    s.cache_control = "max-age=60";   // said better
+    EXPECT_EQ(judge(s, kNow).fresh_until, kNow + 60);
+    s.cache_control = "";
+    for (const char* past : {"0", "-1", "Sat, 26 Dec 2026 00:00:00 GMT"}) {
+        s.expires = past;
+        EXPECT_FALSE(judge(s, kNow).keep) << past;
+    }
+}
+
+TEST(WebCacheRules, GuessedFromHowLongUnchanged) {
+    Said s = control("");
+    EXPECT_FALSE(judge(s, kNow).keep);   // says nothing at all
+    s.last_modified = "Sat, 26 Dec 2026 14:00:00 GMT";   // ten hours ago
+    EXPECT_EQ(judge(s, kNow).fresh_until, kNow + 3600);
+    s.last_modified = "Fri, 27 Dec 2024 00:00:00 GMT";
+    EXPECT_EQ(judge(s, kNow).fresh_until, kNow + kDay);
+}
+
+TEST(WebCache, KeptAndFound) {
+    Folder f;
+    std::string big(3 << 20, 'x');
+    big[100000] = '\0';
+    big[200000] = '\n';
+    {
+        WebCache c;
+        ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+        EXPECT_FALSE(c.find(kKey));
+        c.keep(kKey, file(big));
+        c.settle();
+    }
+    WebCache c;   // the next start
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    const auto got = c.find(kKey);
+    ASSERT_TRUE(got);
+    EXPECT_TRUE(got->payload == big);
+    EXPECT_EQ(got->etag, "\"e1\"");
+    EXPECT_EQ(got->last_modified, "Tue, 22 Dec 2026 08:17:02 GMT");
+    EXPECT_EQ(got->fresh_until, kNow + kDay);
+    struct stat st{};
+    ASSERT_EQ(::stat(f.path.c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+    ASSERT_EQ(::stat(fs::directory_iterator(f.path)->path().c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0600);
+}
+
+TEST(WebCache, EachSiteItsOwn) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    c.keep(kKey, file("one"));
+    c.settle();
+    EXPECT_FALSE(c.find({"other.com", kKey.url, kKey.kind}));
+    EXPECT_FALSE(c.find({kKey.site, kKey.url, "script"}));
+    EXPECT_FALSE(c.find({kKey.site, kKey.url + "?", kKey.kind}));
+    EXPECT_TRUE(c.find(kKey));
+}
+
+TEST(WebCache, ReplacedAndFreshened) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    c.keep(kKey, file("one", 0));
+    c.freshen(kKey, kNow + 5);
+    c.settle();
+    EXPECT_EQ(c.find(kKey)->fresh_until, kNow + 5);
+    EXPECT_EQ(c.find(kKey)->payload, "one");
+    c.keep(kKey, file("", kNow));
+    c.settle();
+    EXPECT_EQ(c.find(kKey)->payload, "");
+    EXPECT_EQ(f.files(), 1u);
+    c.freshen({"a", "b", "c"}, 5);   // not there: nothing made
+    c.settle();
+    EXPECT_EQ(f.files(), 1u);
+}
+
+TEST(WebCache, ADamagedOneIsNotUsed) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    c.keep(kKey, file(std::string(100000, 'x')));
+    c.settle();
+    const fs::path p = fs::directory_iterator(f.path)->path();
+    fs::resize_file(p, 90000);
+    EXPECT_FALSE(c.find(kKey));
+    fs::resize_file(p, 10);
+    EXPECT_FALSE(c.find(kKey));
+    std::ofstream(p) << "something else\n\n\n\n\n\n\n\n";
+    EXPECT_FALSE(c.find(kKey));
+}
+
+TEST(WebCache, OddNamesAreNotWritten) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    KeptFile odd = file("x");
+    odd.etag = "a\nb";
+    c.keep(kKey, odd);
+    c.keep({"s", "https://a/\nb", "file"}, file("x"));
+    c.settle();
+    EXPECT_EQ(f.files(), 0u);
+}
+
+TEST(WebCache, TheLongestUnusedGoFirst) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, 10000, 0));
+    const auto key = [](int i) { return WebKey{"s", "https://a/" + std::to_string(i), "file"}; };
+    for (int i = 0; i < 6; ++i) {
+        c.keep(key(i), file(std::string(1500, 'x')));
+        c.settle();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(c.find(key(0)));   // used: no longer the first to go
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    c.keep(key(6), file(std::string(1500, 'x')));
+    c.settle();
+    EXPECT_TRUE(c.find(key(0)));
+    EXPECT_FALSE(c.find(key(1)));
+    EXPECT_TRUE(c.find(key(6)));
+    uint64_t all = 0;
+    for (const auto& e : fs::directory_iterator(f.path)) all += e.file_size();
+    EXPECT_LE(all, 10000u);
+    c.keep(key(7), file(std::string(9000, 'x')));   // one that would push the rest out
+    c.settle();
+    EXPECT_FALSE(c.find(key(7)));
+}
+
+TEST(WebCache, ADiskNearlyFullIsLeftAlone) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, uint64_t{1} << 60));
+    c.keep(kKey, file("x"));
+    c.settle();
+    EXPECT_EQ(f.files(), 0u);
+}
+
+TEST(WebCache, Cleared) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    for (int i = 0; i < 50; ++i) c.keep({"s", "https://a/" + std::to_string(i), "file"}, file(std::string(100000, 'x')));
+    EXPECT_TRUE(c.clear());   // those still to be written too
+    c.settle();
+    EXPECT_EQ(f.files(), 0u);
+    c.keep(kKey, file("x"));
+    c.settle();
+    EXPECT_TRUE(c.find(kKey));
+}
+
+TEST(WebCache, WithoutAFolderNothingIsKept) {
+    WebCache c;
+    c.keep(kKey, file("x"));
+    c.freshen(kKey, 5);
+    c.settle();
+    EXPECT_FALSE(c.find(kKey));
+    EXPECT_TRUE(c.clear());
+    EXPECT_FALSE(c.open("/dev/null/web"));
+}
