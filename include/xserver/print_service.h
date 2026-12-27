@@ -43,6 +43,8 @@ public:
 
 private:
     static void listPrinters(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept;
+    static void find(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg);
+    static void add(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg);
     static void ask(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, bool has_focus, const std::string& app);
     static void answer(const std::shared_ptr<IpcSocket>& shell, const shared::XBusMessage& msg);
     static void submit(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, UniqueFd fd);

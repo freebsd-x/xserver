@@ -422,3 +422,25 @@ TEST(PrivOps, TheDisksPassword) {
                           "battery staple\ncorrect\nhorse", "battery staple\n\xec\x95\x94\xed\x98\xb8\xec\x95\x94"})
         EXPECT_FALSE(validateOp(kDiskPassword, a)) << a;
 }
+
+// ── printer.add ───────────────────────────────────────────────────────────────
+
+TEST(PrivOps, APrinterByIppAtAnAddress) {
+    const auto ok = [](const std::string& name, const std::string& uri, const std::string& shown = "Hall", const std::string& place = "") {
+        return validateOp(kPrinterAdd, name + "\n" + uri + "\n" + shown + "\n" + place);
+    };
+    const std::string good = "ipps://192.168.0.9:631/ipp/print";
+    EXPECT_TRUE(ok("Hall_Printer", good, "Hall Printer", "2nd floor"));
+    EXPECT_TRUE(ok("Hall", "ipp://10.0.0.3:80/printers/a-1"));
+    for (const char* bad : {"", "-x", "a b", "a/b", "a;b", "$(x)", "a\nb"}) EXPECT_FALSE(ok(bad, good)) << bad;
+    for (const char* bad : {"", "file:///etc/passwd", "socket://192.168.0.9:9100/x", "lpd://192.168.0.9:515/x", "http://192.168.0.9:631/ipp",
+                            "ipp://printer.local:631/ipp/print", "ipp://127.0.0.1:631/ipp/print", "ipp://0.0.0.0:631/x", "ipp://224.0.0.251:631/x",
+                            "ipp://192.168.0.9/ipp/print", "ipp://192.168.0.9:0/x", "ipp://192.168.0.9:70000/x", "ipp://192.168.0.9:631/", "ipp://192.168.0.9:631",
+                            "ipp://192.168.0.9:631/../x", "ipp://192.168.0.9:631/a?b=c", "ipp://192.168.0.9:631/a b", "ipp://u@192.168.0.9:631/x", "ipp://192.168.0.9:/x"})
+        EXPECT_FALSE(ok("Hall", bad)) << bad;
+    EXPECT_FALSE(ok("Hall", good, "two\nlines", "x"));           // five lines
+    EXPECT_FALSE(ok("Hall", good, "a\x1b[0m"));
+    EXPECT_FALSE(ok("Hall", good, std::string(300, 'a')));
+    EXPECT_FALSE(validateOp(kPrinterAdd, "Hall\n" + good));
+    EXPECT_EQ("add a printer", needsAdministrator(kPrinterAdd));
+}

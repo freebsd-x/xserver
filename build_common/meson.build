@@ -183,6 +183,7 @@ xbus_service_srcs = files(
   '../src/ime_service.cc',
   '../src/accessibility_service.cc',
   '../src/print_service.cc',
+  '../src/printers_nearby.cc',
   '../src/security_context_service.cc',
   '../src/power_service.cc',
   '../src/power_settings.cc',

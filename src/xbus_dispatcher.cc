@@ -282,7 +282,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::GetWorkspaceWallpaper) ||
                from({"settings"});
     if (svc == "com.freebsdx.Print")           // (Answer is the user's, in the shell's print window)
-        return is(PrintSpoolerOpcode::ListPrinters) || is(PrintSpoolerOpcode::Ask) || is(PrintSpoolerOpcode::Submit);
+        return is(PrintSpoolerOpcode::ListPrinters) || is(PrintSpoolerOpcode::Ask) || is(PrintSpoolerOpcode::Submit) ||
+               ((is(PrintSpoolerOpcode::Find) || is(PrintSpoolerOpcode::Add)) && from({"settings"}));
     return true;
 }
 

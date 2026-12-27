@@ -4,6 +4,8 @@
 #include "xserver/ipc_socket.h"
 #include "xserver/notification_service.h"
 #include "xserver/print_service.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
 
 #include <chrono>
 #include <cstring>
@@ -12,12 +14,14 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 using namespace fbx;
@@ -30,9 +34,21 @@ std::vector<PrintShow>           g_shown;
 bool                             g_no_shell = false;
 std::vector<NotificationPayload> g_notes;
 std::map<std::string, std::string> g_config;
+std::vector<std::pair<std::string, std::string>> g_root;      // what the root service was asked
+std::vector<int> g_root_says;                                  // and its answers
 }  // namespace
 
 namespace fbx::xserver {
+int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept {
+    g_root.emplace_back(verb, arg);
+    std::string real(arg);                                    // (the made-up printer's on this computer)
+    if (const size_t at = real.find("127.0.0.1"); at != std::string::npos) real.replace(at, 9, "192.168.0.9");
+    EXPECT_TRUE(privops::validateOp(verb, real)) << arg;
+    if (g_root_says.empty()) return 0;
+    const int r = g_root_says.front();
+    g_root_says.erase(g_root_says.begin());
+    return r;
+}
 bool SendToShell(const XBusMessage& m) {
     if (g_no_shell) return false;
     PrintShow s{};
@@ -291,6 +307,73 @@ TEST_F(PrintServiceTest, Printers) {
     app.send(Op::ListPrinters, uint32_t{0});
     ASSERT_TRUE(app.read(pl));
     EXPECT_EQ(pl.running_, 0u); EXPECT_EQ(pl.total_, 0u);
+}
+
+// Only one that was found can be added, by its number; its queue gets a name that's free.
+TEST_F(PrintServiceTest, AddsOnlyWhatWasFound) {
+    g_root.clear();
+    Client c;
+    AddedPrinter r{};
+    c.send(Op::Add, uint32_t{12345});
+    ASSERT_TRUE(c.read(r));
+    EXPECT_EQ(-ESTALE, r.result_);
+    EXPECT_TRUE(g_root.empty()) << "the root service isn't asked";
+
+    ::setenv("FBX_NEARBY", "none", 1);
+    FoundPrinterPage none{};
+    c.send(Op::Find, uint32_t{0});
+    ASSERT_TRUE(c.read(none));
+    EXPECT_EQ(0u, none.valid_);
+
+    // A printer called "Desk", as one that's there already.
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t n = sizeof(a);
+    ASSERT_EQ(0, ::bind(fd, reinterpret_cast<sockaddr*>(&a), n));
+    ASSERT_EQ(0, ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &n));
+    ::setenv("FBX_NEARBY", (std::to_string(ntohs(a.sin_port)) + ",1").c_str(), 1);
+    std::thread t([fd] {
+        char b[2048];
+        sockaddr_in from{};
+        socklen_t size = sizeof(from);
+        const ssize_t got = ::recvfrom(fd, b, sizeof(b), 0, reinterpret_cast<sockaddr*>(&from), &size);
+        if (got < 12) return;
+        const auto u16 = [](std::string& s, unsigned v) { s += static_cast<char>(v >> 8); s += static_cast<char>(v & 255); };
+        const auto named = [](std::initializer_list<std::string> parts) { std::string s; for (const auto& p : parts) { s += static_cast<char>(p.size()); s += p; } return s + std::string(1, 0); };
+        std::string s(b, 2), srv, txt;
+        for (const unsigned v : {0x8400u, 0u, 3u, 0u, 0u}) u16(s, v);
+        const std::string full = named({"Desk", "_ipp", "_tcp", "local"});
+        for (const unsigned v : {0u, 0u, 631u}) u16(srv, v);
+        srv += named({"desk", "local"});
+        for (const std::string one : {"rp=ipp/print", "pdl=image/urf", "note=Room 2"}) { txt += static_cast<char>(one.size()); txt += one; }
+        for (const auto& [name, type, data] : {std::tuple{named({"_ipp", "_tcp", "local"}), 12u, full}, {full, 33u, srv}, {full, 16u, txt}}) {
+            s += name;
+            for (const unsigned v : {type, 1u, 0u, 10u, static_cast<unsigned>(data.size())}) u16(s, v);
+            s += data;
+        }
+        (void)::sendto(fd, s.data(), s.size(), 0, reinterpret_cast<sockaddr*>(&from), size);
+    });
+    FoundPrinterPage found{};
+    c.send(Op::Find, uint32_t{0});
+    const bool answered = c.read(found);
+    t.join();
+    ::close(fd);
+    ::setenv("FBX_NEARBY", "none", 1);
+    ASSERT_TRUE(answered);
+    ASSERT_EQ(1u, found.valid_);
+    EXPECT_STREQ("Desk", found.name_);
+    EXPECT_STREQ("Room 2", found.place_);
+
+    g_root_says = {-EEXIST, 0};                                // (as if the names weren't all known)
+    c.send(Op::Add, found.id_);
+    ASSERT_TRUE(c.read(r));
+    EXPECT_EQ(0, r.result_);
+    EXPECT_STREQ("Desk_2", r.name_);
+    ASSERT_EQ(2u, g_root.size());
+    EXPECT_EQ("printer.add", g_root[1].first);
+    EXPECT_EQ("Desk_2\nipp://127.0.0.1:631/ipp/print\nDesk\nRoom 2", g_root[1].second);
 }
 
 TEST(PrintServiceText, JobIds) {

@@ -9,6 +9,7 @@
 #include "xserver/install_run.h"
 #include "xserver/recovery_plan.h"
 #include "xserver/first_person.h"
+#include "xserver/printer_ops.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -54,6 +55,7 @@ inline constexpr const char* kVpnDown          = "vpn.down";           // arg = 
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
 inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: 1, and its XTFS volume's name in kNamesFolder; 0: none
 inline constexpr const char* kDiskPassword     = "disk.password";      // arg = current + "\n" + new: the encrypted system disk's; none: is it encrypted?
+inline constexpr const char* kPrinterAdd       = "printer.add";        // arg = printerops::write()'s lines: a printer on the network, to print to
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
 inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
 // The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
@@ -86,7 +88,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kPowerOff        || v == kPowerRestart ||
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName || v == kDiskPassword ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
-           v == kZfsSnapshot     ||
+           v == kZfsSnapshot     || v == kPrinterAdd ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
            v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kFirstPerson     ||
@@ -187,6 +189,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kJailRemove,      "remove a jail"},
         {kVpnImport,       "add a VPN"},
         {kDiskPassword,    "change the disk's password"},
+        {kPrinterAdd,      "add a printer"},
         {kAccountAdd,      "add an account"},
         {kAccountRemove,   "remove an account"},
     };
@@ -319,6 +322,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         uint32_t bus = 0, addr = 0;
         return usbmedia::parseAddress(arg, bus, addr);
     }
+    if (verb == kPrinterAdd) return printerops::read(arg).has_value();
     if (verb == kPowerProfile) return arg == "performance" || arg == "balanced" || arg == "saver";
     if (verb == kVpnUp || verb == kVpnDown) return arg.empty() || vpn::ifaceName(arg);
     if (verb == kVpnImport) { std::string name; vpn::Conf c; return vpn::parseImport(arg, name, c); }

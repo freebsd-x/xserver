@@ -5,6 +5,9 @@
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/notification_service.h"
+#include "xserver/printers_nearby.h"
+#include "xserver/priv_broker.h"
+#include "xserver/priv_ops.h"
 #include "xserver/shell_util.h"
 #include "xserver/wire_string.h"
 #include "xserver/words.h"
@@ -17,6 +20,7 @@
 #include <cups/cups.h>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <sys/stat.h>
 #include <thread>
@@ -51,6 +55,12 @@ struct Granted {
 std::deque<Asked>                               g_asked;
 std::vector<std::pair<uint32_t, Granted>>       g_granted;
 uint32_t                                        g_next = 1;
+
+// What the last look for printers found, by the numbers they were told by.
+std::mutex                                                g_found_mu;
+std::vector<std::pair<uint32_t, printers::Printer>>       g_found;
+uint32_t                                                  g_found_next = 1;
+std::mutex                                                g_adding;    // one at a time
 
 std::mutex                                                g_notices_mu;
 std::vector<std::pair<Words, Words>>                      g_notices;   // title, message
@@ -262,6 +272,62 @@ void PrintService::listPrinters(std::shared_ptr<IpcSocket> client, const shared:
     reply(*client, msg.transaction_id_, Op::ListPrinters, pl);
 }
 
+void PrintService::find(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) {
+    uint32_t page = 0;
+    std::memcpy(&page, msg.payload_, sizeof(page));
+    if (page == 0) {
+        auto now = printers::look();
+        std::ranges::sort(now, {}, &printers::Printer::name);
+        std::lock_guard lk(g_found_mu);
+        g_found.clear();
+        for (auto& p : now) g_found.emplace_back(g_found_next++, std::move(p));
+        LOG_INFO("PrintService: {} printers nearby", g_found.size());
+    }
+    shared::FoundPrinterPage r{};
+    {
+        std::lock_guard lk(g_found_mu);
+        if (page < g_found.size()) {
+            const auto& [id, p] = g_found[page];
+            r.valid_ = 1;
+            r.has_more_ = page + 1 < g_found.size();
+            r.id_ = id;
+            r.color_ = p.color;
+            r.two_sided_ = p.two_sided;
+            put(r.name_, p.name);
+            put(r.model_, p.model);
+            put(r.place_, p.place);
+            put(r.address_, p.address);
+        }
+    }
+    reply(*client, msg.transaction_id_, Op::Find, r);
+}
+
+void PrintService::add(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) {
+    uint32_t id = 0;
+    std::memcpy(&id, msg.payload_, sizeof(id));
+    shared::AddedPrinter r{};
+    r.result_ = -ESTALE;
+    std::optional<printers::Printer> p;
+    {
+        std::lock_guard lk(g_found_mu);
+        for (const auto& [n, one] : g_found) if (n == id) p = one;
+    }
+    if (p) {
+        std::lock_guard one(g_adding);
+        // (Twice: the print system may have been off, and the names it has not known.)
+        for (int i = 0; i < 2; ++i) {
+            std::vector<std::string> taken;
+            for (const auto& q : parsePrinters(spawnArgvCapture({"lpstat", "-p", "-l"}, {.timeout_sec = 5}), "")) taken.push_back(q.name);
+            const std::string name = printers::queueName(*p, taken);
+            r.result_ = runPrivilegedOp(privops::kPrinterAdd, printerops::write({name, p->uri, p->name, p->place}));
+            put(r.name_, name);
+            if (r.result_ != -EEXIST) break;
+        }
+        LOG_INFO("PrintService: adding a printer: {}", r.result_);
+    }
+    reply(*client, msg.transaction_id_, Op::Add, r);
+}
+
 void PrintService::ask(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, bool has_focus, const std::string& app) {
     if (!has_focus) return refuse(client, msg.transaction_id_, "its window isn't in front");
     for (const auto& a : g_asked)
@@ -386,6 +452,8 @@ void PrintService::ProcessMessage(std::shared_ptr<IpcSocket> client, const share
     try {
         switch (static_cast<Op>(msg.opcode_)) {
             case Op::ListPrinters: aside([client, msg] { listPrinters(client, msg); }); break;
+            case Op::Find:   aside([client, msg] { find(client, msg); }); break;
+            case Op::Add:    aside([client, msg] { add(client, msg); }); break;
             case Op::Ask:    ask(client, msg, has_focus, app); break;
             case Op::Answer: if (client->isTrusted()) answer(client, msg); break;
             case Op::Submit: submit(client, msg, fd ? std::move(*fd) : UniqueFd{}); break;
