@@ -9,15 +9,6 @@
 
 namespace fbx::xserver {
 
-// com.freebsdx.PrintQueue — active CUPS jobs via libcups (cupsGetJobs2), 2 per
-// page. CancelJob → cupsCancelJob2 as the session user, so CUPS only lets the
-// user cancel their own jobs. With cupsd down the list is simply empty.
-class PrintQueueService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 // com.freebsdx.InputDevice — live libinput devices (one per page) and a
 // per-device pointer speed that overrides com.freebsdx.Pointer for that device.
 // Overrides persist (ConfigService "input.device_overrides") and survive

@@ -45,13 +45,4 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
 
-// com.freebsdx.License — /etc/freebsdx-license.conf (key=value: key,
-// support_id, tier, expiry, seats_total, seats_used) with the key masked to its
-// last 4 characters; without the file: the open-source "Community" tier.
-class LicenseService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 }  // namespace fbx::xserver

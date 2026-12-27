@@ -63,7 +63,7 @@ TEST(XBusPolicy, SettingsMayDoMoreThanOtherAppsButNotAll) {
         EXPECT_FALSE(xbus_policy::appMayAddress(s)) << s;             // no other app
         EXPECT_TRUE(xbus_policy::settingsMayCall(named(s.c_str()))) << s;
     }
-    for (const char* s : {"com.freebsdx.VirtualMachines", "com.freebsdx.Screenshot", "com.freebsdx.ClipboardHistory", "com.freebsdx.Login", "Pointer", ""})
+    for (const char* s : {"com.freebsdx.Screenshot", "com.freebsdx.ClipboardHistory", "com.freebsdx.Login", "Pointer", ""})
         EXPECT_FALSE(xbus_policy::settingsMayCall(named(s))) << s;
     auto m = named("com.freebsdx.InputMethod");
     m.opcode_ = static_cast<uint32_t>(shared::ImOpcode::Choose);

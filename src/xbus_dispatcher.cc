@@ -398,7 +398,6 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         // Writes /etc/hosts through the broker; downloads its list (slow).
         {"com.freebsdx.AdBlock",  &AdBlockService::handleMessage, true},
         {"com.freebsdx.Jails",    &JailsService::handleMessage, true},
-        {"com.freebsdx.ZfsPools", &ZfsPoolsService::handleMessage, true},
         {"com.freebsdx.BootEnv",  &BootEnvService::handleMessage, true},
         {"com.freebsdx.NTP",      &NtpService::handleMessage, true},
         {"com.freebsdx.CronJobs", &CronJobsService::handleMessage, true},
@@ -409,12 +408,8 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.EnvVars",  &EnvVarsService::handleMessage},
         {"com.freebsdx.RemoteLogin",  &RemoteLoginService::handleMessage, true},
         {"com.freebsdx.StartupItems", &StartupItemsService::handleMessage},
-        {"com.freebsdx.PrintQueue",   &PrintQueueService::handleMessage, true},
         {"com.freebsdx.InputDevice",  &InputDeviceService::handleMessage},
-        {"com.freebsdx.NetworkShares",   &NetworkSharesService::handleMessage, true},
         {"com.freebsdx.NetworkShare",    &NetworkShareService::handleMessage, true},
-        {"com.freebsdx.VirtualMachines", &VirtualMachinesService::handleMessage},
-        {"com.freebsdx.Containers",      &ContainersService::handleMessage, true},
         {"com.freebsdx.Totp",            &TotpService::handleMessage},
         {"com.freebsdx.Reminder",        &ReminderService::handleMessage},
         {"com.freebsdx.TextReplacement", &TextReplacementService::handleMessage},
@@ -434,11 +429,7 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.Transfer",        &TransferService::handleMessage},
         {"com.freebsdx.AppTimeLimit",    &AppTimeLimitService::handleMessage},
         {"com.freebsdx.SecurityKey",     &SecurityKeyService::handleMessage},
-        {"com.freebsdx.Hotspot",         &HotspotService::handleMessage, true},
-        {"com.freebsdx.BtAudio",         &BtAudioService::handleMessage, true},
         {"com.freebsdx.FileSync",        &FileSyncService::handleMessage, true},
-        {"com.freebsdx.LiveCaptions",    &LiveCaptionsService::handleMessage},
-        {"com.freebsdx.Cast",            &CastService::handleMessage, true},   // (Scan listens on the network a while)
     };
     for (const auto& e : kTable)
         if (std::strcmp(name, e.name) == 0) return &e;
@@ -1691,10 +1682,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.BatteryHealth") == 0) {
         BatteryHealthService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.License") == 0) {
-        LicenseService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.GpuStats") == 0) {

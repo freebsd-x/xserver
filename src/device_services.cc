@@ -28,28 +28,6 @@ struct PrintJob {
     uint32_t    status = 0;   // 0=pending, 1=held, 2=processing, 3=stopped
 };
 
-uint32_t jobStatus(ipp_jstate_t s) {
-    switch (s) {
-    case IPP_JSTATE_HELD:       return 1;
-    case IPP_JSTATE_PROCESSING: return 2;
-    case IPP_JSTATE_STOPPED:    return 3;
-    default:                    return 0;
-    }
-}
-
-// Active (not completed) jobs on every queue. Talks to the local cupsd over
-// its socket; when cupsd isn't running the connect fails at once → empty.
-std::vector<PrintJob> activeJobs() {
-    std::vector<PrintJob> out;
-    cups_job_t* jobs = nullptr;
-    int n = cupsGetJobs2(CUPS_HTTP_DEFAULT, &jobs, nullptr, 0, CUPS_WHICHJOBS_ACTIVE);
-    for (int i = 0; i < n; ++i)
-        out.push_back({jobs[i].dest ? jobs[i].dest : "", jobs[i].title ? jobs[i].title : "",
-                       static_cast<uint32_t>(jobs[i].id), jobStatus(jobs[i].state)});
-    if (jobs) cupsFreeJobs(n, jobs);
-    return out;
-}
-
 // ── InputDevice ──────────────────────────────────────────────────────────────
 
 constexpr const char* kOverridesKey = "input.device_overrides";
@@ -58,41 +36,6 @@ InputDeviceService::Lister g_list;
 InputDeviceService::Setter g_set;
 
 }  // namespace
-
-// ── PrintQueueService ────────────────────────────────────────────────────────
-
-void PrintQueueService::handleMessage(const shared::XBusMessage& msg,
-                                      std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::PrintOpcode;
-    constexpr const char* kName = "com.freebsdx.PrintQueue";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListJobs: {
-        auto jobs = activeJobs();
-        auto pg = makePage<shared::PrintJobPage>(readPage(msg), jobs,
-            [](shared::PrintJobEntry& e, const PrintJob& j) {
-                std::strncpy(e.printer_, j.printer.c_str(), sizeof(e.printer_) - 1);
-                std::strncpy(e.document_, j.title.c_str(), sizeof(e.document_) - 1);
-                e.job_id_ = j.id;
-                e.pages_  = 0;          // cups_job_t has no page count
-                e.status_ = j.status;
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::CancelJob: {
-        shared::PrintCancelRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        bool ok = req.job_id_ != 0 && req.job_id_ <= 0x7fffffffu &&
-                  cupsCancelJob2(CUPS_HTTP_DEFAULT, nullptr, static_cast<int>(req.job_id_), 0) == IPP_STATUS_OK;
-        if (ok) LOG_INFO("PrintQueueService: cancelled job {}", req.job_id_);
-        else    LOG_WARN("PrintQueueService: cancel job {} failed: {}", req.job_id_, cupsLastErrorString());
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::QueueChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
 
 // ── InputDeviceService ───────────────────────────────────────────────────────
 

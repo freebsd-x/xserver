@@ -28,13 +28,6 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
 
-// com.freebsdx.ZfsPools — zpool list/status. StartScrub → zfs.scrub.
-class ZfsPoolsService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 // com.freebsdx.BootEnv — bectl list. ActivateBE/DeleteBE → be.activate/destroy
 // (the booted BE is refused before reaching the broker).
 class BootEnvService {

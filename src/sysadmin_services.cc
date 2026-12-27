@@ -180,45 +180,6 @@ void JailsService::handleMessage(const shared::XBusMessage& msg,
 
 // ── ZfsPools ─────────────────────────────────────────────────────────────────
 
-void ZfsPoolsService::handleMessage(const shared::XBusMessage& msg,
-                                    std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::ZfsOpcode;
-    constexpr const char* kName = "com.freebsdx.ZfsPools";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListPools: {
-        auto pools = sysadmin::parseZpoolList(
-            cachedCapture({"zpool", "list", "-Hp", "-o", "name,size,alloc,health"}));
-        auto pg = makePage<shared::ZfsPoolPage>(readPage(msg), pools,
-            [](shared::ZfsPoolEntry& e, const sysadmin::Pool& p) {
-                e.used_bytes_  = p.alloc_bytes;
-                e.total_bytes_ = p.size_bytes;
-                std::strncpy(e.name_, p.name.c_str(), sizeof(e.name_) - 1);
-                std::strncpy(e.health_, p.health.c_str(), sizeof(e.health_) - 1);
-                // Pool names come from zpool itself, but still only pass safe ones
-                // to the command line.
-                if (privops::safeName(p.name, 64, ".:")) {
-                    uint32_t pct = 0;
-                    e.scrubbing_ = sysadmin::parseScrubProgress(
-                        cachedCapture({"zpool", "status", p.name}), pct) ? 1u : 0u;
-                    e.scrub_pct_ = pct;
-                }
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::StartScrub: {
-        shared::ZfsScrubRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.name_[sizeof(req.name_) - 1] = '\0';
-        bool ok = brokerOp("ZfsPoolsService", privops::kZfsScrub, req.name_, {"{0} isn't being checked", req.name_});
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::PoolsChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
 // ── BootEnv ──────────────────────────────────────────────────────────────────
 
 void BootEnvService::handleMessage(const shared::XBusMessage& msg,

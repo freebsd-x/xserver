@@ -316,26 +316,4 @@ void ScreenLockService::handleMessage(const shared::XBusMessage& msg,
     }
 }
 
-// ── LicenseService ───────────────────────────────────────────────────────────
-
-void LicenseService::handleMessage(const shared::XBusMessage& msg,
-                                   std::shared_ptr<IpcSocket> client) noexcept {
-    if (static_cast<shared::LicenseOpcode>(msg.opcode_) != shared::LicenseOpcode::GetInfo) return;
-    shared::LicenseState st{};
-    if (auto text = readFile("/etc/freebsdx-license.conf")) {
-        auto kv = personal::parseKeyValues(*text);
-        std::strncpy(st.license_key_, personal::maskKey(kv["key"]).c_str(), sizeof(st.license_key_) - 1);
-        std::strncpy(st.support_id_, kv["support_id"].c_str(), sizeof(st.support_id_) - 1);
-        std::strncpy(st.tier_, kv["tier"].empty() ? "Standard" : kv["tier"].c_str(), sizeof(st.tier_) - 1);
-        std::strncpy(st.expiry_, kv["expiry"].empty() ? "Never" : kv["expiry"].c_str(), sizeof(st.expiry_) - 1);
-        st.seats_total_ = static_cast<uint32_t>(std::strtoul(kv["seats_total"].c_str(), nullptr, 10));
-        st.seats_used_  = static_cast<uint32_t>(std::strtoul(kv["seats_used"].c_str(), nullptr, 10));
-    } else {
-        // No commercial license installed: the MIT-licensed community build.
-        std::strncpy(st.tier_, "Community", sizeof(st.tier_) - 1);
-        std::strncpy(st.expiry_, "Never", sizeof(st.expiry_) - 1);
-    }
-    reply(msg, client, "com.freebsdx.License", msg.opcode_, &st);
-}
-
 }  // namespace fbx::xserver

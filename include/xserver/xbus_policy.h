@@ -30,7 +30,7 @@ inline constexpr std::string_view kShellOnly[] = {
         "DisplayArrange", "DisplayScale", "DnsConfig",
         "DoNotDisturb", "Energy", "Firewall", "FocusMode", "FramePerf",
         "GameMode", "Gesture", "GpuMonitor", "GpuStats", "KeyboardBacklight", "Keychain",
-        "Keymap", "License", "Location", "LocationServices", "Login",
+        "Keymap", "Location", "LocationServices", "Login",
         "MonoAudio", "MountedVolumes", "NetConns",
         "OptStorage", "PkgUpdates", "Pointer", "Privacy",
         "Proxy", "ReduceMotion", "RefreshRate", "SavedWifi",

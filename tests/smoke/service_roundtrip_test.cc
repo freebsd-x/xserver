@@ -1121,24 +1121,6 @@ TEST_F(ServiceRoundtrip, JailsListFraming) {
     expectPageInvariants(pg, 0);
 }
 
-TEST_F(ServiceRoundtrip, ZfsPoolsListFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.ZfsPools",
-                              static_cast<uint32_t>(ZfsOpcode::ListPools),
-                              0x7a000001, &page, sizeof(page));
-    ZfsPoolsService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.ZfsPools",
-                                static_cast<uint32_t>(ZfsOpcode::ListPools), 0x7a000001);
-    ZfsPoolPage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    expectPageInvariants(pg, 0);
-    for (uint32_t i = 0; i < pg.count_; ++i) {
-        EXPECT_NE(pg.entries_[i].name_[0], '\0');
-        EXPECT_NE(pg.entries_[i].health_[0], '\0');
-        EXPECT_LE(pg.entries_[i].used_bytes_, pg.entries_[i].total_bytes_);
-    }
-}
 
 TEST_F(ServiceRoundtrip, BootEnvListWalksAllPages) {
     // Walk every page the way the shell does; exactly one BE is booted when any
@@ -2526,28 +2508,6 @@ TEST_F(ServiceRoundtrip, StartupItemsListToggleRemove) {
 
 // cupsd isn't necessarily running: the list must still frame (empty is fine)
 // and a bogus cancel must be acked, not hang.
-TEST_F(ServiceRoundtrip, PrintQueueFramingAndBogusCancel) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.PrintQueue",
-                              static_cast<uint32_t>(PrintOpcode::ListJobs), 0x70100001, &page, sizeof(page));
-    PrintQueueService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.PrintQueue",
-                                static_cast<uint32_t>(PrintOpcode::ListJobs), 0x70100001);
-    PrintJobPage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    EXPECT_EQ(pg.page_, 0u);
-    EXPECT_LE(pg.count_, 2u);
-    EXPECT_EQ(pg.has_more_, pg.total_ > 2 ? 1u : 0u);
-
-    PrintCancelRequest c{};
-    c.job_id_ = 0;
-    req = makeReq("com.freebsdx.PrintQueue",
-                  static_cast<uint32_t>(PrintOpcode::CancelJob), 0x70100002, &c, sizeof(c));
-    PrintQueueService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.PrintQueue",
-              static_cast<uint32_t>(PrintOpcode::CancelJob), 0x70100002);
-}
 
 TEST_F(ServiceRoundtrip, InputDeviceListAndPerDeviceSpeed) {
     using fbx::xserver::inputdev::DeviceInfo;
@@ -2603,23 +2563,6 @@ TEST_F(ServiceRoundtrip, InputDeviceListAndPerDeviceSpeed) {
 
 // ── Batch 4: NetworkShare(s) / VirtualMachines / Containers / GpuStats ────────
 
-TEST_F(ServiceRoundtrip, NetworkSharesListFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.NetworkShares",
-                              static_cast<uint32_t>(NetworkShareOpcode::ListShares), 0x6e000001, &page, sizeof(page));
-    NetworkSharesService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.NetworkShares",
-                                static_cast<uint32_t>(NetworkShareOpcode::ListShares), 0x6e000001);
-    NetworkSharePage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    EXPECT_LE(pg.count_, 2u);
-    EXPECT_EQ(pg.has_more_, pg.total_ > 2 ? 1u : 0u);
-    for (uint32_t i = 0; i < pg.count_; ++i) {
-        std::string type(pg.entries_[i].type_);
-        EXPECT_TRUE(type == "SMB" || type == "NFS") << type;
-    }
-}
 
 // Every request here is refused before anything is spawned, so nothing mounts.
 TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
@@ -2661,28 +2604,6 @@ TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
     EXPECT_EQ(ust, static_cast<uint32_t>(ENOENT));
 }
 
-TEST_F(ServiceRoundtrip, VmsAndContainersListFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.VirtualMachines",
-                              static_cast<uint32_t>(VmOpcode::ListVMs), 0x76000001, &page, sizeof(page));
-    VirtualMachinesService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.VirtualMachines",
-                                static_cast<uint32_t>(VmOpcode::ListVMs), 0x76000001);
-    VmPage vp{};
-    std::memcpy(&vp, rep.payload_, sizeof(vp));
-    expectPageInvariants(vp, 0);
-    for (uint32_t i = 0; i < vp.count_; ++i) EXPECT_STREQ(vp.entries_[i].type_, "bhyve");
-
-    req = makeReq("com.freebsdx.Containers",
-                  static_cast<uint32_t>(ContainerOpcode::ListContainers), 0x63100001, &page, sizeof(page));
-    ContainersService::handleMessage(req, p.svc);
-    rep = recvReply(p.peer, "com.freebsdx.Containers",
-                    static_cast<uint32_t>(ContainerOpcode::ListContainers), 0x63100001);
-    ContainerPage cp{};
-    std::memcpy(&cp, rep.payload_, sizeof(cp));
-    expectPageInvariants(cp, 0);
-}
 
 TEST_F(ServiceRoundtrip, GpuStatsNameAndNoTempSensor) {
     auto p = makePipe();
@@ -2865,20 +2786,6 @@ TEST_F(ServiceRoundtrip, ScreenLockPolicyDrivesIdleTimeout) {
     EXPECT_EQ(g_stub_lock_calls.load(), before + 1);
 }
 
-TEST_F(ServiceRoundtrip, LicenseFraming) {
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.License", static_cast<uint32_t>(LicenseOpcode::GetInfo), 0x4c000001);
-    LicenseService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.License",
-                                static_cast<uint32_t>(LicenseOpcode::GetInfo), 0x4c000001);
-    LicenseState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_NE(st.tier_[0], '\0');
-    EXPECT_NE(st.expiry_[0], '\0');
-    // Never more than the last 4 characters of a key.
-    std::string key(st.license_key_);
-    if (!key.empty()) EXPECT_EQ(key.rfind("****-****-****-", 0), 0u);
-}
 
 // ── Batch 6: NotifSchedule / NotifSound / quiet gate / ScreenCapture ──────────
 
@@ -3839,62 +3746,8 @@ TEST_F(ServiceRoundtrip, SecurityKeyListFraming) {
 
 // ── Batch 17: the last five answer truthfully ─────────────────────────────────
 
-TEST_F(ServiceRoundtrip, HotspotStaysOffAndSaysSo) {
-    auto p = makePipe();
-    HotspotEnableRequest on{};
-    on.enabled_ = 1;
-    XBusMessage req = makeReq("com.freebsdx.Hotspot", static_cast<uint32_t>(HotspotOpcode::SetEnabled), 0x48000001, &on, sizeof(on));
-    HotspotService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.Hotspot", static_cast<uint32_t>(HotspotOpcode::SetEnabled), 0x48000001);
-    req = makeReq("com.freebsdx.Hotspot", static_cast<uint32_t>(HotspotOpcode::GetStatus), 0x48000002);
-    HotspotService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.Hotspot", static_cast<uint32_t>(HotspotOpcode::GetStatus), 0x48000002);
-    HotspotStatus st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.enabled_, 0u);
-}
 
-TEST_F(ServiceRoundtrip, LiveCaptionsKeepPrefsButStayOff) {
-    auto p = makePipe();
-    LiveCaptionsRequest r{};
-    r.enabled_ = 1; r.position_ = 1; r.font_size_ = 2;
-    XBusMessage req = makeReq("com.freebsdx.LiveCaptions", static_cast<uint32_t>(LiveCaptionsOpcode::SetState), 0x4c200001, &r, sizeof(r));
-    LiveCaptionsService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.LiveCaptions", static_cast<uint32_t>(LiveCaptionsOpcode::SetState), 0x4c200001);
-    req = makeReq("com.freebsdx.LiveCaptions", static_cast<uint32_t>(LiveCaptionsOpcode::GetState), 0x4c200002);
-    LiveCaptionsService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.LiveCaptions", static_cast<uint32_t>(LiveCaptionsOpcode::GetState), 0x4c200002);
-    LiveCaptionsState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.enabled_, 0u);                       // no speech engine
-    EXPECT_EQ(st.position_, 1u);
-    EXPECT_EQ(st.font_size_, 2u);
-}
 
-TEST_F(ServiceRoundtrip, CastScansTheNetworkAndBtAudioHasNothingToOffer) {
-    auto p = makePipe();
-    // Scan looks around the local network by mDNS (whatever's there: a consistent page).
-    XBusMessage req = makeReq("com.freebsdx.Cast", static_cast<uint32_t>(CastOpcode::Scan), 0x43000001);
-    CastService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.Cast", static_cast<uint32_t>(CastOpcode::Scan), 0x43000001);
-    CastReceiverPage cp{};
-    std::memcpy(&cp, rep.payload_, sizeof(cp));
-    EXPECT_LE(cp.count_, 4u);
-    EXPECT_EQ(cp.count_, std::min(cp.total_, 4u));
-    EXPECT_EQ(cp.has_more_, cp.total_ > 4 ? 1u : 0u);
-    for (uint32_t i = 0; i < cp.count_; ++i) {
-        EXPECT_NE(cp.entries_[i].name_[0], '\0');
-        EXPECT_GE(cp.entries_[i].protocol_, 1u);
-    }
-
-    uint32_t page = 0;
-    req = makeReq("com.freebsdx.BtAudio", static_cast<uint32_t>(BtAudioOpcode::ListDevices), 0x42000001, &page, sizeof(page));
-    BtAudioService::handleMessage(req, p.svc);
-    rep = recvReply(p.peer, "com.freebsdx.BtAudio", static_cast<uint32_t>(BtAudioOpcode::ListDevices), 0x42000001);
-    BtAudioPage bp{};
-    std::memcpy(&bp, rep.payload_, sizeof(bp));
-    EXPECT_EQ(bp.valid_, bp.total_ > 0 ? 1u : 0u);     // no controller here → empty
-}
 
 TEST_F(ServiceRoundtrip, FileSyncReadsSyncthingConfig) {
     auto p = makePipe();

@@ -60,10 +60,6 @@ std::vector<infra::Share> currentShares() {
     return infra::collectShares(spawnArgvCapture({"mount", "-p", "-t", "nfs,smbfs"}), fstab.str());
 }
 
-std::string sharePathFor(const infra::Share& s) {
-    return s.protocol == infra::kNfs ? s.host + ":" + s.share : "//" + s.host + s.share;
-}
-
 bool userMountAllowed() {
     int v = 0;
     size_t len = sizeof(v);
@@ -131,59 +127,7 @@ const char* whyNotMounted(uint32_t why) {
     }
 }
 
-// ── VMs / containers ─────────────────────────────────────────────────────────
-
-std::vector<std::string> runningVms() {
-    std::vector<std::string> out;
-    std::error_code ec;
-    for (const auto& de : std::filesystem::directory_iterator("/dev/vmm", ec)) {
-        std::string n = de.path().filename().string();
-        if (infra::validVmName(n)) out.push_back(n);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-bool podmanInstalled() { return ::access("/usr/local/bin/podman", X_OK) == 0; }
-
-std::vector<infra::Container> containers() {
-    if (!podmanInstalled()) return {};
-    return infra::parsePodmanPs(spawnArgvCapture(
-        {"/usr/local/bin/podman", "ps", "-a", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}"},
-        {.timeout_sec = 5}));
-}
-
 }  // namespace
-
-// ── NetworkSharesService ─────────────────────────────────────────────────────
-
-void NetworkSharesService::handleMessage(const shared::XBusMessage& msg,
-                                         std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::NetworkShareOpcode;
-    constexpr const char* kName = "com.freebsdx.NetworkShares";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListShares: {
-        auto shares = currentShares();
-        auto pg = makePage<shared::NetworkSharePage>(readPage(msg), shares,
-            [](shared::NetworkShareEntry& e, const infra::Share& s) {
-                std::string base = std::filesystem::path(s.mountpoint).filename().string();
-                std::strncpy(e.name_, base.empty() ? s.mountpoint.c_str() : base.c_str(), sizeof(e.name_) - 1);
-                std::strncpy(e.path_, sharePathFor(s).c_str(), sizeof(e.path_) - 1);
-                std::strncpy(e.type_, s.protocol == infra::kNfs ? "NFS" : "SMB", sizeof(e.type_) - 1);
-                e.mounted_ = s.mounted ? 1u : 0u;
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::MountShare:
-    case O::UnmountShare:
-        // Not sent by the shell; mounting goes through com.freebsdx.NetworkShare.
-        LOG_WARN("NetworkSharesService: use com.freebsdx.NetworkShare to mount/unmount");
-        ack(msg, client, kName);
-        break;
-    default: break;
-    }
-}
 
 // ── NetworkShareService ──────────────────────────────────────────────────────
 
@@ -237,71 +181,6 @@ void NetworkShareService::handleMessage(const shared::XBusMessage& msg,
         uint32_t st = startUnmount(req.share_id_);
         if (st) LOG_WARN("NetworkShareService: no mounted share {:#x}", req.share_id_);
         ackStatus(msg, client, kName, st);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── VirtualMachinesService ───────────────────────────────────────────────────
-
-void VirtualMachinesService::handleMessage(const shared::XBusMessage& msg,
-                                           std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::VmOpcode;
-    constexpr const char* kName = "com.freebsdx.VirtualMachines";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListVMs: {
-        auto vms = runningVms();
-        auto pg = makePage<shared::VmPage>(readPage(msg), vms,
-            [](shared::VmEntry& e, const std::string& name) {
-                std::strncpy(e.name_, name.c_str(), sizeof(e.name_) - 1);
-                std::strncpy(e.type_, "bhyve", sizeof(e.type_) - 1);
-                e.state_ = 1;   // listed under /dev/vmm = running
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::StartVM:
-    case O::StopVM:
-        // Both need root and (for start) a VM definition; not wired yet.
-        LOG_WARN("VirtualMachinesService: start/stop not supported yet");
-        ack(msg, client, kName);
-        break;
-    default: break;
-    }
-}
-
-// ── ContainersService ────────────────────────────────────────────────────────
-
-void ContainersService::handleMessage(const shared::XBusMessage& msg,
-                                      std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::ContainerOpcode;
-    constexpr const char* kName = "com.freebsdx.Containers";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListContainers: {
-        auto cs = containers();
-        auto pg = makePage<shared::ContainerPage>(readPage(msg), cs,
-            [](shared::ContainerEntry& e, const infra::Container& c) {
-                std::strncpy(e.id_, c.id.c_str(), sizeof(e.id_) - 1);
-                std::strncpy(e.name_, c.name.c_str(), sizeof(e.name_) - 1);
-                std::strncpy(e.image_, c.image.c_str(), sizeof(e.image_) - 1);
-                e.state_ = c.state;
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::StartContainer:
-    case O::StopContainer: {
-        shared::ContainerActionRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.id_[sizeof(req.id_) - 1] = '\0';
-        bool start = static_cast<O>(msg.opcode_) == O::StartContainer;
-        if (podmanInstalled() && infra::validContainerId(req.id_))
-            runInBackground({"/usr/local/bin/podman", start ? "start" : "stop", req.id_},
-                            kName, static_cast<uint32_t>(O::ContainersChanged));
-        else
-            LOG_WARN("ContainersService: can't {} '{}'", start ? "start" : "stop", req.id_);
-        ack(msg, client, kName);
         break;
     }
     default: break;
