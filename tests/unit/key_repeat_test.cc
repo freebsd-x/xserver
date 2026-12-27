@@ -136,8 +136,24 @@ TEST(KeyRepeatTest, APauseIsntAHeldKey) {
     EXPECT_TRUE(sure.ask(at(16)));
     EXPECT_FALSE(sure.ask(at(700)));               // (its release is still unread)
     r.note(key(32, 0), at(701));
-    EXPECT_TRUE(sure.ask(at(716)));
-    EXPECT_FALSE(r.due(at(716)));
+    EXPECT_TRUE(sure.ask(at(750)));
+    EXPECT_FALSE(r.due(at(750)));
+}
+
+// A remote desktop's key: read in the round after the pause, handled after the next one's repeats.
+TEST(KeyRepeatTest, AReleaseThatComesAFewRoundsLateStillCounts) {
+    KeyRepeat r;
+    HeldForSure sure;
+    EXPECT_TRUE(sure.ask(at(0)));
+    r.note(key(45, 1), at(10));
+    EXPECT_FALSE(sure.ask(at(700)));
+    EXPECT_FALSE(sure.ask(at(701)));               // (the late timer, at once again)
+    EXPECT_FALSE(sure.ask(at(716)));
+    r.note(key(45, 0), at(717));
+    EXPECT_FALSE(sure.ask(at(732)));
+    EXPECT_TRUE(sure.ask(at(750)));
+    EXPECT_FALSE(r.due(at(750)));
+    EXPECT_TRUE(sure.ask(at(766)));
 }
 
 // Every round slow: a held key repeats all the same.
