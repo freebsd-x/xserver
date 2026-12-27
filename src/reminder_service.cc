@@ -1,5 +1,4 @@
 #include "xserver/reminder_service.h"
-#include "shared/app_data.h"
 #include "shared/logger.h"
 #include "xserver/calendar_service.h"
 #include "xserver/personal_parse.h"
@@ -14,8 +13,6 @@
 #include <vector>
 
 namespace fbx::xserver {
-
-std::string ReminderService::doneFile() { return shared::appdata::data("com.freebsdx.calendar", "reminders-done"); }
 
 namespace {
 

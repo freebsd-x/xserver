@@ -1,5 +1,6 @@
 #pragma once
 
+#include "shared/app_data.h"
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
 #include <memory>
@@ -14,7 +15,7 @@ class ReminderService {
 public:
     // Which are done: numbers, as personal_parse.h's formatIdSet writes them. (Until 2026-12
     // that was a setting, "reminder.done"; the server hands it over once.)
-    static std::string doneFile();
+    static std::string doneFile() { return shared::appdata::data("com.freebsdx.calendar", "reminders-done"); }
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
