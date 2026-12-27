@@ -1134,6 +1134,20 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::GesturePinchUpdate||
         msg.type_ == InputEventType::GesturePinchEnd   ||
         (!dnd_active && msg.type_ == InputEventType::MouseButton)) {
+        // A key let go is told to the window that was told of its going down, also when
+        // another window has the keyboard by now: or a game would think it held for ever.
+        static std::unordered_map<int32_t, uint32_t> keys_down;   // key → the window told
+        if (msg.type_ == InputEventType::KeyPress && msg.value_b_ == 0) {
+            if (const auto held = keys_down.find(msg.value_a_); held != keys_down.end()) {
+                const uint32_t told = held->second;
+                keys_down.erase(held);
+                if (told != focused_surface) {
+                    if (g_surface_clients.contains(told))
+                        (void)g_surface_clients[told]->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+                    return;
+                }
+            }
+        }
         if (g_surface_clients.contains(focused_surface)) {
             auto& focused_client = g_surface_clients[focused_surface];
             // A press in the window ends the syllable being typed there. (A finger on the
@@ -1165,6 +1179,17 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                         break;
                     }
                     default: break;
+                }
+                if (msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0) {
+                    // (Held on into another window, its repeats are that window's: the first
+                    // of them lets it go in the window it was pressed in.)
+                    const auto held = keys_down.find(msg.value_a_);
+                    if (held != keys_down.end() && held->second != focused_surface && g_surface_clients.contains(held->second)) {
+                        shared::InputMessage up = msg;
+                        up.value_b_ = 0;
+                        (void)g_surface_clients[held->second]->sendMessage({reinterpret_cast<const uint8_t*>(&up), sizeof(up)});
+                    }
+                    keys_down[msg.value_a_] = focused_surface;
                 }
                 (void)focused_client->sendMessage(
                     {reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
