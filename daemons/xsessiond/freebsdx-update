@@ -30,6 +30,7 @@ REPO=FreeBSD-X
 : "${FBX_UPDATE_BASE:=}"            # (a test's own: a folder with FreeBSD-base's configuration)
 : "${FBX_UPDATE_EFI:=}" "${FBX_UPDATE_LOADER:=/boot/loader.efi}" "${FBX_UPDATE_PENDING:=/var/db/freebsdx-loader}"
 : "${FBX_UPDATE_RECOVERY:=}" "${FBX_UPDATE_RPKG:=}" "${FBX_UPDATE_BOOTED:=}"     # (a test's own: a folder for the partition, a pkg for it, when this system started)
+: "${FBX_UPDATE_NETS:=/etc/wpa_supplicant.conf}" "${FBX_UPDATE_ZPOOL:=zpool}"
 : "${FBX_UPDATE_RDONE:=/var/db/freebsdx-recovery-has}" "${FBX_UPDATE_RLOG:=/var/log/freebsdx-recovery.log}"
 umask 022
 export LC_ALL=C ASSUME_ALWAYS_YES=no
@@ -286,11 +287,21 @@ fetched() {
     f=$(realpath "$rcache/$1-$2.pkg" 2>/dev/null) && [ "$(pkgcmd query -F "$f" '%n %v' 2>/dev/null)" = "$1 $2" ] && echo "$f"
 }
 
+# Is this system's disk surely not encrypted? By what its pool is on; if that can't be told, no.
+unlocked() {
+    on=$($FBX_UPDATE_ZPOOL list -vHP "$(df / | awk 'NR == 2 { sub("/.*", "", $1); print $1 }')" 2>/dev/null | awk '$1 ~ "^/dev/" { print $1 }')
+    [ -n "$on" ] && ! echo "$on" | grep -qF .eli
+}
+
 refresh_recovery() {
     [ ! -e "$MARK" ] || return 0                                 # (this is Recovery)
     [ -n "$FBX_UPDATE_RECOVERY" ] || [ -c "$RECOVERY" ] || return 0
     pkgcmd query '%n %v' | sort > "$made/here"
-    have=$(sha256 -q "$made/here")
+    # And the Wi-Fi networks this computer knows, with their passwords: not where the disk is
+    # encrypted, as this partition isn't.
+    nets=$FBX_UPDATE_NETS
+    [ -s "$nets" ] && unlocked || nets=/dev/null
+    have=$(cat "$made/here" "$nets" | sha256 -q)
     [ "$(cat "$FBX_UPDATE_RDONE" 2>/dev/null)" != "$have" ] || return 0    # nothing new since the last time
 
     if [ -n "$FBX_UPDATE_RECOVERY" ]; then rmnt=$FBX_UPDATE_RECOVERY
@@ -301,6 +312,11 @@ refresh_recovery() {
     fi
     # Without the mark it never was whole, unless this was stopped halfway the last time.
     [ -e "$rmnt$MARK" ] || [ -e "$FBX_UPDATE_RDONE.half" ] || { say "The recovery partition isn't whole; left alone."; return 1; }
+
+    if [ "$nets" != /dev/null ] && ! cmp -s "$nets" "$rmnt/etc/wpa_supplicant.conf"; then
+        ( umask 077; cp "$nets" "$rmnt/etc/wpa_supplicant.new" ) && mv -f "$rmnt/etc/wpa_supplicant.new" "$rmnt/etc/wpa_supplicant.conf" &&
+            say "Recovery knows this computer's Wi-Fi networks."
+    fi
 
     # What's older there than here, and what those need that isn't there.
     mkdir -p "$made/conf" "$made/repo" "$made/cache"
@@ -342,8 +358,10 @@ refresh_recovery() {
         ! echo "$plan" | grep -q REMOVED || { say "It would remove other packages, so the recovery partition stays as it is."; return 1; }
     fi
 
-    # From here on it isn't whole, and not offered, until it is again.
-    : > "$FBX_UPDATE_RDONE.half" && rm -f "$rmnt$MARK" && sync || return 1
+    # From here on it isn't whole, and not offered, until it is again. The mark keeps its time: what's
+    # newer there is what people left, and goes when the computer is given away (recovery_erase.h).
+    [ ! -e "$rmnt$MARK" ] || { : > "$FBX_UPDATE_RDONE.half" && touch -r "$rmnt$MARK" "$FBX_UPDATE_RDONE.half"; } || return 1
+    rm -f "$rmnt$MARK" && sync || return 1
     [ ! -s "$made/names" ] || rpkg install -y -U $(cat "$made/names") >> "$FBX_UPDATE_LOG" 2>&1
     while read -r n; do
         [ "$(rpkg query %v "$n")" = "$(pkgcmd query %v "$n")" ] || { say "$n couldn't be installed on the recovery partition; tried again another day."; return 1; }
@@ -352,7 +370,7 @@ refresh_recovery() {
         ! rpkg query %n "$n" > /dev/null 2>&1 || rpkg check -s -q "$n" >> "$FBX_UPDATE_LOG" 2>&1 || { say "$n isn't whole on the recovery partition; tried again another day."; return 1; }
     done
     sync
-    : > "$rmnt$MARK" && sync || return 1
+    : > "$rmnt$MARK" && touch -r "$FBX_UPDATE_RDONE.half" "$rmnt$MARK" && sync || return 1
     rm -f "$FBX_UPDATE_RDONE.half"
     echo "$have" > "$FBX_UPDATE_RDONE"
     say "The recovery partition has the same versions now:$(tr '\n' ' ' < "$made/names" | sed 's/^/ /; s/ $//')"
