@@ -95,6 +95,14 @@ void reply(const std::shared_ptr<IpcSocket>& to, const shared::XBusMessage& msg,
     send(to, msg.transaction_id_, msg.opcode_, &r, fd, surely);
 }
 
+// It didn't work, in words of its own.
+void replyWhy(const std::shared_ptr<IpcSocket>& to, const shared::XBusMessage& msg, int error, const std::string& why) {
+    shared::FilesReply r{};
+    r.error_ = error;
+    putText(r.text_, why.empty() ? fileops::errorText(error) : why);
+    send(to, msg.transaction_id_, msg.opcode_, &r, -1, true);
+}
+
 // The pieces of text in the shared memory that came along. (pread: a pipe, which could
 // keep the desktop waiting, is refused.)
 std::optional<std::vector<std::string>> textOf(int fd) {
@@ -181,7 +189,7 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         std::vector<std::string> names;
         const int e = netshares::folders(s, names);
         ::explicit_bzero(s.password.data(), s.password.size());
-        if (e) { reply(client, msg, e, netshares::foldersText(e)); return; }
+        if (e) { replyWhy(client, msg, e, netshares::foldersText(e)); return; }
         std::string out;
         for (const auto& n : names) out.append(n.c_str(), n.size() + 1);
         const UniqueFd fd = memory(out);
@@ -206,7 +214,8 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     if (op == FilesOpcode::ShareHelper) {
         std::string why;
         const int e = text.size() == 1 && (text[0] == "install" || text[0] == "wait") ? shareHelper(text[0] == "install", why) : EINVAL;
-        reply(client, msg, e, why);
+        if (e) replyWhy(client, msg, e, why);
+        else reply(client, msg, 0);
         return;
     }
     // A phone, a camera or a share (media_ops.h): not on disk.
