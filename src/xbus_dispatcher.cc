@@ -164,6 +164,8 @@ struct ShellOnlyService {
     // files, child processes and the broker — anything using compositor,
     // input or IME state must stay false.
     bool           slow = false;
+    // The same, for requests that must not overtake each other (one saves what the next reads).
+    bool           in_order = false;
 };
 
 // ── Who may call what ────────────────────────────────────────────────────────
@@ -383,6 +385,9 @@ static SerialWorker& bluetooth_worker = *new SerialWorker;   // xblued, or hccon
 static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists the disks; its answers in order
 static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings a pool in, and checks a password
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
+static SerialWorker& packages_worker  = *new SerialWorker;   // pkg, and the root service (110 ms)
+// Every app's folder read, or a small file saved: that waits for the disk (0.5 s on a busy one).
+static SerialWorker& files_worker     = *new SerialWorker;
 
 // (Who asks is checked before a handler is called, whichever it is.)
 static void toDataHelper(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {
@@ -1260,6 +1265,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 respond_ok();
             }
         }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::ListAll))
+            files_worker.post([m = *msg, client] { AppManagerService::ProcessMessage(client, m); });
         else {
             AppManagerService::ProcessMessage(client, *msg);
         }
@@ -1659,6 +1666,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         if (!trusted && !settings && !welcome)
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted "
                       << msg->service_name_ << "\n";
+        else if (svc->in_order)
+            files_worker.post([fn = svc->fn, m = *msg, client] { fn(m, client); });
         else if (svc->slow)
             aside([fn = svc->fn, m = *msg, client] { fn(m, client); });
         else
@@ -1700,7 +1709,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.PkgUpdates") == 0) {
-        PkgUpdatesService::handleMessage(*msg, client);
+        packages_worker.post([m = *msg, client] { PkgUpdatesService::handleMessage(m, client); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.AirplaneMode") == 0) {
@@ -1920,7 +1929,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.LoginItems") == 0) {
         // Shell-only: it decides what runs at login.
-        LoginItemsService::ProcessMessage(client, *msg);   // (the shell's and Settings': xbus_policy.h)
+        files_worker.post([m = *msg, client] { LoginItemsService::ProcessMessage(client, m); });   // (the shell's and Settings': xbus_policy.h)
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DefaultApps") == 0) {
         // Shell-only: which app opens your files.

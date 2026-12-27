@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -525,7 +526,14 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case AppManagerOpcode::ListAll: {
         uint32_t page = 0;
         std::memcpy(&page, msg.payload_, sizeof(page));
-        const auto all = checkedApps();
+        // Asked for one app at a time: looked for with the first, the same list for the rest.
+        // (By one thread only: the dispatcher's files_worker.)
+        static std::vector<CheckedApp> all;
+        static std::chrono::steady_clock::time_point looked;
+        if (const auto now = std::chrono::steady_clock::now(); page == 0 || all.empty() || now - looked > std::chrono::seconds(5)) {
+            all = checkedApps();
+            looked = now;
+        }
         AppEntry e{};
         e.total_ = static_cast<uint32_t>(all.size());
         if (page < all.size()) {
