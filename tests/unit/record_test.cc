@@ -10,6 +10,9 @@ TEST(RecordSize, IsEvenAndNotTooLarge) {
     EXPECT_EQ((Size{800, 600}), videoSize(801, 601));
     EXPECT_EQ((Size{4096, 2304}), videoSize(7680, 4320));
     EXPECT_EQ((Size{2048, 4096}), videoSize(4096, 8192));
+    EXPECT_EQ((Size{3072, 3072}), videoSize(4096, 4096));       // (no more than H.264 takes)
+    EXPECT_EQ((Size{3744, 2496}), videoSize(3840, 2560));
+    EXPECT_EQ((Size{3744, 2496}), videoSize(3744, 2496));       // (its own size stays)
     EXPECT_EQ((Size{16, 16}), videoSize(1, 3));
 }
 

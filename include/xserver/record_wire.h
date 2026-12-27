@@ -32,7 +32,8 @@ static_assert(sizeof(Message) == kHead + kSoundFrames * 4);
 // rate (0: none of any kind), whether descriptor 4 is the microphone, when it starts.
 struct Plan { uint32_t w, h, slot_bytes, rate; bool mic; int64_t start_us; };
 
-// Sizes the video can have: even, and no larger than 4096 either way.
+// Sizes the video can have: even, no larger than 4096 either way, nor than what H.264's
+// level 5.2 takes (36,864 blocks of 16 by 16: 4096 by 2304).
 struct Size { uint32_t w, h; bool operator==(const Size&) const = default; };
 constexpr Size videoSize(uint32_t w, uint32_t h) noexcept {
     constexpr uint32_t kMost = 4096;
@@ -41,6 +42,13 @@ constexpr Size videoSize(uint32_t w, uint32_t h) noexcept {
         else        { w = static_cast<uint32_t>(static_cast<uint64_t>(w) * kMost / h); h = kMost; }
     }
     const auto even = [](uint32_t v) { return v < 16 ? 16u : v & ~1u; };
+    const auto blocks = [&](uint32_t a, uint32_t b) { return ((even(a) + 15) / 16) * ((even(b) + 15) / 16); };
+    const uint32_t whole_w = w, whole_h = h;
+    for (uint32_t side = w >= h ? w : h; blocks(w, h) > 36'864;) {
+        side -= 16;
+        w = whole_w >= whole_h ? side : static_cast<uint32_t>(static_cast<uint64_t>(whole_w) * side / whole_h);
+        h = whole_w >= whole_h ? static_cast<uint32_t>(static_cast<uint64_t>(whole_h) * side / whole_w) : side;
+    }
     return {even(w), even(h)};
 }
 

@@ -3,6 +3,7 @@
 #include "xserver/spawn_util.h"
 #include <sys/capsicum.h>
 #include <iostream>
+#include <algorithm>
 #include <climits>
 #include "xserver/async_shell.h"
 #include "xserver/privacy_service.h"
@@ -83,7 +84,17 @@ static bool isCamera(const std::string& path) noexcept {
     return path.size() == 11 && path.compare(0, 10, "/dev/video") == 0 && path[10] >= '0' && path[10] <= '9';
 }
 
-static std::string ffmpeg() { return spawn::firstExecutable({"/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"}); }
+// FreeBSD-X's own (packaging/mkffmpeg.sh) has no GPL parts, and OpenH264 for the video;
+// without it, FreeBSD's, with x264.
+static constexpr const char* kOwnFfmpeg = "/usr/local/lib/freebsdx/ffmpeg/bin/ffmpeg";
+static std::string ffmpeg() { return spawn::firstExecutable({kOwnFfmpeg, "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"}); }
+
+static void addEncoder(std::vector<std::string>& a, uint32_t w, uint32_t h) {
+    if (ffmpeg() != kOwnFfmpeg) { a.insert(a.end(), {"-c:v", "libx264", "-preset", "ultrafast"}); return; }
+    // It's told how many bits a second: 8 for each of a picture's pixels.
+    const uint64_t bits = std::clamp<uint64_t>(uint64_t{w} * h * 8, 1'000'000, 20'000'000);
+    a.insert(a.end(), {"-c:v", "libopenh264", "-profile:v", "main", "-rc_mode", "quality", "-b:v", std::to_string(bits), "-g", "60"});
+}
 
 static std::vector<std::string> from(const std::string& dev, uint32_t w, uint32_t h) {
     std::vector<std::string> a{"-hide_banner", "-nostdin", "-loglevel", "error"};
@@ -292,7 +303,7 @@ shared::CameraStillResult CameraService::captureStill(const shared::CameraStillR
     // ffmpeg grabs one frame. out derives from client input (the output dir): argv, no
     // shell. Capped so a wedged camera device can't hang the caller.
     std::vector<std::string> a = from(current_device_, current_width_, current_height_);
-    a.insert(a.begin(), "ffmpeg");
+    a.insert(a.begin(), ffmpeg());
     a.insert(a.end(), {"-frames:v", "1", "-q:v", "2", out});
     int ret = fbx::xserver::spawnArgvRun(a, 20);
     if (ret == 0 && fsn::exists(out)) {
@@ -320,7 +331,9 @@ shared::CameraState CameraService::startRecording(const shared::CameraRecordRequ
     // kept recording, its MP4 never finalized. (argv: dev and the path are
     // client-derived, only ever arguments.)
     std::vector<std::string> a = from(current_device_, current_width_, current_height_);
-    a.insert(a.end(), {"-map", "0:v", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", record_path_});
+    a.insert(a.end(), {"-map", "0:v"});
+    addEncoder(a, current_width_, current_height_);
+    a.insert(a.end(), {"-pix_fmt", "yuv420p", record_path_});
     addPreview(a);
     const pid_t pid = startPiped(a, pictures);
     if (pid < 0) return getState();

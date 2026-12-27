@@ -4,7 +4,7 @@
 //   xrecord WIDTH HEIGHT SLOT-BYTES RATE MIC START-US
 //       0: the file   1: the desktop (record_wire.h)   3: the pictures   4: the microphone
 //
-// H.264 and AAC in an MP4 that can be played up to where it was written, should it be cut off.
+// H.264 (OpenH264's) and AAC in an MP4 that can be played up to where it was written, should it be cut off.
 
 #include "xserver/record_wire.h"
 #include "xserver/sound_line.h"
@@ -12,9 +12,9 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 }
+#include <wels/codec_api.h>
 
 #include <cerrno>
 #include <cstdlib>
@@ -51,10 +51,119 @@ void say(Kind kind, uint32_t slot = 0) {
 }
 [[noreturn]] void failed() { say(Kind::Failed); ::_exit(1); }
 
+// The pictures as H.264, each as good as the last (no bit rate is aimed at: a still page
+// costs next to nothing, and text stays sharp as it scrolls).
+class Encoder {
+public:
+    Encoder() = default;
+    Encoder(const Encoder&) = delete;
+    Encoder& operator=(const Encoder&) = delete;
+    ~Encoder() {
+        if (!codec_) return;
+        (void)codec_->Uninitialize();
+        WelsDestroySVCEncoder(codec_);
+    }
+
+    bool open(uint32_t w, uint32_t h, AVCodecParameters* par) {
+        if (WelsCreateSVCEncoder(&codec_) != 0 || !codec_) { codec_ = nullptr; return false; }
+        int quiet = WELS_LOG_QUIET;
+        (void)codec_->SetOption(ENCODER_OPTION_TRACE_LEVEL, &quiet);
+        SEncParamExt p;
+        if (codec_->GetDefaultParams(&p) != 0) return false;
+        constexpr int kQuality = 24, kMostBits = 50'000'000;       // (as sharp as x264's crf 21 was, and no larger)
+        p.iUsageType = SCREEN_CONTENT_REAL_TIME;
+        p.iPicWidth = static_cast<int>(w);
+        p.iPicHeight = static_cast<int>(h);
+        p.fMaxFrameRate = 30.0f;
+        p.iRCMode = RC_OFF_MODE;
+        p.iTargetBitrate = kMostBits;
+        p.uiIntraPeriod = 90;
+        p.bEnableFrameSkip = false;
+        p.iEntropyCodingModeFlag = 1;
+        p.iSpatialLayerNum = 1;
+        const int slices = h >= 128 ? 2 : 1;
+        p.iMultipleThreadIdc = static_cast<unsigned short>(slices);
+        SSpatialLayerConfig& l = p.sSpatialLayers[0];
+        l.iVideoWidth = p.iPicWidth;
+        l.iVideoHeight = p.iPicHeight;
+        l.fFrameRate = p.fMaxFrameRate;
+        l.iSpatialBitrate = kMostBits;
+        l.iDLayerQp = kQuality;
+        l.uiProfileIdc = PRO_MAIN;
+        l.sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
+        l.sSliceArgument.uiSliceNum = static_cast<unsigned int>(slices);
+        l.bVideoSignalTypePresent = l.bColorDescriptionPresent = true;
+        l.bFullRange = false;
+        l.uiVideoFormat = VF_UNDEF;
+        l.uiColorPrimaries = CP_BT709;
+        l.uiTransferCharacteristics = TRC_BT709;
+        l.uiColorMatrix = CM_BT709;
+        if (codec_->InitializeExt(&p) != 0) return false;
+
+        // What a player needs before the first picture; the MP4's writer puts it its way.
+        SFrameBSInfo head{};
+        if (codec_->EncodeParameterSets(&head) != 0) return false;
+        gather(head);
+        if (bytes_.empty()) return false;
+        par->extradata = static_cast<uint8_t*>(av_mallocz(bytes_.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (!par->extradata) return false;
+        std::memcpy(par->extradata, bytes_.data(), bytes_.size());
+        par->extradata_size = static_cast<int>(bytes_.size());
+        par->codec_type = AVMEDIA_TYPE_VIDEO;
+        par->codec_id = AV_CODEC_ID_H264;
+        par->format = AV_PIX_FMT_YUV420P;
+        par->width = p.iPicWidth;
+        par->height = p.iPicHeight;
+        par->profile = AV_PROFILE_H264_MAIN;
+        par->color_space = AVCOL_SPC_BT709;
+        par->color_primaries = AVCOL_PRI_BT709;
+        par->color_trc = AVCOL_TRC_BT709;
+        par->color_range = AVCOL_RANGE_MPEG;
+        return true;
+    }
+
+    // One picture, at `pts` (90000 a second): its bytes, till the next.
+    bool add(const AVFrame& f, int64_t pts) {
+        SSourcePicture in{};
+        in.iColorFormat = videoFormatI420;
+        in.iPicWidth = f.width;
+        in.iPicHeight = f.height;
+        for (int i = 0; i < 3; ++i) {
+            in.pData[i] = f.data[i];
+            in.iStride[i] = f.linesize[i];
+        }
+        in.uiTimeStamp = pts / 90;
+        SFrameBSInfo out{};
+        if (codec_->EncodeFrame(&in, &out) != cmResultSuccess) return false;
+        key_ = out.eFrameType == videoFrameTypeIDR;
+        bytes_.clear();
+        if (out.eFrameType != videoFrameTypeSkip) gather(out);
+        return true;
+    }
+    [[nodiscard]] const std::vector<uint8_t>& bytes() const noexcept { return bytes_; }
+    [[nodiscard]] bool key() const noexcept { return key_; }
+
+private:
+    void gather(const SFrameBSInfo& info) {
+        bytes_.clear();
+        for (int i = 0; i < info.iLayerNum; ++i) {
+            const SLayerBSInfo& l = info.sLayerInfo[i];
+            size_t n = 0;
+            for (int k = 0; k < l.iNalCount; ++k) n += static_cast<size_t>(l.pNalLengthInByte[k]);
+            bytes_.insert(bytes_.end(), l.pBsBuf, l.pBsBuf + n);
+        }
+    }
+
+    ISVCEncoder* codec_ = nullptr;
+    std::vector<uint8_t> bytes_;
+    bool key_ = false;
+};
+
 struct Video {
     Plan plan;
+    Encoder encoder;
     AVFormatContext* file = nullptr;
-    AVCodecContext *pictures = nullptr, *sound = nullptr;
+    AVCodecContext* sound = nullptr;
     AVStream *picture_stream = nullptr, *sound_stream = nullptr;
     AVFrame *picture = nullptr, *piece = nullptr;
     AVPacket* packet = av_packet_alloc();
@@ -85,33 +194,14 @@ struct Video {
         file->pb = avio_alloc_context(static_cast<uint8_t*>(av_malloc(kBuffer)), kBuffer, 1, nullptr, nullptr, &write, &seek);
         if (!file->pb) return false;
 
-        const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
-        if (!codec) codec = avcodec_find_encoder(AV_CODEC_ID_H264);
-        if (!codec || !(pictures = avcodec_alloc_context3(codec))) return false;
-        pictures->width = static_cast<int>(plan.w);
-        pictures->height = static_cast<int>(plan.h);
-        pictures->pix_fmt = AV_PIX_FMT_YUV420P;
-        pictures->time_base = {1, 90000};
-        pictures->framerate = {30, 1};
-        pictures->gop_size = 90;
-        pictures->thread_count = 2;
-        pictures->colorspace = AVCOL_SPC_BT709;
-        pictures->color_primaries = AVCOL_PRI_BT709;
-        pictures->color_trc = AVCOL_TRC_BT709;
-        pictures->color_range = AVCOL_RANGE_MPEG;
-        pictures->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-        (void)av_opt_set(pictures->priv_data, "preset", "veryfast", 0);
-        (void)av_opt_set(pictures->priv_data, "crf", "21", 0);
-        if (avcodec_open2(pictures, codec, nullptr) < 0) return false;
         picture_stream = avformat_new_stream(file, nullptr);
-        if (!picture_stream || avcodec_parameters_from_context(picture_stream->codecpar, pictures) < 0) return false;
-        picture_stream->time_base = pictures->time_base;
+        if (!picture_stream || !encoder.open(plan.w, plan.h, picture_stream->codecpar)) return false;
+        picture_stream->time_base = {1, 90000};
         picture = av_frame_alloc();
-        picture->format = pictures->pix_fmt;
-        picture->width = pictures->width;
-        picture->height = pictures->height;
-        picture->colorspace = pictures->colorspace;
-        picture->color_range = pictures->color_range;
+        if (!picture) return false;
+        picture->format = AV_PIX_FMT_YUV420P;
+        picture->width = static_cast<int>(plan.w);
+        picture->height = static_cast<int>(plan.h);
         if (av_frame_get_buffer(picture, 0) < 0) return false;
 
         if (plan.rate) {
@@ -181,9 +271,17 @@ struct Video {
     }
     bool show(int64_t us) {
         const int64_t pts = std::max<int64_t>((us - plan.start_us) * 9 / 100, last_pts + 1);
-        picture->pts = std::max<int64_t>(pts, 0);
-        last_pts = picture->pts;
-        return send(pictures, picture_stream, picture);
+        last_pts = std::max<int64_t>(pts, 0);
+        if (!encoder.add(*picture, last_pts)) return false;
+        const auto& bytes = encoder.bytes();
+        if (bytes.empty()) return true;
+        if (av_new_packet(packet, static_cast<int>(bytes.size())) < 0) return false;
+        std::memcpy(packet->data, bytes.data(), bytes.size());
+        packet->pts = packet->dts = last_pts;
+        if (encoder.key()) packet->flags |= AV_PKT_FLAG_KEY;
+        av_packet_rescale_ts(packet, {1, 90000}, picture_stream->time_base);
+        packet->stream_index = picture_stream->index;
+        return av_interleaved_write_frame(file, packet) >= 0;
     }
     bool hear(SoundLine& line, int64_t us) {
         std::vector<int16_t> pcm(static_cast<size_t>(piece->nb_samples) * 2);
@@ -200,7 +298,6 @@ struct Video {
         }
     }
     bool finish() {
-        if (!send(pictures, picture_stream, nullptr)) return false;
         if (sound && !send(sound, sound_stream, nullptr)) return false;
         if (av_write_trailer(file) < 0) return false;
         avio_flush(file->pb);
