@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -443,6 +444,24 @@ int openShare(const std::string& root, const Share& s) {
     if (!d->broken && wire != mtpwire::kShareWire) return EPROTONOSUPPORT;       // (of another day than the desktop)
     if (e) return e;
     return greet(root, std::move(d));
+}
+
+int shareFolders(const Share& s, std::vector<std::string>& out) {
+    out.clear();
+    if (!shares::goodComputer(s.computer) || !shares::goodUser(s.user) || !shares::goodPassword(s.password) || s.port == 0 || (!s.address.empty() && !shares::goodAddress(s.address))) return EINVAL;
+    if (!canOpenShares()) return ENOTSUP;
+    std::shared_ptr<Device> d;
+    if (const int e = startOne("", shareProgram(), "xsmb", {}, d)) return e;
+    d->share = true;
+    uint64_t wire = 0;
+    std::vector<uint8_t> body;
+    const int e = d->simple(Op::SignIn, {s.address.empty() ? s.computer : s.address, "", s.user, s.password}, &wire, &body, s.port);
+    if (!d->broken && wire != mtpwire::kShareWire) return EPROTONOSUPPORT;
+    if (e) return e;
+    for (auto& name : mtpwire::split(body))
+        if (shares::goodFolder(name) && !name.ends_with('$') && out.size() < 500) out.push_back(std::move(name));
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) { return ::strcasecmp(a.c_str(), b.c_str()) < 0; });
+    return 0;
 }
 
 void close(const std::string& root) {

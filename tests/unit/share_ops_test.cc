@@ -117,7 +117,7 @@ TEST_F(Shares, WithNoHelperItSaysSo) {
 
 TEST_F(Shares, AHelperOfAnotherDayIsRefused) {
     if (real) GTEST_SKIP() << "the made-up one's";
-    for (const char* wire : {"0", "2"}) {
+    for (const char* wire : {"0", "1", "3"}) {
         ::setenv("FBX_FAKE_SHARES_WIRE", wire, 1);
         EXPECT_EQ(EPROTONOSUPPORT, mediaops::openShare(root, share)) << wire;
         auto s = share;
@@ -128,6 +128,25 @@ TEST_F(Shares, AHelperOfAnotherDayIsRefused) {
     ::unsetenv("FBX_FAKE_SHARES_WIRE");
     EXPECT_NE(netshares::openText(ENOTSUP), netshares::openText(EPROTONOSUPPORT));
     open();
+}
+
+TEST_F(Shares, ItsFoldersAreListed) {
+    Names got;
+    ASSERT_EQ(0, mediaops::shareFolders(share, got));
+    if (real) EXPECT_EQ((Names{"Papers"}), got);
+    else {
+        for (const char* name : {"music", "secret$", "한글 폴더"}) fs::create_directories(top + "/shares/" + name);
+        write(top + "/shares/.password", share.password);
+        ASSERT_EQ(0, mediaops::shareFolders(share, got));
+        EXPECT_EQ((Names{"music", "Papers", "한글 폴더"}), got) << "hidden ones, or what can't be a name";
+    }
+    const std::string right = share.password;
+    share.password = "wrong";
+    EXPECT_EQ(EACCES, mediaops::shareFolders(share, got));
+    EXPECT_TRUE(got.empty());
+    share.password = right;
+    share.computer = "-x";
+    EXPECT_EQ(EINVAL, mediaops::shareFolders(share, got));
 }
 
 TEST_F(Shares, ItsFilesAreListed) {

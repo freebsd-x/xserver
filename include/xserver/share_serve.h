@@ -1,7 +1,8 @@
 #pragma once
 
 // xsmb's start, and its made-up one's: the first ask is SignIn; then what's asked of the
-// folder. Makes the Tree (mtp_serve.h) by `connect(sign_in, tree)`: 0, or an errno.
+// folder. Makes the Tree (mtp_serve.h) by `connect(sign_in, tree)`: 0, or an errno. Asked of no
+// folder, it says which there are, by `folders(sign_in, tree, names)`, and has done.
 
 #include "xserver/mtp_serve.h"
 #include "xserver/share_names.h"
@@ -16,8 +17,8 @@ struct SignIn {
     ~SignIn() { ::explicit_bzero(password.data(), password.size()); }
 };
 
-template <class Tree, class Connect>
-int run(int sock, Tree& tree, Connect connect, uint64_t wire = mtpwire::kShareWire) {
+template <class Tree, class Connect, class Folders>
+int run(int sock, Tree& tree, Connect connect, Folders folders, uint64_t wire = mtpwire::kShareWire) {
     using namespace mtpwire;
     Ask a;
     if (!getAll(sock, &a, sizeof(a)) || a.magic != kMagic || a.op != Op::SignIn || a.len > 8192 || a.size == 0 || a.size > 65535) return 2;
@@ -27,7 +28,7 @@ int run(int sock, Tree& tree, Connect connect, uint64_t wire = mtpwire::kShareWi
     ::explicit_bzero(body.data(), body.size());
     int e = EINVAL;
     std::string name;
-    if (words.size() == 4 && goodComputer(words[0]) && goodFolder(words[1]) && goodUser(words[2]) && goodPassword(words[3])) {
+    if (words.size() == 4 && goodComputer(words[0]) && (words[1].empty() || goodFolder(words[1])) && goodUser(words[2]) && goodPassword(words[3])) {
         SignIn in;
         in.computer = words[0];
         in.folder = name = words[1];
@@ -35,6 +36,13 @@ int run(int sock, Tree& tree, Connect connect, uint64_t wire = mtpwire::kShareWi
         in.password = words[3];
         in.port = static_cast<uint16_t>(a.size);
         ::explicit_bzero(words[3].data(), words[3].size());
+        if (name.empty()) {
+            std::vector<std::string> all;
+            e = folders(in, tree, all);
+            const std::string said = e ? "" : strings(all);
+            (void)say(sock, What::Reply, e, wire, said.data(), said.size());
+            return e ? 1 : 0;
+        }
         e = connect(in, tree);
     }
     if (!say(sock, What::Reply, e, wire) || e) return 1;

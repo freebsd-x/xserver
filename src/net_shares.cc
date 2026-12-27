@@ -159,6 +159,25 @@ int open(const mediaops::Share& share, std::string& path, const Password& how) {
     return 0;
 }
 
+int folders(mediaops::Share& share, std::vector<std::string>& out) {
+    int e = mediaops::shareFolders(share, out);
+    if (notThere(e) && share.address.empty()) {
+        share.address = nearby::addressOf(share.computer);
+        if (!share.address.empty()) e = mediaops::shareFolders(share, out);
+    }
+    return e;
+}
+
+std::string foldersText(int e) {
+    switch (e) {
+        case EACCES:
+        case EPERM:  return "The name or the password isn't right, or that user isn't told which folders there are. Then type the folder's name.";
+        case ENOENT:
+        case ENODEV: return "That computer doesn't say which folders it shares. Type the folder's name.";
+        default:     return openText(e);
+    }
+}
+
 int close(const std::string& path) {
     if (!owns(path) || path.find('/', sizeof("/network/") - 1) != std::string::npos) return ENOENT;
     mediaops::close(path);

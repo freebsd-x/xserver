@@ -72,7 +72,7 @@ public:
     using Sink = std::function<bool(const uint8_t*, size_t)>;
     using Source = std::function<size_t(uint8_t*, size_t)>;
 
-    int connect(const shares::SignIn& in) {
+    int start(const shares::SignIn& in) {
         computer_ = in.computer;
         folder_ = in.folder;
         (void)::setenv("HOME", "/nonexistent", 1);               // (nobody's own Samba settings)
@@ -89,6 +89,26 @@ public:
         if (const int e = settings(!in.user.empty())) return e;
         if (!smbc_setOptionProtocols(c_, "SMB2", "SMB3")) return ENOTSUP;
         smbc_setOptionSmbEncryptionLevel(c_, SMBC_ENCRYPTLEVEL_REQUEST);
+        return 0;
+    }
+
+    // The folders the computer says it shares. (Not in the sandbox, which this then has no need of:
+    // it's a connection of its own, and nothing's done after it.)
+    int folders(const shares::SignIn& in, std::vector<std::string>& out) {
+        if (const int e = start(in)) return e;
+        g_who = &in;
+        errno = 0;
+        SMBCFILE* d = smbc_getFunctionOpendir(c_)(c_, at("").c_str());
+        const int e = d ? 0 : why(errno);
+        while (const smbc_dirent* f = d ? smbc_getFunctionReaddir(c_)(c_, d) : nullptr)
+            if (f->smbc_type == SMBC_FILE_SHARE && out.size() < 1000) out.emplace_back(f->name);
+        if (d) (void)smbc_getFunctionClosedir(c_)(c_, d);
+        g_who = nullptr;
+        return e == EINVAL ? EHOSTUNREACH : e;
+    }
+
+    int connect(const shares::SignIn& in) {
+        if (const int e = start(in)) return e;
         g_who = &in;
         std::vector<Item> top;
         const int e = list("", top);
@@ -276,5 +296,5 @@ int main() {
         (void)::setrlimit(RLIMIT_NPROC, &none);
         if (::cap_enter() != 0) { std::fprintf(stderr, "[xsmb] no sandbox: %d\n", errno); return EPERM; }
         return 0;
-    });
+    }, [](const shares::SignIn& in, Folder& f, std::vector<std::string>& out) { return f.folders(in, out); });
 }

@@ -34,6 +34,10 @@ struct Password {
 // from there. If it answers from elsewhere, or doesn't and something's there all the same:
 // kShareMoved, and `path` is the address. To go on: the same again, with that as the share's.
 int  open(const mediaops::Share& share, std::string& path, const Password& how = {});
+// The folders that computer shares. Its name couldn't be looked up, but it was found nearby: then
+// `share.address` is where.
+int  folders(mediaops::Share& share, std::vector<std::string>& out);
+std::string foldersText(int e);
 int  close(const std::string& path);
 int  forget(const std::string& computer, const std::string& folder);
 int  forgetPassword(const std::string& computer, const std::string& folder);

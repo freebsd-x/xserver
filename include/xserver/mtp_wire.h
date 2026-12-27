@@ -13,6 +13,7 @@
 //   Remove [path]            → Reply
 //   Space  [path]            → Reply: size_ free bytes where it is (0: not known)
 //   SignIn [computer, folder, user, password]   size_ its port: xsmb's first ask, before Hello → Reply: size_ kShareWire
+//     … with folder "": which ones the computer shares → Reply: the name of each. That's all it's asked, then
 // rc_: 0, or an errno.
 
 #include <cerrno>
@@ -31,7 +32,7 @@ inline constexpr uint32_t kMagic = 0x3150544D;          // "MTP1"
 // What xsmb and the desktop say to each other, as a number: xsmb comes in a package of its own
 // (freebsd-x-shares), and the two may be of different days. One more whenever anything here
 // changes for it, SignIn and its Reply excepted: those stay, for the number to be read.
-inline constexpr uint64_t kShareWire = 1;
+inline constexpr uint64_t kShareWire = 2;
 inline constexpr uint32_t kMostText = 64 << 20;         // a listing's, at most
 inline constexpr uint32_t kChunk = 1 << 20;             // a Data frame's, at most
 

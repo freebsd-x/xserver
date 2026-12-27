@@ -2,7 +2,7 @@
 // shared one. FBX_FAKE_SHARES names a folder with, for each share, a folder of that name; beside
 // it, "<name>.password" (what it takes, if there is one) and "<name>.lost" (there: the connection
 // has gone). A file ".at" there: the computer answers at the address in it, and its name can't
-// be looked up.
+// be looked up; ".password": what it takes to be told which folders there are.
 
 #include "xserver/share_serve.h"
 
@@ -29,13 +29,32 @@ struct Item {
 class Folder {
 public:
     using Item = ::Item;
-    int connect(const shares::SignIn& in) {
-        const char* all = std::getenv("FBX_FAKE_SHARES");
-        if (!all) return EHOSTUNREACH;
+    static int find(const shares::SignIn& in, fs::path& all) {
+        const char* a = std::getenv("FBX_FAKE_SHARES");
+        if (!a) return EHOSTUNREACH;
+        all = a;
         std::string at = "nas.local";
-        if (std::ifstream f(fs::path(all) / ".at"); f) std::getline(f, at);
-        if (in.computer != at) return EHOSTUNREACH;
-        top_ = fs::path(all) / in.folder;
+        if (std::ifstream f(all / ".at"); f) std::getline(f, at);
+        return in.computer == at ? 0 : EHOSTUNREACH;
+    }
+    int folders(const shares::SignIn& in, std::vector<std::string>& out) {
+        fs::path all;
+        if (const int e = find(in, all)) return e;
+        if (std::ifstream f(all / ".password"); f) {
+            std::string want;
+            std::getline(f, want);
+            if (in.password != want) return EACCES;
+        }
+        std::error_code e;
+        for (const auto& x : fs::directory_iterator(all, e)) if (x.is_directory()) out.push_back(x.path().filename().string());
+        out.push_back("IPC$");
+        out.push_back("not/a name");
+        return e.value();
+    }
+    int connect(const shares::SignIn& in) {
+        fs::path all;
+        if (const int e = find(in, all)) return e;
+        top_ = all / in.folder;
         if (!fs::is_directory(top_)) return ENOENT;
         if (std::ifstream f(top_.string() + ".password"); f) {
             std::string want;
@@ -118,5 +137,6 @@ int main() {
     Folder folder;
     const char* wire = std::getenv("FBX_FAKE_SHARES_WIRE");      // (as one of another day)
     return shares::run(0, folder, [](const shares::SignIn& in, Folder& f) { return f.connect(in); },
+                       [](const shares::SignIn& in, Folder& f, std::vector<std::string>& out) { return f.folders(in, out); },
                        wire ? std::strtoull(wire, nullptr, 10) : mtpwire::kShareWire);
 }

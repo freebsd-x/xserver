@@ -31,6 +31,9 @@ struct Share {
     std::string address{};                                       // where the computer is, if its name can't be looked up
 };
 int openShare(const std::string& root, const Share& share);
+// The folders a computer shares (`share.folder` isn't used), by name; not the hidden ones, whose
+// names end in "$".
+int shareFolders(const Share& share, std::vector<std::string>& out);
 void close(const std::string& root);
 void closeAll();
 // It isn't open, or doesn't answer any more (the next ask of it would say so).

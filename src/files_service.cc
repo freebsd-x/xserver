@@ -174,6 +174,20 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         send(client, msg.transaction_id_, msg.opcode_, &r);
         return;
     }
+    if (op == FilesOpcode::ShareFolders) {
+        if (text.size() != 4) { reply(client, msg, EINVAL); return; }
+        mediaops::Share s{text[0], "", text[1], text[2]};
+        s.address = text[3];
+        std::vector<std::string> names;
+        const int e = netshares::folders(s, names);
+        ::explicit_bzero(s.password.data(), s.password.size());
+        if (e) { reply(client, msg, e, netshares::foldersText(e)); return; }
+        std::string out;
+        for (const auto& n : names) out.append(n.c_str(), n.size() + 1);
+        const UniqueFd fd = memory(out);
+        reply(client, msg, fd.isValid() ? 0 : ENOMEM, s.address, static_cast<uint32_t>(names.size()), 0, fd.get());
+        return;
+    }
     if (op == FilesOpcode::Nearby) {
         if (text.size() != 1 || (text[0] != "bonjour" && text[0] != "windows")) { reply(client, msg, EINVAL); return; }
         // (Not so many at once that a folder couldn't be listed meanwhile.)
@@ -472,7 +486,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
         case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch:
         case FilesOpcode::Shares: case FilesOpcode::ShareOpen: case FilesOpcode::ShareClose: case FilesOpcode::ShareForget:
-        case FilesOpcode::ShareHelper: case FilesOpcode::Nearby: break;
+        case FilesOpcode::ShareHelper: case FilesOpcode::Nearby: case FilesOpcode::ShareFolders: break;
         default: refuse(EINVAL); return;
         }
 
@@ -537,7 +551,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         try {
             aside([client, msg, text = std::move(text)]() mutable {
                 try { small(client, msg, text); } catch (...) {}
-                if (static_cast<FilesOpcode>(msg.opcode_) == FilesOpcode::ShareOpen)
+                if (const auto op = static_cast<FilesOpcode>(msg.opcode_); op == FilesOpcode::ShareOpen || op == FilesOpcode::ShareFolders)
                     for (auto& t : text) ::explicit_bzero(t.data(), t.size());   // (a password's among them)
                 std::lock_guard lk(g_mu);
                 --g_small;

@@ -55,6 +55,8 @@ def main():
             except ProcessLookupError:
                 pass
             p.wait(10)
+            # (Samba's list service has a session of its own: found by this test's settings file.)
+            subprocess.run(["pkill", "-U", str(os.getuid()), "-f", "--", "--configfile=" + at("smb.conf")])
 
 
 if __name__ == "__main__":
