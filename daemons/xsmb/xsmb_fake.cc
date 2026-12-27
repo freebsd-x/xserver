@@ -2,7 +2,8 @@
 // shared one. FBX_FAKE_SHARES names a folder with, for each share, a folder of that name; beside
 // it, "<name>.password" (what it takes, if there is one) and "<name>.lost" (there: the connection
 // has gone). A file ".at" there: the computer answers at the address in it, and its name can't
-// be looked up; ".password": what it takes to be told which folders there are.
+// be looked up; ".password": what it takes to be told which folders there are;
+// ".slow": that's only said when it has gone (20 s at most).
 
 #include "xserver/share_serve.h"
 
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <sys/stat.h>
+#include <unistd.h>
 
 using namespace fbx::xserver;
 namespace fs = std::filesystem;
@@ -46,6 +48,7 @@ public:
             if (in.password != want) return EACCES;
         }
         std::error_code e;
+        for (int i = 0; i < 400 && fs::exists(all / ".slow", e); ++i) ::usleep(50000);
         for (const auto& x : fs::directory_iterator(all, e)) if (x.is_directory()) out.push_back(x.path().filename().string());
         out.push_back("IPC$");
         out.push_back("not/a name");
