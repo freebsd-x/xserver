@@ -725,6 +725,13 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                         rx, ry, dnd.mime_type, dnd.data, file.get());
                     std::cout << "[DnD] Drop on surface " << dnd.current_target
                               << " data=" << dnd.data << "\n";
+                    // A window dropped on is the one in use now, as if clicked: a password it
+                    // asked for was typed into the window the file came from.
+                    if (wit != wins.end()) {
+                        const uint32_t onto = dnd.current_target;
+                        focused_surface = onto;
+                        window_stack.raiseToFocus(onto);
+                    }
                 }
                 // Notify source that drag has ended
                 DnDSendToClient(dnd.source_client,
