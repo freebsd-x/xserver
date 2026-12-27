@@ -132,7 +132,6 @@ extern float g_cursor_size_factor;
 extern bool g_reduce_motion;
 // Sticky, slow and bounce keys (accessibility settings), for the input manager.
 extern KeyFilters::Config g_key_filters;
-float cursorSizeFactor(uint32_t size) noexcept;
 extern bool g_pointer_button_down;
 extern uint32_t g_hover_surface;
 std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p);

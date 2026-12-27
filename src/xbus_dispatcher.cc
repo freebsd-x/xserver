@@ -84,7 +84,6 @@
 #include "xserver/desktop_services.h"
 #include "xserver/extras_services.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
@@ -94,7 +93,6 @@
 #include "xserver/color_profile_service.h"
 #include "xserver/dns_config_service.h"
 #include "xserver/firewall_service.h"
-#include "xserver/display_arrange_service.h"
 #include "xserver/airplane_mode_service.h"
 #include "xserver/dnd_service.h"
 #include "xserver/nightlight_service.h"
@@ -106,7 +104,6 @@
 #include "xserver/gps_service.h"
 #include "xserver/timezone_service.h"
 #include "xserver/thermal_service.h"
-#include "xserver/cursor_size_service.h"
 #include "xserver/screen_timeout_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
@@ -407,7 +404,6 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.Captures", &CapturesService::handleMessage},
         {"com.freebsdx.EnvVars",  &EnvVarsService::handleMessage},
         {"com.freebsdx.RemoteLogin",  &RemoteLoginService::handleMessage, true},
-        {"com.freebsdx.StartupItems", &StartupItemsService::handleMessage},
         {"com.freebsdx.InputDevice",  &InputDeviceService::handleMessage},
         {"com.freebsdx.NetworkShare",    &NetworkShareService::handleMessage, true},
         {"com.freebsdx.Totp",            &TotpService::handleMessage},
@@ -415,18 +411,11 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.TextReplacement", &TextReplacementService::handleMessage},
         {"com.freebsdx.NotifSchedule",   &NotifScheduleService::handleMessage},
         {"com.freebsdx.NotifSound",      &NotifSoundService::handleMessage},
-        {"com.freebsdx.ScreenCapture",   &ScreenCaptureService::handleMessage},
-        {"com.freebsdx.AppPerms",        &AppPermsService::handleMessage},
-        {"com.freebsdx.Presentation",    &PresentationService::handleMessage},
         {"com.freebsdx.Backup",          &BackupService::handleMessage},
         {"com.freebsdx.GameController",  &GameControllerService::handleMessage, true},
         {"com.freebsdx.AudioEq",         &AudioEqService::handleMessage},
-        {"com.freebsdx.FastCharging",    &FastChargingService::handleMessage},
         {"com.freebsdx.InputMethod",     &InputMethodService::handleMessage},
-        {"com.freebsdx.AudioRouting",    &AudioRoutingService::handleMessage},
-        {"com.freebsdx.DevOverlay",      &DevOverlayService::handleMessage},
         {"com.freebsdx.Downloads",       &DownloadsService::handleMessage},
-        {"com.freebsdx.Transfer",        &TransferService::handleMessage},
         {"com.freebsdx.AppTimeLimit",    &AppTimeLimitService::handleMessage},
         {"com.freebsdx.SecurityKey",     &SecurityKeyService::handleMessage},
         {"com.freebsdx.FileSync",        &FileSyncService::handleMessage, true},
@@ -1633,10 +1622,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         onWorker(&UsbService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.UsbDevices") == 0) {
-        onWorker(&UsbDevicesService::handleMessage, *msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.UsbDevice") == 0) {
         onWorker(&UsbDeviceService::handleMessage, *msg, client);
         return {true, std::nullopt};
@@ -1684,14 +1669,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         BatteryHealthService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.GpuStats") == 0) {
-        GpuStatsService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.GpuMonitor") == 0) {
-        GpuMonitorService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.FramePerf") == 0) {
         FramePerfService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1724,10 +1701,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Firewall") == 0) {
         // Off the loop: pfctl and the root helper are asked, and it may be busy.
         aside([m = *msg, client] { FirewallService::handleMessage(m, client); });
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.DisplayArrange") == 0) {
-        DisplayArrangeService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.PkgUpdates") == 0) {
@@ -1776,10 +1749,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Thermal") == 0) {
         ThermalService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.CursorSize") == 0) {
-        CursorSizeService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.ScreenTimeout") == 0) {

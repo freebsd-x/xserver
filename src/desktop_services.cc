@@ -42,14 +42,6 @@ using userfiles::readFile;
 std::function<std::string()> g_apps_dir;
 std::string g_system_apps_dir;
 
-bool locationAllowed(const std::string& id) {
-    return std::strtoul(ConfigService::get("location.app." + id, "0").c_str(), nullptr, 10) > 0;
-}
-
-// ── Presentation ─────────────────────────────────────────────────────────────
-
-std::atomic<bool> g_presenting{false};
-
 // ── Backup ───────────────────────────────────────────────────────────────────
 
 std::mutex            g_backup_mu;
@@ -214,85 +206,12 @@ std::string verifiedAppId(int fd) noexcept {
     return {};
 }
 
-// ── AppPermsService ──────────────────────────────────────────────────────────
-
-void AppPermsService::init(std::function<std::string()> apps_dir) noexcept {
+void setUserAppsDir(std::function<std::string()> apps_dir) noexcept {
     g_apps_dir = std::move(apps_dir);
 }
 
-void AppPermsService::setSystemAppsDir(std::string dir) noexcept {
+void setSystemAppsDir(std::string dir) noexcept {
     g_system_apps_dir = std::move(dir);
-}
-
-void AppPermsService::handleMessage(const shared::XBusMessage& msg,
-                                    std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::AppPermOpcode;
-    constexpr const char* kName = "com.freebsdx.AppPerms";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListPerms: {
-        auto apps = installedApps();
-        auto pg = makePage<shared::AppPermPage>(readPage(msg), apps,
-            [](shared::AppPermEntry& e, const InstalledApp& a) {
-                std::strncpy(e.app_id_, a.id.c_str(), sizeof(e.app_id_) - 1);
-                std::strncpy(e.name_, a.name.c_str(), sizeof(e.name_) - 1);
-                e.camera_   = AppSandboxService::isAllowed(a.id, PermissionStore::Camera) ? 1u : 0u;
-                e.mic_      = AppSandboxService::isAllowed(a.id, PermissionStore::Microphone) ? 1u : 0u;
-                e.location_ = locationAllowed(a.id) ? 1u : 0u;
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::SetPerm: {
-        shared::AppPermSetRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.app_id_[sizeof(req.app_id_) - 1] = '\0';
-        bool known = false;
-        for (const auto& a : installedApps()) known = known || a.id == req.app_id_;
-        bool ok = known && req.perm_ <= 2;
-        if (ok) {
-            bool grant = req.value_ != 0;
-            if (req.perm_ == 0) AppSandboxService::setPermission(req.app_id_, PermissionStore::Camera, grant);
-            else if (req.perm_ == 1) AppSandboxService::setPermission(req.app_id_, PermissionStore::Microphone, grant);
-            else ConfigService::set(std::string("location.app.") + req.app_id_, grant ? "2" : "0");
-        } else {
-            LOG_WARN("AppPermsService: ignoring perm {} for '{}'", req.perm_, req.app_id_);
-        }
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::PermsChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── PresentationService ──────────────────────────────────────────────────────
-
-bool PresentationService::isActive() noexcept { return g_presenting.load(); }
-
-void PresentationService::handleMessage(const shared::XBusMessage& msg,
-                                        std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::PresentationOpcode;
-    constexpr const char* kName = "com.freebsdx.Presentation";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::GetState: {
-        shared::PresentationState st{};
-        st.active_ = g_presenting ? 1u : 0u;
-        reply(msg, client, kName, msg.opcode_, &st);
-        break;
-    }
-    case O::SetActive: {
-        shared::PresentationRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        g_presenting = req.active_ != 0;
-        LOG_INFO("PresentationService: presentation mode {}", g_presenting ? "on" : "off");
-        ack(msg, client, kName);
-        shared::PresentationState st{};
-        st.active_ = g_presenting ? 1u : 0u;
-        broadcast(kName, static_cast<uint32_t>(O::StateChanged), &st);
-        break;
-    }
-    default: break;
-    }
 }
 
 // ── BackupService ────────────────────────────────────────────────────────────
@@ -392,171 +311,11 @@ void GameControllerService::handleMessage(const shared::XBusMessage& msg,
     }
 }
 
-// ── FastChargingService ──────────────────────────────────────────────────────
-
-namespace {
-shared::FastChargingState chargingState() {
-    shared::FastChargingState st{};
-    st.enabled_ = 1;
-    int state = 0, rate = 0;
-    size_t len = sizeof(int);
-    // ACPI_BATT_STAT_CHARGING = 0x2; rate is in mW (-1 when unknown).
-    if (::sysctlbyname("hw.acpi.battery.state", &state, &len, nullptr, 0) == 0 && (state & 0x2)) {
-        len = sizeof(int);
-        if (::sysctlbyname("hw.acpi.battery.rate", &rate, &len, nullptr, 0) == 0 && rate > 0)
-            st.charge_rate_w_ = static_cast<uint32_t>((rate + 500) / 1000);
-    }
-    return st;
-}
-}  // namespace
-
-void FastChargingService::handleMessage(const shared::XBusMessage& msg,
-                                        std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::FastChargingOpcode;
-    constexpr const char* kName = "com.freebsdx.FastCharging";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::GetState: {
-        auto st = chargingState();
-        reply(msg, client, kName, msg.opcode_, &st);
-        break;
-    }
-    case O::SetState: {
-        shared::FastChargingRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        if (!req.enabled_) LOG_INFO("FastChargingService: no charge-rate control on this system");
-        ack(msg, client, kName);
-        auto st = chargingState();
-        broadcast(kName, static_cast<uint32_t>(O::StateChanged), &st);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── AudioRoutingService ──────────────────────────────────────────────────────
-
-namespace {
-
-constexpr const char* kRoutesKey = "audioroute.apps";
-AudioRoutingService::Hooks g_route;
-
-std::vector<audioroute::Output> outputs() {
-    std::string text = g_route.sndstat ? g_route.sndstat() : readFile("/dev/sndstat").value_or("");
-    return audioroute::parseSndstat(text);
-}
-
-// Index of the device a stream plays on (its route, else the default output).
-uint32_t deviceIndex(const audioroute::Stream& st, const std::vector<audioroute::Output>& outs) {
-    for (size_t i = 0; i < outs.size(); ++i)
-        if (st.route.empty() ? outs[i].is_default : outs[i].path() == st.route) return static_cast<uint32_t>(i);
-    return 0;
-}
-
-}  // namespace
-
-void AudioRoutingService::init(Hooks hooks) noexcept {
-    g_route = std::move(hooks);
-    if (!g_route.route) return;
-    for (const auto& [app, path] : audioroute::parseRoutes(ConfigService::get(kRoutesKey)))
-        g_route.route(app, path);
-}
-
-void AudioRoutingService::handleMessage(const shared::XBusMessage& msg,
-                                        std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::AudioRoutingOpcode;
-    constexpr const char* kName = "com.freebsdx.AudioRouting";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListRoutes: {
-        auto streams = g_route.streams ? g_route.streams() : std::vector<audioroute::Stream>{};
-        auto outs = outputs();
-        auto pg = makePage<shared::AudioRoutePage>(readPage(msg), streams,
-            [&outs](shared::AudioRouteEntry& e, const audioroute::Stream& st) {
-                std::strncpy(e.app_id_, std::to_string(st.id).c_str(), sizeof(e.app_id_) - 1);
-                std::strncpy(e.app_name_, st.app.c_str(), sizeof(e.app_name_) - 1);
-                e.device_count_ = static_cast<uint32_t>(outs.size());
-                if (!outs.empty()) {
-                    e.device_idx_ = deviceIndex(st, outs);
-                    std::strncpy(e.device_name_, audioroute::shortLabel(outs[e.device_idx_]).c_str(),
-                                 sizeof(e.device_name_) - 1);
-                }
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::SetRoute: {
-        shared::AudioRouteSetRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.app_id_[sizeof(req.app_id_) - 1] = '\0';
-        auto outs = outputs();
-        bool ok = false;
-        if (!outs.empty() && g_route.streams && g_route.route) {
-            uint32_t id = static_cast<uint32_t>(std::strtoul(req.app_id_, nullptr, 10));
-            for (const auto& st : g_route.streams()) {
-                if (st.id != id || !audioroute::validApp(st.app)) continue;
-                std::string path = outs[req.device_idx_ % outs.size()].path();
-                g_route.route(st.app, path);
-                auto routes = audioroute::parseRoutes(ConfigService::get(kRoutesKey));
-                routes[st.app] = path;
-                ConfigService::set(kRoutesKey, audioroute::formatRoutes(routes));
-                LOG_INFO("AudioRoutingService: {} → {}", st.app, path);
-                ok = true;
-                break;
-            }
-        }
-        if (!ok) LOG_WARN("AudioRoutingService: no stream '{}' to route", req.app_id_);
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::RoutesChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── DevOverlayService ────────────────────────────────────────────────────────
-
 namespace {
 std::function<bool()>     g_overlay_visible;
 std::function<void(bool)> g_overlay_show;
 
-shared::DevOverlayState overlayState() {
-    shared::DevOverlayState st{};
-    st.mode_ = g_overlay_visible && g_overlay_visible() ? 1u : 0u;
-    return st;
-}
 }  // namespace
-
-void DevOverlayService::init(std::function<bool()> visible, std::function<void(bool)> show) noexcept {
-    g_overlay_visible = std::move(visible);
-    g_overlay_show    = std::move(show);
-}
-
-void DevOverlayService::notifyChanged() noexcept {
-    auto st = overlayState();
-    broadcast("com.freebsdx.DevOverlay", static_cast<uint32_t>(shared::DevOverlayOpcode::StateChanged), &st);
-}
-
-void DevOverlayService::handleMessage(const shared::XBusMessage& msg,
-                                      std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::DevOverlayOpcode;
-    constexpr const char* kName = "com.freebsdx.DevOverlay";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::GetState: {
-        auto st = overlayState();
-        reply(msg, client, kName, msg.opcode_, &st);
-        break;
-    }
-    case O::SetMode: {
-        shared::DevOverlayRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        if (req.mode_ <= 1 && g_overlay_show) g_overlay_show(req.mode_ == 1);
-        else LOG_INFO("DevOverlayService: mode {} isn't supported (FPS or Off)", req.mode_);
-        ack(msg, client, kName);
-        notifyChanged();
-        break;
-    }
-    default: break;
-    }
-}
 
 // ── AppTimeLimitService ──────────────────────────────────────────────────────
 

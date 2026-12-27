@@ -2,7 +2,6 @@
 
 #include "shared/protocol.h"
 #include "xserver/audio_eq.h"
-#include "xserver/audio_route.h"
 #include "xserver/ipc_socket.h"
 #include <functional>
 #include <memory>
@@ -11,8 +10,8 @@
 
 namespace fbx::xserver {
 
-// An installed .xapp bundle: the system's (AppPermsService::setSystemAppsDir)
-// and the user's own (the apps dir AppPermsService::init sets).
+// An installed .xapp bundle: the system's (setSystemAppsDir)
+// and the user's own (setUserAppsDir).
 struct InstalledApp {
     std::string id;     // manifest identifier
     std::string name;
@@ -34,7 +33,9 @@ struct CheckedApp {
     std::string problem;   // "" = it can be used; else said plainly
 };
 [[nodiscard]] std::vector<CheckedApp> checkedApps() noexcept;
-// The person's apps folder, and the system's (both as AppPermsService has them).
+// The person's apps folder, and the system's; the server says at its start where they are.
+void setUserAppsDir(std::function<std::string()> dir) noexcept;
+void setSystemAppsDir(std::string dir) noexcept;
 [[nodiscard]] std::string userAppsDir() noexcept;
 [[nodiscard]] std::string systemAppsDir() noexcept;
 inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
@@ -44,32 +45,6 @@ inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
 // (out/<base>[_app]) or installed, or any bundle's own. "" if it isn't one of
 // the installed apps.
 [[nodiscard]] std::string verifiedAppId(int fd) noexcept;
-
-// com.freebsdx.AppPerms — camera / microphone / location per installed app
-// (the .xapp bundles in the apps dir from init(), by manifest identifier,
-// which xshell passes to the app as XAPP_ID). Camera and mic are the
-// AppSandbox PermissionStore grants the dispatcher enforces for sandboxed
-// apps; location is the LocationServices per-app policy.
-class AppPermsService {
-public:
-    // Where the bundles live (AppManagerService::appsDir() in main).
-    static void init(std::function<std::string()> apps_dir) noexcept;
-    // The system's apps folder (<prefix>/share/freebsdx/apps; a build's apps/).
-    // Unset, the apps dir from init() counts as the system's.
-    static void setSystemAppsDir(std::string dir) noexcept;
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
-// com.freebsdx.Presentation — while on, holds off the screensaver and idle
-// lock (like a keep-awake) and holds notifications (like Do Not Disturb).
-// Session-only: it's off again after a restart.
-class PresentationService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-    [[nodiscard]] static bool isActive() noexcept;
-};
 
 // com.freebsdx.Backup — archive jobs from ~/.config/freebsdx/backups
 // ("name<TAB>source<TAB>destination"; default: the home folder → ~/Backups).
@@ -88,44 +63,6 @@ public:
 // so Calibrate/Forget are acknowledged and logged only.
 class GameControllerService {
 public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
-// com.freebsdx.FastCharging — the live charge rate (hw.acpi.battery.rate while
-// charging). ACPI on FreeBSD has no charge-rate control, so the battery always
-// charges as fast as the hardware allows: enabled_ is always 1 and SetState
-// can't turn it off (the real state is broadcast so the switch snaps back).
-class FastChargingService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
-// com.freebsdx.AudioRouting — which output each playing app uses: the open
-// streams (AudioService) and the playback devices in /dev/sndstat. SetRoute
-// moves the stream's app to another device (AudioService mixes each device
-// separately); routes persist per app (ConfigService "audioroute.apps") and
-// apply to the app's future streams too.
-class AudioRoutingService {
-public:
-    struct Hooks {
-        std::function<std::vector<audioroute::Stream>()>              streams;
-        std::function<void(const std::string& app, const std::string& path)> route;
-        std::function<std::string()>                                   sndstat;   // default: /dev/sndstat
-    };
-    static void init(Hooks hooks) noexcept;
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
-// com.freebsdx.DevOverlay — the compositor's GPU frame-time overlay (also
-// Super+F3): mode 1 shows it, 0 hides it. There's no repaint highlighting, so
-// mode 2 is refused and the real mode broadcast (the button snaps back).
-class DevOverlayService {
-public:
-    static void init(std::function<bool()> visible, std::function<void(bool)> show) noexcept;
-    static void notifyChanged() noexcept;   // after Super+F3
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

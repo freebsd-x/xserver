@@ -78,8 +78,6 @@ bool LoginItemsService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ack(msg, client, kName);
         if (ok) {
             broadcast<char>(kName, static_cast<uint32_t>(O::ItemsChanged), nullptr);
-            broadcast<char>("com.freebsdx.StartupItems",
-                            static_cast<uint32_t>(shared::StartupOpcode::ItemsChanged), nullptr);
         }
         break;
     }

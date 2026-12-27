@@ -31,11 +31,9 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
-#include "xserver/cursor_size_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
-#include "xserver/display_arrange_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
@@ -949,7 +947,7 @@ int main(int argc, char** argv) {
     PointerService::init([in = input.get()](uint32_t speed, bool accel, bool tap) {
         if (in) in->setPointerConfig(speed, accel, tap);
     }, [in = input.get(), test = headless && std::getenv("FBX_TEST_TOUCHPAD")] { return in ? in->hasTouchpad() : test; });
-    AppPermsService::init([] { return AppManagerService::appsDir(); });
+    setUserAppsDir([] { return AppManagerService::appsDir(); });
     // What the services keep of an app in memory, read again once its data's deleted
     // (Settings > Apps > Reset, or uninstalled with its data).
     AppManagerService::onReset("com.freebsdx.notes", [] { NotesService::init(); });
@@ -958,16 +956,6 @@ int main(int argc, char** argv) {
     AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
     AppManagerService::onReset("com.freebsdx.weather", [] { WeatherService::forget(); });
     AppManagerService::onReset("com.freebsdx.browser", [] { WebDataService::init(); });
-    // Per-app output routing (com.freebsdx.AudioRouting) → the audio mixer.
-    AudioRoutingService::init({
-        [] {
-            std::vector<audioroute::Stream> v;
-            for (auto& s : AudioService::getInstance().streams()) v.push_back({s.id, s.app, s.route});
-            return v;
-        },
-        [](const std::string& app, const std::string& path) { AudioService::getInstance().setAppRoute(app, path); },
-        nullptr,
-    });
     // Keyboard layout (com.freebsdx.Keymap) → XKB in the input path.
     KeymapService::init([in = input.get(), headless](const std::string& layout, const std::string& variant) {
         return in ? in->setKeymap(layout, variant) : headless;
@@ -1072,7 +1060,7 @@ int main(int argc, char** argv) {
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); mic::setMuted(muted); });
     bluetoothaudio::onVoiceButton([] { g_assistant_asked = true; g_redraw_asked = true; });   // (wakes the loop's next frame)
-    NotifScheduleService::setExtraHold([] { return PresentationService::isActive() || GameModeService::isOn(); });
+    NotifScheduleService::setExtraHold([] { return GameModeService::isOn(); });
     // Logout: tear down the desktop process group (xshell + its apps) but keep
     // the compositor + seat alive, end the login session, and return to the
     // greeter. Reuses the same pgroup-signal teardown as shutdown (fire-and-
@@ -1148,9 +1136,6 @@ int main(int argc, char** argv) {
     } else if (drm) {
         LOG_INFO("Rendering on the GPU, its frames shown as they are");
     }
-    // Settings → Developer overlay drives the GPU frame-time overlay (Super+F3).
-    DevOverlayService::init([c = comp.get()] { return c->isDebugOverlayVisible(); },
-                            [c = comp.get()](bool on) { if (c->isDebugOverlayVisible() != on) c->toggleDebugOverlay(); });
 
     // Give ScreenshotService a back-pointer to the compositor for captureToShm().
     ScreenshotService::getInstance().setCompositor(comp.get(), &window_stack);
@@ -1195,17 +1180,12 @@ int main(int argc, char** argv) {
     // Apply persisted cursor size to the DRM cursor glyph (re-rasterise at the new
     // effective scale = output scale × user factor), live on change.
     // (Times the accessibility cursor size, below.)
-    static uint32_t cursor_size = 1;
     static float cursor_a11y = 1.0f;
     auto apply_cursor = [drm_ptr] {
-        g_cursor_size_factor = cursorSizeFactor(cursor_size) * cursor_a11y;
+        g_cursor_size_factor = cursor_a11y;
         if (drm_ptr) drm_ptr->setCursorShape(g_cursor_shape,
                                              window_stack.getOutputScale(0) * g_cursor_size_factor);
     };
-    CursorSizeService::init([apply_cursor](uint32_t size) {
-        cursor_size = size;
-        apply_cursor();
-    });
     // The accessibility settings, applied: high contrast and the magnifier in the
     // renderer, the cursor size, the key filters, reduce motion; now and on change.
     A11ySettingsService::init([comp, apply_cursor](const shared::AccessibilitySettings& s) {
@@ -1275,7 +1255,7 @@ int main(int argc, char** argv) {
             dark = p == idle::Phase::Off;
             g_scene_dirty = g_show_whole = true;
         },
-        .held = [] { return WakeLockService::isActive() || PresentationService::isActive() || GameModeService::isOn(); },
+        .held = [] { return WakeLockService::isActive() || GameModeService::isOn(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
@@ -1359,22 +1339,6 @@ int main(int argc, char** argv) {
             });
         }
 
-        // com.freebsdx.DisplayArrange reads the live output list from window_stack.
-        DisplayArrangeService::init([]() {
-            std::vector<disparrange::ArrangeOutput> v;
-            const auto& outs = window_stack.outputLayout();
-            for (size_t i = 0; i < outs.size(); ++i) {
-                disparrange::ArrangeOutput o;
-                o.width       = static_cast<uint32_t>(outs[i].phys_width_);
-                o.height      = static_cast<uint32_t>(outs[i].phys_height_);
-                o.refresh_mhz = 0;              // not tracked in OutputInfo
-                o.primary     = (i == 0);
-                o.mirroring   = false;
-                o.name        = "output-" + std::to_string(i);
-                v.push_back(std::move(o));
-            }
-            return v;
-        });
 
         // Upload the hardware cursor scaled to the primary output's DPI.
         (void)drm->initCursor(window_stack.getOutputScale(0) * g_cursor_size_factor);
@@ -1643,7 +1607,6 @@ int main(int argc, char** argv) {
         tend_shell();
         ClockService::tick();
         CalendarService::pollReminders();
-        ScreenCaptureService::poll();   // delayed screenshots
         PrintService::poll();           // how printing went
         NotificationService::sayTold(); // what couldn't be done
     });
@@ -1737,11 +1700,11 @@ int main(int argc, char** argv) {
         const std::string user = fbx::shared::appdata::dataRoot() + "/apps";
         if (!sys.empty() && fsn::exists(sys)) {
             MimeService::loadFromAppsDir(sys);
-            AppPermsService::setSystemAppsDir(sys);
+            setSystemAppsDir(sys);
         } else {
             const std::string tree = fsn::exists("./apps") ? "./apps" : "../apps";
             MimeService::loadFromAppsDir(tree);
-            AppPermsService::setSystemAppsDir(tree);
+            setSystemAppsDir(tree);
         }
         MimeService::loadFromAppsDir(user);
         AppManagerService::setAppsDir(user);

@@ -166,41 +166,6 @@ std::vector<EnvRow> envRows() {
     return rows;
 }
 
-// ── Startup items ────────────────────────────────────────────────────────────
-
-struct StartupFile {
-    std::string             file;    // basename
-    shared::autostart::Entry entry;
-};
-
-std::vector<StartupFile> listStartup() {
-    std::vector<StartupFile> out;
-    std::error_code ec;
-    for (const auto& de : std::filesystem::directory_iterator(shared::autostart::dirPath(homeDir()), ec)) {
-        std::string name = de.path().filename().string();
-        struct stat st{};
-        if (!shared::autostart::isEntryFile(name) ||
-            ::lstat(de.path().c_str(), &st) != 0 || !S_ISREG(st.st_mode))
-            continue;
-        StartupFile f{name, {}};
-        if (auto text = readFile(de.path().string()); text && shared::autostart::parse(*text, f.entry)) {
-            if (f.entry.name.empty()) f.entry.name = name.substr(0, name.size() - 8);
-            out.push_back(std::move(f));
-        }
-    }
-    std::sort(out.begin(), out.end(),
-              [](const StartupFile& a, const StartupFile& b) { return a.file < b.file; });
-    return out;
-}
-
-// The entry file for an id, or "" (stale id).
-std::string startupPath(uint32_t id) {
-    for (const auto& f : listStartup())
-        if (shared::autostart::itemId(f.file) == id)
-            return shared::autostart::dirPath(homeDir()) + "/" + f.file;
-    return {};
-}
-
 }  // namespace
 
 // ── CronJobsService ──────────────────────────────────────────────────────────
@@ -364,106 +329,9 @@ void CapturesService::handleMessage(const shared::XBusMessage& msg,
     }
 }
 
-// ── ScreenCaptureService ─────────────────────────────────────────────────────
-
-namespace {
-
-constexpr const char* kScreenCaptureName = "com.freebsdx.ScreenCapture";
-constexpr uint32_t    kMaxCaptureDelay = 60;
-
-std::time_t g_capture_due = 0;   // pending delayed capture (0 = none)
-
-shared::ScreenCapturePageFlat capturePage(const std::vector<CaptureFile>& files, uint32_t page) {
-    shared::ScreenCapturePageFlat pg{};
-    pg.page_  = page;
-    pg.total_ = static_cast<uint32_t>(files.size());
-    if (page >= files.size()) return pg;
-    const auto& f = files[page];
-    pg.valid_    = 1;
-    pg.has_more_ = page + 1 < files.size() ? 1u : 0u;
-    std::string path = captureDirs()[f.type] + "/" + f.name;
-    std::strncpy(pg.path_, path.c_str(), sizeof(pg.path_) - 1);
-    pg.size_bytes_ = f.size;
-    pg.timestamp_  = static_cast<uint32_t>(f.mtime);
-    std::ifstream in(path, std::ios::binary);
-    char head[24] = {};
-    if (in.read(head, sizeof(head)))
-        (void)userdata::pngSize(std::string_view(head, sizeof(head)), pg.width_, pg.height_);
-    return pg;
-}
-
-void takeCaptureNow() {
-    if (!g_take_screenshot) { LOG_WARN("ScreenCaptureService: no screenshot backend"); return; }
-    g_take_screenshot();                  // (added() once there's a file)
-}
-
-// The file `path` names, if it's a regular file directly inside a capture dir.
-std::string captureFileFor(const char* path) {
-    char real[PATH_MAX];
-    if (!::realpath(path, real)) return {};
-    std::string r(real);
-    size_t slash = r.rfind('/');
-    if (slash == std::string::npos || !userdata::safeCaptureName(r.substr(slash + 1))) return {};
-    std::string dir = r.substr(0, slash);
-    bool in_dir = false;
-    for (const auto& d : captureDirs()) {
-        char rd[PATH_MAX];
-        if (::realpath(d.c_str(), rd) && dir == rd) in_dir = true;
-    }
-    struct stat st{};
-    if (!in_dir || ::lstat(r.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return {};
-    return r;
-}
-
-}  // namespace
-
-void ScreenCaptureService::poll() noexcept {
-    if (g_capture_due != 0 && std::time(nullptr) >= g_capture_due) {
-        g_capture_due = 0;
-        takeCaptureNow();
-    }
-}
-
-void ScreenCaptureService::handleMessage(const shared::XBusMessage& msg,
-                                         std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::ScreenCaptureOpcode;
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::Capture: {
-        shared::ScreenCaptureRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        if (!req.full_screen_) LOG_INFO("ScreenCaptureService: window capture not supported; taking the full screen");
-        ack(msg, client, kScreenCaptureName);
-        uint32_t delay = std::min(req.delay_secs_, kMaxCaptureDelay);
-        if (delay == 0) takeCaptureNow();
-        else g_capture_due = std::time(nullptr) + delay;
-        break;
-    }
-    case O::ListCaptures: {
-        auto pg = capturePage(listCaptures(), readPage(msg));
-        reply(msg, client, kScreenCaptureName, msg.opcode_, &pg);
-        break;
-    }
-    case O::DeleteCapture: {
-        shared::ScreenCaptureDeleteRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.path_[sizeof(req.path_) - 1] = '\0';
-        std::string file = captureFileFor(req.path_);
-        bool ok = !file.empty() && ::unlink(file.c_str()) == 0;
-        if (ok) LOG_INFO("ScreenCaptureService: deleted {}", file);
-        else    LOG_WARN("ScreenCaptureService: refusing to delete '{}'", req.path_);
-        ack(msg, client, kScreenCaptureName);
-        if (ok) broadcast<char>(kCapturesName, static_cast<uint32_t>(shared::CaptureOpcode::CapturesChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
 void CapturesService::added() noexcept {
     const auto files = listCaptures();
     if (files.empty()) return;
-    auto pg = capturePage(files, 0);      // the newest = the one just taken
-    broadcast(kScreenCaptureName, static_cast<uint32_t>(shared::ScreenCaptureOpcode::CaptureAdded), &pg);
     broadcast<char>(kCapturesName, static_cast<uint32_t>(shared::CaptureOpcode::CapturesChanged), nullptr);
 }
 
@@ -526,56 +394,6 @@ void EnvVarsService::handleMessage(const shared::XBusMessage& msg,
         }
         ack(msg, client, kEnvName);
         if (ok) broadcast<char>(kEnvName, static_cast<uint32_t>(O::EnvChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── StartupItemsService ──────────────────────────────────────────────────────
-
-void StartupItemsService::handleMessage(const shared::XBusMessage& msg,
-                                        std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::StartupOpcode;
-    constexpr const char* kName = "com.freebsdx.StartupItems";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListItems: {
-        auto items = listStartup();
-        auto pg = makePage<shared::StartupPage>(readPage(msg), items,
-            [](shared::StartupEntry& e, const StartupFile& f) {
-                std::strncpy(e.name_, f.entry.name.c_str(), sizeof(e.name_) - 1);
-                std::string prog = shared::autostart::program(f.entry.exec);
-                std::strncpy(e.exec_, prog.c_str(), sizeof(e.exec_) - 1);
-                e.item_id_ = shared::autostart::itemId(f.file);
-                e.enabled_ = shared::autostart::enabled(f.entry) ? 1u : 0u;
-                e.builtin_ = 0;
-            });
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::SetEnabled: {
-        shared::StartupToggleRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        bool ok = false;
-        std::string path = startupPath(req.item_id_), updated;
-        if (auto text = path.empty() ? std::nullopt : readFile(path);
-            text && shared::autostart::setEnabled(*text, req.enabled_ != 0, updated))
-            ok = writeFileAtomic(path, updated, 0644);
-        if (!ok) LOG_WARN("StartupItemsService: can't toggle item {}", req.item_id_);
-        ack(msg, client, kName);
-        // Broadcast either way so a failed toggle snaps the switch back.
-        broadcast<char>(kName, static_cast<uint32_t>(O::ItemsChanged), nullptr);
-        break;
-    }
-    case O::RemoveItem: {
-        shared::StartupRemoveRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        std::string path = startupPath(req.item_id_);
-        bool ok = !path.empty() && ::unlink(path.c_str()) == 0;
-        if (ok) LOG_INFO("StartupItemsService: removed {}", path);
-        else    LOG_WARN("StartupItemsService: can't remove item {}", req.item_id_);
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ItemsChanged), nullptr);
         break;
     }
     default: break;
@@ -675,40 +493,6 @@ void DownloadsService::handleMessage(const shared::XBusMessage& msg,
         break;
     case O::OpenFile:
         LOG_INFO("DownloadsService: OpenFile is handled by the shell (default app via MIME)");
-        break;
-    default: break;
-    }
-}
-
-void TransferService::handleMessage(const shared::XBusMessage& msg,
-                                    std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::TransferOpcode;
-    constexpr const char* kName = "com.freebsdx.Transfer";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListActive: {
-        std::vector<DownloadFile> active;
-        for (auto& f : downloadFiles()) if (f.partial) active.push_back(std::move(f));
-        uint32_t page = readPage(msg);
-        shared::TransferPage pg{};
-        pg.page_  = page;
-        pg.total_ = static_cast<uint32_t>(active.size());
-        if (page < active.size()) {
-            const auto& f = active[page];
-            pg.valid_       = 1;
-            pg.has_more_    = page + 1 < active.size() ? 1u : 0u;
-            std::snprintf(pg.id_, sizeof(pg.id_), "%08x", userdata::fileId(f.name));
-            std::strncpy(pg.filename_, f.name.c_str(), sizeof(pg.filename_) - 1);
-            pg.bytes_done_  = f.size;
-            pg.bytes_total_ = 0;            // unknown: the browser holds it
-            pg.speed_kbps_  = speedKbps(f);
-            pg.direction_   = 0;            // download
-        }
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::CancelTransfer:
-        LOG_WARN("TransferService: can't cancel — the download belongs to another program");
-        ack(msg, client, kName);
         break;
     default: break;
     }

@@ -160,39 +160,6 @@ void UsbService::handleMessage(const shared::XBusMessage& msg,
 }
 
 // ─── com.freebsdx.UsbDevices (three entries/page) ────────────────────────────────
-void UsbDevicesService::handleMessage(const shared::XBusMessage& msg,
-                                      std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::UsbDevOpcode;
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListDevices: {
-        uint32_t page = 0; std::memcpy(&page, msg.payload_, sizeof(page));
-        auto devs = enumerate();
-
-        shared::UsbDevPage pg{};
-        pg.page_  = page;
-        pg.total_ = static_cast<uint32_t>(devs.size());
-        uint32_t start = page * 3, n = 0;
-        for (; n < 3 && start + n < devs.size(); ++n) {
-            const usb::UsbInfo& u = devs[start + n];
-            shared::UsbDevEntry& e = pg.entries_[n];
-            std::strncpy(e.name_,  u.product.c_str(), sizeof(e.name_) - 1);
-            std::strncpy(e.class_, u.cls.c_str(),     sizeof(e.class_) - 1);
-            e.vid_  = u.vid;
-            e.pid_  = u.pid;
-            e.port_ = devId(u);
-        }
-        pg.count_    = n;
-        pg.has_more_ = (start + n < devs.size()) ? 1u : 0u;
-        reply(client, msg, "com.freebsdx.UsbDevices", static_cast<uint32_t>(O::ListDevices), &pg, sizeof(pg));
-        break;
-    }
-    case O::Rescan:
-        // No persistent state to refresh — each ListDevices re-enumerates. Ack.
-        reply(client, msg, "com.freebsdx.UsbDevices", static_cast<uint32_t>(O::Rescan), "", 1);
-        break;
-    default: break;
-    }
-}
 
 // ─── com.freebsdx.UsbDevice (one detail page/device) ─────────────────────────────
 void UsbDeviceService::handleMessage(const shared::XBusMessage& msg,

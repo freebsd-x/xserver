@@ -26,10 +26,10 @@ inline constexpr std::string_view kPrefix = "com.freebsdx.";
 // broker.
 inline constexpr std::string_view kShellOnly[] = {
         "AirplaneMode", "AppSandbox",
-        "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter", "CursorSize",
-        "DisplayArrange", "DisplayScale", "DnsConfig",
+        "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter",
+        "DisplayScale", "DnsConfig",
         "DoNotDisturb", "Energy", "Firewall", "FocusMode", "FramePerf",
-        "GameMode", "Gesture", "GpuMonitor", "GpuStats", "KeyboardBacklight", "Keychain",
+        "GameMode", "Gesture", "KeyboardBacklight", "Keychain",
         "Keymap", "Location", "LocationServices", "Login",
         "MonoAudio", "MountedVolumes", "NetConns",
         "OptStorage", "PkgUpdates", "Pointer", "Privacy",
@@ -37,7 +37,7 @@ inline constexpr std::string_view kShellOnly[] = {
         "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
         "SysLog", "SystemSounds",
         "Thermal", "Touchpad", "Tray",
-        "Usb", "UsbDevice", "UsbDevices", "VirtualKeyboard",
+        "Usb", "UsbDevice", "VirtualKeyboard",
         "WakeLock", "WakeOnLan",
 };
 

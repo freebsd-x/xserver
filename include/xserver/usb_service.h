@@ -23,12 +23,6 @@ public:
     static std::string ejectDisk(const std::string& disk);
 };
 
-class UsbDevicesService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 class UsbDeviceService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,

@@ -43,7 +43,6 @@
 #include "xserver/keyboard_shortcuts_service.h"
 #include "xserver/lock_service.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
@@ -57,7 +56,6 @@
 #include "xserver/dns_config_service.h"
 #include "xserver/firewall_service.h"
 #include "xserver/backlight_service.h"
-#include "xserver/display_arrange_service.h"
 #include "xserver/dnd_service.h"
 #include "xserver/micmute_service.h"
 #include "xserver/wakelock_service.h"
@@ -70,7 +68,6 @@
 #include "xserver/gamemode_service.h"
 #include "xserver/timezone_service.h"
 #include "xserver/thermal_service.h"
-#include "xserver/cursor_size_service.h"
 #include "xserver/screen_timeout_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
@@ -408,22 +405,6 @@ TEST_F(ServiceRoundtrip, UsbListDevicesFraming) {
     if (dp.total_ > 1) EXPECT_EQ(dp.has_more_, 1u);
 }
 
-TEST_F(ServiceRoundtrip, UsbDevicesPageOfThree) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.UsbDevices",
-                              static_cast<uint32_t>(UsbDevOpcode::ListDevices),
-                              0x5b000002, &page, sizeof(page));
-    UsbDevicesService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.UsbDevices",
-                                static_cast<uint32_t>(UsbDevOpcode::ListDevices), 0x5b000002);
-    UsbDevPage dp{};
-    std::memcpy(&dp, rep.payload_, sizeof(dp));
-    EXPECT_EQ(dp.page_, 0u);
-    EXPECT_LE(dp.count_, 3u);                             // up to three entries per page
-    EXPECT_EQ(dp.count_, std::min<uint32_t>(dp.total_, 3u));
-}
-
 TEST_F(ServiceRoundtrip, UsbDeviceDetailFraming) {
     auto p = makePipe();
     uint32_t page = 0;
@@ -437,53 +418,6 @@ TEST_F(ServiceRoundtrip, UsbDeviceDetailFraming) {
     std::memcpy(&dp, rep.payload_, sizeof(dp));
     EXPECT_EQ(dp.page_, 0u);
     EXPECT_EQ(dp.valid_, dp.total_ > 0 ? 1u : 0u);        // valid iff a device exists at page 0
-}
-
-// ── DisplayArrange: GetLayout framing + a provider feeds real outputs ─────────
-
-TEST_F(ServiceRoundtrip, DisplayArrangeGetLayout) {
-    // No provider wired in the test harness → empty layout (valid_=0).
-    DisplayArrangeService::init(nullptr);
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.DisplayArrange",
-                              static_cast<uint32_t>(DisplayArrangeOpcode::GetLayout),
-                              0x77000001, &page, sizeof(page));
-    DisplayArrangeService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.DisplayArrange",
-                                static_cast<uint32_t>(DisplayArrangeOpcode::GetLayout), 0x77000001);
-    DisplayOutputPage dp{};
-    std::memcpy(&dp, rep.payload_, sizeof(dp));
-    EXPECT_EQ(dp.total_, 0u);
-    EXPECT_EQ(dp.valid_, 0u);
-
-    // With a provider, GetLayout reports its outputs.
-    DisplayArrangeService::init([]() {
-        disparrange::ArrangeOutput o; o.width = 1920; o.height = 1080;
-        o.primary = true; o.name = "output-0";
-        return std::vector<disparrange::ArrangeOutput>{o};
-    });
-    DisplayArrangeService::handleMessage(req, p.svc);
-    XBusMessage rep2 = recvReply(p.peer, "com.freebsdx.DisplayArrange",
-                                 static_cast<uint32_t>(DisplayArrangeOpcode::GetLayout), 0x77000001);
-    std::memcpy(&dp, rep2.payload_, sizeof(dp));
-    EXPECT_EQ(dp.total_, 1u);
-    EXPECT_EQ(dp.valid_, 1u);
-    EXPECT_EQ(dp.is_primary_, 1u);
-    EXPECT_STREQ(dp.name_, "output-0");
-    DisplayArrangeService::init(nullptr);   // reset the static for other tests
-}
-
-TEST_F(ServiceRoundtrip, DisplayArrangeSetPrimaryAcks) {
-    auto p = makePipe();
-    DisplayOutputRequest req{}; req.output_id_ = 0;
-    XBusMessage set = makeReq("com.freebsdx.DisplayArrange",
-                              static_cast<uint32_t>(DisplayArrangeOpcode::SetPrimary),
-                              0x77000002, &req, sizeof(req));
-    DisplayArrangeService::handleMessage(set, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.DisplayArrange",
-                                static_cast<uint32_t>(DisplayArrangeOpcode::SetPrimary), 0x77000002);
-    EXPECT_EQ(rep.transaction_id_, 0x77000002u);
 }
 
 // ── Backlight: GetBrightness returns a real 0–100 level ───────────────────────
@@ -987,21 +921,6 @@ TEST_F(ServiceRoundtrip, FramePerfZeroWhenNoFrames) {
     EXPECT_EQ(st.avg_frame_us_, 0u);
 }
 
-// ── GpuMonitor: GetStats returns a well-framed GpuStatsDetail with a GPU name ─
-
-TEST_F(ServiceRoundtrip, GpuMonitorGetStatsFraming) {
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.GpuMonitor",
-                              static_cast<uint32_t>(GpuMonitorOpcode::GetStats), 0x67000001);
-    GpuMonitorService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.GpuMonitor",
-                                static_cast<uint32_t>(GpuMonitorOpcode::GetStats), 0x67000001);
-    GpuStatsDetail st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_NE(st.name_[0], '\0');       // always a name (real via pciconf, or "Unknown GPU")
-    EXPECT_LE(st.util_pct_, 100u);
-}
-
 // ── BatteryHealth: real wear data + persisted optimized-charging toggle ───────
 
 TEST_F(ServiceRoundtrip, BatteryHealthGetFraming) {
@@ -1120,7 +1039,6 @@ TEST_F(ServiceRoundtrip, JailsListFraming) {
     std::memcpy(&pg, rep.payload_, sizeof(pg));
     expectPageInvariants(pg, 0);
 }
-
 
 TEST_F(ServiceRoundtrip, BootEnvListWalksAllPages) {
     // Walk every page the way the shell does; exactly one BE is booted when any
@@ -1543,63 +1461,6 @@ TEST_F(ServiceRoundtrip, ThermalGetZonesFraming) {
     } else {
         EXPECT_EQ(pg.valid_, 0u) << "no sensors on this host — framed but empty";
     }
-}
-
-// ── CursorSize: config-backed value round-trips ────────────────────
-
-TEST_F(ServiceRoundtrip, CursorSizeSetThenGet) {
-    CursorSizeRequest req{}; req.size_ = 2;   // Large
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.CursorSize",
-                              static_cast<uint32_t>(CursorSizeOpcode::SetSize), 0xC5000001,
-                              &req, sizeof(req));
-    CursorSizeService::handleMessage(set, p.svc);   // SetSize broadcasts, no reply
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.CursorSize",
-                              static_cast<uint32_t>(CursorSizeOpcode::GetSize), 0xC5000002);
-    CursorSizeService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.CursorSize",
-                                static_cast<uint32_t>(CursorSizeOpcode::GetSize), 0xC5000002);
-    CursorSizeState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.size_, 2u);
-}
-
-TEST_F(ServiceRoundtrip, CursorSizeAppliesThroughHook) {
-    int applied = -1;
-    CursorSizeService::init([&applied](uint32_t s) { applied = static_cast<int>(s); });
-    EXPECT_NE(applied, -1) << "init pushes the persisted size to the hook";
-
-    applied = -1;
-    CursorSizeRequest req{}; req.size_ = 2;   // Large
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.CursorSize",
-                              static_cast<uint32_t>(CursorSizeOpcode::SetSize), 0xC5000401,
-                              &req, sizeof(req));
-    CursorSizeService::handleMessage(set, p.svc);
-    EXPECT_EQ(applied, 2) << "SetSize drives the apply hook";
-
-    CursorSizeService::init(nullptr);   // detach (lambda captures a local by ref)
-}
-
-TEST_F(ServiceRoundtrip, CursorSizeClampsOutOfRange) {
-    CursorSizeRequest req{}; req.size_ = 99;   // invalid → clamps to default (1)
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.CursorSize",
-                              static_cast<uint32_t>(CursorSizeOpcode::SetSize), 0xC5000003,
-                              &req, sizeof(req));
-    CursorSizeService::handleMessage(set, p.svc);
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.CursorSize",
-                              static_cast<uint32_t>(CursorSizeOpcode::GetSize), 0xC5000004);
-    CursorSizeService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.CursorSize",
-                                static_cast<uint32_t>(CursorSizeOpcode::GetSize), 0xC5000004);
-    CursorSizeState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_LE(st.size_, 2u) << "out-of-range size must be clamped";
 }
 
 // ── ScreenTimeout / Pointer / ColorFilter: config-backed round-trips ──────────
@@ -2453,59 +2314,6 @@ TEST_F(ServiceRoundtrip, RemoteLoginGetStateFraming) {
     if (!st.enabled_) EXPECT_EQ(st.sessions_, 0u);
 }
 
-TEST_F(ServiceRoundtrip, StartupItemsListToggleRemove) {
-    std::string dir = home_ + "/.config/autostart";
-    writeHomeFile(dir + "/b-sync.desktop",
-                  "[Desktop Entry]\nName=Sync\nExec=/usr/local/bin/syncthing -no-browser\n");
-    writeHomeFile(dir + "/a-notes.desktop",
-                  "[Desktop Entry]\nName=Notes\nExec=notes %F\nHidden=true\n");
-    writeHomeFile(dir + "/readme.txt", "not an entry");
-    auto p = makePipe();
-    auto list = [&](uint32_t tid) {
-        uint32_t page = 0;
-        XBusMessage req = makeReq("com.freebsdx.StartupItems",
-                                  static_cast<uint32_t>(StartupOpcode::ListItems), tid, &page, sizeof(page));
-        StartupItemsService::handleMessage(req, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.StartupItems",
-                                    static_cast<uint32_t>(StartupOpcode::ListItems), tid);
-        StartupPage pg{};
-        std::memcpy(&pg, rep.payload_, sizeof(pg));
-        expectPageInvariants(pg, 0);
-        return pg;
-    };
-    StartupPage pg = list(0x73100001);
-    ASSERT_EQ(pg.count_, 2u);
-    EXPECT_STREQ(pg.entries_[0].name_, "Notes");          // sorted by file name
-    EXPECT_EQ(pg.entries_[0].enabled_, 0u);
-    EXPECT_STREQ(pg.entries_[1].exec_, "syncthing");
-    EXPECT_EQ(pg.entries_[1].enabled_, 1u);
-    EXPECT_EQ(pg.entries_[1].builtin_, 0u);
-
-    StartupToggleRequest t{};
-    t.item_id_ = pg.entries_[0].item_id_;
-    t.enabled_ = 1;
-    XBusMessage req = makeReq("com.freebsdx.StartupItems",
-                              static_cast<uint32_t>(StartupOpcode::SetEnabled), 0x73100002, &t, sizeof(t));
-    StartupItemsService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.StartupItems",
-              static_cast<uint32_t>(StartupOpcode::SetEnabled), 0x73100002);
-    EXPECT_NE(readHomeFile(dir + "/a-notes.desktop").find("Hidden=false"), std::string::npos);
-
-    StartupRemoveRequest rm{};
-    rm.item_id_ = pg.entries_[1].item_id_;
-    req = makeReq("com.freebsdx.StartupItems",
-                  static_cast<uint32_t>(StartupOpcode::RemoveItem), 0x73100003, &rm, sizeof(rm));
-    StartupItemsService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.StartupItems",
-              static_cast<uint32_t>(StartupOpcode::RemoveItem), 0x73100003);
-    EXPECT_FALSE(std::filesystem::exists(dir + "/b-sync.desktop"));
-
-    pg = list(0x73100004);
-    ASSERT_EQ(pg.count_, 1u);
-    EXPECT_EQ(pg.entries_[0].enabled_, 1u);
-    EXPECT_TRUE(std::filesystem::exists(dir + "/readme.txt"));
-}
-
 // cupsd isn't necessarily running: the list must still frame (empty is fine)
 // and a bogus cancel must be acked, not hang.
 
@@ -2563,7 +2371,6 @@ TEST_F(ServiceRoundtrip, InputDeviceListAndPerDeviceSpeed) {
 
 // ── Batch 4: NetworkShare(s) / VirtualMachines / Containers / GpuStats ────────
 
-
 // Every request here is refused before anything is spawned, so nothing mounts.
 TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
     auto p = makePipe();
@@ -2602,20 +2409,6 @@ TEST_F(ServiceRoundtrip, NetworkShareMountRefusalsCarryStatus) {
     uint32_t ust = 0;
     std::memcpy(&ust, rep.payload_, sizeof(ust));
     EXPECT_EQ(ust, static_cast<uint32_t>(ENOENT));
-}
-
-
-TEST_F(ServiceRoundtrip, GpuStatsNameAndNoTempSensor) {
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.GpuStats",
-                              static_cast<uint32_t>(GpuOpcode::GetStats), 0x67000001);
-    GpuStatsService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.GpuStats",
-                                static_cast<uint32_t>(GpuOpcode::GetStats), 0x67000001);
-    GpuStats st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_NE(st.name_[0], '\0');
-    EXPECT_EQ(st.temp_c_, INT32_MIN);
 }
 
 // ── Batch 5: Totp / TextReplacement / Reminder / ScreenLock / License ─────────
@@ -2786,7 +2579,6 @@ TEST_F(ServiceRoundtrip, ScreenLockPolicyDrivesIdleTimeout) {
     EXPECT_EQ(g_stub_lock_calls.load(), before + 1);
 }
 
-
 // ── Batch 6: NotifSchedule / NotifSound / quiet gate / ScreenCapture ──────────
 
 std::vector<size_t> g_played;   // PCM lengths handed to the fake player
@@ -2877,126 +2669,7 @@ TEST_F(ServiceRoundtrip, NotifSoundRemembersAppsAndPreviews) {
     NotifSoundService::setPlayer(nullptr);
 }
 
-std::string g_shot_dir;
-void fakeScreenshot() {
-    // A 1×1 PNG header is all ListCaptures reads.
-    static const unsigned char kPng[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
-                                         0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 7, 0x80, 0, 0, 4, 0x38};
-    std::ofstream(g_shot_dir + "/screenshot-test.png", std::ios::binary)
-        .write(reinterpret_cast<const char*>(kPng), sizeof(kPng));
-}
-
-TEST_F(ServiceRoundtrip, ScreenCaptureCaptureListAndSafeDelete) {
-    g_shot_dir = home_ + "/Pictures/Screenshots";
-    std::filesystem::create_directories(g_shot_dir);
-    writeHomeFile(home_ + "/keep.txt", "k");
-    CapturesService::setScreenshotHook(&fakeScreenshot);
-
-    auto p = makePipe();
-    ScreenCaptureRequest c{};
-    c.full_screen_ = 1;
-    XBusMessage req = makeReq("com.freebsdx.ScreenCapture", static_cast<uint32_t>(ScreenCaptureOpcode::Capture),
-                              0x5c000001, &c, sizeof(c));
-    ScreenCaptureService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.ScreenCapture", static_cast<uint32_t>(ScreenCaptureOpcode::Capture), 0x5c000001);
-
-    uint32_t page = 0;
-    req = makeReq("com.freebsdx.ScreenCapture", static_cast<uint32_t>(ScreenCaptureOpcode::ListCaptures),
-                  0x5c000002, &page, sizeof(page));
-    ScreenCaptureService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.ScreenCapture",
-                                static_cast<uint32_t>(ScreenCaptureOpcode::ListCaptures), 0x5c000002);
-    ScreenCapturePageFlat pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    ASSERT_EQ(pg.total_, 1u);
-    EXPECT_EQ(std::string(pg.path_), g_shot_dir + "/screenshot-test.png");
-    EXPECT_EQ(pg.width_, 1920u);
-    EXPECT_EQ(pg.height_, 1080u);
-    EXPECT_EQ(pg.size_bytes_, 24u);
-
-    for (std::string path : {home_ + "/keep.txt", g_shot_dir + "/../../keep.txt", std::string(pg.path_)}) {
-        ScreenCaptureDeleteRequest d{};
-        std::strncpy(d.path_, path.c_str(), sizeof(d.path_) - 1);
-        req = makeReq("com.freebsdx.ScreenCapture", static_cast<uint32_t>(ScreenCaptureOpcode::DeleteCapture),
-                      0x5c000003, &d, sizeof(d));
-        ScreenCaptureService::handleMessage(req, p.svc);
-        recvReply(p.peer, "com.freebsdx.ScreenCapture",
-                  static_cast<uint32_t>(ScreenCaptureOpcode::DeleteCapture), 0x5c000003);
-    }
-    EXPECT_TRUE(std::filesystem::exists(home_ + "/keep.txt"));
-    EXPECT_FALSE(std::filesystem::exists(g_shot_dir + "/screenshot-test.png"));
-    CapturesService::setScreenshotHook(nullptr);
-}
-
 // ── Batch 7: AppPerms / Presentation / Backup / GameController / AudioEq ──────
-
-TEST_F(ServiceRoundtrip, AppPermsListsBundlesAndSetsGrants) {
-    std::string apps = home_ + "/apps";
-    writeHomeFile(apps + "/Camera.xapp/manifest.json", R"({"name": "Camera", "identifier": "com.freebsdx.camera"})");
-    writeHomeFile(apps + "/Maps.xapp/manifest.json", R"({"name": "Maps", "identifier": "com.freebsdx.maps"})");
-    writeHomeFile(apps + "/Broken.xapp/manifest.json", R"({"name": "NoId"})");
-    AppPermsService::init([apps] { return apps; });
-
-    auto p = makePipe();
-    auto list = [&](uint32_t tid) {
-        uint32_t page = 0;
-        XBusMessage req = makeReq("com.freebsdx.AppPerms", static_cast<uint32_t>(AppPermOpcode::ListPerms),
-                                  tid, &page, sizeof(page));
-        AppPermsService::handleMessage(req, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.AppPerms",
-                                    static_cast<uint32_t>(AppPermOpcode::ListPerms), tid);
-        AppPermPage pg{};
-        std::memcpy(&pg, rep.payload_, sizeof(pg));
-        return pg;
-    };
-    AppPermPage pg = list(0x41000001);
-    ASSERT_EQ(pg.total_, 2u);
-    EXPECT_STREQ(pg.entries_[0].name_, "Camera");
-    EXPECT_EQ(pg.entries_[0].camera_, 0u);           // camera/mic default-deny
-    EXPECT_EQ(pg.entries_[1].location_, 0u);
-
-    auto set = [&](const char* id, uint32_t perm, uint32_t value, uint32_t tid) {
-        AppPermSetRequest r{};
-        std::strncpy(r.app_id_, id, sizeof(r.app_id_) - 1);
-        r.perm_ = perm;
-        r.value_ = value;
-        XBusMessage req = makeReq("com.freebsdx.AppPerms", static_cast<uint32_t>(AppPermOpcode::SetPerm), tid, &r, sizeof(r));
-        AppPermsService::handleMessage(req, p.svc);
-        recvReply(p.peer, "com.freebsdx.AppPerms", static_cast<uint32_t>(AppPermOpcode::SetPerm), tid);
-    };
-    set("com.freebsdx.camera", 0, 1, 0x41000002);
-    set("com.freebsdx.maps", 2, 1, 0x41000003);
-    set("com.evil.notinstalled", 0, 1, 0x41000004);  // not a bundle: ignored
-    pg = list(0x41000005);
-    EXPECT_EQ(pg.entries_[0].camera_, 1u);
-    EXPECT_EQ(pg.entries_[0].mic_, 0u);
-    EXPECT_EQ(pg.entries_[1].location_, 1u);
-    EXPECT_TRUE(AppSandboxService::isAllowed("com.freebsdx.camera", PermissionStore::Camera));
-    EXPECT_FALSE(AppSandboxService::isAllowed("com.evil.notinstalled", PermissionStore::Camera));
-    set("com.freebsdx.camera", 0, 0, 0x41000006);
-    EXPECT_FALSE(AppSandboxService::isAllowed("com.freebsdx.camera", PermissionStore::Camera));
-    AppPermsService::init(nullptr);
-}
-
-TEST_F(ServiceRoundtrip, PresentationHoldsNotifications) {
-    NotifScheduleService::setExtraHold([] { return PresentationService::isActive(); });
-    auto p = makePipe();
-    auto set = [&](uint32_t on, uint32_t tid) {
-        PresentationRequest r{};
-        r.active_ = on;
-        XBusMessage req = makeReq("com.freebsdx.Presentation", static_cast<uint32_t>(PresentationOpcode::SetActive),
-                                  tid, &r, sizeof(r));
-        PresentationService::handleMessage(req, p.svc);
-        recvReply(p.peer, "com.freebsdx.Presentation", static_cast<uint32_t>(PresentationOpcode::SetActive), tid);
-    };
-    EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
-    set(1, 0x50000001);
-    EXPECT_TRUE(PresentationService::isActive());
-    EXPECT_TRUE(NotifScheduleService::holdNow("Mail"));
-    set(0, 0x50000002);
-    EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
-    NotifScheduleService::setExtraHold(nullptr);
-}
 
 TEST_F(ServiceRoundtrip, BackupRunsTarOnAWorker) {
     std::string src = home_ + "/data", dst = home_ + "/out";
@@ -3321,130 +2994,6 @@ TEST_F(ServiceRoundtrip, InputMethodDefaultAppliesToPlainFields) {
     recvReply(p.peer, "com.freebsdx.InputMethod", static_cast<uint32_t>(ImOpcode::SetActive), 0x49000004);
 }
 
-TEST_F(ServiceRoundtrip, FastChargingReportsAndCannotBeDisabled) {
-    auto p = makePipe();
-    FastChargingRequest r{};
-    r.enabled_ = 0;
-    XBusMessage req = makeReq("com.freebsdx.FastCharging", static_cast<uint32_t>(FastChargingOpcode::SetState),
-                              0x46000001, &r, sizeof(r));
-    FastChargingService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.FastCharging", static_cast<uint32_t>(FastChargingOpcode::SetState), 0x46000001);
-    req = makeReq("com.freebsdx.FastCharging", static_cast<uint32_t>(FastChargingOpcode::GetState), 0x46000002);
-    FastChargingService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.FastCharging",
-                                static_cast<uint32_t>(FastChargingOpcode::GetState), 0x46000002);
-    FastChargingState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.enabled_, 1u);
-    EXPECT_LT(st.charge_rate_w_, 500u);               // watts, sane for a laptop
-}
-
-// ── Batch 9: AudioRouting / LoginItems ───────────────────────────────────────
-
-TEST_F(ServiceRoundtrip, AudioRoutingListsStreamsAndCyclesDevices) {
-    std::vector<audioroute::Stream> streams{{7, "com.freebsdx.musicplayer", ""}, {9, "com.freebsdx.videoplayer", ""}};
-    std::vector<std::pair<std::string, std::string>> routed;
-    AudioRoutingService::init({
-        [&] { return streams; },
-        [&](const std::string& app, const std::string& path) {
-            routed.emplace_back(app, path);
-            for (auto& s : streams) if (s.app == app) s.route = path;
-        },
-        [] { return std::string("pcm0: <Realtek ALC294 (Analog 2.0+HP/4ch)> (play/rec)\n"
-                                "pcm1: <Intel Kaby Lake (HDMI/DP 8ch)> (play) default\n"); },
-    });
-    routed.clear();   // init replays saved routes (none yet)
-
-    auto p = makePipe();
-    auto list = [&](uint32_t tid) {
-        uint32_t page = 0;
-        XBusMessage req = makeReq("com.freebsdx.AudioRouting", static_cast<uint32_t>(AudioRoutingOpcode::ListRoutes),
-                                  tid, &page, sizeof(page));
-        AudioRoutingService::handleMessage(req, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.AudioRouting",
-                                    static_cast<uint32_t>(AudioRoutingOpcode::ListRoutes), tid);
-        AudioRoutePage pg{};
-        std::memcpy(&pg, rep.payload_, sizeof(pg));
-        return pg;
-    };
-    AudioRoutePage pg = list(0x41100001);
-    ASSERT_EQ(pg.count_, 2u);
-    EXPECT_STREQ(pg.entries_[0].app_id_, "7");
-    EXPECT_EQ(pg.entries_[0].device_count_, 2u);
-    EXPECT_EQ(pg.entries_[0].device_idx_, 1u);        // default = HDMI (pcm1)
-    EXPECT_STREQ(pg.entries_[0].device_name_, "HDMI/DP (pcm1)");
-
-    AudioRouteSetRequest r{};
-    std::strncpy(r.app_id_, "7", sizeof(r.app_id_) - 1);
-    r.device_idx_ = 2;                                 // wraps: 2 % 2 = 0 → Analog
-    XBusMessage req = makeReq("com.freebsdx.AudioRouting", static_cast<uint32_t>(AudioRoutingOpcode::SetRoute),
-                              0x41100002, &r, sizeof(r));
-    AudioRoutingService::handleMessage(req, p.svc);
-    recvReply(p.peer, "com.freebsdx.AudioRouting", static_cast<uint32_t>(AudioRoutingOpcode::SetRoute), 0x41100002);
-    ASSERT_EQ(routed.size(), 1u);
-    EXPECT_EQ(routed[0].first, "com.freebsdx.musicplayer");
-    EXPECT_EQ(routed[0].second, "/dev/dsp0");
-    pg = list(0x41100003);
-    EXPECT_STREQ(pg.entries_[0].device_name_, "Analog (pcm0)");
-    EXPECT_STREQ(pg.entries_[1].device_name_, "HDMI/DP (pcm1)");   // other app untouched
-
-    // The route is remembered: a fresh init replays it.
-    routed.clear();
-    AudioRoutingService::init({[&] { return streams; },
-                               [&](const std::string& a, const std::string& pth) { routed.emplace_back(a, pth); },
-                               nullptr});
-    ASSERT_EQ(routed.size(), 1u);
-    EXPECT_EQ(routed[0].second, "/dev/dsp0");
-    AudioRoutingService::init({});
-}
-
-TEST_F(ServiceRoundtrip, LoginItemsAreRealAutostartEntries) {
-    std::string apps = home_ + "/apps";
-    writeHomeFile(apps + "/Notes.xapp/manifest.json",
-                  R"({"name": "Notes", "identifier": "com.freebsdx.notes", "executable": "bin/notes"})");
-    writeHomeFile(apps + "/Weather.xapp/manifest.json",
-                  R"({"name": "Weather", "identifier": "com.freebsdx.weather", "executable": "bin/weather"})");
-    AppPermsService::init([apps] { return apps; });
-
-    auto p = makePipe();
-    auto list = [&](uint32_t page, uint32_t tid) {
-        XBusMessage req = makeReq("com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::ListItems),
-                                  tid, &page, sizeof(page));
-        LoginItemsService::ProcessMessage(p.svc, req);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.LoginItems",
-                                    static_cast<uint32_t>(LoginItemOpcode::ListItems), tid);
-        LoginItemPage pg{};
-        std::memcpy(&pg, rep.payload_, sizeof(pg));
-        return pg;
-    };
-    LoginItemPage pg = list(0, 0x4c100001);
-    EXPECT_EQ(pg.total_, 2u);                          // the real bundles, not a seeded list
-    EXPECT_STREQ(pg.app_name_, "Notes");
-    EXPECT_EQ(pg.enabled_, 0u);
-
-    auto set = [&](const char* name, uint32_t on, uint32_t tid) {
-        LoginItemRequest r{};
-        std::strncpy(r.app_name_, name, sizeof(r.app_name_) - 1);
-        r.enabled_ = on;
-        XBusMessage req = makeReq("com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::SetItem),
-                                  tid, &r, sizeof(r));
-        LoginItemsService::ProcessMessage(p.svc, req);
-        recvReply(p.peer, "com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::SetItem), tid);
-    };
-    set("Notes", 1, 0x4c100002);
-    std::string entry = home_ + "/.config/autostart/freebsdx-com.freebsdx.notes.desktop";
-    std::string text = readHomeFile(entry);
-    EXPECT_NE(text.find("X-FreeBSDX-App=com.freebsdx.notes"), std::string::npos);
-    EXPECT_NE(text.find("Notes.xapp/bin/notes"), std::string::npos);
-    EXPECT_EQ(list(0, 0x4c100003).enabled_, 1u);
-    EXPECT_EQ(list(1, 0x4c100004).enabled_, 0u);
-
-    set("Notes", 0, 0x4c100005);
-    EXPECT_FALSE(std::filesystem::exists(entry));
-    EXPECT_EQ(list(0, 0x4c100006).enabled_, 0u);
-    AppPermsService::init(nullptr);
-}
-
 // ── Batch 10: fake services made real ─────────────────────────────────────────
 
 TEST_F(ServiceRoundtrip, KeyboardShortcutsAreTheRealOnesAndToggle) {
@@ -3569,26 +3118,6 @@ TEST_F(ServiceRoundtrip, OptStorageMeasuresAndClearsOnlyOldCacheFiles) {
     for (int i = 0; i < 50; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));   // let the worker finish
 }
 
-TEST_F(ServiceRoundtrip, DevOverlayDrivesTheGpuOverlay) {
-    bool visible = false;
-    DevOverlayService::init([&] { return visible; }, [&](bool on) { visible = on; });
-    auto p = makePipe();
-    auto set = [&](uint32_t mode, uint32_t tid) {
-        DevOverlayRequest r{};
-        r.mode_ = mode;
-        XBusMessage req = makeReq("com.freebsdx.DevOverlay", static_cast<uint32_t>(DevOverlayOpcode::SetMode), tid, &r, sizeof(r));
-        DevOverlayService::handleMessage(req, p.svc);
-        recvReply(p.peer, "com.freebsdx.DevOverlay", static_cast<uint32_t>(DevOverlayOpcode::SetMode), tid);
-    };
-    set(1, 0x4d000001);
-    EXPECT_TRUE(visible);
-    set(2, 0x4d000002);                                    // Repaint: unsupported, no change
-    EXPECT_TRUE(visible);
-    set(0, 0x4d000003);
-    EXPECT_FALSE(visible);
-    DevOverlayService::init(nullptr, nullptr);
-}
-
 // ── Batch 15: Downloads / Transfer ────────────────────────────────────────────
 
 TEST_F(ServiceRoundtrip, DownloadsListFinishedAndPartialAndClearHidesOnly) {
@@ -3627,38 +3156,97 @@ TEST_F(ServiceRoundtrip, DownloadsListFinishedAndPartialAndClearHidesOnly) {
     EXPECT_TRUE(std::filesystem::exists(dl + "/report.pdf"));     // ...but never deleted
 }
 
-TEST_F(ServiceRoundtrip, TransferListsInProgressDownloadsWithSpeed) {
-    std::string part = home_ + "/Downloads/iso.img.crdownload";
-    writeHomeFile(part, std::string(1000, 'x'));
-    writeHomeFile(home_ + "/Downloads/done.txt", "d");
+// ── Batch 16: AppTimeLimit / SecurityKey ──────────────────────────────────────
+
+TEST_F(ServiceRoundtrip, SecurityKeyListFraming) {
+    auto p = makePipe();
+    uint32_t page = 0;
+    XBusMessage req = makeReq("com.freebsdx.SecurityKey", static_cast<uint32_t>(SecurityKeyOpcode::ListKeys),
+                              0x53100001, &page, sizeof(page));
+    SecurityKeyService::handleMessage(req, p.svc);
+    XBusMessage rep = recvReply(p.peer, "com.freebsdx.SecurityKey",
+                                static_cast<uint32_t>(SecurityKeyOpcode::ListKeys), 0x53100001);
+    SecurityKeyPage pg{};
+    std::memcpy(&pg, rep.payload_, sizeof(pg));
+    EXPECT_EQ(pg.valid_, pg.total_ > 0 ? 1u : 0u);   // no key plugged in here → empty
+}
+
+// ── Batch 17: the last five answer truthfully ─────────────────────────────────
+
+TEST_F(ServiceRoundtrip, FileSyncReadsSyncthingConfig) {
     auto p = makePipe();
     auto list = [&](uint32_t tid) {
         uint32_t page = 0;
-        XBusMessage req = makeReq("com.freebsdx.Transfer", static_cast<uint32_t>(TransferOpcode::ListActive),
-                                  tid, &page, sizeof(page));
-        TransferService::handleMessage(req, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.Transfer",
-                                    static_cast<uint32_t>(TransferOpcode::ListActive), tid);
-        TransferPage pg{};
+        XBusMessage req = makeReq("com.freebsdx.FileSync", static_cast<uint32_t>(FileSyncOpcode::ListJobs), tid, &page, sizeof(page));
+        FileSyncService::handleMessage(req, p.svc);
+        XBusMessage rep = recvReply(p.peer, "com.freebsdx.FileSync", static_cast<uint32_t>(FileSyncOpcode::ListJobs), tid);
+        FileSyncPage pg{};
         std::memcpy(&pg, rep.payload_, sizeof(pg));
         return pg;
     };
-    TransferPage pg = list(0x54100001);
-    ASSERT_EQ(pg.total_, 1u);
-    EXPECT_STREQ(pg.filename_, "iso.img.crdownload");
-    EXPECT_EQ(pg.bytes_done_, 1000u);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    std::ofstream(part, std::ios::app) << std::string(1024 * 100, 'y');   // +100 KiB
-    pg = list(0x54100002);
-    EXPECT_GT(pg.speed_kbps_, 0u);                                // growth measured
+    EXPECT_EQ(list(0x46100001).total_, 0u);           // no Syncthing → empty
+    writeHomeFile(home_ + "/.local/state/syncthing/config.xml",
+                  "<configuration><folder id=\"docs\" label=\"Docs\" path=\"/home/u/Docs\"></folder>"
+                  "<folder id=\"pics\" label=\"Pics\" path=\"/home/u/Pics\" paused=\"true\"></folder>"
+                  "<gui><address>127.0.0.1:1</address><apikey>k</apikey></gui></configuration>");
+    FileSyncPage pg = list(0x46100002);
+    ASSERT_EQ(pg.total_, 2u);
+    EXPECT_STREQ(pg.entries_[0].name_, "Docs");
+    EXPECT_EQ(pg.entries_[0].state_, 3u);             // API unreachable (port 1) → error
+    EXPECT_EQ(pg.entries_[1].state_, 2u);             // paused
 }
 
-// ── Batch 16: AppTimeLimit / SecurityKey ──────────────────────────────────────
+TEST_F(ServiceRoundtrip, LoginItemsAreRealAutostartEntries) {
+    std::string apps = home_ + "/apps";
+    writeHomeFile(apps + "/Notes.xapp/manifest.json",
+                  R"({"name": "Notes", "identifier": "com.freebsdx.notes", "executable": "bin/notes"})");
+    writeHomeFile(apps + "/Weather.xapp/manifest.json",
+                  R"({"name": "Weather", "identifier": "com.freebsdx.weather", "executable": "bin/weather"})");
+    setUserAppsDir([apps] { return apps; });
+
+    auto p = makePipe();
+    auto list = [&](uint32_t page, uint32_t tid) {
+        XBusMessage req = makeReq("com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::ListItems),
+                                  tid, &page, sizeof(page));
+        LoginItemsService::ProcessMessage(p.svc, req);
+        XBusMessage rep = recvReply(p.peer, "com.freebsdx.LoginItems",
+                                    static_cast<uint32_t>(LoginItemOpcode::ListItems), tid);
+        LoginItemPage pg{};
+        std::memcpy(&pg, rep.payload_, sizeof(pg));
+        return pg;
+    };
+    LoginItemPage pg = list(0, 0x4c100001);
+    EXPECT_EQ(pg.total_, 2u);                          // the real bundles, not a seeded list
+    EXPECT_STREQ(pg.app_name_, "Notes");
+    EXPECT_EQ(pg.enabled_, 0u);
+
+    auto set = [&](const char* name, uint32_t on, uint32_t tid) {
+        LoginItemRequest r{};
+        std::strncpy(r.app_name_, name, sizeof(r.app_name_) - 1);
+        r.enabled_ = on;
+        XBusMessage req = makeReq("com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::SetItem),
+                                  tid, &r, sizeof(r));
+        LoginItemsService::ProcessMessage(p.svc, req);
+        recvReply(p.peer, "com.freebsdx.LoginItems", static_cast<uint32_t>(LoginItemOpcode::SetItem), tid);
+    };
+    set("Notes", 1, 0x4c100002);
+    std::string entry = home_ + "/.config/autostart/freebsdx-com.freebsdx.notes.desktop";
+    std::string text = readHomeFile(entry);
+    EXPECT_NE(text.find("X-FreeBSDX-App=com.freebsdx.notes"), std::string::npos);
+    EXPECT_NE(text.find("Notes.xapp/bin/notes"), std::string::npos);
+    EXPECT_EQ(list(0, 0x4c100003).enabled_, 1u);
+    EXPECT_EQ(list(1, 0x4c100004).enabled_, 0u);
+
+    set("Notes", 0, 0x4c100005);
+    EXPECT_FALSE(std::filesystem::exists(entry));
+    EXPECT_EQ(list(0, 0x4c100006).enabled_, 0u);
+    setUserAppsDir(nullptr);
+}
 
 TEST_F(ServiceRoundtrip, AppTimeLimitTracksUsageAndNotifiesOnceAtTheLimit) {
     std::string apps = home_ + "/apps";
     writeHomeFile(apps + "/Browser.xapp/manifest.json", R"({"name": "Browser", "identifier": "com.freebsdx.browser"})");
-    AppPermsService::init([apps] { return apps; });
+    setUserAppsDir([apps] { return apps; });
     std::vector<std::string> notes;
     std::vector<std::string> closed;
     AppTimeLimitService::init([&](const std::string&, const std::string& m) { notes.push_back(m); },
@@ -3728,48 +3316,7 @@ TEST_F(ServiceRoundtrip, AppTimeLimitTracksUsageAndNotifiesOnceAtTheLimit) {
     recvReply(p.peer, "com.freebsdx.AppTimeLimit", static_cast<uint32_t>(AppTimeLimitOpcode::RemoveLimit), 0x41200005);
     EXPECT_EQ(list(0x41200006).total_, 0u);
     AppTimeLimitService::init(nullptr, nullptr);
-    AppPermsService::init(nullptr);
-}
-
-TEST_F(ServiceRoundtrip, SecurityKeyListFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.SecurityKey", static_cast<uint32_t>(SecurityKeyOpcode::ListKeys),
-                              0x53100001, &page, sizeof(page));
-    SecurityKeyService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.SecurityKey",
-                                static_cast<uint32_t>(SecurityKeyOpcode::ListKeys), 0x53100001);
-    SecurityKeyPage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    EXPECT_EQ(pg.valid_, pg.total_ > 0 ? 1u : 0u);   // no key plugged in here → empty
-}
-
-// ── Batch 17: the last five answer truthfully ─────────────────────────────────
-
-
-
-
-TEST_F(ServiceRoundtrip, FileSyncReadsSyncthingConfig) {
-    auto p = makePipe();
-    auto list = [&](uint32_t tid) {
-        uint32_t page = 0;
-        XBusMessage req = makeReq("com.freebsdx.FileSync", static_cast<uint32_t>(FileSyncOpcode::ListJobs), tid, &page, sizeof(page));
-        FileSyncService::handleMessage(req, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.FileSync", static_cast<uint32_t>(FileSyncOpcode::ListJobs), tid);
-        FileSyncPage pg{};
-        std::memcpy(&pg, rep.payload_, sizeof(pg));
-        return pg;
-    };
-    EXPECT_EQ(list(0x46100001).total_, 0u);           // no Syncthing → empty
-    writeHomeFile(home_ + "/.local/state/syncthing/config.xml",
-                  "<configuration><folder id=\"docs\" label=\"Docs\" path=\"/home/u/Docs\"></folder>"
-                  "<folder id=\"pics\" label=\"Pics\" path=\"/home/u/Pics\" paused=\"true\"></folder>"
-                  "<gui><address>127.0.0.1:1</address><apikey>k</apikey></gui></configuration>");
-    FileSyncPage pg = list(0x46100002);
-    ASSERT_EQ(pg.total_, 2u);
-    EXPECT_STREQ(pg.entries_[0].name_, "Docs");
-    EXPECT_EQ(pg.entries_[0].state_, 3u);             // API unreachable (port 1) → error
-    EXPECT_EQ(pg.entries_[1].state_, 2u);             // paused
+    setUserAppsDir(nullptr);
 }
 
 }  // namespace

@@ -29,10 +29,8 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
-#include "xserver/cursor_size_service.h"
 #include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
-#include "xserver/display_arrange_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
@@ -506,15 +504,11 @@ void focusShell() noexcept {
 uint32_t g_cursor_shape = 1;
 bool g_cursor_shape_ours = true;
 
-// User cursor-size multiplier (com.freebsdx.CursorSize): 0.75/1.0/1.5 for
-// Small/Medium/Large. Combined with the output (HiDPI) scale when rasterising the
+// The accessibility cursor size, as a factor. Combined with the output (HiDPI) scale when rasterising the
 // DRM cursor glyph, so the effective scale is getOutputScale(0) * this.
 float g_cursor_size_factor = 1.0f;
 bool g_reduce_motion = false;
 KeyFilters::Config g_key_filters;
-float cursorSizeFactor(uint32_t size) noexcept {
-    return size == 0 ? 0.75f : (size == 2 ? 1.5f : 1.0f);
-}
 
 // Whether a mouse button is currently held. While it is, pointer motion stays
 // with the surface that owns the implicit grab (the focused surface) instead of
