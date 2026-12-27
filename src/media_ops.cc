@@ -438,7 +438,10 @@ int openShare(const std::string& root, const Share& s) {
     if (const int e = startOne(root, path, "xsmb", {}, d)) return e;
     d->share = true;
     // (The password goes over the socket: never on a command line, in the environment or a file.)
-    if (const int e = d->simple(Op::SignIn, {s.computer, s.folder, s.user, s.password}, nullptr, nullptr, s.port)) return e;
+    uint64_t wire = 0;
+    const int e = d->simple(Op::SignIn, {s.computer, s.folder, s.user, s.password}, &wire, nullptr, s.port);
+    if (!d->broken && wire != mtpwire::kShareWire) return EPROTONOSUPPORT;       // (of another day than the desktop)
+    if (e) return e;
     return greet(root, std::move(d));
 }
 

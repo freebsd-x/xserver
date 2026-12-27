@@ -166,7 +166,8 @@ std::string openText(int e) {
         case EPERM:   return "The name or the password isn't right, or the folder isn't shared with that user.";
         case ENOENT:
         case ENODEV:  return "That computer shares no folder of that name.";
-        case ENOTSUP: return "A part that opens shared folders (xsmb, which uses Samba) isn't installed.";
+        case ENOTSUP: return "Install freebsd-x-shares to open shared folders.";
+        case EPROTONOSUPPORT: return "The installed freebsd-x-shares doesn't go with this desktop. Install the updates.";
         case shared::kShareKeychainNew:
         case shared::kShareKeychainLocked: return "The keychain is locked.";
         case shared::kShareKeychainWrong:  return "That isn't the keychain's password.";

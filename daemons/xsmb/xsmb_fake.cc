@@ -112,5 +112,7 @@ private:
 
 int main() {
     Folder folder;
-    return shares::run(0, folder, [](const shares::SignIn& in, Folder& f) { return f.connect(in); });
+    const char* wire = std::getenv("FBX_FAKE_SHARES_WIRE");      // (as one of another day)
+    return shares::run(0, folder, [](const shares::SignIn& in, Folder& f) { return f.connect(in); },
+                       wire ? std::strtoull(wire, nullptr, 10) : mtpwire::kShareWire);
 }

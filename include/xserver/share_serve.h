@@ -17,7 +17,7 @@ struct SignIn {
 };
 
 template <class Tree, class Connect>
-int run(int sock, Tree& tree, Connect connect) {
+int run(int sock, Tree& tree, Connect connect, uint64_t wire = mtpwire::kShareWire) {
     using namespace mtpwire;
     Ask a;
     if (!getAll(sock, &a, sizeof(a)) || a.magic != kMagic || a.op != Op::SignIn || a.len > 8192 || a.size == 0 || a.size > 65535) return 2;
@@ -37,7 +37,7 @@ int run(int sock, Tree& tree, Connect connect) {
         ::explicit_bzero(words[3].data(), words[3].size());
         e = connect(in, tree);
     }
-    if (!say(sock, What::Reply, e) || e) return 1;
+    if (!say(sock, What::Reply, e, wire) || e) return 1;
     serve(sock, tree, name, 1);
     return 0;
 }

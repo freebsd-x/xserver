@@ -114,6 +114,21 @@ TEST_F(Shares, WithNoHelperItSaysSo) {
     open();
 }
 
+TEST_F(Shares, AHelperOfAnotherDayIsRefused) {
+    if (real) GTEST_SKIP() << "the made-up one's";
+    for (const char* wire : {"0", "2"}) {
+        ::setenv("FBX_FAKE_SHARES_WIRE", wire, 1);
+        EXPECT_EQ(EPROTONOSUPPORT, mediaops::openShare(root, share)) << wire;
+        auto s = share;
+        s.password = "wrong";
+        EXPECT_EQ(EPROTONOSUPPORT, mediaops::openShare(root, s)) << "its other answers aren't gone by";
+        EXPECT_FALSE(mediaops::owns(root));
+    }
+    ::unsetenv("FBX_FAKE_SHARES_WIRE");
+    EXPECT_NE(netshares::openText(ENOTSUP), netshares::openText(EPROTONOSUPPORT));
+    open();
+}
+
 TEST_F(Shares, ItsFilesAreListed) {
     write(there + "/hello.txt", "hello");
     write(there + "/.hidden", "h");
