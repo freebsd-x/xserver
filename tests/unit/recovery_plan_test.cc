@@ -326,3 +326,22 @@ TEST(SystemMark, OnlyAPlainFileOfTheOwners) {
     EXPECT_FALSE(systemMarked(dir, ::geteuid()));
     ::unlink(l.c_str()); ::unlink(f.c_str()); ::rmdir(dir);
 }
+
+// A system as old as its installation looks for updates at once, not when the day has passed.
+TEST(RecoveryPlan, ANewSystemLooksForUpdates) {
+    const std::string snap = "zroot/ROOT/default@as-installed";
+    for (const auto what : {Ask::What::Reset, Ask::What::Reinstall}) {
+        Ask a;
+        a.what = what;
+        const auto p = stepsFor(a, "default", "new", "/packages", snap);
+        ASSERT_GT(p.size(), 4u);
+        EXPECT_EQ(p[p.size() - 4].argv[3], "activate");                      // (the new one starts, whatever comes of the rest)
+        EXPECT_EQ(p[p.size() - 3].argv.back(), "/tmp/fbx-system/var/log");
+        EXPECT_EQ(p[p.size() - 2].argv.back(), "/tmp/fbx-system/var/log/freebsdx-update.log");
+        for (size_t i = p.size() - 3; i < p.size(); ++i) EXPECT_TRUE(p[i].may_fail);
+    }
+    Ask back;
+    back.what = Ask::What::GoBack;
+    back.env = "older";
+    EXPECT_EQ(stepsFor(back, "default", "new", "").back().argv[3], "activate");
+}

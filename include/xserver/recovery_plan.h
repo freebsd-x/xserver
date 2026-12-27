@@ -305,6 +305,16 @@ inline std::vector<Step> reset(const std::string& env, const std::string& snapsh
     return out;
 }
 
+// The updater's log says when updates were last looked for (once a day). It's in a file system of
+// its own, which a new system finds as it was: without it, the desktop looks soon after signing in.
+inline std::vector<Step> lookAgain() {
+    using detail::run;
+    const std::string say = "Finishing", logs = std::string(kSystem) + "/var/log";
+    return {run(say, {"/sbin/mount", "-t", "zfs", std::string(install::kPool) + "/var/log", logs}, true),
+            run(say, {"/bin/rm", "-f", logs + "/freebsdx-update.log"}, true),
+            run(say, {"/sbin/umount", "-f", logs}, true)};
+}
+
 // The system put in again beside the old one, from the packages on the recovery partition
 // (`packages`: their repository's config folder), as the boot environment `env`; only when all
 // of it is there does the computer start from it. Needs open(old, false) before it.
@@ -356,6 +366,8 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
     case Ask::What::Erase:     break;                       // (recovery_erase.h's)
     }
     if (out.empty() || more.empty()) return {};
+    if (a.what == Ask::What::Reset || a.what == Ask::What::Reinstall)
+        for (auto& s : lookAgain()) more.push_back(std::move(s));
     out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
     return out;
 }

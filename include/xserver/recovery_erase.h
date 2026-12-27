@@ -117,6 +117,8 @@ inline std::vector<Step> eraseRest(std::string_view list, const std::string& env
         out.push_back(run(say, {"/sbin/mount", "-t", "zfs", s, at}));
         if (e.logs) {
             out.push_back(run(say, {"/usr/bin/find", "-x", at, "-type", "f", "-name", "*.[0-9]*", "-delete"}));
+            // (Its writer makes this one; emptied, it would say that updates were just looked for.)
+            out.push_back(run(say, {"/usr/bin/find", "-x", at, "-type", "f", "-name", "freebsdx-update.log", "-delete"}));
             out.push_back(run(say, {"/usr/bin/find", "-x", at, "-type", "f", "-exec", "/usr/bin/truncate", "-s", "0", "{}", "+"}));
         } else {
             out.push_back(run(say, {"/usr/bin/find", "-x", at, "-mindepth", "1", "-delete"}));

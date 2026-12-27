@@ -125,3 +125,10 @@ TEST(RecoveryErase, Overwriting) {
     EXPECT_FALSE(o.over); EXPECT_FALSE(o.going);
     EXPECT_FALSE(overwritten("  nda0p4  ONLINE  0 0 0  (uninitialized)\n").over);
 }
+
+TEST(RecoveryErase, UpdatesAreLookedForAgain) {
+    const auto p = eraseRest(kMade, kNew1);
+    const int gone = at(p, "-name freebsdx-update.log -delete");
+    EXPECT_LT(at(p, "mount -t zfs zroot/var/log "), gone);
+    EXPECT_LT(gone, at(p, "/usr/bin/truncate"));                              // (emptied instead, it would be new)
+}
