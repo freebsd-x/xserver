@@ -187,6 +187,18 @@ static constexpr const char* kDriversVar = "VK_LOADER_DRIVERS_SELECT";
 static bool renderInSoftware() noexcept {
     return !std::getenv(kDriversVar) && ::setenv(kDriversVar, "lvp_icd*", 1) == 0;
 }
+// The same when somebody named the drivers' files themselves (VK_DRIVER_FILES, or the older
+// VK_ICD_FILENAMES: a driver that is being tried) and none of them can be used, or the file
+// isn't there: the loader then looks at those files alone, lavapipe not among them, and
+// the choice above finds nothing. The names are forgotten, here and in all that's started
+// from here, and lavapipe is looked for where the system keeps its drivers. False: nobody
+// had named any, so there's nothing more to try.
+static bool renderInSoftwareOfTheSystem() noexcept {
+    bool named = false;
+    for (const char* var : {"VK_DRIVER_FILES", "VK_ICD_FILENAMES"})
+        if (std::getenv(var)) named = ::unsetenv(var) == 0 || named;
+    return named && ::setenv(kDriversVar, "lvp_icd*", 1) == 0;
+}
 
 
 // Can the display show what the compositor draws?
@@ -1117,6 +1129,10 @@ int main(int argc, char** argv) {
     auto comp_res = VulkanCompositor::create();
     if (!comp_res && renderInSoftware()) {
         LOG_ERROR("The GPU can't be used: trying to render in software");
+        comp_res = VulkanCompositor::create();
+    }
+    if (!comp_res && renderInSoftwareOfTheSystem()) {
+        LOG_ERROR("None of the graphics drivers that were named can be used: trying the system's software rendering");
         comp_res = VulkanCompositor::create();
     }
     if (drm) (void)drm->forceEnableDisplay();
