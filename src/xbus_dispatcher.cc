@@ -384,6 +384,11 @@ static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists 
 static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings a pool in, and checks a password
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 
+// (Who asks is checked before a handler is called, whichever it is.)
+static void toDataHelper(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {
+    DataHelper::handleMessage(msg, client, {});
+}
+
 static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
     static constexpr ShellOnlyService kTable[] = {
         {"com.freebsdx.Services", &RcServicesService::handleMessage, true},
@@ -393,17 +398,17 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.BootEnv",  &BootEnvService::handleMessage, true},
         {"com.freebsdx.NTP",      &NtpService::handleMessage, true},
         {"com.freebsdx.CronJobs", &CronJobsService::handleMessage, true},
-        {"com.freebsdx.SshKeys",  &SshKeysService::handleMessage},
+        {"com.freebsdx.SshKeys",  &toDataHelper},
         // The root broker's account.* (a wrong password waits 2 s there): off the loop.
         {"com.freebsdx.Accounts", &AccountsService::handleMessage, true},
         {"com.freebsdx.Captures", &CapturesService::handleMessage},
-        {"com.freebsdx.EnvVars",  &EnvVarsService::handleMessage},
+        {"com.freebsdx.EnvVars",  &toDataHelper},
         {"com.freebsdx.RemoteLogin",  &RemoteLoginService::handleMessage, true},
         {"com.freebsdx.InputDevice",  &InputDeviceService::handleMessage},
         {"com.freebsdx.NetworkShare",    &NetworkShareService::handleMessage, true},
         {"com.freebsdx.Totp",            &TotpService::handleMessage},
         {"com.freebsdx.Reminder",        &ReminderService::handleMessage},
-        {"com.freebsdx.TextReplacement", &TextReplacementService::handleMessage},
+        {"com.freebsdx.TextReplacement", &toDataHelper},
         {"com.freebsdx.NotifSchedule",   &NotifScheduleService::handleMessage},
         {"com.freebsdx.NotifSound",      &NotifSoundService::handleMessage},
         {"com.freebsdx.Backup",          &BackupService::handleMessage},

@@ -1,5 +1,5 @@
 // xdata — keeps the person's own data (notes, the Browser's bookmarks and history, crash
-// reports, computers to wake), for the desktop's server.
+// reports, computers to wake, short lists as text shortcuts), for the desktop's server.
 //
 // Started by the server, which is the only one it hears: over the socket it's given as
 // descriptor 3. The server has checked who asks. When that socket closes (the server
@@ -11,6 +11,7 @@
 #include "xserver/helper_road.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/notes_service.h"
+#include "xserver/own_lists.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 #include "xserver/told_text.h"
@@ -47,6 +48,9 @@ void handle(const shared::XBusMessage& m, int fd) {
     if (service == "com.freebsdx.WebData") return xserver::WebDataService::handleMessage(m, g_server, fd);
     if (service == "com.freebsdx.WakeOnLan") return xserver::WakeOnLanService::handleMessage(m, g_server);
     if (service == "com.freebsdx.CrashReporter") return xserver::CrashReporterService::handleMessage(m, g_server);
+    if (service == "com.freebsdx.EnvVars") return xserver::EnvVarsService::handleMessage(m, g_server);
+    if (service == "com.freebsdx.SshKeys") return xserver::SshKeysService::handleMessage(m, g_server);
+    if (service == "com.freebsdx.TextReplacement") return xserver::TextReplacementService::handleMessage(m, g_server);
     if (service != HelperRoad::kControl) return;
     switch (static_cast<HelperRoad::Control>(m.opcode_)) {
     case HelperRoad::Control::Reread: {

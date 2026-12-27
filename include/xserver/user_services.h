@@ -7,7 +7,7 @@
 namespace fbx::xserver {
 
 // Per-user services: everything runs as the session user, no broker. Lists
-// are parsed by user_parse.h / shared/user_env.h; every request gets a framed
+// are parsed by user_parse.h; every request gets a framed
 // reply echoing transaction_id_ (mutations reply with an empty ack) and
 // mutations broadcast the service's *Changed opcode. The dispatcher only
 // routes these from the trusted shell connection.
@@ -16,14 +16,6 @@ namespace fbx::xserver {
 // out; SetJobEnabled rewrites that line and reinstalls with crontab(1).
 // RunNow detaches the command with daemon(8).
 class CronJobsService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
-// com.freebsdx.SshKeys — ~/.ssh/authorized_keys (+ known_hosts count).
-// RemoveKey rewrites the file atomically, mode 0600.
-class SshKeysService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
@@ -52,15 +44,6 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
     static void setScreenshotHook(void (*take)()) noexcept;
     static void added() noexcept;        // there's a new one: whoever shows them is told
-};
-
-// com.freebsdx.EnvVars — the compositor's inherited environment (read-only)
-// plus the user's overrides in ~/.config/freebsdx/environment (editable),
-// which xshell applies to every app it launches.
-class EnvVarsService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
 };
 
 // com.freebsdx.Downloads — the files in ~/Downloads, newest first (2 per

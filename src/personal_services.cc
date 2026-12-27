@@ -6,7 +6,6 @@
 #include "xserver/lock_service.h"
 #include "xserver/user_files.h"
 #include "xserver/xbus_reply.h"
-#include "shared/text_replace.h"
 #include "shared/logger.h"
 
 #include <algorithm>
@@ -15,7 +14,6 @@
 #include <ctime>
 #include <map>
 #include <set>
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -44,21 +42,6 @@ std::vector<totp::Account> totpAccounts() {
     }
     auto text = readFile(path);
     return text ? totp::parseFile(*text) : std::vector<totp::Account>{};
-}
-
-// ── Text replacements ────────────────────────────────────────────────────────
-
-std::string replacementsPath() { return shared::textreplace::filePath(homeDir()); }
-
-std::vector<shared::textreplace::Entry> readReplacements() {
-    auto text = readFile(replacementsPath());
-    return text ? shared::textreplace::parse(*text) : std::vector<shared::textreplace::Entry>{};
-}
-
-bool writeReplacements(const std::vector<shared::textreplace::Entry>& e) {
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(replacementsPath()).parent_path(), ec);
-    return writeFileAtomic(replacementsPath(), shared::textreplace::serialize(e), 0644);
 }
 
 // ── Reminders ────────────────────────────────────────────────────────────────
@@ -193,74 +176,6 @@ void ReminderService::handleMessage(const shared::XBusMessage& msg,
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ReminderChanged), nullptr);
-        break;
-    }
-    default: break;
-    }
-}
-
-// ── TextReplacementService ───────────────────────────────────────────────────
-
-void TextReplacementService::handleMessage(const shared::XBusMessage& msg,
-                                           std::shared_ptr<IpcSocket> client) noexcept {
-    using O = shared::TextReplacementOpcode;
-    constexpr const char* kName = "com.freebsdx.TextReplacement";
-    switch (static_cast<O>(msg.opcode_)) {
-    case O::ListShortcuts: {
-        auto entries = readReplacements();
-        uint32_t page = readPage(msg);
-        shared::TextReplacementPage pg{};
-        pg.page_  = page;
-        pg.total_ = static_cast<uint32_t>(entries.size());
-        if (page < entries.size()) {
-            const auto& e = entries[page];
-            pg.valid_    = 1;
-            pg.has_more_ = page + 1 < entries.size() ? 1u : 0u;
-            std::strncpy(pg.shortcut_, e.shortcut.c_str(), sizeof(pg.shortcut_) - 1);
-            std::strncpy(pg.phrase_, e.phrase.c_str(), sizeof(pg.phrase_) - 1);
-            pg.entry_id_ = shared::textreplace::entryId(e.shortcut);
-        }
-        reply(msg, client, kName, msg.opcode_, &pg);
-        break;
-    }
-    case O::AddShortcut: {
-        shared::TextReplacementAddRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        req.shortcut_[sizeof(req.shortcut_) - 1] = '\0';
-        req.phrase_[sizeof(req.phrase_) - 1]     = '\0';
-        bool ok = false;
-        if (!shared::textreplace::validShortcut(req.shortcut_) || !shared::textreplace::validPhrase(req.phrase_)) {
-            LOG_WARN("TextReplacementService: invalid shortcut '{}'", std::string_view(req.shortcut_, ::strnlen(req.shortcut_, sizeof(req.shortcut_))));
-            tellUser("System", "The text wasn't added", "What's typed can't have a space in it, and each is one line.");
-        } else {
-            auto entries = readReplacements();
-            bool replaced = false;
-            for (auto& e : entries)
-                if (e.shortcut == req.shortcut_) { e.phrase = req.phrase_; replaced = true; }
-            if (!replaced) entries.push_back({req.shortcut_, req.phrase_});
-            ok = writeReplacements(entries);
-            if (!ok) tellUser("System", "The text wasn't added", "Couldn't be saved. Is the disk full?");
-        }
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ShortcutsChanged), nullptr);
-        break;
-    }
-    case O::DeleteShortcut: {
-        shared::TextReplacementDeleteRequest req{};
-        std::memcpy(&req, msg.payload_, sizeof(req));
-        auto entries = readReplacements();
-        size_t before = entries.size();
-        std::erase_if(entries, [&](const shared::textreplace::Entry& e) {
-            return shared::textreplace::entryId(e.shortcut) == req.entry_id_;
-        });
-        const bool there = entries.size() != before;
-        bool ok = there && writeReplacements(entries);
-        if (!ok) {
-            LOG_WARN("TextReplacementService: shortcut {:#x} wasn't removed ({})", req.entry_id_, there ? "not saved" : "there's none");
-            tellUser("System", "The text wasn't removed", there ? "Couldn't be saved. Is the disk full?" : "It isn't in the list any more.");
-        }
-        ack(msg, client, kName);
-        if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::ShortcutsChanged), nullptr);
         break;
     }
     default: break;

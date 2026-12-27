@@ -25,14 +25,6 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
 
-// com.freebsdx.TextReplacement — ~/.config/freebsdx/text-replacements
-// (shared/text_replace.h), which xkit text fields expand as you type.
-class TextReplacementService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 // com.freebsdx.ScreenLock — the idle auto-lock policy, applied to LockService
 // and persisted (ConfigService "screenlock.*"); init() restores it at startup.
 // The lock screen always asks for the password and PowerService always locks

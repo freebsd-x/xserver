@@ -43,16 +43,20 @@ UniqueFd startHelper() {
 
 void DataHelper::init(EventLoop* loop) noexcept {
     g_loop = loop;
-    g_road = new HelperRoad({"com.freebsdx.Notes", "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"}, {
+    g_road = new HelperRoad({"com.freebsdx.Notes", "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter",
+                             "com.freebsdx.EnvVars", "com.freebsdx.SshKeys", "com.freebsdx.TextReplacement"}, {
         .start     = startHelper,
         .watch     = [](int fd) { (void)g_loop->addFd(fd, [] { g_road->readable(); }); },
         .unwatch   = [](int fd) { g_loop->removeFd(fd); },
         .broadcast = [](const shared::XBusMessage& m) { BroadcastXBusMessage(m); },
         .tell      = [](svc::Told t) { svc::tell(std::move(t)); },
         .ended     = [] {
-            // Whoever shows notes or bookmarks asks for them again (which starts it again).
+            // Whoever shows any of it asks for it again (which starts it again).
             svc::broadcast<char>("com.freebsdx.Notes", static_cast<uint32_t>(shared::NotesOpcode::NoteChanged), nullptr);
             svc::broadcast<char>("com.freebsdx.WebData", static_cast<uint32_t>(shared::WebDataOpcode::Changed), nullptr);
+            svc::broadcast<char>("com.freebsdx.EnvVars", static_cast<uint32_t>(shared::EnvVarOpcode::EnvChanged), nullptr);
+            svc::broadcast<char>("com.freebsdx.SshKeys", static_cast<uint32_t>(shared::SshKeyOpcode::KeysChanged), nullptr);
+            svc::broadcast<char>("com.freebsdx.TextReplacement", static_cast<uint32_t>(shared::TextReplacementOpcode::ShortcutsChanged), nullptr);
             if (g_pid <= 0) return;
             // It hung up: gone, or of no use. (Its number may be another's by now, if it was waited for.)
             if (::waitpid(g_pid, nullptr, WNOHANG) == 0) {

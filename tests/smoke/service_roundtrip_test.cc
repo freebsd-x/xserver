@@ -25,6 +25,7 @@
 #include "xserver/smart_service.h"
 #include "xserver/kmod_service.h"
 #include "xserver/sysadmin_services.h"
+#include "xserver/own_lists.h"
 #include "xserver/user_services.h"
 #include "xserver/device_services.h"
 #include "xserver/infra_services.h"

@@ -295,7 +295,8 @@ TEST(XData, AnswersAndEndsWithTheServer) {
     pid_t pid = -1;
     {
         std::vector<svc::Told> notices;
-        HelperRoad road({kNotes, "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"}, {
+        HelperRoad road({kNotes, "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter",
+                         "com.freebsdx.EnvVars", "com.freebsdx.SshKeys", "com.freebsdx.TextReplacement"}, {
             .start = [&]() -> UniqueFd {
                 auto p = sockets();
                 pid = ::fork();
@@ -320,9 +321,11 @@ TEST(XData, AnswersAndEndsWithTheServer) {
         EXPECT_EQ(r.success_, 1u);
         EXPECT_TRUE(road.flush(5000));
 
-        const char* service[] = {"com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"};
-        const uint32_t op[] = {static_cast<uint32_t>(WebDataOpcode::Bookmarks), static_cast<uint32_t>(WakeOnLanOpcode::AddTarget), static_cast<uint32_t>(CrashOpcode::ListReports)};
-        for (int i = 0; i < 3; ++i) {                          // (one with no name can't be added: it says so)
+        const char* service[] = {"com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter",
+                                 "com.freebsdx.EnvVars", "com.freebsdx.SshKeys", "com.freebsdx.TextReplacement"};
+        const uint32_t op[] = {static_cast<uint32_t>(WebDataOpcode::Bookmarks), static_cast<uint32_t>(WakeOnLanOpcode::AddTarget), static_cast<uint32_t>(CrashOpcode::ListReports),
+                               static_cast<uint32_t>(EnvVarOpcode::ListVars), static_cast<uint32_t>(SshKeyOpcode::ListKeys), static_cast<uint32_t>(TextReplacementOpcode::ListShortcuts)};
+        for (int i = 0; i < 6; ++i) {                          // (one with no name can't be added: it says so)
             road.ask(message(service[i], op[i], 20 + i), app.server);
             std::optional<Came> b;
             for (int n = 0; n < 100 && !b; ++n) { road.tick(); b = next(*app.own, 50); }
