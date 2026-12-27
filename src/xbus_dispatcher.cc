@@ -220,7 +220,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Process")      // what everyone runs, and ending it
         return from({"taskmanager"});
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands
-        return from({"terminal"});
+        return from({"terminal"}) ||        // (Code's: in the folder the user gave it, seen by it alone)
+               (from({"code"}) && !is(TerminalOpcode::OpenUrl) && !is(TerminalOpcode::DetachSession));
     if (svc == "com.freebsdx.Session")      // ending the desktop: the CLI for it only; switching
         return from({"xsession"}) ||       // user also from the lock screen's button
                (is(DesktopSessionOpcode::Leave) && from({"settings"})) ||
@@ -235,7 +236,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return is(AppSettingsOpcode::Shown) ? false : !is(AppSettingsOpcode::ResetAll) || from({"settings"});
     if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
         return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
-                                                                            : from({"musicplayer", "videoplayer", "imageviewer"});
+                                                                            : from({"musicplayer", "videoplayer", "imageviewer", "code"});
     if (svc == "com.freebsdx.Timezone")        // (every app's clock follows it)
         return is(TimezoneOpcode::GetTZ) || from({"settings"});
     if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say: in Settings,
@@ -1046,7 +1047,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // they own. DestroySession is denied to sandboxed clients entirely.
         const bool is_destroy =
             msg->opcode_ == static_cast<uint32_t>(shared::TerminalOpcode::DestroySession);
-        if (!client->isTrusted() && is_destroy && !peer::isOneOf(client->fd(), {"terminal"})) {
+        if (!client->isTrusted() && is_destroy && !peer::isOneOf(client->fd(), {"terminal", "code"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Terminal DestroySession\n";
         } else {
             TerminalService::ProcessMessage(client, *msg, &fd_opt);

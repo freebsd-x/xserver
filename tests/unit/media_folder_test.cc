@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -93,6 +94,34 @@ TEST_F(MediaFolder, WhatIsGivenReadsAndNothingElse) {
     EXPECT_EQ(-1, ::openat(dir.get(), "rel.flac", O_RDONLY));
     // ("/etc/passwd" names no folder: that's the app's sandbox's to refuse.)
     EXPECT_EQ(5u, fs::file_size(home + "/Music/a.flac"));
+}
+
+TEST_F(MediaFolder, CodesIsWrittenInAndNothingOutsideIt) {
+    std::string why;
+    const auto dir = MediaFolders::open(home + "/Music", why, true);
+    ASSERT_TRUE(dir.isValid()) << why;
+    // A file saved as an editor saves it: beside the old one, then in its place.
+    {
+        const fbx::xserver::UniqueFd made(::openat(dir.get(), ".a.new", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        ASSERT_TRUE(made.isValid()) << std::strerror(errno);
+        EXPECT_EQ(3, ::write(made.get(), "new", 3));
+        EXPECT_EQ(0, ::fchmod(made.get(), 0644));
+        EXPECT_EQ(0, ::fsync(made.get()));
+    }
+    EXPECT_EQ(0, ::renameat(dir.get(), ".a.new", dir.get(), "a.flac"));
+    EXPECT_EQ(3u, fs::file_size(home + "/Music/a.flac"));
+    EXPECT_EQ(0, ::mkdirat(dir.get(), "src", 0755));
+    EXPECT_TRUE(fbx::xserver::UniqueFd(::openat(dir.get(), "src/main.cc", O_RDWR | O_CREAT | O_TRUNC, 0644)).isValid());
+    EXPECT_EQ(0, ::unlinkat(dir.get(), "src/main.cc", 0));
+    EXPECT_EQ(0, ::unlinkat(dir.get(), "src", AT_REMOVEDIR));
+
+    EXPECT_EQ(-1, ::openat(dir.get(), "../secret.txt", O_RDWR));
+    EXPECT_EQ(-1, ::openat(dir.get(), "../made.txt", O_WRONLY | O_CREAT, 0600));
+    EXPECT_EQ(-1, ::openat(dir.get(), "abs.flac", O_WRONLY));
+    EXPECT_EQ(-1, ::openat(dir.get(), "rel.flac", O_WRONLY));
+    EXPECT_EQ(-1, ::renameat(dir.get(), "a.flac", dir.get(), "../out.flac"));
+    EXPECT_EQ(-1, ::unlinkat(dir.get(), "../secret.txt", 0));
+    EXPECT_FALSE(fs::exists(home + "/made.txt"));
 }
 
 TEST_F(MediaFolder, ItsListingReads) {

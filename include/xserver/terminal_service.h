@@ -42,6 +42,9 @@ public:
     // counted: some shells always have a helper there.)
     static std::string busyWith() noexcept;
 
+    // Everything Code runs ends: its folder was taken back, or changed.
+    static void endCode() noexcept;
+
 private:
     // ── Internal session state ────────────────────────────────────────────────
     struct Session {
@@ -55,6 +58,9 @@ private:
         std::set<std::shared_ptr<IpcSocket>> attached_clients;
         // Reader thread stop flag — set to false to signal shutdown.
         std::shared_ptr<std::atomic<bool>> running;
+        // Code's (its builds, its terminal): it began in the folder the user gave Code, and
+        // ends with Code's window. Neither Code nor the Terminal reaches the other's.
+        bool code{false};
     };
 
     static std::mutex                              sessions_mutex_;
@@ -64,8 +70,13 @@ private:
     // ── Private helpers ───────────────────────────────────────────────────────
 
     // Fork a PTY session, start its reader thread, return session id (0 = fail).
+    // `folder`: where it starts, for Code's ("" : the home folder, for the Terminal's).
+    // `command`: what it runs, for Code's ("" : the user's shell).
     static uint32_t doCreate(const std::string& name,
-                              uint16_t cols, uint16_t rows) noexcept;
+                              uint16_t cols, uint16_t rows, const std::string& folder,
+                              const std::string& command) noexcept;
+    // The session of that number, if it's Code's and Code asks, or neither. (sessions_mutex_ held.)
+    static Session* reach(uint32_t id, bool code) noexcept;
 
     // Kill PTY, signal reader thread, erase session from map.
     static void doDestroy(uint32_t id) noexcept;

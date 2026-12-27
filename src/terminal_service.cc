@@ -1,6 +1,8 @@
 #include "xserver/aside.h"
 #include "xserver/terminal_service.h"
 #include "xserver/async_shell.h"
+#include "xserver/media_folder_service.h"
+#include "xserver/peer_identity.h"
 #include "xserver/unique_fd.h"
 #include <sys/stat.h>
 #include <thread>
@@ -105,8 +107,14 @@ void TerminalService::readerLoop(uint32_t session_id, int master_fd,
     broadcastChanged(session_id);
 }
 
+TerminalService::Session* TerminalService::reach(uint32_t id, bool code) noexcept {
+    const auto it = sessions_.find(id);
+    return it != sessions_.end() && it->second.code == code ? &it->second : nullptr;
+}
+
 uint32_t TerminalService::doCreate(const std::string& name,
-                                    uint16_t cols, uint16_t rows) noexcept {
+                                    uint16_t cols, uint16_t rows, const std::string& folder,
+                                    const std::string& command) noexcept {
     if (cols == 0) cols = 80;
     if (rows == 0) rows = 24;
 
@@ -146,7 +154,18 @@ uint32_t TerminalService::doCreate(const std::string& name,
             const struct passwd* pw = ::getpwuid(::getuid());
             home = pw ? pw->pw_dir : nullptr;
         }
-        if (home && *home && ::chdir(home) == 0) ::setenv("PWD", home, 1);
+        if (!folder.empty()) {
+            if (::chdir(folder.c_str()) != 0) ::_exit(1);      // (never somewhere else instead)
+            ::setenv("PWD", folder.c_str(), 1);
+        } else if (home && *home && ::chdir(home) == 0) {
+            ::setenv("PWD", home, 1);
+        }
+        if (!command.empty()) {
+            // (Read by a program, not a person: no colours, no line written over itself.)
+            ::setenv("TERM", "dumb", 1);
+            ::execl("/bin/sh", "sh", "-c", command.c_str(), nullptr);
+            ::_exit(1);
+        }
         const char* shell = ::getenv("SHELL");
         if (!shell || shell[0] == '\0') shell = "/bin/sh";
         ::execl(shell, shell, nullptr);
@@ -167,6 +186,7 @@ uint32_t TerminalService::doCreate(const std::string& name,
     session.created     = static_cast<uint32_t>(std::time(nullptr));
     session.last_active = session.created;
     session.running     = running;
+    session.code        = !folder.empty();
 
     // Start reader thread (detached — lifetime managed via `running` flag)
     aside([session_id = id, master_fd, running]() mutable {
@@ -276,6 +296,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     XBusMessage response = msg;
     response.transaction_id_ = msg.transaction_id_;
+    const bool code = !client->isTrusted() && peer::isOneOf(client->fd(), {"code"});
 
     switch (static_cast<TerminalOpcode>(msg.opcode_)) {
 
@@ -285,7 +306,11 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.name_[sizeof(req.name_) - 1] = '\0';
 
-        uint32_t id = doCreate(req.name_, req.cols_, req.rows_);
+        // Code's start in the folder the user gave it: none given, none started.
+        const std::string folder = code ? MediaFolderService::codeFolder() : std::string();
+        if (code) MediaFolderService::on_code_folder_gone = [] { endCode(); };
+        req.command_[sizeof(req.command_) - 1] = '\0';
+        const uint32_t id = code && folder.empty() ? 0 : doCreate(req.name_, req.cols_, req.rows_, folder, code ? req.command_ : "");
 
         TerminalSessionReady ready{};
         ready.id_      = id;
@@ -311,7 +336,12 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case TerminalOpcode::DestroySession: {
         TerminalSessionIdRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        doDestroy(req.session_id_);
+        bool theirs = false;
+        {
+            std::lock_guard<std::mutex> lock(sessions_mutex_);
+            theirs = reach(req.session_id_, code) != nullptr;
+        }
+        if (theirs) doDestroy(req.session_id_);
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         broadcastChanged();
@@ -329,7 +359,8 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Collect entries sorted by creation time (ascending)
         std::vector<const Session*> sorted;
         sorted.reserve(sessions_.size());
-        for (const auto& [id, s] : sessions_) sorted.push_back(&s);
+        for (const auto& [id, s] : sessions_)
+            if (s.code == code) sorted.push_back(&s);
         std::sort(sorted.begin(), sorted.end(),
                   [](const Session* a, const Session* b){
                       return a->created < b->created; });
@@ -370,12 +401,11 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         TerminalSessionReady ready{};
         {
             std::lock_guard<std::mutex> lock(sessions_mutex_);
-            auto it = sessions_.find(req.session_id_);
-            if (it != sessions_.end()) {
-                it->second.attached_clients.insert(client);
-                ready.id_      = it->second.id;
+            if (Session* s = reach(req.session_id_, code)) {
+                s->attached_clients.insert(client);
+                ready.id_      = s->id;
                 ready.success_ = 1u;
-                std::strncpy(ready.name_, it->second.name.c_str(),
+                std::strncpy(ready.name_, s->name.c_str(),
                              sizeof(ready.name_) - 1);
             }
         }
@@ -408,9 +438,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         req.name_[sizeof(req.name_) - 1] = '\0';
         {
             std::lock_guard<std::mutex> lock(sessions_mutex_);
-            auto it = sessions_.find(req.session_id_);
-            if (it != sessions_.end())
-                it->second.name = req.name_;
+            if (Session* s = reach(req.session_id_, code)) s->name = req.name_;
         }
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
@@ -424,14 +452,13 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         {
             std::lock_guard<std::mutex> lock(sessions_mutex_);
-            auto it = sessions_.find(req.session_id_);
-            if (it != sessions_.end() && it->second.master_fd >= 0) {
+            if (Session* s = reach(req.session_id_, code); s && s->master_fd >= 0) {
                 struct winsize ws{};
                 ws.ws_col = req.cols_ ? req.cols_ : 80;
                 ws.ws_row = req.rows_ ? req.rows_ : 24;
-                ::ioctl(it->second.master_fd, TIOCSWINSZ, &ws);
-                if (it->second.pid > 0)
-                    ::kill(it->second.pid, SIGWINCH);
+                ::ioctl(s->master_fd, TIOCSWINSZ, &ws);
+                if (s->pid > 0)
+                    ::kill(s->pid, SIGWINCH);
             }
         }
         (void)client->sendMessage(
@@ -445,13 +472,12 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&chunk, msg.payload_, sizeof(chunk));
         {
             std::lock_guard<std::mutex> lock(sessions_mutex_);
-            auto it = sessions_.find(chunk.session_id_);
-            if (it != sessions_.end() && it->second.master_fd >= 0 &&
+            if (Session* s = reach(chunk.session_id_, code); s && s->master_fd >= 0 &&
                 chunk.size_ > 0 && chunk.size_ <= sizeof(chunk.data_)) {
-                (void)::write(it->second.master_fd,
+                (void)::write(s->master_fd,
                               chunk.data_,
                               static_cast<size_t>(chunk.size_));
-                it->second.last_active =
+                s->last_active =
                     static_cast<uint32_t>(std::time(nullptr));
             }
         }
@@ -471,9 +497,23 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 // ── OnClientDisconnect ────────────────────────────────────────────────────────
 
 void TerminalService::OnClientDisconnect(std::shared_ptr<IpcSocket> client) noexcept {
-    std::lock_guard<std::mutex> lock(sessions_mutex_);
-    for (auto& [id, session] : sessions_)
-        session.attached_clients.erase(client);
+    std::vector<uint32_t> over;          // Code's that no window shows any more: they end
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        for (auto& [id, session] : sessions_)
+            if (session.attached_clients.erase(client) != 0 && session.code && session.attached_clients.empty()) over.push_back(id);
+    }
+    for (const uint32_t id : over) doDestroy(id);
+}
+
+void TerminalService::endCode() noexcept {
+    std::vector<uint32_t> over;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        for (const auto& [id, session] : sessions_)
+            if (session.code) over.push_back(id);
+    }
+    for (const uint32_t id : over) doDestroy(id);
 }
 
 } // namespace fbx::xserver

@@ -80,13 +80,16 @@ std::string MediaFolders::allowed(const std::string& path, const std::string& ho
     return real;
 }
 
-UniqueFd MediaFolders::open(const std::string& folder, std::string& error) noexcept {
+UniqueFd MediaFolders::open(const std::string& folder, std::string& error, bool write) noexcept {
     UniqueFd fd(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!fd) { error = std::strerror(errno); return {}; }
     // What's opened through it has no more rights than it has: to be read. (With limited
     // rights, the kernel also follows no ".." and no link out of it.)
     cap_rights_t rights;
     cap_rights_init(&rights, CAP_LOOKUP, CAP_READ, CAP_SEEK, CAP_FSTAT, CAP_FSTATAT, CAP_FSTATFS, CAP_FCNTL);
+    if (write)
+        cap_rights_set(&rights, CAP_WRITE, CAP_FTRUNCATE, CAP_FSYNC, CAP_CREATE, CAP_FCHMOD, CAP_MKDIRAT, CAP_UNLINKAT,
+                       CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET);
     if (::cap_rights_limit(fd.get(), &rights) != 0) { error = std::strerror(errno); return {}; }
     return fd;
 }
@@ -97,7 +100,7 @@ MediaFolders& MediaFolderService::store() {
 }
 
 namespace {
-constexpr const char* kApps[] = {"musicplayer", "videoplayer", "imageviewer"};
+constexpr const char* kApps[] = {"musicplayer", "videoplayer", "imageviewer", "code"};
 
 std::string appOf(int fd) noexcept {
     for (const char* a : kApps)
@@ -129,10 +132,10 @@ std::string check(const std::string& path, std::string& error) {
     return MediaFolders::allowed(path, userfiles::homeDir(), drives, error);
 }
 
-void give(IpcSocket& to, shared::MediaFolderOpcode op, uint32_t tid, const std::string& folder) {
+void give(IpcSocket& to, shared::MediaFolderOpcode op, uint32_t tid, const std::string& app, const std::string& folder) {
     std::string error;
     const std::string real = check(folder, error);
-    UniqueFd fd = real.empty() ? UniqueFd{} : MediaFolders::open(real, error);
+    UniqueFd fd = real.empty() ? UniqueFd{} : MediaFolders::open(real, error, app == "code");
     if (!fd) return answer(to, op, tid, shared::MediaFolderState::Failed, error);
     answer(to, op, tid, shared::MediaFolderState::Given, real, fd.get());
 }
@@ -140,6 +143,12 @@ void give(IpcSocket& to, shared::MediaFolderOpcode op, uint32_t tid, const std::
 // The apps connected, to tell one its folder was taken back.
 std::vector<std::pair<std::string, std::weak_ptr<IpcSocket>>> g_holders;
 }  // namespace
+
+std::string MediaFolderService::codeFolder() {
+    const std::string folder = store().get("code");
+    std::string error;
+    return folder.empty() ? folder : check(folder, error);
+}
 
 void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::MediaFolderOpcode;
@@ -172,6 +181,7 @@ void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shar
             e.app_[sizeof(e.app_) - 1] = '\0';
             if (!store().set(e.app_, "")) return answer(*client, op, tid, S::Failed, "That couldn't be saved.");
             LOG_INFO("MediaFolder: {} has no folder any more", e.app_);
+            if (std::strcmp(e.app_, "code") == 0 && on_code_folder_gone) on_code_folder_gone();       // (what it runs there ends too)
             for (const auto& [app, held] : g_holders)
                 if (app == e.app_)
                     if (auto c = held.lock()) answer(*c, O::Revoked, 0, S::None);
@@ -189,14 +199,14 @@ void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shar
             const std::string folder = store().get(app);
             if (folder.empty()) return answer(*client, op, tid, S::None);
             held();
-            return give(*client, op, tid, folder);
+            return give(*client, op, tid, app, folder);
         }
         if (op == O::Forget) {
             const bool ok = store().set(app, "");
             return answer(*client, op, tid, ok ? S::None : S::Failed, ok ? "" : "That couldn't be saved.");
         }
         if (op != O::Choose) return answer(*client, op, tid, S::Failed, "Unknown request.");
-        const std::string title = app == "musicplayer" ? "Choose the folder your music is in" : app == "imageviewer" ? "Choose the folder your pictures are in" : "Choose the folder your videos are in";
+        const std::string title = app == "code" ? "Choose the folder to work in" : app == "musicplayer" ? "Choose the folder your music is in" : app == "imageviewer" ? "Choose the folder your pictures are in" : "Choose the folder your videos are in";
         FileChooserService::askForFolder(title, store().get(app), client,
             [app, op, tid, held, weak = std::weak_ptr<IpcSocket>(client)](bool chosen, const std::string& path) {
                 const auto to = weak.lock();
@@ -207,9 +217,10 @@ void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shar
                 if (real.empty()) return answer(*to, op, tid, S::Failed, error);
                 if (real.size() >= sizeof(shared::MediaFolderEntry::folder_)) return answer(*to, op, tid, S::Failed, "That folder's path is too long.");
                 if (!store().set(app, real)) return answer(*to, op, tid, S::Failed, "That couldn't be saved.");
-                LOG_INFO("MediaFolder: {} may read a folder the user chose", app);
+                LOG_INFO("MediaFolder: {} may {} a folder the user chose", app, app == "code" ? "work in" : "read");
+                if (app == "code" && on_code_folder_gone) on_code_folder_gone();       // (they ran in the folder before)
                 held();
-                give(*to, op, tid, real);
+                give(*to, op, tid, app, real);
             });
     } catch (...) { answer(*client, op, tid, S::Failed, "Something went wrong."); }
 }
