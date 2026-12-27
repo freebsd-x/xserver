@@ -532,9 +532,16 @@ void RegisterClientForBroadcast(std::shared_ptr<IpcSocket> client) {
 std::vector<pid_t> PidsOfApp(const std::string& id) noexcept {
     std::vector<pid_t> out;
     if (id.empty()) return out;
-    std::lock_guard<std::mutex> lock(g_clients_mutex);
-    for (const auto& weak : g_active_clients)
-        if (auto client = weak.lock(); client && verifiedAppId(client->fd()) == id)
+    // Who they are is looked for without the lock: it can read every app's manifest, and
+    // every key and frame waits for that lock.
+    std::vector<std::shared_ptr<IpcSocket>> clients;
+    {
+        std::lock_guard<std::mutex> lock(g_clients_mutex);
+        for (const auto& weak : g_active_clients)
+            if (auto client = weak.lock()) clients.push_back(std::move(client));
+    }
+    for (const auto& client : clients)
+        if (verifiedAppId(client->fd()) == id)
             if (const pid_t p = peer::pid(client->fd()); p > 1 && p != ::getpid()
                 && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
     return out;
