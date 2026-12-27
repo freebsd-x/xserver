@@ -303,6 +303,7 @@ xbus_service_srcs = files(
   '../src/wol_service.cc',
   '../src/contacts_service.cc',
   '../src/keychain_service.cc',
+  '../src/keychain_store.cc',
   '../src/notes_service.cc',
   '../src/web_data_service.cc',
   '../src/safe_store.cc',

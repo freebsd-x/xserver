@@ -145,19 +145,23 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         std::string out;
         const auto all = netshares::list();
         for (const auto& s : all)
-            for (const std::string& t : {s.name(), s.path, s.computer, s.folder, s.user}) out.append(t.c_str(), t.size() + 1);
+            for (const std::string& t : {s.name(), s.path, s.computer, s.folder, s.user, std::string(s.kept ? "1" : "")}) out.append(t.c_str(), t.size() + 1);
         replyWith(client, msg, out, static_cast<uint32_t>(all.size()));
         return;
     }
     if (op == FilesOpcode::ShareOpen || op == FilesOpcode::ShareClose || op == FilesOpcode::ShareForget) {
         std::string path;
         int e = EINVAL;
-        if (op == FilesOpcode::ShareOpen && text.size() == 4) {
+        if (op == FilesOpcode::ShareOpen && (text.size() == 4 || text.size() == 6)) {
             mediaops::Share s{text[0], text[1], text[2], text[3]};
-            e = netshares::open(s, path);
+            netshares::Password how;
+            if (text.size() == 6) how = {text[4] == "kept", text[4] == "keep", text[5]};
+            e = netshares::open(s, path, how);
             ::explicit_bzero(s.password.data(), s.password.size());
+            ::explicit_bzero(how.keychain.data(), how.keychain.size());
         } else if (op == FilesOpcode::ShareClose && text.size() == 1) e = netshares::close(text[0]);
         else if (op == FilesOpcode::ShareForget && text.size() == 2) e = netshares::forget(text[0], text[1]);
+        else if (op == FilesOpcode::ShareForget && text.size() == 3 && text[2] == "password") e = netshares::forgetPassword(text[0], text[1]);
         shared::FilesReply r{};
         r.error_ = e;
         putText(r.text_, !e ? path : op == FilesOpcode::ShareOpen ? netshares::openText(e) : fileops::errorText(e));

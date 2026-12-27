@@ -2,7 +2,9 @@
 // helper is: the made-up one (xsmb_fake.cc), or the real one with a Samba server of the test's
 // own (tests/smb/real_share.py, which says so with SHARE_PORT).
 #include "xserver/media_ops.h"
+#include "xserver/keychain_store.h"
 #include "xserver/net_shares.h"
+#include "shared/protocol.h"
 #include "xserver/share_names.h"
 
 #include <cstdlib>
@@ -227,8 +229,8 @@ TEST_F(Shares, ALostConnectionIsSaid) {
 
 // The list of them (net_shares.h).
 struct Listed : Shares {
-    void SetUp() override { Shares::SetUp(); netshares::setFile(top + "/list"); }
-    void TearDown() override { netshares::setFile(""); Shares::TearDown(); }
+    void SetUp() override { Shares::SetUp(); netshares::setFile(top + "/list"); keychain::setFile(top + "/keychain"); }
+    void TearDown() override { netshares::setFile(""); keychain::setFile(""); Shares::TearDown(); }
 };
 
 TEST_F(Listed, OnceOpenedItsKeptButNotItsPassword) {
@@ -278,6 +280,53 @@ TEST_F(Listed, ALostOneIsClosedAndCanBeOpenedAgain) {
     fs::remove(there + ".lost");
     EXPECT_EQ(0, netshares::open(share, path));
     EXPECT_EQ(path, netshares::list()[0].path);
+}
+
+TEST_F(Listed, ItsPasswordIsKeptIfAskedFor) {
+    std::string path;
+    EXPECT_EQ(fbx::shared::kShareKeychainNew, netshares::open(share, path, {false, true, ""}));
+    EXPECT_TRUE(netshares::list().empty()) << "opened without what was asked for";
+    ASSERT_EQ(0, netshares::open(share, path, {false, true, "of-the-keychain"}));
+    ASSERT_TRUE(netshares::list().at(0).kept);
+    for (const char* f : {"/list", "/keychain"}) EXPECT_EQ(std::string::npos, read(top + f).find(share.password)) << f;
+
+    // Opened again without it, the keychain unlocked; locked, by the keychain's password only.
+    auto without = share;
+    without.password.clear();
+    ASSERT_EQ(0, netshares::close(path));
+    EXPECT_EQ(0, netshares::open(without, path, {true, false, ""}));
+    ASSERT_EQ(0, netshares::close(path));
+    keychain::lock();
+    EXPECT_EQ(fbx::shared::kShareKeychainLocked, netshares::open(without, path, {true, false, ""}));
+    EXPECT_EQ(fbx::shared::kShareKeychainWrong, netshares::open(without, path, {true, false, "mistyped"}));
+    EXPECT_EQ(0, netshares::open(without, path, {true, false, "of-the-keychain"}));
+    EXPECT_TRUE(netshares::list().at(0).kept);
+
+    // Forgotten: the share stays, and asks.
+    EXPECT_EQ(0, netshares::forgetPassword(share.computer, share.folder));
+    EXPECT_FALSE(netshares::list().at(0).kept);
+    EXPECT_TRUE(keychain::names().empty());
+    ASSERT_EQ(0, netshares::close(path));
+    EXPECT_EQ(fbx::shared::kShareNotKept, netshares::open(without, path, {true, false, ""}));
+}
+
+TEST_F(Listed, AWrongPasswordIsntKept_AndOneNotWantedAnyMoreGoes) {
+    std::string path;
+    auto wrong = share;
+    wrong.password = "wrong";
+    EXPECT_EQ(EACCES, netshares::open(wrong, path, {false, true, "of-the-keychain"}));
+    EXPECT_TRUE(keychain::names().empty());
+    ASSERT_EQ(0, netshares::open(share, path, {false, true, ""}));
+    EXPECT_EQ(1u, keychain::names().size());
+    ASSERT_EQ(0, netshares::close(path));
+    ASSERT_EQ(0, netshares::open(share, path));              // typed, and not to be kept
+    EXPECT_TRUE(keychain::names().empty());
+    EXPECT_FALSE(netshares::list().at(0).kept);
+    ASSERT_EQ(0, netshares::close(path));
+    ASSERT_EQ(0, netshares::open(share, path, {false, true, ""}));
+    keychain::lock();
+    EXPECT_EQ(0, netshares::forget(share.computer, share.folder));
+    EXPECT_TRUE(keychain::names().empty()) << "left behind by the share";
 }
 
 }  // namespace

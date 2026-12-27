@@ -2,6 +2,8 @@
 
 #include "shared/app_data.h"
 #include "shared/personal_data.h"
+#include "shared/protocol.h"
+#include "xserver/keychain_store.h"
 #include "xserver/share_names.h"
 #include "xserver/unique_fd.h"
 
@@ -22,6 +24,8 @@ std::mutex g_mu;                                                 // the list, an
 std::string g_file;
 
 std::string file() { return g_file.empty() ? fbx::shared::appdata::desktop("shares") : g_file; }
+constexpr const char* kKeychain = "Shared folder";               // (what Settings' list of them says it is)
+
 std::string rootOf(const Saved& s) { return "/network/" + s.name(); }
 
 // (Windows doesn't tell capitals from small letters in either.)
@@ -40,6 +44,7 @@ std::vector<Saved> read() {
             if (k == "computer") s.computer = v;
             else if (k == "folder") s.folder = v;
             else if (k == "user") s.user = v;
+            else if (k == "kept") s.kept = v == "1";
         }
         // (The file may have been changed by hand: only what could have been added.)
         if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || out.size() >= kMost) continue;
@@ -50,7 +55,10 @@ std::vector<Saved> read() {
 
 int write(const std::vector<Saved>& all) {
     std::vector<fbx::shared::personal::Fields> records;
-    for (const auto& s : all) records.push_back({{"computer", s.computer}, {"folder", s.folder}, {"user", s.user}});
+    for (const auto& s : all) {
+        records.push_back({{"computer", s.computer}, {"folder", s.folder}, {"user", s.user}});
+        if (s.kept) records.back().emplace_back("kept", "1");
+    }
     const std::string text = fbx::shared::personal::writeRecords(records), to = file(), part = to + ".new";
     UniqueFd fd(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (!fd.isValid()) return errno;
@@ -78,8 +86,8 @@ std::vector<Saved> list() {
     return all;
 }
 
-int open(const mediaops::Share& share, std::string& path) {
-    Saved it{share.computer, share.folder, share.user, {}};
+int open(const mediaops::Share& share, std::string& path, const Password& how) {
+    Saved it{share.computer, share.folder, share.user, {}, false};
     if (!shares::goodComputer(it.computer) || !shares::goodFolder(it.folder) || !shares::goodUser(it.user)) return EINVAL;
     {
         std::lock_guard lk(g_mu);
@@ -89,8 +97,29 @@ int open(const mediaops::Share& share, std::string& path) {
         if (was != all.end()) { it.computer = was->computer; it.folder = was->folder; }
         else if (all.size() >= kMost) return EMFILE;
     }
+    if (how.use_kept || how.keep) {
+        const auto now = keychain::state();
+        if (now != keychain::State::Open) {
+            if (how.keychain.empty()) return now == keychain::State::New ? shared::kShareKeychainNew : shared::kShareKeychainLocked;
+            if (!keychain::unlock(how.keychain)) return shared::kShareKeychainWrong;
+        }
+    }
     const std::string root = rootOf(it);
-    if (const int e = mediaops::openShare(root, share)) return e;
+    {
+        mediaops::Share with = share;
+        struct Wipe { std::string& s; ~Wipe() { ::explicit_bzero(s.data(), s.size()); } } wipe{with.password};
+        if (how.use_kept) {
+            auto kept = keychain::get(kKeychain, it.name());
+            if (!kept) return shared::kShareNotKept;
+            with.password = *kept;
+            ::explicit_bzero(kept->data(), kept->size());
+        }
+        if (const int e = mediaops::openShare(root, with)) return e;
+        // (Not kept after all, if it can't be: it's open, and asked for the next time.)
+        if (how.use_kept) it.kept = true;
+        else if (how.keep) it.kept = keychain::put(kKeychain, it.name(), with.password) == 0;
+        if (!it.kept) (void)keychain::erase(kKeychain, it.name());
+    }
     path = root;
     std::lock_guard lk(g_mu);
     auto all = read();
@@ -112,7 +141,18 @@ int forget(const std::string& computer, const std::string& folder) {
     const auto it = std::find_if(all.begin(), all.end(), [&](const Saved& s) { return same(s, computer, folder); });
     if (it == all.end()) return ENOENT;
     mediaops::close(rootOf(*it));
+    if (it->kept) (void)keychain::erase(kKeychain, it->name());
     all.erase(it);
+    return write(all);
+}
+
+int forgetPassword(const std::string& computer, const std::string& folder) {
+    std::lock_guard lk(g_mu);
+    auto all = read();
+    const auto it = std::find_if(all.begin(), all.end(), [&](const Saved& s) { return same(s, computer, folder); });
+    if (it == all.end()) return ENOENT;
+    (void)keychain::erase(kKeychain, it->name());
+    it->kept = false;
     return write(all);
 }
 
@@ -127,6 +167,10 @@ std::string openText(int e) {
         case ENOENT:
         case ENODEV:  return "That computer shares no folder of that name.";
         case ENOTSUP: return "A part that opens shared folders (xsmb, which uses Samba) isn't installed.";
+        case shared::kShareKeychainNew:
+        case shared::kShareKeychainLocked: return "The keychain is locked.";
+        case shared::kShareKeychainWrong:  return "That isn't the keychain's password.";
+        case shared::kShareNotKept:        return "Its password isn't in the keychain any more.";
         case EMFILE:  return "There are too many shared folders in the list. Remove one first.";
         default:      return "That computer can't be found, or doesn't answer. Check its name, and that it's on. (One that only knows SMB1 is too old.)";
     }
