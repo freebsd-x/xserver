@@ -1,6 +1,7 @@
 #pragma once
 #include "shared/personal_data.h"
 #include "shared/protocol.h"
+#include "xserver/calendar_due.h"
 #include "xserver/ipc_socket.h"
 #include <cstdint>
 #include <ctime>
@@ -21,11 +22,8 @@ public:
     // Called from xbus_dispatcher; returns true if message was handled.
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg, int fd = -1) noexcept;
 
-    // Once a second, on the event loop: a notice for each reminder that has come due.
-    static void pollReminders() noexcept;
-    // Those of the notices that came due after `since`, until `now`, for events not over yet.
-    struct Notice { std::string title, message; uint32_t event = 0; int day = 0; };
-    static std::vector<Notice> dueBetween(std::time_t since, std::time_t now) noexcept;
+    // The reminders that came due after `since`, until `now`, for events not over yet.
+    static std::vector<due::Due> dueBetween(std::time_t since, std::time_t now) noexcept;
 
     // For com.freebsdx.Reminder: the reminders from a day ago until a week from now,
     // in local time. One that comes again has another `key` each time.
@@ -39,7 +37,7 @@ public:
     static std::vector<ReminderInfo> reminders(std::time_t now) noexcept;
 
     // Whether the one calling is the built-in Assistant: what it adds is marked as its own,
-    // and only those it may delete. (A test puts its own in.)
+    // and only those it may delete. (The data helper is told by the server; a test puts its own in.)
     static bool (*isAssistant)(const IpcSocket& client);
 
 private:

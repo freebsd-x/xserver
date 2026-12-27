@@ -30,6 +30,7 @@
 #include "xserver/device_services.h"
 #include "xserver/infra_services.h"
 #include "xserver/personal_services.h"
+#include "xserver/reminder_service.h"
 #include "xserver/notif_services.h"
 #include "xserver/notification_service.h"
 #include "xserver/desktop_services.h"

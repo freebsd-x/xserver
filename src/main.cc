@@ -96,7 +96,6 @@
 #include "xserver/security_events_service.h"
 #include "xserver/app_sandbox_service.h"
 #include "xserver/locale_service.h"
-#include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/data_helper.h"
 #include "xserver/media_player_service.h"
@@ -108,7 +107,6 @@
 #include "xserver/gamepad_manager.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/remote_test.h"
-#include "xserver/calendar_service.h"
 #include "xserver/clock_service.h"
 #include "xserver/virtual_keyboard_service.h"
 #include "xserver/headless_service.h"
@@ -959,8 +957,8 @@ int main(int argc, char** argv) {
     // (Settings > Apps > Reset, or uninstalled with its data).
     DataHelper::init(loop.get());
     AppManagerService::onReset("com.freebsdx.notes", [] { DataHelper::reread("com.freebsdx.notes"); });
-    AppManagerService::onReset("com.freebsdx.calendar", [] { CalendarService::init(); });
-    AppManagerService::onReset("com.freebsdx.contacts", [] { ContactsService::init(); });
+    AppManagerService::onReset("com.freebsdx.calendar", [] { DataHelper::reread("com.freebsdx.calendar"); });
+    AppManagerService::onReset("com.freebsdx.contacts", [] { DataHelper::reread("com.freebsdx.contacts"); });
     AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
     AppManagerService::onReset("com.freebsdx.weather", [] { WeatherService::forget(); });
     AppManagerService::onReset("com.freebsdx.browser", [] { DataHelper::reread("com.freebsdx.browser"); });
@@ -1109,8 +1107,6 @@ int main(int argc, char** argv) {
         LoginService::endSession();
         LoginService::spawnGreeter();
     });
-    ContactsService::init();
-    CalendarService::init();
     ClockService::init();
     NotificationService::init();
     KeychainService::init();
@@ -1620,13 +1616,12 @@ int main(int argc, char** argv) {
         }
     });
 
-    // Poll calendar reminders and delayed screenshots every second (timer id=5).
+    // Alarms, calendar reminders and delayed screenshots, every second (timer id=5).
     (void)loop->addTimer(5, 1000, []() {
         IdleService::tick();
         LockService::tick();
         tend_shell();
         ClockService::tick();
-        CalendarService::pollReminders();
         RefreshRateService::poll();     // one nobody kept goes back
         DataHelper::tick();
         PrintService::poll();           // how printing went

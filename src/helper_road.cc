@@ -18,7 +18,7 @@ std::string_view serviceOf(const shared::XBusMessage& m) {
 std::span<const uint8_t> bytes(const shared::XBusMessage& m) { return {reinterpret_cast<const uint8_t*>(&m), sizeof(m)}; }
 bool wouldBlock(const std::error_code& e) { return e.value() == EAGAIN || e.value() == EWOULDBLOCK || e.value() == ENOBUFS; }
 
-constexpr size_t kMostTold = 8192;
+constexpr size_t kMostTold = 8192, kMostDue = 4 << 20;
 
 }  // namespace
 
@@ -66,6 +66,7 @@ void HelperRoad::endLocked() noexcept {
     helper_.reset();
     gone_ = false;
     unsent_.clear();
+    due_.reset();
     const auto open = std::move(waiting_);
     waiting_.clear();
     for (const auto& [number, w] : open) answerNothing(w);
@@ -93,9 +94,9 @@ void HelperRoad::ask(const shared::XBusMessage& msg, const std::shared_ptr<IpcSo
     Waiting w{client, msg.transaction_id_, std::string(serviceOf(msg)), msg.opcode_};
     if (!serves(w.service) || unsent_.size() >= kMostUnsent || !startLocked()) return answerNothing(w);
     while (waiting_.size() >= kMostWaiting) waiting_.erase(waiting_.begin());   // (never answered: it knew no such question)
-    if (next_ == 0) next_ = 1;                                    // (0 is a broadcast's)
     shared::XBusMessage m = msg;
-    m.transaction_id_ = next_++;
+    m.transaction_id_ = number() | (client->isTrusted() ? FromDesktop : 0u) |
+                        (hooks_.assistant && hooks_.assistant(w.service, *client) ? FromAssistant : 0u);
     waiting_[m.transaction_id_] = std::move(w);
     sendLocked(m, std::move(fd));
 } catch (const std::exception& e) {
@@ -109,6 +110,12 @@ void HelperRoad::heardLocked(const shared::XBusMessage& msg, const UniqueFd& fd)
         if (msg.opcode_ == static_cast<uint32_t>(Control::Flush)) flushed_ = msg.transaction_id_;
         if (msg.opcode_ == static_cast<uint32_t>(Control::Tell) && hooks_.tell)
             if (auto told = unpackTold(fromShared(fd.get(), kMostTold).value_or(""))) hooks_.tell(std::move(*told));
+        if (msg.opcode_ == static_cast<uint32_t>(Control::Due) && due_) {
+            due_.reset();
+            Span span{};
+            std::memcpy(&span, msg.payload_, sizeof(span));
+            if (hooks_.due) hooks_.due(span, fromShared(fd.get(), kMostDue).value_or(""));
+        }
         return;
     }
     if (msg.transaction_id_ == 0) {
@@ -149,7 +156,27 @@ void HelperRoad::readable() noexcept try {
     LOG_ERROR("The data helper couldn't be heard: {}", e.what());
 }
 
-void HelperRoad::tick() noexcept { readable(); }
+void HelperRoad::tick() noexcept {
+    readable();
+    std::lock_guard lk(mu_);
+    if (!due_ || ++*due_ < kDueTicks) return;
+    LOG_ERROR("The data helper doesn't answer; it's started again");
+    endLocked();
+}
+
+void HelperRoad::askDue(Span span) noexcept try {
+    std::lock_guard lk(mu_);
+    if (due_ || !startLocked()) return;
+    shared::XBusMessage m{};
+    std::strncpy(m.service_name_, kControl, sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(Control::Due);
+    m.transaction_id_ = number();
+    std::memcpy(m.payload_, &span, sizeof(span));
+    due_ = 0;
+    sendLocked(m, {});
+} catch (const std::exception& e) {
+    LOG_ERROR("The data helper couldn't be asked for reminders: {}", e.what());
+}
 
 void HelperRoad::reread(const std::string& app) noexcept try {
     std::lock_guard lk(mu_);
@@ -172,8 +199,7 @@ bool HelperRoad::flush(int milliseconds) noexcept try {
             std::lock_guard lk(mu_);
             if (!helper_ || gone_) return mine == 0;              // (none runs, nothing waits; or it ended meanwhile)
             if (mine == 0) {
-                if (next_ == 0) next_ = 1;
-                mine = next_++;
+                mine = number();
                 shared::XBusMessage m{};
                 std::strncpy(m.service_name_, kControl, sizeof(m.service_name_) - 1);
                 m.opcode_ = static_cast<uint32_t>(Control::Flush);

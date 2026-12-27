@@ -1,9 +1,6 @@
 #include "xserver/calendar_service.h"
-#include "xkit/translator.h"
 #include "shared/app_data.h"
 #include "xserver/contacts_service.h"
-#include "xserver/notification_service.h"
-#include "xserver/peer_identity.h"
 #include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -30,9 +27,7 @@ std::vector<Event> CalendarService::events_;
 bool               CalendarService::loaded_ = false;
 uint32_t           CalendarService::next_id_ = 1;
 std::string        CalendarService::path_;
-bool (*CalendarService::isAssistant)(const IpcSocket&) = [](const IpcSocket& c) {
-    return !c.isTrusted() && peer::isOneOf(c.fd(), {"assistant"});
-};
+bool (*CalendarService::isAssistant)(const IpcSocket&) = [](const IpcSocket&) { return false; };
 
 namespace {
 
@@ -375,8 +370,8 @@ bool CalendarService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
 
 // ── Reminders ───────────────────────────────────────────────────────────────
 
-std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t since, std::time_t now) noexcept try {
-    std::vector<Notice> out;
+std::vector<due::Due> CalendarService::dueBetween(std::time_t since, std::time_t now) noexcept try {
+    std::vector<due::Due> out;
     std::lock_guard lk(mutex_);
     load();
     const int today = dayAt(now);
@@ -384,42 +379,17 @@ std::vector<CalendarService::Notice> CalendarService::dueBetween(std::time_t sin
         if (!reminds(e)) continue;
         const int ahead = e.reminder / 1440 + 1;
         for (const int d : occurrences(e, dayAt(since) - 1, today + ahead)) {
-            const std::time_t start = timeOf(d, e.all_day ? 0 : e.start), due = start - static_cast<std::time_t>(e.reminder) * 60;
-            if (due <= since || due > now) continue;
+            const std::time_t start = timeOf(d, e.all_day ? 0 : e.start), at = start - static_cast<std::time_t>(e.reminder) * 60;
+            if (at <= since || at > now) continue;
             const std::time_t end = e.all_day ? timeOf(d + 1, 0) : timeOf(d + (e.end < e.start), e.end);
             if (end < now && start < now) continue;             // (the computer slept through it)
             const long long minutes = (start - now + 30) / 60;
-            const std::string when = minutes <= 0 ? xkit::tr("Now") : minutes == 1 ? xkit::tr("In a minute") : minutes < 120 ? xkit::trf("In {0} minutes", {std::to_string(minutes)})
-                                   : d == today ? xkit::tr("Today") : d == today + 1 ? xkit::tr("Tomorrow") : dayText(d);
-            char clock[16] = "";
-            if (!e.all_day) std::snprintf(clock, sizeof(clock), "%02d:%02d", e.start / 60, e.start % 60);
-            out.push_back({when + ": " + e.title, (e.all_day ? xkit::tr("All day") : std::string(clock)) + (e.place.empty() ? "" : " · " + e.place), e.id, d});
+            out.push_back({.event = e.id, .day = d, .ahead = d - today, .start = e.start, .minutes = static_cast<int>(minutes), .all_day = e.all_day, .title = e.title, .place = e.place});
         }
     }
     return out;
 } catch (...) {
     return {};
-}
-
-void CalendarService::pollReminders() noexcept {
-    static std::time_t last = std::time(nullptr);
-    const std::time_t now = std::time(nullptr);
-    if (now <= last) {                                          // (the clock was set back)
-        if (last - now > 60) last = now;
-        return;
-    }
-    const auto due = dueBetween(std::max(last, now - 7 * 24 * 3600), now);
-    last = now;
-    for (const Notice& n : due) {
-        shared::NotificationPayload p{};
-        p.timeout_ms_ = 10000;
-        put(p.title_, n.title);
-        put(p.message_, n.message);
-        put(p.app_name_, "Calendar");
-        NotificationService::post(p, "com.freebsdx.calendar", "event:" + std::to_string(n.event) + "@" + dayText(n.day));
-    }
-    if (due.empty()) return;
-    svc::broadcast<char>("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::EventReminder), nullptr);
 }
 
 std::vector<CalendarService::ReminderInfo> CalendarService::reminders(std::time_t now) noexcept try {

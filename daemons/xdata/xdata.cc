@@ -1,17 +1,21 @@
-// xdata — keeps the person's own data (notes, the Browser's bookmarks and history, crash
-// reports, computers to wake, short lists as text shortcuts), for the desktop's server.
+// xdata — keeps the person's own data (notes, contacts, the calendar, the Browser's
+// bookmarks and history, crash reports, computers to wake, short lists as text shortcuts), for
+// the desktop's server.
 //
 // Started by the server, which is the only one it hears: over the socket it's given as
 // descriptor 3. The server has checked who asks. When that socket closes (the server
 // ended, or crashed) what's still to be written is written, and it ends.
 #include "shared/logger.h"
 #include "shared/protocol.h"
+#include "xserver/calendar_service.h"
+#include "xserver/contacts_service.h"
 #include "xserver/crash_handler.h"
 #include "xserver/crash_reporter_service.h"
 #include "xserver/helper_road.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/notes_service.h"
 #include "xserver/own_lists.h"
+#include "xserver/reminder_service.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 #include "xserver/told_text.h"
@@ -41,8 +45,12 @@ namespace {
 
 std::shared_ptr<xserver::IpcSocket> g_server;
 volatile sig_atomic_t               g_end = 0;
+bool                                g_from_assistant = false;   // what's being handled
 
 void handle(const shared::XBusMessage& m, int fd) {
+    // Who asks is in the number. (Answers go to the server, whose socket this is.)
+    g_server->setTrusted((m.transaction_id_ & HelperRoad::FromDesktop) != 0);
+    g_from_assistant = (m.transaction_id_ & HelperRoad::FromAssistant) != 0;
     const std::string_view service(m.service_name_, ::strnlen(m.service_name_, sizeof(m.service_name_)));
     if (service == "com.freebsdx.Notes") return xserver::NotesService::handleMessage(m, g_server, fd);
     if (service == "com.freebsdx.WebData") return xserver::WebDataService::handleMessage(m, g_server, fd);
@@ -51,17 +59,29 @@ void handle(const shared::XBusMessage& m, int fd) {
     if (service == "com.freebsdx.EnvVars") return xserver::EnvVarsService::handleMessage(m, g_server);
     if (service == "com.freebsdx.SshKeys") return xserver::SshKeysService::handleMessage(m, g_server);
     if (service == "com.freebsdx.TextReplacement") return xserver::TextReplacementService::handleMessage(m, g_server);
+    if (service == "com.freebsdx.Contacts") return xserver::ContactsService::handleMessage(m, g_server, fd);
+    if (service == "com.freebsdx.Calendar") return (void)xserver::CalendarService::ProcessMessage(g_server, m, fd);
+    if (service == "com.freebsdx.Reminder") return xserver::ReminderService::handleMessage(m, g_server);
     if (service != HelperRoad::kControl) return;
     switch (static_cast<HelperRoad::Control>(m.opcode_)) {
     case HelperRoad::Control::Reread: {
         const std::string_view app(reinterpret_cast<const char*>(m.payload_), ::strnlen(reinterpret_cast<const char*>(m.payload_), sizeof(m.payload_)));
         if (app == "com.freebsdx.notes") xserver::NotesService::init();
+        if (app == "com.freebsdx.contacts") xserver::ContactsService::init();
+        if (app == "com.freebsdx.calendar") xserver::CalendarService::init();
         if (app == "com.freebsdx.browser") xserver::WebDataService::init();
         return;
     }
     case HelperRoad::Control::Flush:
         if (xserver::safestore::flush(60'000)) (void)g_server->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         return;
+    case HelperRoad::Control::Due: {
+        HelperRoad::Span span{};
+        std::memcpy(&span, m.payload_, sizeof(span));
+        const auto text = xserver::toShared(xserver::due::write(xserver::CalendarService::dueBetween(static_cast<std::time_t>(span.since), static_cast<std::time_t>(span.until))));
+        (void)g_server->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, text.get());
+        return;
+    }
     case HelperRoad::Control::Tell: return;               // (ours to send)
     }
 }
@@ -120,7 +140,10 @@ int main() {
     ::sigdelset(&waiting, SIGINT);
 
     g_server = std::make_shared<xserver::IpcSocket>(xserver::UniqueFd(3));
+    xserver::CalendarService::isAssistant = [](const xserver::IpcSocket&) { return g_from_assistant; };
     xserver::NotesService::init();
+    xserver::ContactsService::init();
+    xserver::CalendarService::init();
     xserver::WebDataService::init();
     while (!g_end) {
         pollfd p{3, POLLIN, 0};
@@ -139,7 +162,7 @@ int main() {
         if (m.magic_ == shared::XBUS_MAGIC) handle(m, r->second.get());
         tellServer();
     }
-    if (!xserver::safestore::flush(10'000)) LOG_ERROR("Some changes to notes aren't saved");
+    if (!xserver::safestore::flush(10'000)) LOG_ERROR("Some changes aren't saved");
     std::fflush(nullptr);
     ::_exit(0);                                           // (the writing thread still waits for work)
 }

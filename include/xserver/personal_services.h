@@ -16,15 +16,6 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
 };
 
-// com.freebsdx.Reminder — reminders of Calendar events (reminder_min > 0):
-// overdue ones from the last day and those due in the next 7 days, soonest
-// first, minus the ones marked done (ConfigService "reminder.done").
-class ReminderService {
-public:
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
-};
-
 // com.freebsdx.ScreenLock — the idle auto-lock policy, applied to LockService
 // and persisted (ConfigService "screenlock.*"); init() restores it at startup.
 // The lock screen always asks for the password and PowerService always locks

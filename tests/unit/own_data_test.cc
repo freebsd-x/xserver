@@ -1,10 +1,10 @@
 // com.freebsdx.Notes, Contacts and Calendar over a socket, in a home folder of their own:
 // what's saved, what's read of earlier versions' files, and when reminders come.
+#include "xserver/calendar_due.h"
 #include "xserver/calendar_service.h"
 #include "xkit/translator.h"
 #include "xserver/contacts_service.h"
 #include "xserver/notes_service.h"
-#include "xserver/notification_service.h"
 #include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -29,12 +29,10 @@ namespace fs = std::filesystem;
 
 namespace {
 int g_changed = 0;
-std::vector<NotificationPayload> g_notices;
 }  // namespace
 
 namespace fbx::xserver {
 void BroadcastXBusMessage(const XBusMessage&) { ++g_changed; }
-uint32_t NotificationService::post(NotificationPayload n, const std::string&, const std::string&) noexcept { g_notices.push_back(n); return 1; }
 }  // namespace fbx::xserver
 
 namespace {
@@ -46,6 +44,13 @@ std::string slurp(const std::string& path) {
     return s.str();
 }
 void spill(const std::string& path, const std::string& text) { std::ofstream(path) << text; }
+
+// What came due, as the desktop says it: by the way it goes from the helper to the server.
+std::vector<due::Notice> come(std::time_t since, std::time_t now) {
+    std::vector<due::Notice> out;
+    for (const auto& d : due::read(due::write(CalendarService::dueBetween(since, now)))) out.push_back(due::said(d));
+    return out;
+}
 
 struct OwnData : ::testing::Test {
     std::string home;
@@ -59,7 +64,6 @@ struct OwnData : ::testing::Test {
         home = dir;
         ::setenv("HOME", dir, 1);
         g_changed = 0;
-        g_notices.clear();
         int p[2];
         ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, p));
         ::fcntl(p[0], F_SETFL, O_NONBLOCK);
@@ -375,24 +379,24 @@ TEST_F(OwnData, RemindersComeOnceEachTime) {
     all_day.reminder = 1440;
     add(all_day);
     const auto at = [](int day, int h, int m, int s = 0) { return static_cast<std::time_t>(day) * 86400 + (h - 9) * 3600 + m * 60 + s; };
-    const auto n = CalendarService::dueBetween(at(kDec1, 9, 49, 59), at(kDec1, 9, 50));
+    const auto n = come(at(kDec1, 9, 49, 59), at(kDec1, 9, 50));
     ASSERT_EQ(n.size(), 1u);
     EXPECT_EQ(n[0].title, "In 10 minutes: Class");
     EXPECT_EQ(n[0].message, "10:00 · Room 2");
-    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 9, 50), at(kDec1, 9, 50, 1)).empty());
+    EXPECT_TRUE(come(at(kDec1, 9, 50), at(kDec1, 9, 50, 1)).empty());
     {   // in the desktop's language
         auto& words = fbx::xkit::Translator::global();
         words.loadFromText("In {0} minutes={0}분 후\nTomorrow=내일\nAll day=종일\n");
-        EXPECT_EQ(CalendarService::dueBetween(at(kDec1, 9, 49, 59), at(kDec1, 9, 50)).at(0).title, "10분 후: Class");
-        const auto all_day = CalendarService::dueBetween(at(kDec1 + 1, 23, 59), at(kDec1 + 2, 0, 0)).at(0);
+        EXPECT_EQ(come(at(kDec1, 9, 49, 59), at(kDec1, 9, 50)).at(0).title, "10분 후: Class");
+        const auto all_day = come(at(kDec1 + 1, 23, 59), at(kDec1 + 2, 0, 0)).at(0);
         EXPECT_EQ(all_day.title, "내일: Holiday");
         EXPECT_TRUE(all_day.message.starts_with("종일")) << all_day.message;
         words.loadFromText("");
     }
-    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1 + 7, 0, 0), at(kDec1 + 7, 23, 0)).empty());        // not that week
-    EXPECT_EQ(CalendarService::dueBetween(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 10, 30)).at(0).title, "Now: Class");   // asleep until then
-    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 12, 0)).empty());      // and until it was over
-    EXPECT_EQ(CalendarService::dueBetween(at(kDec1 + 1, 23, 59), at(kDec1 + 2, 0, 0)).at(0).title, "Tomorrow: Holiday");
+    EXPECT_TRUE(come(at(kDec1 + 7, 0, 0), at(kDec1 + 7, 23, 0)).empty());        // not that week
+    EXPECT_EQ(come(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 10, 30)).at(0).title, "Now: Class");   // asleep until then
+    EXPECT_TRUE(come(at(kDec1 + 14, 9, 0), at(kDec1 + 14, 12, 0)).empty());      // and until it was over
+    EXPECT_EQ(come(at(kDec1 + 1, 23, 59), at(kDec1 + 2, 0, 0)).at(0).title, "Tomorrow: Holiday");
     // In the list of reminders each week's is another.
     const auto r = CalendarService::reminders(at(kDec1 + 14, 8, 0));
     ASSERT_EQ(r.size(), 3u);
@@ -413,8 +417,8 @@ TEST_F(OwnData, AReminderAtTheTimeOfTheEvent) {
     std::strcpy(c.title_, "Call Mom");
     ASSERT_EQ(events(CalendarOpcode::AddEvent, c).ok_, 1u);
     const auto at = [](int day, int h, int m) { return static_cast<std::time_t>(day) * 86400 + (h - 9) * 3600 + m * 60; };
-    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 16, 50), at(kDec1, 16, 59)).empty());
-    const auto n = CalendarService::dueBetween(at(kDec1, 16, 59), at(kDec1, 17, 0));
+    EXPECT_TRUE(come(at(kDec1, 16, 50), at(kDec1, 16, 59)).empty());
+    const auto n = come(at(kDec1, 16, 59), at(kDec1, 17, 0));
     ASSERT_EQ(n.size(), 1u);
     EXPECT_EQ(n[0].title, "Now: Call Mom");
     const auto r = CalendarService::reminders(at(kDec1, 12, 0));
@@ -525,8 +529,8 @@ TEST_F(OwnData, TheAssistantMovesOnlyItsOwnReminders) {
     EXPECT_TRUE(now.by_assistant);
     EXPECT_TRUE(now.remind_at_start);
     const auto at = [](int day, int h, int m) { return static_cast<std::time_t>(day) * 86400 + (h - 9) * 3600 + m * 60; };
-    EXPECT_TRUE(CalendarService::dueBetween(at(kDec1, 8, 59), at(kDec1, 9, 1)).empty());
-    EXPECT_EQ(CalendarService::dueBetween(at(kDec1 + 1, 14, 59), at(kDec1 + 1, 15, 0)).size(), 1u);
+    EXPECT_TRUE(come(at(kDec1, 8, 59), at(kDec1, 9, 1)).empty());
+    EXPECT_EQ(come(at(kDec1 + 1, 14, 59), at(kDec1 + 1, 15, 0)).size(), 1u);
     CalendarService::isAssistant = was;
 }
 

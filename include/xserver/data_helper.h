@@ -9,13 +9,14 @@
 
 namespace fbx::xserver {
 
-// xdata, the program that keeps the person's own data (notes, the Browser's bookmarks and history, crash reports, computers to wake), so that a mistake in
-// reading a file of theirs can't take the desktop with it. The road to it: helper_road.h.
+// xdata, the program that keeps the person's own data (notes, contacts, the calendar, the
+// Browser's bookmarks and history, ...), so that a mistake in reading a file of theirs can't
+// take the desktop with it. The road to it: helper_road.h.
 class DataHelper {
 public:
     static void init(EventLoop* loop) noexcept;
     static void handleMessage(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& client, UniqueFd fd) noexcept;
-    static void tick() noexcept;                         // once a second
+    static void tick() noexcept;                         // once a second; the calendar's reminders too
     static void reread(const std::string& app) noexcept; // its data was deleted
     static bool flush(int milliseconds) noexcept;        // everything asked for so far is on the disk
 };

@@ -36,7 +36,6 @@
 #include "xserver/terminal_service.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/remote_desktop_service.h"
-#include "xserver/calendar_service.h"
 #include "xserver/clock_service.h"
 #include "xserver/config_service.h"
 #include "xserver/clipboard_service.h"
@@ -114,7 +113,6 @@
 #include "xserver/a11y_settings_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/savedwifi_service.h"
-#include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/data_helper.h"
 #include "xserver/media_player_service.h"
@@ -412,7 +410,7 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.InputDevice",  &InputDeviceService::handleMessage},
         {"com.freebsdx.NetworkShare",    &NetworkShareService::handleMessage, true},
         {"com.freebsdx.Totp",            &TotpService::handleMessage},
-        {"com.freebsdx.Reminder",        &ReminderService::handleMessage},
+        {"com.freebsdx.Reminder",        &toDataHelper},
         {"com.freebsdx.TextReplacement", &toDataHelper},
         {"com.freebsdx.NotifSchedule",   &NotifScheduleService::handleMessage},
         {"com.freebsdx.NotifSound",      &NotifSoundService::handleMessage},
@@ -1000,7 +998,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Calendar") == 0) {
-        CalendarService::ProcessMessage(client, *msg, fd_opt.get());
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Clock") == 0) {
@@ -1822,7 +1820,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Contacts") == 0) {
-        ContactsService::handleMessage(*msg, client, fd_opt.get());
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Keychain") == 0) {

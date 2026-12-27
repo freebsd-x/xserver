@@ -1,5 +1,6 @@
 // The road to the data helper: who hears an answer, and what happens when the helper ends.
 // Here the test plays the helper; at the end the real one (XDATA) is asked for a note.
+#include "xserver/calendar_due.h"
 #include "xserver/helper_road.h"
 #include "xserver/shared_text.h"
 #include "xserver/told_text.h"
@@ -72,6 +73,9 @@ struct Road : ::testing::Test {
     bool can_start = true;
     std::vector<XBusMessage>  told;
     std::vector<svc::Told>    notices;
+    const IpcSocket*          assistant = nullptr;
+    struct CameDue { int64_t since, until; std::string text; };
+    std::vector<CameDue>      dues;
     HelperRoad::Clock::time_point time{};
     HelperRoad road{{kNotes}, {
         .start = [this]() -> UniqueFd {
@@ -84,6 +88,8 @@ struct Road : ::testing::Test {
         .watch = [](int) {}, .unwatch = [](int) {},
         .broadcast = [this](const XBusMessage& m) { told.push_back(m); },
         .tell = [this](svc::Told t) { notices.push_back(std::move(t)); },
+        .assistant = [this](std::string_view, const IpcSocket& c) { return &c == assistant; },
+        .due = [this](HelperRoad::Span s, std::string text) { dues.push_back({s.since, s.until, std::move(text)}); },
         .ended = [this] { ++ended; },
         .gave_up = [this] { ++gave_up; },
         .now = [this] { return time; },
@@ -260,6 +266,61 @@ TEST_F(Road, ItsToldToRereadOnlyWhileItRuns) {
     EXPECT_STREQ(reinterpret_cast<const char*>(q->msg.payload_), "com.freebsdx.notes");
 }
 
+TEST_F(Road, SaysWhoAsks) {
+    App desktop, app, helpful;
+    desktop.server->setTrusted(true);
+    assistant = helpful.server.get();
+    for (App* a : {&desktop, &app, &helpful}) road.ask(message(kNotes, 1, 9), a->server);
+    const uint32_t both = HelperRoad::FromDesktop | HelperRoad::FromAssistant;
+    const uint32_t who[] = {HelperRoad::FromDesktop, 0, HelperRoad::FromAssistant};
+    App* const apps[] = {&desktop, &app, &helpful};
+    for (int i = 0; i < 3; ++i) {
+        const auto q = next(*helper);
+        ASSERT_TRUE(q);
+        EXPECT_EQ(q->msg.transaction_id_ & both, who[i]);
+        send(*helper, message(kNotes, 1, q->msg.transaction_id_));
+        road.readable();
+        const auto r = next(*apps[i]->own);
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->msg.transaction_id_, 9u);
+    }
+}
+
+TEST_F(Road, WhatsDueIsAskedAgainIfItEnds) {
+    road.askDue({100, 160});                                  // (starts it)
+    EXPECT_EQ(starts, 1);
+    road.askDue({100, 220});                                  // one at a time
+    auto q = next(*helper);
+    ASSERT_TRUE(q);
+    HelperRoad::Span s{};
+    std::memcpy(&s, q->msg.payload_, sizeof(s));
+    EXPECT_EQ(s.until, 160);
+    EXPECT_FALSE(next(*helper, 0));
+    helper.reset();                                           // it ends without a word
+    road.readable();
+    EXPECT_EQ(ended, 1);
+    EXPECT_TRUE(dues.empty());
+    road.askDue({100, 220});
+    EXPECT_EQ(starts, 2);
+    q = next(*helper);
+    ASSERT_TRUE(q);
+    const UniqueFd with = toShared("what came");
+    send(*helper, q->msg, with.get());
+    send(*helper, q->msg, with.get());                        // (once is enough)
+    road.readable();
+    ASSERT_EQ(dues.size(), 1u);
+    EXPECT_EQ(dues[0].since, 100);
+    EXPECT_EQ(dues[0].until, 220);
+    EXPECT_EQ(dues[0].text, "what came");
+    // One that never answers is ended.
+    road.askDue({220, 280});
+    for (int i = 0; i < 29; ++i) road.tick();
+    EXPECT_EQ(ended, 1);
+    road.tick();
+    EXPECT_EQ(ended, 2);
+    EXPECT_FALSE(road.running());
+}
+
 TEST_F(Road, ItsNoticesComeAsTheyWere) {
     App app;
     road.ask(message(kNotes, 3, 7), app.server);
@@ -295,8 +356,10 @@ TEST(XData, AnswersAndEndsWithTheServer) {
     pid_t pid = -1;
     {
         std::vector<svc::Told> notices;
+        std::optional<std::string> came_due;
         HelperRoad road({kNotes, "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter",
-                         "com.freebsdx.EnvVars", "com.freebsdx.SshKeys", "com.freebsdx.TextReplacement"}, {
+                         "com.freebsdx.EnvVars", "com.freebsdx.SshKeys", "com.freebsdx.TextReplacement",
+                         "com.freebsdx.Contacts", "com.freebsdx.Calendar", "com.freebsdx.Reminder"}, {
             .start = [&]() -> UniqueFd {
                 auto p = sockets();
                 pid = ::fork();
@@ -309,7 +372,7 @@ TEST(XData, AnswersAndEndsWithTheServer) {
                 }
                 return std::move(p.a);
             },
-            .watch = [](int) {}, .unwatch = [](int) {}, .broadcast = {}, .tell = [&](svc::Told t) { notices.push_back(std::move(t)); }, .ended = {}, .gave_up = {},
+            .watch = [](int) {}, .unwatch = [](int) {}, .broadcast = {}, .tell = [&](svc::Told t) { notices.push_back(std::move(t)); }, .assistant = {}, .due = [&](HelperRoad::Span, std::string text) { came_due = std::move(text); }, .ended = {}, .gave_up = {},
         });
         App app;
         road.ask(message(kNotes, static_cast<uint32_t>(NotesOpcode::ListAll), 7), app.server);
@@ -333,6 +396,41 @@ TEST(XData, AnswersAndEndsWithTheServer) {
             EXPECT_STREQ(b->msg.service_name_, service[i]);
             EXPECT_EQ(b->msg.transaction_id_, 20u + i);
         }
+        // An event with a reminder: it's told of once its time has come, and is in the list.
+        const std::time_t now = std::time(nullptr), start = (now / 60 + 2) * 60;
+        std::tm at{};
+        ::localtime_r(&start, &at);
+        CalendarEvent e{};
+        e.year_ = static_cast<uint16_t>(at.tm_year + 1900), e.month_ = static_cast<uint8_t>(at.tm_mon + 1), e.day_ = static_cast<uint8_t>(at.tm_mday);
+        e.hour_ = e.end_hour_ = static_cast<uint8_t>(at.tm_hour), e.minute_ = e.end_minute_ = static_cast<uint8_t>(at.tm_min);
+        e.flags_ = kCalendarRemindAtStart;
+        std::strcpy(e.title_, "Tea");
+        XBusMessage add = message("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), 30);
+        std::memcpy(add.payload_, &e, sizeof(e));
+        const auto answered = [&](const XBusMessage& q) {
+            road.ask(q, app.server);
+            std::optional<Came> b;
+            for (int n = 0; n < 100 && !b; ++n) { road.tick(); b = next(*app.own, 50); }
+            return b;
+        };
+        ASSERT_TRUE(answered(add));
+        auto reminders = answered(message("com.freebsdx.Reminder", static_cast<uint32_t>(ReminderOpcode::ListReminders), 31));
+        ASSERT_TRUE(reminders);
+        ReminderPage page{};
+        std::memcpy(&page, reminders->msg.payload_, sizeof(page));
+        EXPECT_STREQ(page.title_, "Tea");
+        ASSERT_TRUE(answered(message("com.freebsdx.Contacts", static_cast<uint32_t>(ContactsOpcode::List), 32)));
+        const auto due_in = [&](std::time_t since, std::time_t until) {
+            came_due.reset();
+            road.askDue({since, until});
+            for (int n = 0; n < 100 && !came_due; ++n) { std::this_thread::sleep_for(20ms); road.readable(); }
+            return due::read(came_due.value_or("?"));
+        };
+        EXPECT_TRUE(due_in(start - 60, start - 1).empty());
+        ASSERT_TRUE(came_due);
+        const auto tea = due_in(start - 1, start);
+        ASSERT_EQ(tea.size(), 1u);
+        EXPECT_EQ(due::said(tea[0]).title, "Now: Tea");
         for (int n = 0; n < 100 && notices.empty(); ++n) { road.tick(); std::this_thread::sleep_for(20ms); }
         ASSERT_EQ(notices.size(), 1u);
         EXPECT_EQ(notices[0].title.text, "The computer wasn't added");
