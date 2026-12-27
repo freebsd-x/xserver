@@ -124,7 +124,7 @@ uint32_t startUnmount(uint32_t share_id) {
 
 const char* whyNotMounted(uint32_t why) {
     switch (why) {
-    case ENOTSUP: return "A password can't be used from here. Put it in the file .nsmbrc in your home folder, and leave the box empty.";
+    case ENOTSUP: return "A password can't be used from here. Put it in the file .nsmbrc in your home folder.";
     case EPERM:   return "FreeBSD lets only root do it. An administrator can allow it, by setting vfs.usermount to 1.";
     case ENOTDIR: return "The folder to show it in must be there already, and be yours.";
     default:      return "Check the names of the computer, the folder and the user.";
