@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
     if (g_stop_signal != 0) loop->stop();         // (it came before there was a loop to stop)
 
     // xsession stop / restart: shut down as on SIGTERM; a restart exits with
-    // kRestartExitCode, which fbx-startx starts the desktop again on.
+    // kRestartExitCode, which startx starts the desktop again on.
     // A root action only an administrator may do, asked by someone who isn't one.
     setOnNeedsAdministrator([](std::string_view verb) {
         const auto what = privops::needsAdministrator(verb);
@@ -1708,7 +1708,7 @@ int main(int argc, char** argv) {
     // App bundles. Installed: the system's in <prefix>/share/freebsdx/apps
     // (root-owned, read-only) and the user's own, which AppManager installs
     // into, in ~/.local/share/freebsdx/apps. From a build folder: the source
-    // tree's apps/ (fbx-startx starts it from the tree's root), where
+    // tree's apps/ (startx starts it from the tree's root), where
     // AppManager installs too.
     {
         // (From a build folder too, the person's apps are their own folder's, never the

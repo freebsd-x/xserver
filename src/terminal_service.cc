@@ -140,7 +140,7 @@ uint32_t TerminalService::doCreate(const std::string& name,
         const char* lang = ::getenv("LANG");
         if ((!lang || !*lang) && !::getenv("LC_ALL") && !::getenv("LC_CTYPE")) ::setenv("LANG", "C.UTF-8", 1);
         // In the user's home folder, as a terminal starts: not wherever the compositor was
-        // started from (fbx-startx runs it from the build tree).
+        // started from (startx runs it from the build tree).
         const char* home = ::getenv("HOME");
         if (!home || !*home) {
             const struct passwd* pw = ::getpwuid(::getuid());

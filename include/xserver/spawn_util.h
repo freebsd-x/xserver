@@ -28,7 +28,7 @@ struct Options {
     pid_t group = 0;           // or join this one (it fails if nobody's left in it)
 };
 
-// The compositor's output is the session's log (fbx-startx: through xlogd, which
+// The compositor's output is the session's log (startx: through xlogd, which
 // times every line): what it starts writes there too, in order, instead of a
 // file of its own (stdout_path), so there's one log to read (xlog).
 inline bool sessionLog() noexcept {

@@ -3,7 +3,7 @@
 // Where your own desktop listens, for commands run from outside it (a console,
 // ssh): with each person's own desktop (xsessiond-design §17) that is
 // $XDG_RUNTIME_DIR/freebsdx.sock, not the one /tmp/freebsdx.sock a desktop
-// started by fbx-startx has. In order: $XBUS_SOCKET (inside a desktop, its
+// started by startx has. In order: $XBUS_SOCKET (inside a desktop, its
 // own); $XDG_RUNTIME_DIR's, or /var/run/xdg/<you>'s, if a socket is there;
 // else the usual one.
 

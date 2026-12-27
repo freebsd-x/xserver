@@ -27,7 +27,7 @@ load_rc_config $name
 : ${xsessiond_compositor:="/usr/local/bin/freebsdx:/usr/local/bin/xserver"}
 # Each person's own desktop (docs/xsessiond-design.md §17): xsessiond puts up
 # the sign-in screen itself at boot, as the xgreeter account, and starts the
-# desktop of whoever signs in as them. Off: as before, fbx-startx on a console.
+# desktop of whoever signs in as them. Off: as before, startx on a console.
 # To turn it off again from the text console (Ctrl+Alt+F1):
 #   sysrc xsessiond_desktop=NO; service xsessiond restart
 : ${xsessiond_desktop:="NO"}

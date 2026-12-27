@@ -4,9 +4,9 @@
 #
 # Run by xsessiond, already as that person (their uid, groups, login class,
 # environment and home folder; XBUS_SOCKET in their XDG_RUNTIME_DIR). Not for
-# running by hand: fbx-startx is for that.
+# running by hand: startx is for that.
 #
-# What fbx-startx does for a desktop, without the console's part: the log in
+# What startx does for a desktop, without the console's part: the log in
 # the state folder, timed by xlogd (freebsdx.log, the five before kept), the
 # desktop started again on 75 (xsession restart) and in software on 76 (the
 # GPU stopped). Ends with the compositor's own status; xsessiond then brings

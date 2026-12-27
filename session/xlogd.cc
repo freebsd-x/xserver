@@ -11,12 +11,12 @@
 //          the newest lines (a crash's) are never the ones dropped
 //   -t     empty FILE first (else it's added to)
 //
-// fbx-startx puts the compositor's output through it, and the compositor gives
+// startx puts the compositor's output through it, and the compositor gives
 // what it starts (the shell, the apps, xfetch, the Wayland bridge) the same
 // output: one log for the session, in order. xlog reads it. It's a process of
 // its own, so what a program wrote just before it crashed still reaches the
 // file: it reads until the last writer has gone. Each line is written as it
-// comes (no buffer of ours to lose). Ctrl+C in fbx-startx's terminal and a
+// comes (no buffer of ours to lose). Ctrl+C in startx's terminal and a
 // hang-up are for the desktop, not for this: it ends when its input does.
 
 #include "xserver/xlogd.h"

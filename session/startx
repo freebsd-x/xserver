@@ -1,14 +1,14 @@
 #!/bin/sh
-# fbx-startx - starts the FreeBSD-X desktop on this console.
+# startx - starts the FreeBSD-X desktop on this console.
 #
-# Installed (meson install) as <prefix>/bin/fbx-startx; also runs from the
-# source tree (core/xserver/session/fbx-startx). The desktop it starts:
+# Installed (meson install) as <prefix>/bin/startx; also runs from the
+# source tree (core/xserver/session/startx). The desktop it starts:
 # $FREEBSDX if set, else the freebsdx next to this script (an install), else
 # /usr/local/bin/freebsdx, else the source tree's out/. xsessiond (root) hands
 # the seat only to compositors listed in xsessiond_compositor in /etc/rc.conf:
 # keep that to the root-owned install, made with
 #     sudo meson install --no-rebuild -C <source>/out
-# Stop it with fbx-stopx; fbx-restartx starts it again with what is installed.
+# Stop it with stopx; restartx starts it again with what is installed.
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_ROOT="$(cd "$SELF_DIR/../../.." 2>/dev/null && pwd)"   # when run from the source tree
@@ -30,14 +30,14 @@ echo "=> Desktop: $FREEBSDX"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freebsdx"
 mkdir -p "$LOG_DIR"
 
-# One desktop at a time: a second fbx-startx used to remove the first one's socket
+# One desktop at a time: a second startx used to remove the first one's socket
 # and move its log aside (and its Ctrl+C stopped the first). It runs holding this
 # lock; another finds it held and says so, touching nothing.
 if [ -z "$FBX_STARTX_LOCKED" ]; then
     FBX_STARTX_LOCKED=1 lockf -s -t 0 "$LOG_DIR/.fbx-startx.lock" "$SELF_DIR/$(basename "$0")" "$@"
     rc=$?
     if [ "$rc" -eq 75 ]; then   # (lockf: held by another)
-        echo "fbx-startx: a desktop is already running (xsession stop ends it)." >&2
+        echo "startx: a desktop is already running (xsession stop ends it)." >&2
         exit 1
     fi
     exit "$rc"
@@ -57,7 +57,7 @@ unset XBUS_SOCKET   # the live desktop serves the usual socket (a test run's is 
 rm -f "/tmp/freebsd-x.sock"
 
 # Emergency Cleanup on Ctrl+C
-trap 'echo "\n=> Shutting down..."; "$SELF_DIR/fbx-stopx"; exit' INT TERM
+trap 'echo "\n=> Shutting down..."; "$SELF_DIR/stopx"; exit' INT TERM
 
 # 0. Make sure the session binaries still resolve their shared libraries.
 # A `pkg upgrade` can bump a system library's soname (e.g. ffmpeg 8->9 moved
@@ -102,7 +102,7 @@ if pgrep -x "Xorg" > /dev/null || pgrep -x "sway" > /dev/null || [ -n "$DISPLAY"
 fi
 
 echo "=> Cleaning up any old instances..."
-"$SELF_DIR/fbx-stopx" 2>/dev/null || true
+"$SELF_DIR/stopx" 2>/dev/null || true
 
 # No xsessiond, no display: say so now rather than after a failed start.
 if [ ! -S /var/run/xsessiond.sock ]; then
@@ -120,10 +120,10 @@ echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
 # The seat is xsessiond (rc.d service; there is no seatd): it hands the
 # compositor its display and input devices, owns the VT (Ctrl+Alt+Fn switches),
 # and gives the console back even if the compositor crashes. If the VT handling
-# misbehaves, XSESSIOND_NATIVE_VT=0 fbx-startx keeps the devices but goes
+# misbehaves, XSESSIOND_NATIVE_VT=0 startx keeps the devices but goes
 # back to the compositor's own keyboard grab. See
 # core/xserver/docs/xsessiond-design.md §16.
-# `xsession restart` (fbx-restartx) ends the compositor with 75: it's started again (with what
+# `xsession restart` (restartx) ends the compositor with 75: it's started again (with what
 # $BUILD_DIR holds now). Anything else ends the session.
 while :; do
 # A socket left by a desktop that died may be there: the wait below is for one made

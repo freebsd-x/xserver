@@ -1,14 +1,14 @@
 #!/bin/sh
-# fbx-hwreport: what FreeBSD-X needs to know about this machine, in one text file
+# hwreport: what FreeBSD-X needs to know about this machine, in one text file
 # to send back after trying the desktop on it. No root needed.
 #
-#   fbx-hwreport [-o FILE]     (default: ~/fbx-hwreport-YYYYmmdd-HHMM.txt)
+#   hwreport [-o FILE]     (default: ~/hwreport-YYYYmmdd-HHMM.txt)
 #
 # It holds no serial numbers, MAC or IP addresses, or the host name. It does
 # hold the machine's maker and model, its devices, and the warnings and errors
 # from the last desktop session's log: look it over before sending it.
 
-OUT="$HOME/fbx-hwreport-$(date +%Y%m%d-%H%M).txt"
+OUT="$HOME/hwreport-$(date +%Y%m%d-%H%M).txt"
 while getopts o: opt; do
     case $opt in
         o) OUT=$OPTARG ;;
@@ -69,7 +69,7 @@ if [ -r "$LOG" ]; then
     grep -aE 'Hardware Probed|Output [0-9]+:|output\(s\) enabled|drawn straight into|copied to the screen|hot-plug' "$LOG" |
         sed 's/\x1b\[[0-9;]*m//g' | sort -u
 else
-    echo "no log at $LOG (start the desktop once with fbx-startx)"
+    echo "no log at $LOG (start the desktop once with startx)"
 fi
 
 section "Input"

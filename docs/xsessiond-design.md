@@ -536,7 +536,7 @@ a real login did not leak. Key gotcha: seatd grabs the compositor's *session* VT
 (the one it is launched from), so the faithful test must launch from the active
 console — a backgrounded launch grabs the wrong VT and reads a false `K_XLATE`.
 
-So the launch config (in `fbx-startx` (core/xserver/session/) and the `freebsdx_env` of `rc.d/freebsdx`;
+So the launch config (in `startx` (core/xserver/session/) and the `freebsdx_env` of `rc.d/freebsdx`;
 both on-disk/untracked like the rest of `rc.d/`) **defaults to the plain
 libseat→seatd path with no broker flag**. `XSESSIOND_USE_BROKER=1` is **opt-in**,
 documented inline in both files as devices-only / leaks-on-console. `seatd` and
@@ -562,7 +562,7 @@ lockout (reboot) with no second way in.
 
 ### Operational: what the default `startx` path needs at boot
 The default path is libseat → **real seatd**, so **seatd must be running** for
-`fbx-startx` to acquire the GPU. `xsessiond` has its own rc.d (`xsessiond_enable`)
+`startx` to acquire the GPU. `xsessiond` has its own rc.d (`xsessiond_enable`)
 and comes back on reboot for auth/session, but **seatd is a separate package daemon**
 — enable it too or `startx` fails to get the display after a reboot:
 ```sh
@@ -641,7 +641,7 @@ Not used in libseat mode (`XSESSIOND_LIBSEAT`): there TakeSeat answers 0.
 1. Install the new daemon: `sudo sh scripts/xsessiond-install.sh` (restarts the
    service; do it with the desktop stopped).
 2. Have a second way in (ssh) before the first try — §14's rule still holds.
-3. Start with `fbx-startx` (`XSESSIOND_NATIVE_VT=0` to opt out). The log should say
+3. Start with `startx` (`XSESSIOND_NATIVE_VT=0` to opt out). The log should say
    `xsessiond owns the VT`; `xsessiond: took VT n` on the daemon side.
 4. Check: no keystroke leak to the console; Ctrl+Alt+F2 shows the text console
    and Ctrl+Alt+F<n> comes back to a repainted desktop with working input;
@@ -666,7 +666,7 @@ apply). What changed:
   for its capabilities instead of checking seatd.
 - **Build / setup:** no libseat dependency anywhere (meson, CI package lists);
   rc.d `freebsdx` requires xsessiond, not seatd; the ISO installs and enables
-  xsessiond; `fbx-startx` stops early if xsessiond isn't running;
+  xsessiond; `startx` stops early if xsessiond isn't running;
   `stagec-libseat.sh` deleted. `xsessiond-install.sh` points out that seatd can
   be turned off — it doesn't do it (seatd may serve something else).
 
@@ -718,7 +718,7 @@ Desktop started with `scripts/startx` on ttyv1 (VT 2), seatd disabled.
 
 The goal, as on Windows and macOS: whoever signs in gets a desktop that *is*
 their account: their processes, their files, their settings, their rights.
-Today it isn't. `fbx-startx` starts `freebsdx` as whoever ran it (the
+Today it isn't. `startx` starts `freebsdx` as whoever ran it (the
 developer's `wheel`), and a sign-in at the greeter only sets `USER` and starts
 the shell in that same process: every person's apps run as `wheel`, can read
 each other's files, and may use every root action.
@@ -789,7 +789,7 @@ exit 75 (xsession restart) → the same user's desktop again, no greeter
   five times running, stops the loop: xsessiond gives the VT back to the text
   console and logs it. Ctrl+Alt+F1 (a getty on ttyv0) is always the way out.
 - **Off switch.** `sysrc xsessiond_desktop=NO; service xsessiond restart`
-  from the console. `fbx-startx` stays as it is, for development.
+  from the console. `startx` stays as it is, for development.
 
 ### Single-user assumptions to clear first
 - `/tmp/freebsdx.sock`, the fallback in 63 places, must not be the place two

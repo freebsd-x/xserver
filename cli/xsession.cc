@@ -1,7 +1,7 @@
 // xsession — stop or restart the FreeBSD-X desktop from a shell.
 //
 //   xsession stop       the desktop shuts down (back to the console)
-//   xsession restart    it shuts down and fbx-startx starts it again, with
+//   xsession restart    it shuts down and startx starts it again, with
 //                          whatever out/ now holds (after a build)
 //   xsession sign-out   as the Start menu's Sign Out: your own desktop ends,
 //                          and the sign-in screen comes back

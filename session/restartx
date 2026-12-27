@@ -1,10 +1,10 @@
 #!/bin/sh
-# fbx-restartx - starts the running FreeBSD-X desktop again, with the programs
-# installed now (after a `sudo meson install`, say). fbx-startx, which started
+# restartx - starts the running FreeBSD-X desktop again, with the programs
+# installed now (after a `sudo meson install`, say). startx, which started
 # it, waits for this and starts it again; the session's apps close.
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 for s in "$SELF_DIR/xsession" /usr/local/bin/xsession "$SELF_DIR/../../../out/xsession"; do
     [ -x "$s" ] && exec "$s" restart
 done
-echo "fbx-restartx: xsession not found" >&2
+echo "restartx: xsession not found" >&2
 exit 1

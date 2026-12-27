@@ -62,7 +62,7 @@ bool mayRegisterShellSurface(int fd, uint32_t id);
 bool shellPopupOpen() noexcept;      // one of the shell's popups (not its taskbar) is open
 bool desktopTakesPresses() noexcept;
 extern int g_exit_code;
-// What it exits with for a GPU that has stopped: fbx-startx starts the desktop
+// What it exits with for a GPU that has stopped: startx starts the desktop
 // again, rendering in software.
 inline constexpr int kSoftwareExitCode = 76;
 extern const char* kSocketPath;
