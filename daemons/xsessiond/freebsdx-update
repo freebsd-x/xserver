@@ -2,7 +2,7 @@
 # Looks for a new version of FreeBSD-X, or installs it, from its own signed
 # repository. xsessiond runs this as root when the desktop asks; it can be run by
 # hand too:
-#   freebsdx-update check | install
+#   freebsdx-update check | install | recovery
 #
 # Only the package freebsd-x, with the libraries it needs, and its drivers
 # (freebsd-x-kmod) where they're installed. Never from another
@@ -13,6 +13,9 @@
 # go back. The newest two are kept. The desktop isn't restarted.
 # When FreeBSD's loader is newer afterwards, so are its copies on the EFI partition, which
 # is what the computer's firmware starts.
+#
+# recovery (check starts it, on its own): the recovery partition gets the same packages, but
+# only once this system has started with them, so that one bad update can't break both.
 #
 # What happened is in /var/run/freebsdx-update (key=value lines), with pkg's own
 # words in /var/log/freebsdx-update.log.
@@ -26,6 +29,8 @@ REPO=FreeBSD-X
 : "${FBX_UPDATE_STATUS:=/var/run/freebsdx-update}" "${FBX_UPDATE_LOG:=/var/log/freebsdx-update.log}"
 : "${FBX_UPDATE_BASE:=}"            # (a test's own: a folder with FreeBSD-base's configuration)
 : "${FBX_UPDATE_EFI:=}" "${FBX_UPDATE_LOADER:=/boot/loader.efi}" "${FBX_UPDATE_PENDING:=/var/db/freebsdx-loader}"
+: "${FBX_UPDATE_RECOVERY:=}" "${FBX_UPDATE_RPKG:=}" "${FBX_UPDATE_BOOTED:=}"     # (a test's own: a folder for the partition, a pkg for it, when this system started)
+: "${FBX_UPDATE_RDONE:=/var/db/freebsdx-recovery-has}" "${FBX_UPDATE_RLOG:=/var/log/freebsdx-recovery.log}"
 umask 022
 export LC_ALL=C ASSUME_ALWAYS_YES=no
 old=""
@@ -36,7 +41,13 @@ SYS_CAN="Security updates for FreeBSD can be installed."
 SYS_DID="Security updates for FreeBSD are installed. Restart the computer to use them."
 
 made=""
-trap 'rm -rf "$FBX_UPDATE_LOG.list" ${made:+"$made"}' EXIT
+rmnt=""        # where the recovery partition is mounted, while it is
+trap 'let_go; rm -rf "$FBX_UPDATE_LOG.list" ${made:+"$made"}' EXIT
+let_go() {
+    [ -n "$rmnt" ] || return 0
+    [ -n "$FBX_UPDATE_RECOVERY" ] || { umount "$rmnt" && rmdir "$rmnt"; } >> "$FBX_UPDATE_LOG" 2>&1     # (never rm: it may still be there)
+    rmnt=""
+}
 
 pkgcmd() { $FBX_UPDATE_PKG "$@"; }
 
@@ -262,9 +273,107 @@ install_new() {
     tidy
 }
 
+# ── The recovery partition ────────────────────────────────────────────────────
+RECOVERY=/dev/gpt/fbx-recovery
+MARK=/etc/freebsdx-recovery          # (on it: it's whole. The boot menu offers nothing without)
+rpkg() { ${FBX_UPDATE_RPKG:-pkg --rootdir "$rmnt"} --repo-conf-dir "$made/conf" -o PKG_CACHEDIR="$made/cache" -o IGNORE_OSVERSION=yes "$@"; }
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$FBX_UPDATE_LOG"; }
+
+# The package as it was fetched, with its signature checked, when this system got it. Never one
+# made of the files here: those have what people changed, passwords among them, and the recovery
+# partition isn't encrypted.
+fetched() {
+    f=$(realpath "$rcache/$1-$2.pkg" 2>/dev/null) && [ "$(pkgcmd query -F "$f" '%n %v' 2>/dev/null)" = "$1 $2" ] && echo "$f"
+}
+
+refresh_recovery() {
+    [ ! -e "$MARK" ] || return 0                                 # (this is Recovery)
+    [ -n "$FBX_UPDATE_RECOVERY" ] || [ -c "$RECOVERY" ] || return 0
+    pkgcmd query '%n %v' | sort > "$made/here"
+    have=$(sha256 -q "$made/here")
+    [ "$(cat "$FBX_UPDATE_RDONE" 2>/dev/null)" != "$have" ] || return 0    # nothing new since the last time
+
+    if [ -n "$FBX_UPDATE_RECOVERY" ]; then rmnt=$FBX_UPDATE_RECOVERY
+    else
+        fsck_ffs -p "$RECOVERY" >> "$FBX_UPDATE_LOG" 2>&1 || { say "The recovery partition needs a repair, so it stays as it is."; return 1; }
+        rmnt=$(mktemp -d /var/run/freebsdx-recovery.XXXXXX) || return 1
+        mount -t ufs -o noatime "$RECOVERY" "$rmnt" >> "$FBX_UPDATE_LOG" 2>&1 || { rmdir "$rmnt"; rmnt=""; return 1; }
+    fi
+    # Without the mark it never was whole, unless this was stopped halfway the last time.
+    [ -e "$rmnt$MARK" ] || [ -e "$FBX_UPDATE_RDONE.half" ] || { say "The recovery partition isn't whole; left alone."; return 1; }
+
+    # What's older there than here, and what those need that isn't there.
+    mkdir -p "$made/conf" "$made/repo" "$made/cache"
+    rpkg query '%n %v' | sort > "$made/there"
+    awk 'NR == FNR { v[$1] = $2; next } ($1 in v) && v[$1] != $2 { print $1, $2, v[$1] }' "$made/here" "$made/there" > "$made/differ"
+    booted=${FBX_UPDATE_BOOTED:-$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\).*/\1/')}
+    rcache=$(pkgcmd config PKG_CACHEDIR)
+    : > "$made/todo"
+    while read -r n v new_v; do
+        [ "$(pkgcmd version -t "$new_v" "$v")" = ">" ] && echo "$n" >> "$made/todo"
+    done < "$made/differ"
+    if [ ! -s "$made/todo" ] && [ ! -e "$FBX_UPDATE_RDONE.half" ]; then echo "$have" > "$FBX_UPDATE_RDONE"; return 0; fi
+    size=0 : > "$made/names"
+    while [ -s "$made/todo" ]; do
+        : > "$made/more"
+        while read -r n; do
+            ! grep -qxF "$n" "$made/names" || continue
+            echo "$n" >> "$made/names"
+            v=$(pkgcmd query %v "$n")
+            [ "$(pkgcmd query %t "$n")" -lt "$booted" ] || { say "Waits until this system has started with $n $v."; return 0; }
+            f=$(fetched "$n" "$v") || { say "$n $v isn't among the fetched packages any more, so the recovery partition waits for the next update."; return 0; }
+            ln "$f" "$made/repo/" 2>/dev/null || cp "$f" "$made/repo/" || return 1
+            size=$((size + $(pkgcmd query -F "$f" %sb)))
+            for d in $(pkgcmd query -F "$f" %dn); do
+                grep -q "^$d " "$made/there" || echo "$d"
+            done >> "$made/more"
+        done < "$made/todo"
+        mv "$made/more" "$made/todo"
+    done
+
+    free=$(($(df -k "$rmnt" | awk 'NR == 2 { print $4 }') * 1024))
+    [ "$free" -gt $((size + 100000000)) ] || { say "There's no room on the recovery partition ($size bytes to install, $free free)."; return 1; }
+    pkg repo "$made/repo" >> "$FBX_UPDATE_LOG" 2>&1 || return 1
+    echo "Fetched: { url: \"file://$made/repo\", enabled: yes }" > "$made/conf/fetched.conf"
+    rpkg update -f >> "$FBX_UPDATE_LOG" 2>&1 || return 1
+    if [ -s "$made/names" ]; then
+        plan=$(rpkg install -n -U $(cat "$made/names") 2>&1)
+        echo "$plan" >> "$FBX_UPDATE_LOG"
+        ! echo "$plan" | grep -q REMOVED || { say "It would remove other packages, so the recovery partition stays as it is."; return 1; }
+    fi
+
+    # From here on it isn't whole, and not offered, until it is again.
+    : > "$FBX_UPDATE_RDONE.half" && rm -f "$rmnt$MARK" && sync || return 1
+    [ ! -s "$made/names" ] || rpkg install -y -U $(cat "$made/names") >> "$FBX_UPDATE_LOG" 2>&1
+    while read -r n; do
+        [ "$(rpkg query %v "$n")" = "$(pkgcmd query %v "$n")" ] || { say "$n couldn't be installed on the recovery partition; tried again another day."; return 1; }
+    done < "$made/names"
+    for n in "$NAME" "$DRIVERS" FreeBSD-kernel-generic; do
+        ! rpkg query %n "$n" > /dev/null 2>&1 || rpkg check -s -q "$n" >> "$FBX_UPDATE_LOG" 2>&1 || { say "$n isn't whole on the recovery partition; tried again another day."; return 1; }
+    done
+    sync
+    : > "$rmnt$MARK" && sync || return 1
+    rm -f "$FBX_UPDATE_RDONE.half"
+    echo "$have" > "$FBX_UPDATE_RDONE"
+    say "The recovery partition has the same versions now:$(tr '\n' ' ' < "$made/names" | sed 's/^/ /; s/ $//')"
+}
+
+# Beside the rest, and out of the way: it can take minutes.
+recovery_later() {
+    [ -z "$FBX_UPDATE_RECOVERY" ] && [ -c "$RECOVERY" ] && [ ! -e "$MARK" ] || return 0
+    daemon -f nice -n 15 lockf -s -t 0 /var/run/freebsdx-recovery.lock "$0" recovery
+}
+
+if [ "${1:-}" = recovery ]; then
+    FBX_UPDATE_LOG=$FBX_UPDATE_RLOG
+    made=$(mktemp -d "${TMPDIR:-/var/tmp}/freebsdx-recovery.XXXXXX") || exit 1
+    refresh_recovery
+    exit
+fi
+
 : > "$FBX_UPDATE_LOG" || exit 1
 case ${1:-} in
-check)   check ;;
+check)   check; recovery_later ;;
 install) install_new ;;
 *)       sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
