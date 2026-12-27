@@ -47,7 +47,7 @@ std::optional<shared::AppSandboxConsentRequest> first() {
 }
 
 void show(const shared::AppSandboxConsentRequest& req) {
-    LOG_INFO("Consent: asking whether {} may use capability {}", req.identifier_, req.permission_);
+    LOG_INFO("Consent: asking whether {} may use capability {}", std::string_view(req.identifier_, ::strnlen(req.identifier_, sizeof(req.identifier_))), req.permission_);
     svc::broadcast("com.freebsdx.AppSandbox",
                    static_cast<uint32_t>(shared::AppSandboxOpcode::ConsentRequested), &req);
 }

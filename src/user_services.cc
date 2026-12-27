@@ -501,7 +501,7 @@ void EnvVarsService::handleMessage(const shared::XBusMessage& msg,
             LOG_WARN("EnvVarsService: {} is set by the shell; not overridable", req.key_);
             refused({"The desktop sets {0} itself.", req.key_});
         } else if (!shared::userenv::set(vars, req.key_, req.value_)) {
-            LOG_WARN("EnvVarsService: invalid variable '{}'", req.key_);
+            LOG_WARN("EnvVarsService: invalid variable '{}'", std::string_view(req.key_, ::strnlen(req.key_, sizeof(req.key_))));
             refused(shared::userenv::validKey(req.key_) ? "Its value can only be one line."
                                                         : "Its name can have only A to Z, numbers and _, and not begin with a number.");
         } else if (!(ok = writeUserEnv(vars))) {

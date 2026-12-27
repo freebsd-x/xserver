@@ -230,7 +230,7 @@ void TextReplacementService::handleMessage(const shared::XBusMessage& msg,
         req.phrase_[sizeof(req.phrase_) - 1]     = '\0';
         bool ok = false;
         if (!shared::textreplace::validShortcut(req.shortcut_) || !shared::textreplace::validPhrase(req.phrase_)) {
-            LOG_WARN("TextReplacementService: invalid shortcut '{}'", req.shortcut_);
+            LOG_WARN("TextReplacementService: invalid shortcut '{}'", std::string_view(req.shortcut_, ::strnlen(req.shortcut_, sizeof(req.shortcut_))));
             tellUser("System", "The text wasn't added", "What's typed can't have a space in it, and each is one line.");
         } else {
             auto entries = readReplacements();
