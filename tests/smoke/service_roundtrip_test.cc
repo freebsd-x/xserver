@@ -39,14 +39,12 @@
 #include "xserver/shortcuts.h"
 #include "xserver/mime_service.h"
 #include "xserver/opt_storage_service.h"
-#include "xserver/trusted_devices_service.h"
 #include "xserver/default_apps_service.h"
 #include "xserver/keyboard_shortcuts_service.h"
 #include "xserver/lock_service.h"
 #include "xserver/battery_health_service.h"
 #include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
-#include "xserver/battery_drain_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
 #include "xserver/adblock_apply.h"
@@ -71,7 +69,6 @@
 #include "xserver/clipboard_history_service.h"
 #include "xserver/gamemode_service.h"
 #include "xserver/timezone_service.h"
-#include "xserver/disk_usage_service.h"
 #include "xserver/thermal_service.h"
 #include "xserver/cursor_size_service.h"
 #include "xserver/screen_timeout_service.h"
@@ -85,11 +82,9 @@
 #include "xserver/privacy_service.h"
 #include "xserver/camera_service.h"
 #include "xserver/focus_mode_service.h"
-#include "xserver/auto_brightness_service.h"
 #include "xserver/refresh_rate_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
-#include "xserver/update_channel_service.h"
 #include "xserver/config_service.h"
 #include <fstream>
 #include <filesystem>
@@ -954,30 +949,6 @@ TEST_F(ServiceRoundtrip, KeymapRejectsBogusLayout) {
     EXPECT_EQ(ConfigService::get("keymap.layout", ""), "de");   // unchanged
 }
 
-// ── BatteryDrain: ListDrain returns a CPU-share-ranked page from real procs ───
-
-TEST_F(ServiceRoundtrip, BatteryDrainListFraming) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.BatteryDrain",
-                              static_cast<uint32_t>(BatteryDrainOpcode::ListDrain),
-                              0x6e000001, &page, sizeof(page));
-    BatteryDrainService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.BatteryDrain",
-                                static_cast<uint32_t>(BatteryDrainOpcode::ListDrain), 0x6e000001);
-    BatteryDrainPage dp{};
-    std::memcpy(&dp, rep.payload_, sizeof(dp));
-    EXPECT_EQ(dp.page_, 0u);
-    EXPECT_LE(dp.count_, 3u);
-    for (uint32_t i = 0; i < dp.count_; ++i) {
-        EXPECT_NE(dp.entries_[i].app_name_[0], '\0');   // every drainer is named
-        EXPECT_LE(dp.entries_[i].energy_pct_, 100u);
-        EXPECT_LE(dp.entries_[i].impact_, 2u);          // Low/Medium/High
-    }
-    if (dp.count_ >= 2)                                  // ranked by energy desc
-        EXPECT_GE(dp.entries_[0].energy_pct_, dp.entries_[1].energy_pct_);
-}
-
 // ── FramePerf: publish()ed frames surface through GetStats ────────────────────
 
 TEST_F(ServiceRoundtrip, FramePerfReflectsPublishedFrames) {
@@ -1568,40 +1539,6 @@ TEST_F(ServiceRoundtrip, TimezoneRejectsBogusZone) {
     EXPECT_STRNE(st.tz_name_, "../etc/passwd") << "path-traversal zone must be rejected";
 }
 
-// ── DiskUsage: scan a temp tree, then page the results ────────────────────────
-
-TEST_F(ServiceRoundtrip, DiskUsageScanSortsBySizeAndPages) {
-    namespace fs = std::filesystem;
-    fs::path root = fs::temp_directory_path() / ("fbxdu_" + std::to_string(::getpid()));
-    fs::remove_all(root);
-    fs::create_directories(root / "sub");
-    std::ofstream(root / "big")       << std::string(4000, 'x');   // 4000-byte file
-    std::ofstream(root / "sub" / "s") << std::string(100,  'y');   // 100 bytes under sub/
-
-    DiskUsageService::scanNow(root.string());
-    EXPECT_EQ(DiskUsageService::resultCount(), 2u) << "immediate children: file 'big' + dir 'sub'";
-
-    uint32_t page = 0;
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.DiskUsage",
-                              static_cast<uint32_t>(DiskUsageOpcode::GetResults), 0xD5000001,
-                              &page, sizeof(page));
-    DiskUsageService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.DiskUsage",
-                                static_cast<uint32_t>(DiskUsageOpcode::GetResults), 0xD5000001);
-    DiskUsagePage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    EXPECT_EQ(pg.total_, 2u);
-    EXPECT_EQ(pg.count_, 2u);
-    EXPECT_EQ(pg.has_more_, 0u);
-    ASSERT_GE(pg.count_, 2u);
-    EXPECT_GT(pg.entries_[0].size_bytes_, pg.entries_[1].size_bytes_) << "sorted largest-first";
-    EXPECT_GE(pg.entries_[0].size_bytes_, 4000u);
-    EXPECT_EQ(pg.entries_[0].pct_of_total_, 97u);   // 4000 / 4100 = 97%
-
-    fs::remove_all(root);
-}
-
 // ── Thermal: zone framing (real sysctl sensors when present) ──────────────────
 
 TEST_F(ServiceRoundtrip, ThermalGetZonesFraming) {
@@ -2102,7 +2039,7 @@ TEST_F(ServiceRoundtrip, PrivacyBlockDeniesCameraOpen) {
     CameraService::closeDevice();
 }
 
-// ── FocusMode / AutoBrightness / RefreshRate ──────────────────────────────────
+// ── FocusMode / RefreshRate ──────────────────────────────────
 
 TEST_F(ServiceRoundtrip, FocusModeStartStopRoundTrip) {
     FocusStartRequest req{}; req.duration_secs_ = 1500; req.category_ = 0;   // 25 min, Work
@@ -2144,20 +2081,6 @@ TEST_F(ServiceRoundtrip, FocusModeExpiredSessionAutoClears) {
     ConfigService::set("focus.end_ts", "1");   // 1970 — long past
     auto st = FocusModeService::currentState();
     EXPECT_EQ(st.active_, 0u) << "a timed session past its end auto-expires";
-}
-
-TEST_F(ServiceRoundtrip, AutoBrightnessToggleAndNoSensor) {
-    AutoBrightnessRequest req{}; req.enabled_ = 1;
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.AutoBrightness",
-                              static_cast<uint32_t>(AutoBrightnessOpcode::SetEnabled), 0x41000001,
-                              &req, sizeof(req));
-    AutoBrightnessService::handleMessage(set, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.AutoBrightness",
-                                static_cast<uint32_t>(AutoBrightnessOpcode::SetEnabled), 0x41000001);
-    AutoBrightnessState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.enabled_, 1u);
-    EXPECT_EQ(st.lux_, UINT32_MAX) << "no ambient-light sensor";
 }
 
 TEST_F(ServiceRoundtrip, RefreshRateReportsSupportedAndRejectsUnsupported) {
@@ -2360,27 +2283,6 @@ TEST_F(ServiceRoundtrip, A11ySettingsPerFieldSettersAndNameFits) {
     AccessibilityQuickSettings st{}; std::memcpy(&st, rep.payload_, sizeof(st));
     EXPECT_FLOAT_EQ(st.cursor_scale_, 3.0f) << "cursor scale clamped to 3.0";
     EXPECT_EQ(st.high_contrast_, 1u);
-}
-
-// ── UpdateChannel ─────────────────────────────────────
-
-TEST_F(ServiceRoundtrip, UpdateChannelSetThenGet) {
-    UpdateChannelRequest req{}; req.channel_ = 1;   // Beta
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.UpdateChannel",
-                              static_cast<uint32_t>(UpdateChannelOpcode::SetChannel), 0x55000201,
-                              &req, sizeof(req));
-    UpdateChannelService::handleMessage(set, p.svc);   // broadcast only
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.UpdateChannel",
-                              static_cast<uint32_t>(UpdateChannelOpcode::GetChannel), 0x55000202);
-    UpdateChannelService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.UpdateChannel",
-                                static_cast<uint32_t>(UpdateChannelOpcode::GetChannel), 0x55000202);
-    UpdateChannelState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.channel_, 1u);
-    EXPECT_STREQ(st.channel_name_, "Beta");
 }
 
 // ── Per-user services (CronJobs/SshKeys/Captures/EnvVars) ─────────────────────
@@ -3714,20 +3616,6 @@ TEST_F(ServiceRoundtrip, DefaultAppsFollowMimeHandlersAndCycleAll) {
         seen.insert(find("Text Editor"));
     }
     EXPECT_EQ(seen, (std::set<std::string>{"Notes", "TextEditor", "Viewer"}));   // visits every handler
-}
-
-TEST_F(ServiceRoundtrip, TrustedDevicesNoLongerInvented) {
-    auto p = makePipe();
-    uint32_t page = 0;
-    XBusMessage req = makeReq("com.freebsdx.TrustedDevices", static_cast<uint32_t>(TrustedDeviceOpcode::ListDevices),
-                              0x54000001, &page, sizeof(page));
-    TrustedDevicesService::ProcessMessage(p.svc, req);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.TrustedDevices",
-                                static_cast<uint32_t>(TrustedDeviceOpcode::ListDevices), 0x54000001);
-    TrustedDevicePage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
-    EXPECT_EQ(pg.valid_, pg.total_ > 0 ? 1u : 0u);
-    EXPECT_EQ(std::string(pg.device_name_).find("iPhone"), std::string::npos);
 }
 
 TEST_F(ServiceRoundtrip, OptStorageMeasuresAndClearsOnlyOldCacheFiles) {

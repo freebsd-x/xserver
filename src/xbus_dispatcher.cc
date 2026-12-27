@@ -65,11 +65,9 @@
 #include "xserver/session_service.h"
 #include "shared/event_log.h"
 #include "xserver/netconn_service.h"
-#include "xserver/netstat_service.h"
 #include "xserver/mounted_vol_service.h"
 #include "xserver/process_service.h"
 #include "xserver/syslog_service.h"
-#include "xserver/packages_service.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/install_service.h"
 #include "xserver/recovery_service.h"
@@ -88,7 +86,6 @@
 #include "xserver/battery_health_service.h"
 #include "xserver/gpu_monitor_service.h"
 #include "xserver/frame_perf_service.h"
-#include "xserver/battery_drain_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
 #include "xserver/location_service.h"
@@ -108,7 +105,6 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/gps_service.h"
 #include "xserver/timezone_service.h"
-#include "xserver/disk_usage_service.h"
 #include "xserver/thermal_service.h"
 #include "xserver/cursor_size_service.h"
 #include "xserver/screen_timeout_service.h"
@@ -119,12 +115,9 @@
 #include "xserver/system_sounds_service.h"
 #include "xserver/privacy_service.h"
 #include "xserver/focus_mode_service.h"
-#include "xserver/auto_brightness_service.h"
 #include "xserver/refresh_rate_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
-#include "xserver/update_channel_service.h"
-#include "xserver/dns_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/savedwifi_service.h"
 #include "xserver/wol_service.h"
@@ -138,10 +131,7 @@
 #include "xserver/font_manager_service.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/mono_audio_service.h"
-#include "xserver/true_tone_service.h"
 #include "xserver/opt_storage_service.h"
-#include "xserver/stage_manager_service.h"
-#include "xserver/trusted_devices_service.h"
 #include "xserver/login_items_service.h"
 #include "xserver/default_apps_service.h"
 #include "xserver/keyboard_shortcuts_service.h"
@@ -1636,10 +1626,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         onWorker(&NetConnService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Netstat") == 0) {
-        onWorker(&NetstatService::handleMessage, *msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MountedVolumes") == 0) {
         MountedVolService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1650,10 +1636,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SysLog") == 0) {
         syslog_worker.post([m = *msg, client] { SysLogService::handleMessage(m, client); });
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Packages") == 0) {
-        PackagesService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Usb") == 0) {
@@ -1725,10 +1707,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.FramePerf") == 0) {
         FramePerfService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.BatteryDrain") == 0) {
-        BatteryDrainService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Keymap") == 0) {
@@ -1809,10 +1787,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         TimezoneService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.DiskUsage") == 0) {
-        DiskUsageService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Thermal") == 0) {
         ThermalService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1855,10 +1829,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         FocusModeService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.AutoBrightness") == 0) {
-        AutoBrightnessService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.RefreshRate") == 0) {
         RefreshRateService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1873,14 +1843,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.A11yPanel") == 0) {
         A11ySettingsService::handlePanelMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.UpdateChannel") == 0) {
-        UpdateChannelService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.DNS") == 0) {
-        DnsService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Proxy") == 0) {
@@ -2005,17 +1967,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MonoAudio") == 0) {
         MonoAudioService::ProcessMessage(client, *msg);
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.TrueTone") == 0) {
-        TrueToneService::ProcessMessage(client, *msg);
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.OptStorage") == 0) {
         OptStorageService::ProcessMessage(client, *msg);
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.StageManager") == 0) {
-        StageManagerService::ProcessMessage(client, *msg);
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.TrustedDevices") == 0) {
-        TrustedDevicesService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.LoginItems") == 0) {
         // Shell-only: it decides what runs at login.

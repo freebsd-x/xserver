@@ -25,19 +25,19 @@ inline constexpr std::string_view kPrefix = "com.freebsdx.";
 // Services only the shell may call: they change the system or reach the root
 // broker.
 inline constexpr std::string_view kShellOnly[] = {
-        "AirplaneMode", "AppSandbox", "AutoBrightness", "BatteryDrain",
+        "AirplaneMode", "AppSandbox",
         "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter", "CursorSize",
-        "DNS", "DiskUsage", "DisplayArrange", "DisplayScale", "DnsConfig",
+        "DisplayArrange", "DisplayScale", "DnsConfig",
         "DoNotDisturb", "Energy", "Firewall", "FocusMode", "FramePerf",
         "GameMode", "Gesture", "GpuMonitor", "GpuStats", "KeyboardBacklight", "Keychain",
         "Keymap", "License", "Location", "LocationServices", "Login",
-        "MonoAudio", "MountedVolumes", "NetConns", "Netstat",
-        "OptStorage", "Packages", "PkgUpdates", "Pointer", "Privacy",
+        "MonoAudio", "MountedVolumes", "NetConns",
+        "OptStorage", "PkgUpdates", "Pointer", "Privacy",
         "Proxy", "ReduceMotion", "RefreshRate", "SavedWifi",
         "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
-        "StageManager", "SysLog", "SystemSounds",
-        "Thermal", "Touchpad", "Tray", "TrueTone",
-        "TrustedDevices", "UpdateChannel", "Usb", "UsbDevice", "UsbDevices", "VirtualKeyboard",
+        "SysLog", "SystemSounds",
+        "Thermal", "Touchpad", "Tray",
+        "Usb", "UsbDevice", "UsbDevices", "VirtualKeyboard",
         "WakeLock", "WakeOnLan",
 };
 
