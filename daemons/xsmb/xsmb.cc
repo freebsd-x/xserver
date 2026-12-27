@@ -96,6 +96,8 @@ public:
     // it's a connection of its own, and nothing's done after it.)
     int folders(const shares::SignIn& in, std::vector<std::string>& out) {
         if (const int e = start(in)) return e;
+        const rlimit none{0, 0};
+        (void)::setrlimit(RLIMIT_NPROC, &none);                  // (it starts nothing)
         g_who = &in;
         errno = 0;
         SMBCFILE* d = smbc_getFunctionOpendir(c_)(c_, at("").c_str());
