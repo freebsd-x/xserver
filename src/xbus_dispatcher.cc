@@ -386,6 +386,7 @@ static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists 
 static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings a pool in, and checks a password
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 static SerialWorker& packages_worker  = *new SerialWorker;   // pkg, and the root service (110 ms)
+static SerialWorker& mixer_worker     = *new SerialWorker;   // the volume, read from the sound chip's mixer (0.4 s)
 // Every app's folder read, or a small file saved: that waits for the disk (0.5 s on a busy one).
 static SerialWorker& files_worker     = *new SerialWorker;
 
@@ -920,6 +921,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 std::memcpy(resp.payload_, &pg, sizeof(pg));
             }
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::GetVolume)) {
+            // Opening the mixer waits for the sound chip, up to 0.4 s in daily use.
+            mixer_worker.post([m = *msg, client] {
+                UniqueFd none;
+                AudioService::getInstance().ProcessMessage(client, m, none);
+            });
         } else {
             AudioService::getInstance().ProcessMessage(client, *msg, fd_opt);
         }

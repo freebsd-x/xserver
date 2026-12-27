@@ -101,6 +101,8 @@ private:
     int      dsp_fd_{-1};
     uint32_t dsp_sample_rate_{44100};
     std::atomic<bool> running_{false};
+    std::mutex        init_mutex_;                       // starting and stopping; before clients_mutex_
+    bool              told_of_inputs_ = false;           // guarded by init_mutex_
     std::thread audio_thread_;
 
     std::atomic<int>  master_vol_{80}; // 0-100, mirrors /dev/mixer

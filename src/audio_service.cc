@@ -40,14 +40,15 @@ AudioService::~AudioService() noexcept {
 int AudioService::readMixerVolume() noexcept {
     // Muted, the mixer reads 0: the level to come back to is the one kept.
     if (silent_ || muted_.load()) return master_vol_.load();
+    int before = master_vol_.load();
     int fd = ::open("/dev/mixer", O_RDONLY);
-    if (fd < 0) return master_vol_.load();
+    if (fd < 0) return before;
     int vol = 0;
     ::ioctl(fd, SOUND_MIXER_READ_VOLUME, &vol);
     ::close(fd);
     int level = vol & 0xFF; // left channel, 0-100
-    master_vol_.store(level);
-    return level;
+    // (Read on a thread of its own: a level set meanwhile stays, it's the newer one.)
+    return master_vol_.compare_exchange_strong(before, level) ? level : before;
 }
 
 void AudioService::writeMixerVolume(int level) noexcept {
@@ -62,15 +63,24 @@ void AudioService::writeMixerVolume(int level) noexcept {
 // ── DSP init / shutdown ───────────────────────────────────────────────────────
 
 bool AudioService::init() noexcept {
-    mic::onChanged([this] { broadcastVolumeChanged(); });   // (inputs came, went, or were chosen: Settings follows)
+    // The first request starts it, on the desktop's loop or on the volume's worker: one of
+    // them does, and the other waits for it.
+    std::lock_guard<std::mutex> starting(init_mutex_);
+    if (!told_of_inputs_) mic::onChanged([this] { broadcastVolumeChanged(); });   // (inputs came, went, or were chosen: Settings follows)
+    told_of_inputs_ = true;
     if (running_) return true;
 
-    dsp_fd_ = ::open(silent_ ? "/dev/null" : default_sink_path_.c_str(), O_WRONLY | O_NONBLOCK);
+    std::string sink;
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex_);
+        sink = default_sink_path_;
+    }
+    dsp_fd_ = ::open(silent_ ? "/dev/null" : sink.c_str(), O_WRONLY | O_NONBLOCK);
     if (dsp_fd_ < 0) {
         // Asked again with every request (the taskbar's, each second), as a USB sound
         // card may come; said once, not each time.
-        if (std::exchange(no_device_said_, default_sink_path_) != default_sink_path_)
-            std::cerr << "[AudioService] No sound: cannot open " << default_sink_path_ << " ("
+        if (std::exchange(no_device_said_, sink) != sink)
+            std::cerr << "[AudioService] No sound: cannot open " << sink << " ("
                       << std::strerror(errno) << ")\n";
         return false;
     }
@@ -90,7 +100,7 @@ bool AudioService::init() noexcept {
     master_vol_.store(readMixerVolume());
 
     // (Silent, as a test's compositor is: into /dev/null, which the log says, not the card.)
-    std::cout << "[AudioService] Initialized OSS on " << (silent_ ? std::string("/dev/null (silent)") : default_sink_path_)
+    std::cout << "[AudioService] Initialized OSS on " << (silent_ ? std::string("/dev/null (silent)") : sink)
               << " (" << speed << "Hz, " << channels << " ch). Master vol: "
               << master_vol_.load() << "%\n";
 
@@ -102,6 +112,7 @@ bool AudioService::init() noexcept {
 void AudioService::shutdown() noexcept {
     bluetoothaudio::stopAll();
     mic::stopAll();
+    std::lock_guard<std::mutex> starting(init_mutex_);
     if (!running_) return;
     running_ = false;
     if (audio_thread_.joinable()) audio_thread_.join();
@@ -604,8 +615,10 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         AudioVolumeState vs{};
         vs.volume_ = static_cast<uint32_t>(readMixerVolume());
         vs.muted_  = muted_.load() ? 1u : 0u;
-        std::strncpy(vs.sink_path_, default_sink_path_.c_str(),
-                     sizeof(vs.sink_path_) - 1);
+        {
+            std::lock_guard<std::mutex> lock(clients_mutex_);
+            std::strncpy(vs.sink_path_, default_sink_path_.c_str(), sizeof(vs.sink_path_) - 1);
+        }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &vs, sizeof(vs));
         (void)client->sendMessage(

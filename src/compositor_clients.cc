@@ -235,6 +235,9 @@ void acceptClient(CompositorContext& c) {
                     std::cerr << "[xserver] slow XBus handler: " << std::string(m->service_name_, strnlen(m->service_name_, sizeof(m->service_name_)))
                               << " op " << m->opcode_ << " took " << ms << " ms ";
                     if (only_busy) std::cerr << "(the processor was busy: " << own << " ms its own)\n";
+                    // (Short of memory, what it touches is read back from disk: not its fault.)
+                    else if (const long pages = after.ru_majflt - before.ru_majflt; pages > 0)
+                        std::cerr << "(blocks the desktop; " << pages << " pages read from disk)\n";
                     else           std::cerr << "(blocks the desktop)\n";
                 }
             }
