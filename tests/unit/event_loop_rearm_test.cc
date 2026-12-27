@@ -5,6 +5,7 @@
 // starts it again. (The kernel's loss itself needs a real suspend; this checks
 // that re-arming counts every timer and leaves them firing at their intervals.)
 #include "xserver/event_loop.h"
+#include "xserver/loop_watch.h"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <thread>
@@ -42,6 +43,32 @@ TEST(EventLoopRearm, EveryTimerStartsAgainAndKeepsFiring) {
     EXPECT_EQ(fast, 20);
     EXPECT_EQ(slow, 0);   // (still its own interval: 1 s, not the 5 ms one's)
     EXPECT_LT(took, std::chrono::milliseconds(900));
+}
+
+// A desktop that stood still says so, once in a while, and what it was at.
+TEST(LoopWatchTest, SaysWhatItStoodStillFor) {
+    using ms = LoopWatch::ms;
+    const LoopWatch::Clock::time_point t{std::chrono::hours(1)};
+    LoopWatch w;
+    EXPECT_FALSE(w.did("timer", 1, t, t + ms(249), ms(9)));
+    EXPECT_EQ("the desktop stood still for 580 ms: descriptor 23, working for 3 ms of it", w.did("descriptor", 23, t, t + ms(580), ms(3)));
+    EXPECT_FALSE(w.did("timer", 1, t + ms(600), t + ms(900), ms(300)));        // (not a line each time)
+    EXPECT_FALSE(w.woke(t + ms(10900), t + ms(10920), ms(16)));                // (on time)
+    EXPECT_EQ("the desktop stood still for 284 ms: its turn on the processor came late (and 1 more since the last line)",
+              w.woke(t + ms(11000), t + ms(11300), ms(16)));
+    EXPECT_FALSE(w.woke(t + ms(30000), t + ms(90000), ms(16)));                // (the computer slept)
+}
+
+TEST(LoopWatchTest, TheLoopTellsItsLog) {
+    auto created = EventLoop::create();
+    ASSERT_TRUE(created.has_value());
+    EventLoop& loop = **created;
+    ASSERT_TRUE(loop.addTimer(7, 5, [&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); loop.stop(); }).has_value());
+    testing::internal::CaptureStderr();
+    loop.run();
+    const std::string said = testing::internal::GetCapturedStderr();
+    EXPECT_NE(std::string::npos, said.find("[loop] the desktop stood still for 3")) << said;
+    EXPECT_NE(std::string::npos, said.find("timer 7, working for")) << said;
 }
 
 }  // namespace

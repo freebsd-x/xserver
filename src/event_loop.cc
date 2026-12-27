@@ -1,5 +1,8 @@
 #include "xserver/event_loop.h"
+#include "xserver/loop_watch.h"
+#include <algorithm>
 #include <iostream>
+#include <time.h>
 #include <unistd.h>
 #include <cerrno>
 
@@ -80,8 +83,20 @@ void EventLoop::run() noexcept {
     constexpr int MAX_EVENTS = 32;
     struct kevent events[MAX_EVENTS];
 
+    LoopWatch watch;
+    const auto log = [](const std::optional<std::string>& s) { if (s) std::cerr << "[loop] " << *s << "\n"; };
+    const auto worked = [] {
+        timespec t{};
+        (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+        return std::chrono::duration_cast<LoopWatch::ms>(std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec));
+    };
     while (!stopped_) {
+        const auto slept = LoopWatch::Clock::now();
         int num_events = kevent(kq_.get(), nullptr, 0, events, MAX_EVENTS, nullptr);
+        auto from = LoopWatch::Clock::now();
+        if (!timer_intervals_.empty())
+            log(watch.woke(slept, from, LoopWatch::ms(std::ranges::min_element(timer_intervals_, {}, [](const auto& t) { return t.second; })->second)));
+        auto own = worked();                                     // (what short ones before a long one worked is in it too)
         if (num_events == -1) {
             if (errno == EINTR) continue;
             std::cerr << "[xserver] kevent wait failed\n";
@@ -113,6 +128,13 @@ void EventLoop::run() noexcept {
                     cb();
                 }
             }
+            const auto now = LoopWatch::Clock::now();
+            if (now - from >= LoopWatch::kStill) {
+                const auto all = worked();
+                log(watch.did(events[i].filter == EVFILT_TIMER ? "timer" : "descriptor", static_cast<long>(events[i].ident), from, now, all - own));
+                own = all;
+            }
+            from = now;
         }
     }
 }
