@@ -5,6 +5,7 @@
 #include "xserver/mini_json.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/app_manager_service.h"
+#include "xserver/data_helper.h"
 #include "xserver/app_settings.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -214,6 +215,7 @@ int AppManagerService::wipe(const std::string& id) noexcept {
     namespace appdata = fbx::shared::appdata;
     if (!appdata::fits(id) || id == appdata::kDesktop) return -EINVAL;
     closeApp(id);
+    (void)DataHelper::flush(3000);
     (void)safestore::flush(3000);                  // (nothing of it still to be written after)
     std::error_code ec;
     fs::remove_all(appdata::dirOf(id, false), ec);

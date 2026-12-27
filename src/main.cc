@@ -98,7 +98,7 @@
 #include "xserver/locale_service.h"
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
-#include "xserver/notes_service.h"
+#include "xserver/data_helper.h"
 #include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
@@ -962,7 +962,8 @@ int main(int argc, char** argv) {
     setUserAppsDir([] { return AppManagerService::appsDir(); });
     // What the services keep of an app in memory, read again once its data's deleted
     // (Settings > Apps > Reset, or uninstalled with its data).
-    AppManagerService::onReset("com.freebsdx.notes", [] { NotesService::init(); });
+    DataHelper::init(loop.get());
+    AppManagerService::onReset("com.freebsdx.notes", [] { DataHelper::reread("com.freebsdx.notes"); });
     AppManagerService::onReset("com.freebsdx.calendar", [] { CalendarService::init(); });
     AppManagerService::onReset("com.freebsdx.contacts", [] { ContactsService::init(); });
     AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
@@ -1118,7 +1119,6 @@ int main(int argc, char** argv) {
     ClockService::init();
     NotificationService::init();
     KeychainService::init();
-    NotesService::init();
     WebDataService::init();
     MediaPlayerService::init();
     WeatherService::init();
@@ -1634,6 +1634,7 @@ int main(int argc, char** argv) {
         ClockService::tick();
         CalendarService::pollReminders();
         RefreshRateService::poll();     // one nobody kept goes back
+        DataHelper::tick();
         PrintService::poll();           // how printing went
         NotificationService::sayTold(); // what couldn't be done
     });
@@ -1871,7 +1872,8 @@ int main(int argc, char** argv) {
     loop->run();
     window_stack.tellPlaces();   // (those open now were never closed)
     FilesService::stopAll();     // no copy is left half done
-    if (!safestore::flush(3000)) LOG_ERROR("Some changes to notes, events or contacts aren't saved");
+    const bool notes = DataHelper::flush(3000);
+    if (!safestore::flush(3000) || !notes) LOG_ERROR("Some changes to notes, events or contacts aren't saved");
     if (socketclaim::stillMine(kSocketPath, g_socket_mine)) unlink(kSocketPath);   // (not another's made since)
 
     // Bring the console keyboard back FIRST (before the GPU/seat teardown) so the

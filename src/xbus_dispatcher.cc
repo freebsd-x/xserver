@@ -118,7 +118,7 @@
 #include "xserver/wol_service.h"
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
-#include "xserver/notes_service.h"
+#include "xserver/data_helper.h"
 #include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
@@ -1812,7 +1812,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Notes") == 0) {
-        NotesService::handleMessage(*msg, client, fd_opt.get());
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.WebData") == 0) {

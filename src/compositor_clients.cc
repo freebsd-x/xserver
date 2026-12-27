@@ -88,7 +88,6 @@
 #include "xserver/locale_service.h"
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
-#include "xserver/notes_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
