@@ -77,6 +77,14 @@ int EventLoop::rearmTimers() noexcept {
     return n;
 }
 
+void EventLoop::setInterval(int id, int interval_ms) noexcept {
+    const auto it = timer_intervals_.find(id);
+    if (it == timer_intervals_.end() || it->second == interval_ms) return;
+    struct kevent change;
+    EV_SET(&change, id, EVFILT_TIMER, EV_ADD | EV_ENABLE, 0, interval_ms, nullptr);
+    if (kevent(kq_.get(), &change, 1, nullptr, 0, nullptr) == 0) it->second = interval_ms;
+}
+
 void EventLoop::run() noexcept {
     std::cout << "[xserver] EventLoop started running.\n";
 

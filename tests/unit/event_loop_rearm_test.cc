@@ -74,6 +74,30 @@ TEST(LoopWatchTest, TheLoopTellsItsLog) {
 }  // namespace
 }  // namespace fbx::xserver
 
+// The frame timer goes slowly while the screen is dark, and quickly again at once.
+TEST(EventLoopInterval, ChangesWhileItRuns) {
+    using namespace std::chrono;
+    fbx::xserver::EventLoop loop;
+    int quick = 0, slow = 0;
+    steady_clock::time_point since;
+    milliseconds slowly{};
+    ASSERT_TRUE(loop.addTimer(1, 5, [&] {
+        if (quick < 3) {
+            if (++quick == 3) { loop.setInterval(1, 100); since = steady_clock::now(); }
+        } else if (++slow == 3) {
+            slowly = duration_cast<milliseconds>(steady_clock::now() - since);
+            loop.setInterval(1, 5);
+            since = steady_clock::now();
+        } else if (slow == 6) {
+            loop.stop();
+        }
+    }));
+    loop.setInterval(9, 5);                           // (there's no such timer)
+    loop.run();
+    EXPECT_GE(slowly.count(), 270);                   // three of 100 ms, not of 5
+    EXPECT_LT(steady_clock::now() - since, milliseconds(270));
+}
+
 // A stop that comes while the desktop is still starting: run() used to forget it, and the
 // desktop outlived the service that had asked it to end.
 TEST(EventLoopStop, BeforeRunIsntLost) {

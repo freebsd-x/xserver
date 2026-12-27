@@ -36,6 +36,9 @@ public:
     // calls kqtimer_proc_continue, so it never fires again. Adding it once more
     // re-arms it. How many timers it re-armed.
     int rearmTimers() noexcept;
+    // A timer there is, from now on this often (nothing happens if it's so already, or if
+    // there's no such timer).
+    void setInterval(int id, int interval_ms) noexcept;
 
     void run() noexcept;
     // For good, and from a signal handler too: one that comes before run(), or as it goes

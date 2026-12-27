@@ -479,6 +479,10 @@ static bool g_own_session = false;
 // or 2 s on) this desktop asks xsessiond to go behind.
 static std::atomic<bool> g_switch_due{false};
 static std::chrono::steady_clock::time_point g_switch_since;
+// The loop's two quick timers, and how often: slower while the screen is dark.
+constexpr int kFrameTimer = 1, kFrameMs = 16, kDarkFrameMs = 100;
+constexpr int kSeatTimer = 6, kSeatMs = 50, kDarkSeatMs = 250;
+
 static void switchUserTick() {
     if (!g_switch_due) return;
     if (!g_last_shown_secure && std::chrono::steady_clock::now() - g_switch_since < std::chrono::seconds(2)) {
@@ -878,7 +882,7 @@ int main(int argc, char** argv) {
                 });
                 // A push read while a request waited for its reply was set aside;
                 // the socket won't read as ready for it again, so look regularly.
-                (void)loop->addTimer(6, 50, [broker]() {
+                (void)loop->addTimer(kSeatTimer, kSeatMs, [broker]() {
                     if (broker->hasPendingActivation()) (void)broker->dispatch();
                 });
                 LOG_INFO("[seat] devices from xsessiond");
@@ -913,7 +917,7 @@ int main(int argc, char** argv) {
                 g_test_seat = std::move(*br);
                 g_native_vt = g_test_seat.get();
                 (void)loop->addFd(g_test_seat->getFd(), [s = g_test_seat.get()]() { (void)s->dispatch(); });
-                (void)loop->addTimer(6, 50, [s = g_test_seat.get()]() {
+                (void)loop->addTimer(kSeatTimer, kSeatMs, [s = g_test_seat.get()]() {
                     if (s->hasPendingActivation()) (void)s->dispatch();
                 });
                 LOG_INFO("[seat] a test seat from xsessiond (headless)");
@@ -1229,7 +1233,11 @@ int main(int argc, char** argv) {
     };
     // Nobody at it: dimmed by the same matrix, then nothing drawn at all.
     IdleService::init({
-        .set_phase = [comp, drm_ptr, apply_color_pipeline](idle::Phase p) {
+        .set_phase = [comp, drm_ptr, apply_color_pipeline, l = loop.get()](idle::Phase p) {
+            if (p != idle::Phase::Off) {     // (as often as ever, from the first key on)
+                l->setInterval(kFrameTimer, kFrameMs);
+                l->setInterval(kSeatTimer, kSeatMs);
+            }
             // Power back up before anything's drawn (a flip to a display that's off fails).
             if (p != idle::Phase::Off && g_dpms_off) {
                 if (drm_ptr) (void)drm_ptr->setDpms(true);
@@ -1648,13 +1656,21 @@ int main(int argc, char** argv) {
 
     // The frame loop (compositor_frames.cc), every 16 ms: composites and shows a
     // frame when something changed, and feeds in injected input.
-    (void)loop->addTimer(1, 16, [&ctx]() {
+    (void)loop->addTimer(kFrameTimer, kFrameMs, [&ctx, l = loop.get()]() {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
         swapsOverdue();
         endsOverdue();
         typeHeldKeys(ctx);
         renderTick(ctx);
         switchUserTick();
+        // Dark for two seconds: what there was to draw is drawn, and nobody sees more.
+        // (83 times a second all night, at the sign-in screen, for nothing.)
+        static int dark_ticks = 0;
+        dark_ticks = IdleService::phase() == idle::Phase::Off ? dark_ticks + 1 : 0;
+        if (dark_ticks == 2000 / kFrameMs) {
+            l->setInterval(kFrameTimer, kDarkFrameMs);
+            l->setInterval(kSeatTimer, kDarkSeatMs);
+        }
     });
 
     if (input) {
