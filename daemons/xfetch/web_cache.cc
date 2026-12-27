@@ -229,14 +229,21 @@ void WebCache::keep(WebKey key, KeptFile file) {
     std::lock_guard<std::mutex> lk(mu_);
     if (queued_bytes_ + file.payload.size() > kMaxQueued) return;
     queued_bytes_ += file.payload.size();
-    queue_.push_back({std::move(key), std::move(file), 0});
+    queue_.push_back({std::move(key), std::move(file), 0, false});
     cv_.notify_one();
 }
 
 void WebCache::freshen(WebKey key, time_t until) {
     if (dir_.empty()) return;
     std::lock_guard<std::mutex> lk(mu_);
-    queue_.push_back({std::move(key), std::nullopt, until});
+    queue_.push_back({std::move(key), std::nullopt, until, false});
+    cv_.notify_one();
+}
+
+void WebCache::drop(WebKey key) {
+    if (dir_.empty()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    queue_.push_back({std::move(key), std::nullopt, 0, true});
     cv_.notify_one();
 }
 
@@ -307,6 +314,11 @@ void WebCache::writer() {
 
 void WebCache::write(const Work& w) {
     const fs::path p = pathOf(w.key);
+    if (w.drop) {
+        struct stat old{};
+        if (::lstat(p.c_str(), &old) == 0 && ::unlink(p.c_str()) == 0) total_ -= std::min(total_, static_cast<uint64_t>(old.st_size));
+        return;
+    }
     if (!w.file) {
         const int fd = ::open(p.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) return;

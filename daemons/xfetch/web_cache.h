@@ -56,6 +56,8 @@ public:
     void keep(WebKey key, KeptFile file);
     // Still good, its server says (a 304): until then.
     void freshen(WebKey key, time_t until);
+    // Not to be kept any more, its server says.
+    void drop(WebKey key);
     // Every one gone, those still to be written too. False if one couldn't be removed.
     bool clear();
     // Waits for the writing asked for so far (tests).
@@ -64,8 +66,9 @@ public:
 private:
     struct Work {
         WebKey                  key;
-        std::optional<KeptFile> file;   // none: freshened
+        std::optional<KeptFile> file;   // none: freshened, or dropped
         time_t                  until = 0;
+        bool                    drop = false;
     };
     void writer();
     void write(const Work& w);

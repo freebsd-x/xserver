@@ -50,6 +50,7 @@
 #include <deque>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace fs = std::filesystem;
 using namespace fbx;
@@ -1034,6 +1035,7 @@ void networkLoop() {
     curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, 2L);   // be a polite tile client
     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 6L);
     g_multi = multi;
+    std::chrono::steady_clock::time_point kept_cleared{};
     while (true) {
         std::deque<Job> jobs;
         {
@@ -1068,6 +1070,7 @@ void networkLoop() {
                 finish(job, r, body, now);
             } else if (job.clear_kept) {
                 const bool all = g_kept.clear();
+                kept_cleared = now;   // (what's on its way isn't kept after)
                 LOG_INFO("kept files {}", all ? "cleared" : "not all cleared");
                 r.status_ = static_cast<int32_t>(all ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
                 r.http_status_ = 200;
@@ -1194,7 +1197,10 @@ void networkLoop() {
                     xfetch::Said said = saidBy(c);
                     if (said.etag.empty()) said.etag = t->kept->etag;
                     if (said.last_modified.empty()) said.last_modified = t->kept->last_modified;
-                    if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep) g_kept.freshen(keptKey(t->job), v.fresh_until);
+                    // (One that brings a cookie: still good, but asked about each time.)
+                    const bool cookie = std::exchange(said.set_cookie, false);
+                    if (const auto v = xfetch::judge(said, std::time(nullptr)); !v.keep) g_kept.drop(keptKey(t->job));
+                    else g_kept.freshen(keptKey(t->job), cookie ? 0 : v.fresh_until);
                     r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
                     r.http_status_ = 200;
                     r.from_cache_ = 1;
@@ -1298,8 +1304,10 @@ void networkLoop() {
             finish(t->job, r, t->body.data, t->started);
             if (!t->job.keep_for.empty() && r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && code == 200 && hops == 0) {
                 const xfetch::Said said = saidBy(c);
-                if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep)
+                if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep && t->started > kept_cleared)
                     g_kept.keep(keptKey(t->job), {std::move(t->body.data), said.etag, said.last_modified, v.fresh_until});
+                else if (t->kept)
+                    g_kept.drop(keptKey(t->job));   // (it was, and may not be now)
             }
             curl_multi_remove_handle(multi, c);
             if (t->job.cookies) g_cookies_dirty = true;

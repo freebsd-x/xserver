@@ -194,6 +194,21 @@ TEST(WebCache, ReplacedAndFreshened) {
     EXPECT_EQ(f.files(), 1u);
 }
 
+TEST(WebCache, Dropped) {
+    Folder f;
+    WebCache c;
+    ASSERT_TRUE(c.open(f.path, WebCache::kMaxBytes, 0));
+    const WebKey other{kKey.site, "https://www.youtube.com/s/other.js", "file"};
+    c.keep(kKey, file("one"));
+    c.keep(other, file("two"));
+    c.drop(kKey);
+    c.drop({"a", "b", "c"});   // not there
+    c.settle();
+    EXPECT_FALSE(c.find(kKey));
+    EXPECT_TRUE(c.find(other));
+    EXPECT_EQ(f.files(), 1u);
+}
+
 TEST(WebCache, ADamagedOneIsNotUsed) {
     Folder f;
     WebCache c;
