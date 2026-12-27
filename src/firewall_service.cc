@@ -66,6 +66,8 @@ void broadcastStatus() {
 }
 }  // namespace
 
+bool FirewallService::on() { return ::modfind("pf") >= 0 && runPrivilegedOp(privops::kFirewallState, "1") == 1; }
+
 void FirewallService::handleMessage(const shared::XBusMessage& msg,
                                     std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::FirewallOpcode;

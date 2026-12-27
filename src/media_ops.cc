@@ -430,7 +430,7 @@ int open(const std::string& root, const std::vector<std::string>& how) {
 }
 
 int openShare(const std::string& root, const Share& s) {
-    if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || !shares::goodPassword(s.password) || s.port == 0) return EINVAL;
+    if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || !shares::goodPassword(s.password) || s.port == 0 || (!s.address.empty() && !shares::goodAddress(s.address))) return EINVAL;
     close(root);
     const std::string path = shareProgram();
     if (!canOpenShares()) return ENOTSUP;
@@ -439,7 +439,7 @@ int openShare(const std::string& root, const Share& s) {
     d->share = true;
     // (The password goes over the socket: never on a command line, in the environment or a file.)
     uint64_t wire = 0;
-    const int e = d->simple(Op::SignIn, {s.computer, s.folder, s.user, s.password}, &wire, nullptr, s.port);
+    const int e = d->simple(Op::SignIn, {s.address.empty() ? s.computer : s.address, s.folder, s.user, s.password}, &wire, nullptr, s.port);
     if (!d->broken && wire != mtpwire::kShareWire) return EPROTONOSUPPORT;       // (of another day than the desktop)
     if (e) return e;
     return greet(root, std::move(d));

@@ -46,6 +46,7 @@ struct Shares : ::testing::Test {
         root = top + "/net/Papers on nas.local";
         fs::create_directories(home);
         ::setenv("HOME", home.c_str(), 1);
+        ::setenv("FBX_NEARBY", "none", 1);                       // (nothing's looked for on the real network)
         if (real) {
             there = said("SHARE_DISK");
             share = {"127.0.0.1", "Papers", said("SHARE_USER"), said("SHARE_PASSWORD"), static_cast<uint16_t>(std::atoi(said("SHARE_PORT").c_str()))};
@@ -295,6 +296,27 @@ TEST_F(Listed, ALostOneIsClosedAndCanBeOpenedAgain) {
     fs::remove(there + ".lost");
     EXPECT_EQ(0, netshares::open(share, path));
     EXPECT_EQ(path, netshares::list()[0].path);
+}
+
+TEST_F(Listed, FoundNearbyItsAddressIsKept) {
+    if (real) GTEST_SKIP() << "the made-up one's";
+    write(top + "/shares/.at", "192.0.2.7\n");                     // (its name can't be looked up)
+    std::string path;
+    EXPECT_EQ(EHOSTUNREACH, netshares::open(share, path));
+    share.address = "192.0.2.7";
+    ASSERT_EQ(0, netshares::open(share, path));
+    netshares::close(path);
+    share.address = "";
+    EXPECT_EQ(0, netshares::open(share, path)) << "it isn't known where it was";
+    ASSERT_EQ(1u, netshares::list().size());
+    EXPECT_EQ("192.0.2.7", netshares::list()[0].address);
+    EXPECT_EQ("Papers (nas.local)", netshares::list()[0].name());
+    netshares::close(path);
+    write(top + "/shares/.at", "nas.local\n");                     // (now it can)
+    EXPECT_EQ(0, netshares::open(share, path));
+    EXPECT_EQ("", netshares::list()[0].address);
+    share.address = "nas/x";
+    EXPECT_EQ(EINVAL, netshares::open(share, path));
 }
 
 TEST_F(Listed, ItsPasswordIsKeptIfAskedFor) {

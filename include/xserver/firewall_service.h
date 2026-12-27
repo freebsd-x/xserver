@@ -15,6 +15,8 @@ class FirewallService {
 public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
+    // Is pf on, as far as can be told? (Asks the root service: not for the compositor's thread.)
+    static bool on();
 };
 
 }  // namespace fbx::xserver

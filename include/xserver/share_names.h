@@ -19,6 +19,20 @@ inline bool goodComputer(std::string_view s) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
     });
 }
+// 192.168.0.12, and nothing else.
+inline bool goodAddress(std::string_view s) {
+    int parts = 0;
+    while (true) {
+        const size_t dot = s.find('.');
+        const std::string_view one = s.substr(0, dot);
+        if (one.empty() || one.size() > 3 || one.find_first_not_of("0123456789") != one.npos || (one.size() > 1 && one[0] == '0')) return false;
+        int n = 0;
+        for (const char c : one) n = n * 10 + (c - '0');
+        if (n > 255 || ++parts > 4) return false;
+        if (dot == s.npos) return parts == 4;
+        s.remove_prefix(dot + 1);
+    }
+}
 // The shared folder's own name, not a path in it. (80 letters is the most Windows gives one.)
 inline bool goodFolder(std::string_view s) {
     return !s.empty() && s.size() <= 240 && s != "." && s != ".." && plain(s) && s.find_first_of("/\\:*?\"<>|") == s.npos;

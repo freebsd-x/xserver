@@ -4,6 +4,7 @@
 #include "shared/personal_data.h"
 #include "shared/protocol.h"
 #include "xserver/keychain_store.h"
+#include "xserver/nearby.h"
 #include "xserver/share_names.h"
 #include "xserver/unique_fd.h"
 
@@ -45,6 +46,7 @@ std::vector<Saved> read() {
             else if (k == "folder") s.folder = v;
             else if (k == "user") s.user = v;
             else if (k == "kept") s.kept = v == "1";
+            else if (k == "address" && shares::goodAddress(v)) s.address = v;
         }
         // (The file may have been changed by hand: only what could have been added.)
         if (!shares::goodComputer(s.computer) || !shares::goodFolder(s.folder) || !shares::goodUser(s.user) || out.size() >= kMost) continue;
@@ -58,6 +60,7 @@ int write(const std::vector<Saved>& all) {
     for (const auto& s : all) {
         records.push_back({{"computer", s.computer}, {"folder", s.folder}, {"user", s.user}});
         if (s.kept) records.back().emplace_back("kept", "1");
+        if (!s.address.empty()) records.back().emplace_back("address", s.address);
     }
     const std::string text = fbx::shared::personal::writeRecords(records), to = file(), part = to + ".new";
     UniqueFd fd(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
@@ -69,6 +72,14 @@ int write(const std::vector<Saved>& all) {
     }
     if (::fsync(fd.get()) != 0 || ::rename(part.c_str(), to.c_str()) != 0) { const int e = errno; (void)::unlink(part.c_str()); return e; }
     return 0;
+}
+
+// It couldn't be found, or didn't answer; not: it answered, and said no.
+bool notThere(int e) {
+    switch (e) {
+        case 0: case EINVAL: case EACCES: case EPERM: case ENOENT: case ENODEV: case ENOTSUP: case EPROTONOSUPPORT: return false;
+        default: return true;
+    }
 }
 
 }  // namespace
@@ -87,14 +98,14 @@ std::vector<Saved> list() {
 }
 
 int open(const mediaops::Share& share, std::string& path, const Password& how) {
-    Saved it{share.computer, share.folder, share.user, {}, false};
+    Saved it{share.computer, share.folder, share.user, {}, false, share.address};
     if (!shares::goodComputer(it.computer) || !shares::goodFolder(it.folder) || !shares::goodUser(it.user)) return EINVAL;
     {
         std::lock_guard lk(g_mu);
         const auto all = read();
         // (Written before in other capitals: it stays as it was, and so does its path.)
         const auto was = std::find_if(all.begin(), all.end(), [&](const Saved& s) { return same(s, it.computer, it.folder); });
-        if (was != all.end()) { it.computer = was->computer; it.folder = was->folder; }
+        if (was != all.end()) { it.computer = was->computer; it.folder = was->folder; if (it.address.empty()) it.address = was->address; }
         else if (all.size() >= kMost) return EMFILE;
     }
     if (how.use_kept || how.keep) {
@@ -114,7 +125,19 @@ int open(const mediaops::Share& share, std::string& path, const Password& how) {
             with.password = *kept;
             ::explicit_bzero(kept->data(), kept->size());
         }
-        if (const int e = mediaops::openShare(root, with)) return e;
+        with.address = it.address;
+        int e = mediaops::openShare(root, with);
+        if (notThere(e)) {
+            if (const std::string now = nearby::addressOf(it.computer); !now.empty() && now != it.address) {
+                if (how.use_kept) { path = now; return shared::kShareMoved; }
+                with.address = it.address = now;
+                e = mediaops::openShare(root, with);
+            } else if (!it.address.empty() && share.address.empty() && !how.use_kept) {
+                with.address = it.address = "";                  // (its name may be one that can be looked up)
+                e = mediaops::openShare(root, with);
+            }
+        }
+        if (e) return e;
         // (Not kept after all, if it can't be: it's open, and asked for the next time.)
         if (how.use_kept) it.kept = true;
         else if (how.keep) it.kept = keychain::put(kKeychain, it.name(), with.password) == 0;

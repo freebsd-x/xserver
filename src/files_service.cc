@@ -5,6 +5,8 @@
 #include "xserver/media_ops.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/net_shares.h"
+#include "xserver/nearby.h"
+#include "xserver/firewall_service.h"
 #include "xserver/ipc_socket.h"
 #include "shared/logger.h"
 #include <chrono>
@@ -153,10 +155,11 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     if (op == FilesOpcode::ShareOpen || op == FilesOpcode::ShareClose || op == FilesOpcode::ShareForget) {
         std::string path;
         int e = EINVAL;
-        if (op == FilesOpcode::ShareOpen && (text.size() == 4 || text.size() == 6)) {
+        if (op == FilesOpcode::ShareOpen && (text.size() == 4 || text.size() == 6 || text.size() == 7)) {
             mediaops::Share s{text[0], text[1], text[2], text[3]};
             netshares::Password how;
-            if (text.size() == 6) how = {text[4] == "kept", text[4] == "keep", text[5]};
+            if (text.size() == 7) s.address = text[6];
+            if (text.size() >= 6) how = {text[4] == "kept", text[4] == "keep", text[5]};
             e = netshares::open(s, path, how);
             ::explicit_bzero(s.password.data(), s.password.size());
             ::explicit_bzero(how.keychain.data(), how.keychain.size());
@@ -165,9 +168,20 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
         else if (op == FilesOpcode::ShareForget && text.size() == 3 && text[2] == "password") e = netshares::forgetPassword(text[0], text[1]);
         shared::FilesReply r{};
         r.error_ = e;
-        putText(r.text_, !e ? path : op == FilesOpcode::ShareOpen ? netshares::openText(e) : fileops::errorText(e));
+        putText(r.text_, !e || e == shared::kShareMoved ? path : op == FilesOpcode::ShareOpen ? netshares::openText(e) : fileops::errorText(e));
         if (!e && path.size() >= sizeof(r.text_)) r.text_[0] = '\0';   // (never half a path: it's in the list)
         send(client, msg.transaction_id_, msg.opcode_, &r);
+        return;
+    }
+    if (op == FilesOpcode::Nearby) {
+        if (text.size() != 1 || (text[0] != "bonjour" && text[0] != "windows")) { reply(client, msg, EINVAL); return; }
+        const auto all = nearby::look(text[0] == "bonjour" ? nearby::Way::Bonjour : nearby::Way::Windows);
+        std::string out;
+        for (const auto& f : all)
+            for (const std::string& t : {f.shown, f.computer, f.address}) out.append(t.c_str(), t.size() + 1);
+        const auto test = nearby::test();
+        const bool wall = all.empty() && (test.on ? test.firewall : FirewallService::on());
+        replyWith(client, msg, out, static_cast<uint32_t>(all.size()), wall ? 1 : 0);
         return;
     }
     if (op == FilesOpcode::ShareHelper) {
@@ -453,7 +467,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
         case FilesOpcode::Rename: case FilesOpcode::NewFolder: case FilesOpcode::Start: case FilesOpcode::Hold: case FilesOpcode::ArchiveList:
         case FilesOpcode::NewFile: case FilesOpcode::Picture: case FilesOpcode::Fetch:
         case FilesOpcode::Shares: case FilesOpcode::ShareOpen: case FilesOpcode::ShareClose: case FilesOpcode::ShareForget:
-        case FilesOpcode::ShareHelper: break;
+        case FilesOpcode::ShareHelper: case FilesOpcode::Nearby: break;
         default: refuse(EINVAL); return;
         }
 

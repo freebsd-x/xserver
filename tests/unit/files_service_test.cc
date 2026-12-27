@@ -2,6 +2,7 @@
 // stop, a window closed halfway. HOME is a folder made for it.
 #include "xserver/archive_ops.h"
 #include "xserver/files_service.h"
+#include "xserver/firewall_service.h"
 #include "xserver/ipc_socket.h"
 #include <gtest/gtest.h>
 #include <chrono>
@@ -22,7 +23,7 @@ using namespace fbx;
 using namespace fbx::shared;
 using namespace fbx::xserver;
 // (The one that's got from the updater: pkgupdates_service.cc.)
-namespace fbx::xserver { int shareHelper(bool, std::string&) { return ENOENT; } }
+namespace fbx::xserver { int shareHelper(bool, std::string&) { return ENOENT; } bool FirewallService::on() { return false; } }
 
 namespace fs = std::filesystem;
 

@@ -28,6 +28,7 @@ int open(const std::string& root, const std::vector<std::string>& how);
 struct Share {
     std::string computer, folder, user, password;                // user "WORK\\name": in a domain; "": as a guest
     uint16_t    port = 445;
+    std::string address{};                                       // where the computer is, if its name can't be looked up
 };
 int openShare(const std::string& root, const Share& share);
 void close(const std::string& root);

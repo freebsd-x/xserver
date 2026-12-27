@@ -1,7 +1,8 @@
 // A made-up xsmb, for tests and never installed: a folder on this disk as another computer's
 // shared one. FBX_FAKE_SHARES names a folder with, for each share, a folder of that name; beside
 // it, "<name>.password" (what it takes, if there is one) and "<name>.lost" (there: the connection
-// has gone).
+// has gone). A file ".at" there: the computer answers at the address in it, and its name can't
+// be looked up.
 
 #include "xserver/share_serve.h"
 
@@ -30,7 +31,10 @@ public:
     using Item = ::Item;
     int connect(const shares::SignIn& in) {
         const char* all = std::getenv("FBX_FAKE_SHARES");
-        if (!all || in.computer != "nas.local") return EHOSTUNREACH;
+        if (!all) return EHOSTUNREACH;
+        std::string at = "nas.local";
+        if (std::ifstream f(fs::path(all) / ".at"); f) std::getline(f, at);
+        if (in.computer != at) return EHOSTUNREACH;
         top_ = fs::path(all) / in.folder;
         if (!fs::is_directory(top_)) return ENOENT;
         if (std::ifstream f(top_.string() + ".password"); f) {
