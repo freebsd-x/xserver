@@ -104,7 +104,6 @@
 #include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
-#include "xserver/bookmark_service.h"
 #include "xserver/wpa_ctrl.h"
 #include "xserver/disk_service.h"
 #include "xserver/sticks_service.h"
@@ -958,7 +957,7 @@ int main(int argc, char** argv) {
     AppManagerService::onReset("com.freebsdx.contacts", [] { ContactsService::init(); });
     AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
     AppManagerService::onReset("com.freebsdx.weather", [] { WeatherService::forget(); });
-    AppManagerService::onReset("com.freebsdx.browser", [] { WebDataService::init(); BookmarkService::forget(); });
+    AppManagerService::onReset("com.freebsdx.browser", [] { WebDataService::init(); });
     // Per-app output routing (com.freebsdx.AudioRouting) → the audio mixer.
     AudioRoutingService::init({
         [] {

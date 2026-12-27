@@ -36,7 +36,6 @@
 #include "xserver/terminal_service.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/remote_desktop_service.h"
-#include "xserver/bookmark_service.h"
 #include "xserver/calendar_service.h"
 #include "xserver/clock_service.h"
 #include "xserver/config_service.h"
@@ -67,7 +66,6 @@
 #include "shared/event_log.h"
 #include "xserver/netconn_service.h"
 #include "xserver/netstat_service.h"
-#include "xserver/sysinfo_service.h"
 #include "xserver/mounted_vol_service.h"
 #include "xserver/process_service.h"
 #include "xserver/syslog_service.h"
@@ -101,11 +99,9 @@
 #include "xserver/firewall_service.h"
 #include "xserver/display_arrange_service.h"
 #include "xserver/airplane_mode_service.h"
-#include "xserver/datasaver_service.h"
 #include "xserver/dnd_service.h"
 #include "xserver/nightlight_service.h"
 #include "xserver/reduce_motion_service.h"
-#include "xserver/rotation_lock_service.h"
 #include "xserver/wakelock_service.h"
 #include "xserver/gamemode_service.h"
 #include "xserver/micmute_service.h"
@@ -114,9 +110,7 @@
 #include "xserver/timezone_service.h"
 #include "xserver/disk_usage_service.h"
 #include "xserver/thermal_service.h"
-#include "xserver/mem_pressure_service.h"
 #include "xserver/cursor_size_service.h"
-#include "xserver/text_size_service.h"
 #include "xserver/screen_timeout_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
@@ -127,12 +121,9 @@
 #include "xserver/focus_mode_service.h"
 #include "xserver/auto_brightness_service.h"
 #include "xserver/refresh_rate_service.h"
-#include "xserver/dock_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/update_channel_service.h"
-#include "xserver/spatial_audio_service.h"
-#include "xserver/stylus_service.h"
 #include "xserver/dns_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/savedwifi_service.h"
@@ -145,7 +136,6 @@
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
 #include "xserver/font_manager_service.h"
-#include "xserver/night_shift_service.h"
 #include "xserver/fetch_broker.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/true_tone_service.h"
@@ -1027,10 +1017,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             VpnService::ProcessMessage(client, *msg);
         }
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Bookmarks") == 0) {
-        BookmarkService::ProcessMessage(client, *msg);
-        return {true};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Calendar") == 0) {
         CalendarService::ProcessMessage(client, *msg, fd_opt.get());
         return {true};
@@ -1654,10 +1640,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         onWorker(&NetstatService::handleMessage, *msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.SysInfo") == 0) {
-        SysInfoService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MountedVolumes") == 0) {
         MountedVolService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1791,10 +1773,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         AirplaneModeService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.DataSaver") == 0) {
-        DataSaverService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DoNotDisturb") == 0) {
         DoNotDisturbService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1805,10 +1783,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.ReduceMotion") == 0) {
         ReduceMotionService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.RotationLock") == 0) {
-        RotationLockService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.WakeLock") == 0) {
@@ -1843,16 +1817,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         ThermalService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.MemPressure") == 0) {
-        MemPressureService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.CursorSize") == 0) {
         CursorSizeService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.TextSize") == 0) {
-        TextSizeService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.ScreenTimeout") == 0) {
@@ -1897,10 +1863,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         RefreshRateService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Dock") == 0) {
-        DockService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Gesture") == 0) {
         GestureService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1915,14 +1877,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.UpdateChannel") == 0) {
         UpdateChannelService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.SpatialAudio") == 0) {
-        SpatialAudioService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.Stylus") == 0) {
-        StylusService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DNS") == 0) {
@@ -2047,9 +2001,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.NightShift") == 0) {
-        NightShiftService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MonoAudio") == 0) {
         MonoAudioService::ProcessMessage(client, *msg);

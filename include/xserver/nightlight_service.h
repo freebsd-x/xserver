@@ -18,7 +18,6 @@ public:
     static void init(std::function<void(const std::array<double, 9>&)> apply) noexcept;
 
     // As it is, and changing it: kept, shown on the screen and told to everyone.
-    // (com.freebsdx.NightShift is the same light by another name: night_shift_service.cc.)
     [[nodiscard]] static shared::NightLightState state() noexcept;
     static void set(const shared::NightLightState& st) noexcept;
 

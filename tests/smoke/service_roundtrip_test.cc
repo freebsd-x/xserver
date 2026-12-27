@@ -18,7 +18,6 @@
 #include "xserver/netconn_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/wol_service.h"
-#include "xserver/sysinfo_service.h"
 #include "xserver/mounted_vol_service.h"
 #include "xserver/process_service.h"
 #include "xserver/syslog_service.h"
@@ -61,10 +60,8 @@
 #include "xserver/firewall_service.h"
 #include "xserver/backlight_service.h"
 #include "xserver/display_arrange_service.h"
-#include "xserver/datasaver_service.h"
 #include "xserver/dnd_service.h"
 #include "xserver/micmute_service.h"
-#include "xserver/rotation_lock_service.h"
 #include "xserver/wakelock_service.h"
 #include "xserver/accessibility_service.h"
 #include "xserver/scrolldir_service.h"
@@ -76,13 +73,10 @@
 #include "xserver/timezone_service.h"
 #include "xserver/disk_usage_service.h"
 #include "xserver/thermal_service.h"
-#include "xserver/mem_pressure_service.h"
 #include "xserver/cursor_size_service.h"
-#include "xserver/text_size_service.h"
 #include "xserver/screen_timeout_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
-#include "xserver/night_shift_service.h"
 #include "xserver/proc_enum.h"
 #include "xserver/nightlight_service.h"
 #include "xserver/touchpad_service.h"
@@ -93,12 +87,9 @@
 #include "xserver/focus_mode_service.h"
 #include "xserver/auto_brightness_service.h"
 #include "xserver/refresh_rate_service.h"
-#include "xserver/dock_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/update_channel_service.h"
-#include "xserver/spatial_audio_service.h"
-#include "xserver/stylus_service.h"
 #include "xserver/config_service.h"
 #include <fstream>
 #include <filesystem>
@@ -298,22 +289,6 @@ TEST_F(ServiceRoundtrip, WolAddThenList) {
         EXPECT_STREQ(wp.name_, "nas");
         EXPECT_STREQ(wp.mac_, "AA:BB:CC:DD:EE:FF");
     }
-}
-
-// ── SysInfo: GetInfo returns a well-framed SysInfoState ───────────────────────
-
-TEST_F(ServiceRoundtrip, SysInfoGetInfo) {
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.SysInfo",
-                              static_cast<uint32_t>(SysInfoOpcode::GetInfo), 0x55550001);
-    SysInfoService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.SysInfo",
-                                static_cast<uint32_t>(SysInfoOpcode::GetInfo), 0x55550001);
-    SysInfoState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    // On the build host these are populated; assert the frame is sane + read.
-    EXPECT_GT(st.cpu_cores_, 0u);
-    EXPECT_NE(st.os_version_[0], '\0');   // e.g. "FreeBSD 15.0-…"
 }
 
 // ── MountedVolumes: ListVolumes returns a well-framed VolumePage ──────────────
@@ -1280,31 +1255,6 @@ TEST_F(ServiceRoundtrip, SysLogGetEntries) {
     EXPECT_TRUE(pg.valid_ == 0u || pg.valid_ == 1u);
 }
 
-// ── DataSaver: SetState → GetState persists the toggle ────────────────────────
-
-TEST_F(ServiceRoundtrip, DataSaverSetThenGet) {
-    {
-        auto p = makePipe();
-        DataSaverRequest req{}; req.enabled_ = 1;
-        XBusMessage m = makeReq("com.freebsdx.DataSaver",
-                                static_cast<uint32_t>(DataSaverOpcode::SetState),
-                                0x99990001, &req, sizeof(req));
-        DataSaverService::handleMessage(m, p.svc);
-        recvReply(p.peer, "com.freebsdx.DataSaver",
-                  static_cast<uint32_t>(DataSaverOpcode::SetState), 0x99990001);
-    }
-    {
-        auto p = makePipe();
-        XBusMessage m = makeReq("com.freebsdx.DataSaver",
-                                static_cast<uint32_t>(DataSaverOpcode::GetState), 0x99990002);
-        DataSaverService::handleMessage(m, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.DataSaver",
-                                    static_cast<uint32_t>(DataSaverOpcode::GetState), 0x99990002);
-        DataSaverState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-        EXPECT_EQ(st.enabled_, 1u);   // survived the persist round-trip
-    }
-}
-
 // ── DoNotDisturb: SetState computes a future expiry + persists ────────────────
 
 TEST_F(ServiceRoundtrip, DndSetTimedThenGet) {
@@ -1358,31 +1308,6 @@ TEST_F(ServiceRoundtrip, MicMuteSetThenGet) {
                                     static_cast<uint32_t>(MicMuteOpcode::GetState), 0xBBBB0002);
         MicMuteState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
         EXPECT_EQ(st.muted_, 1u);   // persisted
-    }
-}
-
-// ── RotationLock: SetOrientation persists both fields ─────────────────────────
-
-TEST_F(ServiceRoundtrip, RotationLockOrientation) {
-    {
-        auto p = makePipe();
-        RotationOrientationRequest req{}; req.orientation_ = 2;
-        XBusMessage m = makeReq("com.freebsdx.RotationLock",
-                                static_cast<uint32_t>(RotationLockOpcode::SetOrientation),
-                                0xCCCC0001, &req, sizeof(req));
-        RotationLockService::handleMessage(m, p.svc);
-        recvReply(p.peer, "com.freebsdx.RotationLock",
-                  static_cast<uint32_t>(RotationLockOpcode::SetOrientation), 0xCCCC0001);
-    }
-    {
-        auto p = makePipe();
-        XBusMessage m = makeReq("com.freebsdx.RotationLock",
-                                static_cast<uint32_t>(RotationLockOpcode::GetState), 0xCCCC0002);
-        RotationLockService::handleMessage(m, p.svc);
-        XBusMessage rep = recvReply(p.peer, "com.freebsdx.RotationLock",
-                                    static_cast<uint32_t>(RotationLockOpcode::GetState), 0xCCCC0002);
-        RotationLockState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-        EXPECT_EQ(st.orientation_, 2u);
     }
 }
 
@@ -1701,23 +1626,7 @@ TEST_F(ServiceRoundtrip, ThermalGetZonesFraming) {
     }
 }
 
-// ── MemPressure: live vm-sysctl memory state ──────────────────────────────────
-
-TEST_F(ServiceRoundtrip, MemPressureReportsRealMemory) {
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.MemPressure",
-                              static_cast<uint32_t>(MemPressureOpcode::GetPressure), 0x4D000001);
-    MemPressureService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.MemPressure",
-                                static_cast<uint32_t>(MemPressureOpcode::GetPressure), 0x4D000001);
-    MemPressureState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_GT(st.total_kb_, 0u) << "any host has physical RAM";
-    EXPECT_LE(st.free_kb_, st.total_kb_) << "free cannot exceed total";
-    EXPECT_LE(st.pressure_level_, 2u);
-}
-
-// ── CursorSize / TextSize: config-backed value round-trips ────────────────────
+// ── CursorSize: config-backed value round-trips ────────────────────
 
 TEST_F(ServiceRoundtrip, CursorSizeSetThenGet) {
     CursorSizeRequest req{}; req.size_ = 2;   // Large
@@ -1772,25 +1681,6 @@ TEST_F(ServiceRoundtrip, CursorSizeClampsOutOfRange) {
     CursorSizeState st{};
     std::memcpy(&st, rep.payload_, sizeof(st));
     EXPECT_LE(st.size_, 2u) << "out-of-range size must be clamped";
-}
-
-TEST_F(ServiceRoundtrip, TextSizeSetThenGet) {
-    TextSizeRequest req{}; req.size_ = 2;   // Large
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.TextSize",
-                              static_cast<uint32_t>(TextSizeOpcode::SetSize), 0x75000001,
-                              &req, sizeof(req));
-    TextSizeService::handleMessage(set, p.svc);
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.TextSize",
-                              static_cast<uint32_t>(TextSizeOpcode::GetSize), 0x75000002);
-    TextSizeService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.TextSize",
-                                static_cast<uint32_t>(TextSizeOpcode::GetSize), 0x75000002);
-    TextSizeState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.size_, 2u);
 }
 
 // ── ScreenTimeout / Pointer / ColorFilter: config-backed round-trips ──────────
@@ -1994,27 +1884,6 @@ TEST_F(ServiceRoundtrip, NightLightAppliesTintThroughHook) {
     EXPECT_NEAR(got[8], 0.54, 1e-9) << "warm tint reached the hook (blue reduced)";
 
     NightLightService::init(nullptr);   // detach (lambda captures locals by ref)
-}
-
-TEST_F(ServiceRoundtrip, NightShiftIsNightLight) {
-    std::array<double, 9> got{};
-    NightLightService::init([&](const std::array<double, 9>& m) { got = m; });
-    NightShiftConfig cfg{}; cfg.enabled_ = 1; cfg.intensity_ = 100;
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.NightShift", static_cast<uint32_t>(NightShiftOpcode::SetConfig), 0x4E000501, &cfg, sizeof(cfg));
-    EXPECT_TRUE(NightShiftService::ProcessMessage(p.svc, req));
-    EXPECT_NEAR(got[8], 0.54, 1e-9) << "the screen is tinted";
-    EXPECT_EQ(NightLightService::state().temperature_k_, 2700u);
-    cfg.enabled_ = 0; cfg.intensity_ = 0;                  // how the shell's schedule ends
-    req = makeReq("com.freebsdx.NightShift", static_cast<uint32_t>(NightShiftOpcode::SetConfig), 0x4E000502, &cfg, sizeof(cfg));
-    EXPECT_TRUE(NightShiftService::ProcessMessage(p.svc, req));
-    EXPECT_NEAR(got[8], 1.0, 1e-9);
-    EXPECT_EQ(NightLightService::state().temperature_k_, 2700u) << "how warm it was is kept";
-    for (uint32_t i = 0; i <= 100; ++i) {
-        NightLightState l{}; l.temperature_k_ = nightshift::kelvin(i);
-        EXPECT_EQ(nightshift::fromLight(l).intensity_, i);
-    }
-    NightLightService::init(nullptr);
 }
 
 TEST_F(ServiceRoundtrip, NightLightScheduleTimes) {
@@ -2361,26 +2230,7 @@ TEST_F(ServiceRoundtrip, RefreshRateAppliesSupportedViaHook) {
     RefreshRateService::init(0x1u, nullptr);   // reset to default for other tests
 }
 
-// ── Dock / Gesture / AccessibilitySettings ────────────────────────────────────
-
-TEST_F(ServiceRoundtrip, DockSetThenGetValidates) {
-    DockSettings s{}; s.position_ = 1; s.autohide_ = 1; s.icon_size_ = 100;  // 100 invalid
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.Dock",
-                              static_cast<uint32_t>(DockOpcode::SetSettings), 0x44000101, &s, sizeof(s));
-    DockService::handleMessage(set, p.svc);   // no reply (broadcast only)
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.Dock",
-                              static_cast<uint32_t>(DockOpcode::GetSettings), 0x44000102);
-    DockService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.Dock",
-                                static_cast<uint32_t>(DockOpcode::GetSettings), 0x44000102);
-    DockSettings got{}; std::memcpy(&got, rep.payload_, sizeof(got));
-    EXPECT_EQ(got.position_, 1u);
-    EXPECT_EQ(got.autohide_, 1u);
-    EXPECT_EQ(got.icon_size_, 48u) << "invalid icon size falls back to 48";
-}
+// ── Gesture / AccessibilitySettings ────────────────────────────────────
 
 // The clipboard history's panel used numbers of its own: Paste was Clear here.
 TEST_F(ServiceRoundtrip, ClipboardHistoryCopyPutsTheWholeTextBack) {
@@ -2512,7 +2362,7 @@ TEST_F(ServiceRoundtrip, A11ySettingsPerFieldSettersAndNameFits) {
     EXPECT_EQ(st.high_contrast_, 1u);
 }
 
-// ── UpdateChannel / SpatialAudio / Stylus ─────────────────────────────────────
+// ── UpdateChannel ─────────────────────────────────────
 
 TEST_F(ServiceRoundtrip, UpdateChannelSetThenGet) {
     UpdateChannelRequest req{}; req.channel_ = 1;   // Beta
@@ -2531,55 +2381,6 @@ TEST_F(ServiceRoundtrip, UpdateChannelSetThenGet) {
     UpdateChannelState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
     EXPECT_EQ(st.channel_, 1u);
     EXPECT_STREQ(st.channel_name_, "Beta");
-}
-
-TEST_F(ServiceRoundtrip, SpatialAudioSetThenGet) {
-    SpatialAudioConfig cfg{}; cfg.enabled_ = 1; cfg.mode_ = 9;   // 9 clamps to 2
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.SpatialAudio",
-                              static_cast<uint32_t>(SpatialAudioOpcode::SetConfig), 0x54000201,
-                              &cfg, sizeof(cfg));
-    SpatialAudioService::handleMessage(set, p.svc);
-    (void)recvReply(p.peer, "com.freebsdx.SpatialAudio",
-                    static_cast<uint32_t>(SpatialAudioOpcode::SetConfig), 0x54000201);
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.SpatialAudio",
-                              static_cast<uint32_t>(SpatialAudioOpcode::GetConfig), 0x54000202);
-    SpatialAudioService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.SpatialAudio",
-                                static_cast<uint32_t>(SpatialAudioOpcode::GetConfig), 0x54000202);
-    SpatialAudioConfig got{}; std::memcpy(&got, rep.payload_, sizeof(got));
-    EXPECT_EQ(got.enabled_, 1u);
-    EXPECT_EQ(got.mode_, 2u) << "mode clamps to 2";
-    EXPECT_NE(got.device_[0], '\0');
-}
-
-TEST_F(ServiceRoundtrip, StylusPalmRejectAndPressure) {
-    StylusRequest pr{}; pr.palm_rejection_ = 0;
-    auto p = makePipe();
-    XBusMessage sp = makeReq("com.freebsdx.Stylus",
-                             static_cast<uint32_t>(StylusOpcode::SetPalmReject), 0x53000201,
-                             &pr, sizeof(pr));
-    StylusService::handleMessage(sp, p.svc);
-
-    StylusRequest cr{}; cr.pressure_curve_ = 2;
-    auto p2 = makePipe();
-    XBusMessage sc = makeReq("com.freebsdx.Stylus",
-                             static_cast<uint32_t>(StylusOpcode::SetPressure), 0x53000202,
-                             &cr, sizeof(cr));
-    StylusService::handleMessage(sc, p2.svc);
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.Stylus",
-                              static_cast<uint32_t>(StylusOpcode::GetState), 0x53000203);
-    StylusService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.Stylus",
-                                static_cast<uint32_t>(StylusOpcode::GetState), 0x53000203);
-    StylusState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.palm_rejection_, 0u);
-    EXPECT_EQ(st.pressure_curve_, 2u);
-    EXPECT_EQ(st.connected_, 0u) << "no digitiser detected on this host";
 }
 
 // ── Per-user services (CronJobs/SshKeys/Captures/EnvVars) ─────────────────────
@@ -2995,7 +2796,6 @@ TEST_F(ServiceRoundtrip, GpuStatsNameAndNoTempSensor) {
 }
 
 // ── Batch 5: Totp / TextReplacement / Reminder / ScreenLock / License ─────────
-
 
 TEST_F(ServiceRoundtrip, TotpListAndCodeOnlyFromPrivateFile) {
     std::string path = home_ + "/.config/freebsdx/totp";

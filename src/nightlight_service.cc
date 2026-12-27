@@ -1,5 +1,4 @@
 #include "xserver/nightlight_service.h"
-#include "xserver/night_shift_service.h"
 #include "xserver/toggle_store.h"
 
 #include <cstdio>
@@ -46,13 +45,6 @@ void broadcast(const shared::NightLightState& st) {
     b.opcode_ = static_cast<uint32_t>(shared::NightLightOpcode::StateChanged);
     std::memcpy(b.payload_, &st, sizeof(st));
     BroadcastXBusMessage(b);
-
-    shared::XBusMessage s{};
-    std::strncpy(s.service_name_, "com.freebsdx.NightShift", sizeof(s.service_name_) - 1);
-    s.opcode_ = static_cast<uint32_t>(shared::NightShiftOpcode::StateChanged);
-    const shared::NightShiftState ns = nightshift::fromLight(st);
-    std::memcpy(s.payload_, &ns, sizeof(ns));
-    BroadcastXBusMessage(s);
 }
 
 // Push the current tint matrix to the installed hook (if any).
