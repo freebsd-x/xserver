@@ -561,6 +561,9 @@ void acceptClient(CompositorContext& c) {
                             r->damage_width_, r->damage_height_);
                     }
                     g_scene_dirty = true;  // solid-color surface updated
+                } else if (r->status_ == RenderMessageStatus::ChangedArea) {
+                    if (g_surface_clients.contains(r->surface_id_))
+                        window_stack.addChanged(r->surface_id_, {r->damage_x_, r->damage_y_, r->damage_width_, r->damage_height_});
                 } else if (r->status_ == RenderMessageStatus::BarSpans) {
                     if (!g_surface_clients.contains(r->surface_id_)) return;
                     const Window::BarSpan all[4] = {

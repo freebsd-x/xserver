@@ -113,6 +113,11 @@ void endsOverdue() noexcept;
 // `tab` hung up, its windows still there: if it was the tab shown of several, the next
 // has its place (they were left hidden, with no window to reach them by).
 void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept;
+// A window's app told whether it can be seen (the Browser draws nothing while it can't).
+void tellSeen(uint32_t surface_id, bool seen) noexcept;
+// Each tick: those for whom that changed. `anyone`: false with the session switched away
+// from, the screen locked or dark.
+void tellWhoIsSeen(bool anyone) noexcept;
 extern bool g_show_whole;
 extern bool g_seat_active;
 extern XsessiondDeviceManager* g_native_vt;

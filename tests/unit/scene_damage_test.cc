@@ -67,6 +67,18 @@ TEST(SceneTracker, NewContentIsOnlyThat) {
     EXPECT_TRUE(t.update({w}, W, H).empty());
 }
 
+TEST(SceneTracker, OnlyThePartsThatChangedOfItsContent) {
+    SceneTracker t;
+    auto w = window(1, 100, 100, 600, 600);
+    (void)t.update({w}, W, H);
+    w.content = {110, 110, 690, 690};
+    w.parts = {{110, 110, 130, 120}, {670, 680, 690, 690}};
+    EXPECT_EQ(w.parts, t.update({w}, W, H).rects());
+    w.x += 10;                            // moved as well: all of it, where it was and is
+    w.bounds = {110, 100, 710, 700};
+    EXPECT_TRUE(covers(t.update({w}, W, H), 400, 400));
+}
+
 TEST(SceneTracker, AMovedWindowIsWhereItWasAndIs) {
     SceneTracker t;
     (void)t.update({window(1, 100, 100, 100, 100), window(2, 500, 500, 50, 50)}, W, H);

@@ -762,8 +762,7 @@ int main(int argc, char** argv) {
             .height_     = static_cast<uint32_t>(size->height_)
         };
         (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
-        RenderMessage draw{.surface_id_ = new_id, .status_ = RenderMessageStatus::Visibility, .width_ = 1u};
-        (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&draw), sizeof(draw)});
+        tellSeen(new_id, true);
         swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id, shown = std::move(shown)] {
             if (!g_surface_clients.contains(new_id) || !window_stack.showTabInPlaceOf(new_id, old_id)) {
                 if (shown) shown();
@@ -773,11 +772,8 @@ int main(int argc, char** argv) {
             window_stack.raiseToFocus(new_id);
             // Each told: the one in front draws, the one behind needn't (nor run its page
             // fast). (Again for the one in front: a swap done before this may have said not.)
-            for (const auto [id, shown] : {std::pair{old_id, 0u}, std::pair{new_id, 1u}}) {
-                RenderMessage vis{.surface_id_ = id, .status_ = RenderMessageStatus::Visibility, .width_ = shown};
-                if (const auto it = g_surface_clients.find(id); it != g_surface_clients.end() && it->second)
-                    (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&vis), sizeof(vis)});
-            }
+            tellSeen(old_id, false);
+            tellSeen(new_id, true);
             RebuildAndBroadcastWindowList(&window_stack);
             g_scene_dirty = true;
             if (shown) shown();

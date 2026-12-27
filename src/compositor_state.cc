@@ -4,6 +4,7 @@
 #include "xserver/compositor_state.h"
 #include "shared/event_log.h"
 #include <chrono>
+#include "xserver/window_cover.h"
 #include <csignal>
 #include <poll.h>
 #include <algorithm>
@@ -437,11 +438,39 @@ void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept {
     cfg.width_ = static_cast<uint32_t>(size->width_);
     cfg.height_ = static_cast<uint32_t>(size->height_);
     (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
-    RenderMessage draw{};
-    draw.surface_id_ = new_id;
-    draw.status_ = RenderMessageStatus::Visibility;
-    draw.width_ = 1u;
-    (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&draw), sizeof(draw)});
+    tellSeen(new_id, true);
+}
+
+static std::unordered_map<uint32_t, bool> g_told_seen;     // (not in it: seen, as all are at first)
+void tellSeen(uint32_t surface_id, bool seen) noexcept {
+    const auto client = g_surface_clients.find(surface_id);
+    if (client == g_surface_clients.end() || !client->second) return;
+    RenderMessage m{};
+    m.surface_id_ = surface_id;
+    m.status_ = RenderMessageStatus::Visibility;
+    m.width_ = seen ? 1u : 0u;
+    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    g_told_seen[surface_id] = seen;
+}
+
+void tellWhoIsSeen(bool anyone) noexcept {
+    // (Out of sight for a moment, as another is dragged over it or while switching: not told.)
+    using Clock = std::chrono::steady_clock;
+    static std::unordered_map<uint32_t, Clock::time_point> since;
+    const auto gone = [](const auto& t) { return !g_surface_clients.contains(t.first); };
+    std::erase_if(g_told_seen, gone);
+    std::erase_if(since, gone);
+    const auto now = Clock::now();
+    for (const auto& [id, shown] : window_stack.seenWindows()) {
+        const auto told = g_told_seen.find(id);
+        const bool was = told == g_told_seen.end() || told->second;
+        if (anyone && shown) {
+            since.erase(id);
+            if (!was) tellSeen(id, true);
+        } else if (was && now - since.try_emplace(id, now).first->second >= std::chrono::milliseconds(500)) {
+            tellSeen(id, false);
+        }
+    }
 }
 
 void endsOverdue() noexcept {

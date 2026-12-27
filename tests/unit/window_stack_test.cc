@@ -3,6 +3,7 @@
 
 #include "xserver/motion_engine.h"
 #include "xserver/window_buttons.h"
+#include "xserver/window_cover.h"
 #include <stdexcept>
 #include "xserver/window_stack.h"
 #include "xserver/window_switcher.h"
@@ -987,6 +988,92 @@ TEST(WindowStackSnap, DraggedToAnEdgeItTakesThatPartAndPulledOutItsOwnSize) {
     EXPECT_LT(980, only(ws, 1).target_position_.x_ + 800);
     ws.endDrag();
     EXPECT_FLOAT_EQ(800, only(ws, 1).target_size_.width_);
+}
+
+TEST(WindowStackSeen, NotOnesMinimizedUnlessTheShellShowsThem) {
+    using namespace fbx::xserver;
+    using Seen = std::vector<std::pair<uint32_t, bool>>;
+    const auto drawn = reinterpret_cast<VkImage>(uintptr_t{1});
+    fbx::xserver::WindowStack ws;
+    ws.setReduceMotion(true);                                 // (gone at once, no fading)
+    ws.addShellWindow(999, drawn, 1920, 1080);
+    ws.addWindow(1, drawn, 800, 400);
+    ws.addWindow(2, VK_NULL_HANDLE, 800, 400);                // hasn't drawn: let it
+    for (int i = 0; i < 3; ++i) MotionEngine::step(0.016f, ws, true);
+    EXPECT_EQ(ws.seenWindows(), (Seen{{1, true}}));
+    ws.minimizeWindow(1);
+    EXPECT_EQ(ws.seenWindows(), (Seen{{1, false}}));
+    ws.setPictures({{1, 100, 700, 200, 200}});                // its picture over the taskbar
+    EXPECT_EQ(ws.seenWindows(), (Seen{{1, true}}));
+    ws.setPictures({});
+    ws.addWindow(3, drawn, 800, 400);
+    (void)ws.showTabInPlaceOf(3, 1);                          // 1 a tab behind it: told as it's swapped
+    EXPECT_EQ(ws.seenWindows(), (Seen{{3, true}}));
+}
+
+TEST(WindowStackChanged, AreasOfAllFramesSinceTheLastDrawn) {
+    const auto image = reinterpret_cast<VkImage>(uintptr_t{1});
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, image, 800, 600);
+    ws.updateSurface(1, image, 800, 600);
+    ws.clearDamage();
+    const auto areas = [&] { return ws.getWindows().front().damage_areas_.size(); };
+    ws.addChanged(1, {0, 0, 10, 10});
+    ws.addChanged(1, {700, 500, 10, 10});
+    ws.addChanged(1, {5, 5, 0, 10});                          // (none)
+    ws.updateSurface(1, image, 800, 600, 0, 0, 710, 510);
+    EXPECT_EQ(2u, areas());
+    ws.updateSurface(1, image, 800, 600, 300, 300, 5, 5);     // one more, all in one
+    EXPECT_EQ(3u, areas());
+    ws.clearDamage();
+    EXPECT_EQ(0u, areas());
+    ws.updateSurface(1, image, 800, 600, 300, 300, 5, 5);     // what was told of went with its frame
+    EXPECT_EQ(1u, areas());
+    for (int i = 0; i < 40; ++i) ws.updateSurface(1, image, 800, 600, static_cast<float>(i), 0, 5, 5);
+    EXPECT_LE(areas(), 32u);                                  // too many: what's around them holds all
+    const auto& w = ws.getWindows().front();
+    EXPECT_FLOAT_EQ(0, w.damage_pos_.x_);
+    EXPECT_FLOAT_EQ(305, w.damage_size_.width_);
+}
+
+TEST(WindowCover, AllOfItUnderSolidOnes) {
+    using namespace fbx::xserver;
+    const auto at = [](uint32_t id, float x, float y, float w, float h) {
+        Window n{};
+        n.surface_id_ = id;
+        n.resizes_ = true;
+        n.surface_image_ = reinterpret_cast<VkImage>(uintptr_t{1});
+        n.position_ = n.target_position_ = {x, y};
+        n.size_ = n.target_size_ = {w, h};
+        n.frame_w_ = static_cast<uint32_t>(w);
+        n.frame_h_ = static_cast<uint32_t>(h);
+        return n;
+    };
+    const auto covered = [](const std::vector<Window>& all) { return cover::covered(all, 0); };
+    const Window below = at(1, 100, 100, 800, 600);
+    EXPECT_FALSE(covered({below}));
+    EXPECT_TRUE(covered({below, at(2, 100, 100, 800, 600)}));                              // right over it
+    EXPECT_FALSE(covered({below, at(2, 101, 100, 800, 600)}));                             // a line of it left
+    EXPECT_TRUE(covered({below, at(2, 80, 80, 840, 640)}));
+    EXPECT_FALSE(covered({below, at(2, 80, 80, 430, 640)}));                               // half of it
+    EXPECT_TRUE(covered({below, at(2, 80, 40, 440, 700), at(3, 500, 40, 440, 700)}));      // two together
+    EXPECT_FALSE(covered({below, at(2, 80, 80, 410, 640), at(3, 500, 80, 440, 640)}));     // a gap between them
+    // Its corner shows by the round one of the window over it; not if that one's maximized.
+    Window corner = at(2, 100 - 1, 100 - 1, 840, 640);
+    Window small = at(1, 100, 100, 5, 5);
+    small.is_maximized_ = true;                                                            // (square itself)
+    EXPECT_FALSE(covered({small, corner}));
+    corner.is_maximized_ = true;
+    EXPECT_TRUE(covered({small, corner}));
+    // What isn't solid, or not all there yet, hides nothing.
+    for (const auto change : {+[](Window& w) { w.opacity_ = 0.9f; }, +[](Window& w) { w.target_opacity_ = 0.0f; }, +[](Window& w) { w.scale_ = 0.9f; },
+                              +[](Window& w) { w.is_minimized_ = true; }, +[](Window& w) { w.tab_hidden_ = true; }, +[](Window& w) { w.resizes_ = false; },
+                              +[](Window& w) { w.is_dragging_ = true; }, +[](Window& w) { w.frame_w_ = 400; }, +[](Window& w) { w.surface_image_ = VK_NULL_HANDLE; },
+                              +[](Window& w) { w.output_idx_ = 1; }}) {
+        Window over = at(2, 80, 80, 840, 640);
+        change(over);
+        EXPECT_FALSE(covered({below, over}));
+    }
 }
 
 TEST(WindowStackPictures, AreDrawnOverTheShellInTheirShape) {

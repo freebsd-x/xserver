@@ -119,6 +119,10 @@ struct Window {
 
     xkit::Offset damage_pos_{0, 0};
     xkit::Size damage_size_{0, 0};
+    // The parts of that which did, if they're known (none: all of it may have); and those
+    // told of a frame still to come.
+    struct Area { float x, y, w, h; };
+    std::vector<Area> damage_areas_, areas_next_;
     bool damage_full_{true};     // all of it changed (as for a window just added: one
                                  // just gone may have had its id and its place)
 
@@ -958,6 +962,13 @@ public:
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
+                    // (Several frames since we last drew: all that any of them changed.)
+                    const bool more = w.damage_size_.width_ > 0;
+                    if (more && w.damage_areas_.empty()) w.damage_areas_.push_back({w.damage_pos_.x_, w.damage_pos_.y_, w.damage_size_.width_, w.damage_size_.height_});
+                    if (w.areas_next_.empty()) w.damage_areas_.push_back({dx, dy, dw, dh});
+                    else w.damage_areas_.insert(w.damage_areas_.end(), w.areas_next_.begin(), w.areas_next_.end());
+                    w.areas_next_.clear();
+                    if (w.damage_areas_.size() > 32) w.damage_areas_.clear();
                     // (A subsurface's dx, dy are where it goes.)
                     if (w.surface_image_ == VK_NULL_HANDLE || w.frame_w_ != width || w.frame_h_ != height ||
                         w.is_subsurface_ || dw <= 0 || dh <= 0) {
@@ -984,6 +995,14 @@ public:
                 }
             }
         }
+    }
+
+    // One of the areas its next frame changes (protocol.h's ChangedArea).
+    void addChanged(uint32_t surface_id, const Window::Area& a) {
+        if (!(a.w > 0) || !(a.h > 0) || !std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.w) || !std::isfinite(a.h)) return;
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id && w.areas_next_.size() < 8) w.areas_next_.push_back(a);
     }
 
     struct Told { uint32_t surface_id, width, height; };
@@ -1166,6 +1185,7 @@ public:
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
                 w.damage_size_ = {0, 0};
+                w.damage_areas_.clear();
                 w.damage_full_ = false;
             }
         }
@@ -1756,6 +1776,12 @@ public:
         }
         return size;
     }
+
+    // Each app's window that has drawn, and whether it can be seen: not minimized (and faded
+    // out) nor behind others, or shown small by the shell. Not the tabs behind another, told
+    // as they're swapped; and one with the whole screen always counts (told it's hidden, the
+    // Browser gives it up).
+    [[nodiscard]] std::vector<std::pair<uint32_t, bool>> seenWindows() const;
 
     // A tab behind the one shown of its group.
     [[nodiscard]] bool isTabHidden(uint32_t surface_id) const noexcept {

@@ -15,6 +15,8 @@ enum class TitleButton : uint8_t { None, Minimize, Maximize, Close };
 
 constexpr float kButtonWidth = kButtonsWidth / 3.0f;   // 46
 
+constexpr float kCornerRadius = 10.0f;     // rounded window top corners (a maximized one's are square)
+
 // How wide a window's frame is: its content, without the shadow its client may draw.
 inline float frameWidth(const Window& w) noexcept {
     return w.geom_w_ > 0 ? static_cast<float>(w.geom_w_) : w.size_.width_;

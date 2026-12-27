@@ -91,6 +91,7 @@ struct SceneItem {
     std::string title;
     PixelRect bounds;               // all it may touch, frame and shadow included
     PixelRect content;              // where its content changed (empty: it didn't)
+    std::vector<PixelRect> parts;   // and which parts of that did, if known
 
     [[nodiscard]] bool looksLike(const SceneItem& o) const noexcept {
         return x == o.x && y == o.y && w == o.w && h == o.h && opacity == o.opacity && focused == o.focused &&
@@ -121,7 +122,8 @@ public:
             // Another order: rare, and what it shows can be anything.
             if (it->second < last) known_ = false;
             last = it->second;
-            if (n.looksLike(o)) add(n.content);
+            if (n.looksLike(o) && !n.parts.empty()) for (const PixelRect& p : n.parts) add(p);
+            else if (n.looksLike(o)) add(n.content);
             else { add(o.bounds); add(n.bounds); }
             was.erase(it);
         }

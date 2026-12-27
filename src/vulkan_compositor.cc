@@ -1448,6 +1448,8 @@ void VulkanCompositor::findDamage(PerOutputTarget& ot, size_t output_idx, const 
             const float sx = it.w / static_cast<float>(w.frame_w_), sy = it.h / static_cast<float>(w.frame_h_);
             it.content = pixelRect(it.x + w.damage_pos_.x_ * sx, it.y + w.damage_pos_.y_ * sy,
                                    w.damage_size_.width_ * sx, w.damage_size_.height_ * sy, scale);
+            if (w.damage_areas_.size() > 1)
+                for (const auto& a : w.damage_areas_) it.parts.push_back(pixelRect(it.x + a.x * sx, it.y + a.y * sy, a.w * sx, a.h * sy, scale));
         }
         items.push_back(std::move(it));
     }

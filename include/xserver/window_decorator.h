@@ -20,7 +20,6 @@ enum class DecorationError {
 // ── Geometry constants ────────────────────────────────────────────────────────
 // All offsets are relative to window.position_ (top-left of the client area).
 
-constexpr float kCornerRadius   = 10.0f;  // rounded window top corners (a maximized one's are square)
 constexpr float kShadowReach    = 30.0f;  // how far the shadow goes, at most (see decorate())
 constexpr float kResizeHandle   =  6.0f;  // hit-zone width for resize edges
 
