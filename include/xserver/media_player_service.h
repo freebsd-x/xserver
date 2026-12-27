@@ -22,6 +22,7 @@ private:
     static std::mutex              mutex_;
     static shared::MediaPlayerState last_state_;
     static bool                    has_state_;
+    static std::weak_ptr<IpcSocket> reporter_;   // the player that said it: gone when it closes
 };
 
 } // namespace fbx

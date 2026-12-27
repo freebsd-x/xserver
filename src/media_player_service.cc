@@ -20,21 +20,42 @@ using namespace shared;
 std::mutex               MediaPlayerService::mutex_;
 MediaPlayerState         MediaPlayerService::last_state_{};
 bool                     MediaPlayerService::has_state_ = false;
+std::weak_ptr<IpcSocket> MediaPlayerService::reporter_;
 
 void MediaPlayerService::init() noexcept {
     std::cout << "[MediaPlayerService] ready\n";
 }
 
 void MediaPlayerService::handleMessage(const XBusMessage& msg,
-                                       std::shared_ptr<IpcSocket> /*client*/) noexcept {
+                                       std::shared_ptr<IpcSocket> client) noexcept {
     auto op = static_cast<MediaPlayerOpcode>(msg.opcode_);
+
+    if (op == MediaPlayerOpcode::GetState) {
+        // What is playing, for who asks (the Assistant: "what's playing?"): the last
+        // player's own words, and whether it is still open. Answered, not broadcast.
+        XBusMessage out = msg;
+        MediaPlayerState s{};
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            if (has_state_ && !reporter_.expired()) {
+                s = last_state_;
+                s.player_open_ = 1;
+            }
+        }
+        std::memset(out.payload_, 0, sizeof(out.payload_));
+        std::memcpy(out.payload_, &s, sizeof(s));
+        if (client) (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+        return;
+    }
 
     if (op == MediaPlayerOpcode::ReportState) {
         // Active player reporting its current state — store and rebroadcast.
         {
             std::lock_guard<std::mutex> lk(mutex_);
             std::memcpy(&last_state_, msg.payload_, sizeof(MediaPlayerState));
+            last_state_.player_open_ = 0;
             has_state_ = true;
+            reporter_ = client;
         }
         XBusMessage out = msg;
         out.transaction_id_ = 0;   // (not the number of the sender's question: another app may be waiting for one like it)
