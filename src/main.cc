@@ -99,7 +99,6 @@
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/data_helper.h"
-#include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/wpa_ctrl.h"
@@ -968,7 +967,7 @@ int main(int argc, char** argv) {
     AppManagerService::onReset("com.freebsdx.contacts", [] { ContactsService::init(); });
     AppManagerService::onReset("com.freebsdx.clock", [] { ClockService::init(); });
     AppManagerService::onReset("com.freebsdx.weather", [] { WeatherService::forget(); });
-    AppManagerService::onReset("com.freebsdx.browser", [] { WebDataService::init(); });
+    AppManagerService::onReset("com.freebsdx.browser", [] { DataHelper::reread("com.freebsdx.browser"); });
     // Keyboard layout (com.freebsdx.Keymap) → XKB in the input path.
     KeymapService::init([in = input.get(), headless](const std::string& layout, const std::string& variant) {
         return in ? in->setKeymap(layout, variant) : headless;
@@ -1119,7 +1118,6 @@ int main(int argc, char** argv) {
     ClockService::init();
     NotificationService::init();
     KeychainService::init();
-    WebDataService::init();
     MediaPlayerService::init();
     WeatherService::init();
     DiskService::init();

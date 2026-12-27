@@ -2,6 +2,7 @@
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/unique_fd.h"
+#include "xserver/xbus_reply.h"
 
 #include <chrono>
 #include <cstdint>
@@ -32,12 +33,14 @@ public:
     enum class Control : uint32_t {
         Reread = 1,   // an app's id: its data was deleted; forget what was read of it
         Flush  = 2,   // answered once everything asked for before it is on the disk
+        Tell   = 3,   // from the helper: a notice for the person (packTold; memory)
     };
 
     struct Hooks {
         std::function<UniqueFd()>   start;                         // our end of its socket; invalid if it can't be
         std::function<void(int)>    watch, unwatch;                // readable: call readable(). On the event loop
         std::function<void(const shared::XBusMessage&)> broadcast; // to everyone
+        std::function<void(svc::Told)> tell;                       // the helper has a notice for the person
         std::function<void()>       ended;                         // it's gone (to be waited for)
         std::function<void()>       gave_up;
         std::function<Clock::time_point()> now = [] { return Clock::now(); };

@@ -43,14 +43,16 @@ UniqueFd startHelper() {
 
 void DataHelper::init(EventLoop* loop) noexcept {
     g_loop = loop;
-    g_road = new HelperRoad({"com.freebsdx.Notes"}, {
+    g_road = new HelperRoad({"com.freebsdx.Notes", "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"}, {
         .start     = startHelper,
         .watch     = [](int fd) { (void)g_loop->addFd(fd, [] { g_road->readable(); }); },
         .unwatch   = [](int fd) { g_loop->removeFd(fd); },
         .broadcast = [](const shared::XBusMessage& m) { BroadcastXBusMessage(m); },
+        .tell      = [](svc::Told t) { svc::tell(std::move(t)); },
         .ended     = [] {
-            // Whoever shows notes asks for them again (which starts it again).
+            // Whoever shows notes or bookmarks asks for them again (which starts it again).
             svc::broadcast<char>("com.freebsdx.Notes", static_cast<uint32_t>(shared::NotesOpcode::NoteChanged), nullptr);
+            svc::broadcast<char>("com.freebsdx.WebData", static_cast<uint32_t>(shared::WebDataOpcode::Changed), nullptr);
             if (g_pid <= 0) return;
             // It hung up: gone, or of no use. (Its number may be another's by now, if it was waited for.)
             if (::waitpid(g_pid, nullptr, WNOHANG) == 0) {
@@ -61,7 +63,7 @@ void DataHelper::init(EventLoop* loop) noexcept {
         },
         .gave_up   = [] {
             LOG_ERROR("The data helper ended three times in a minute; not started again for a while");
-            svc::tellUser("Notes", "Your notes can't be reached", "Try again in a minute. If it goes on, restart the computer.");
+            svc::tellUser("Desktop", "Your notes and bookmarks can't be reached", "Try again in a minute. If it goes on, restart the computer.");
         },
     });
 }

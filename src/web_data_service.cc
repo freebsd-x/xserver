@@ -1,6 +1,5 @@
 #include "xserver/web_data_service.h"
 #include "shared/app_data.h"
-#include "xserver/peer_identity.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 #include "xserver/user_files.h"
@@ -93,10 +92,7 @@ void WebDataService::handleMessage(const shared::XBusMessage& msg, std::shared_p
         r.count_ = count;
         sendReply(client, msg, r, with);
     };
-    if (!peer::isOneOf(client->fd(), {"xwebview", "browser"})) {
-        LOG_WARN("WebData: DENIED to {}", peer::executable(client->fd()));
-        return reply(false);
-    }
+    // (Only the Browser gets here: the server's own check, in xbus_dispatcher.cc.)
     shared::WebDataRequest req{};
     std::memcpy(&req, msg.payload_, sizeof(req));
     const std::string query(req.query_, ::strnlen(req.query_, sizeof(req.query_)));

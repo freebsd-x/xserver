@@ -58,7 +58,6 @@
 #include "xserver/file_chooser_service.h"
 #include "xserver/path_policy.h"
 #include "xserver/clipboard_history_service.h"
-#include "xserver/crash_reporter_service.h"
 #include "xserver/security_events_service.h"
 #include "xserver/app_sandbox_service.h"
 #include "xserver/locale_service.h"
@@ -115,11 +114,9 @@
 #include "xserver/a11y_settings_service.h"
 #include "xserver/proxy_service.h"
 #include "xserver/savedwifi_service.h"
-#include "xserver/wol_service.h"
 #include "xserver/contacts_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/data_helper.h"
-#include "xserver/web_data_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/disk_service.h"
@@ -1581,7 +1578,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.CrashReporter") == 0) {
-        CrashReporterService::handleMessage(*msg, client);
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Security") == 0) {
@@ -1800,7 +1797,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.WakeOnLan") == 0) {
-        WakeOnLanService::handleMessage(*msg, client);
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Contacts") == 0) {
@@ -1816,7 +1813,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.WebData") == 0) {
-        WebDataService::handleMessage(*msg, client, fd_opt.get());
+        DataHelper::handleMessage(*msg, client, std::move(fd_opt));
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MediaPlayer") == 0) {

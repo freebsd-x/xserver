@@ -1,6 +1,8 @@
 // The road to the data helper: who hears an answer, and what happens when the helper ends.
 // Here the test plays the helper; at the end the real one (XDATA) is asked for a note.
 #include "xserver/helper_road.h"
+#include "xserver/shared_text.h"
+#include "xserver/told_text.h"
 
 #include <cstring>
 #include <fcntl.h>
@@ -69,6 +71,7 @@ struct Road : ::testing::Test {
     int  starts = 0, ended = 0, gave_up = 0;
     bool can_start = true;
     std::vector<XBusMessage>  told;
+    std::vector<svc::Told>    notices;
     HelperRoad::Clock::time_point time{};
     HelperRoad road{{kNotes}, {
         .start = [this]() -> UniqueFd {
@@ -80,6 +83,7 @@ struct Road : ::testing::Test {
         },
         .watch = [](int) {}, .unwatch = [](int) {},
         .broadcast = [this](const XBusMessage& m) { told.push_back(m); },
+        .tell = [this](svc::Told t) { notices.push_back(std::move(t)); },
         .ended = [this] { ++ended; },
         .gave_up = [this] { ++gave_up; },
         .now = [this] { return time; },
@@ -256,6 +260,32 @@ TEST_F(Road, ItsToldToRereadOnlyWhileItRuns) {
     EXPECT_STREQ(reinterpret_cast<const char*>(q->msg.payload_), "com.freebsdx.notes");
 }
 
+TEST_F(Road, ItsNoticesComeAsTheyWere) {
+    App app;
+    road.ask(message(kNotes, 3, 7), app.server);
+    ASSERT_TRUE(next(*helper));
+    const auto tell = [&](const std::string& text) {
+        const UniqueFd fd = toShared(text);
+        send(*helper, message(HelperRoad::kControl, static_cast<uint32_t>(HelperRoad::Control::Tell), 0), fd.get());
+        road.readable();
+    };
+    svc::Told t{"System", "The key wasn't removed", {"{0} couldn't be changed.", "/home/a b/한글"}};
+    t.kept = true;
+    tell(packTold(t));
+    ASSERT_EQ(notices.size(), 1u);
+    EXPECT_EQ(notices[0].app, "System");
+    EXPECT_EQ(notices[0].title.text, "The key wasn't removed");
+    EXPECT_FALSE(notices[0].title.fills);
+    EXPECT_EQ(notices[0].why.text, "{0} couldn't be changed.");
+    EXPECT_EQ(notices[0].why.a, "/home/a b/한글");
+    EXPECT_TRUE(notices[0].why.fills && notices[0].kept);
+    for (const std::string& bad : {std::string{}, std::string("x"), std::string("a\0b\0", 4), packTold(t) + "more", std::string(10, '\0'), std::string(20000, 'x')}) tell(bad);
+    EXPECT_EQ(notices.size(), 1u);
+    send(*helper, message(HelperRoad::kControl, static_cast<uint32_t>(HelperRoad::Control::Tell), 0));     // (nothing with it)
+    road.readable();
+    EXPECT_EQ(notices.size(), 1u);
+}
+
 // The real one, in a home folder of its own: it answers, says when it's saved, and ends with us.
 TEST(XData, AnswersAndEndsWithTheServer) {
     const char* xdata = std::getenv("XDATA");
@@ -264,7 +294,8 @@ TEST(XData, AnswersAndEndsWithTheServer) {
     ASSERT_NE(::mkdtemp(home), nullptr);
     pid_t pid = -1;
     {
-        HelperRoad road({kNotes}, {
+        std::vector<svc::Told> notices;
+        HelperRoad road({kNotes, "com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"}, {
             .start = [&]() -> UniqueFd {
                 auto p = sockets();
                 pid = ::fork();
@@ -277,7 +308,7 @@ TEST(XData, AnswersAndEndsWithTheServer) {
                 }
                 return std::move(p.a);
             },
-            .watch = [](int) {}, .unwatch = [](int) {}, .broadcast = {}, .ended = {}, .gave_up = {},
+            .watch = [](int) {}, .unwatch = [](int) {}, .broadcast = {}, .tell = [&](svc::Told t) { notices.push_back(std::move(t)); }, .ended = {}, .gave_up = {},
         });
         App app;
         road.ask(message(kNotes, static_cast<uint32_t>(NotesOpcode::ListAll), 7), app.server);
@@ -288,6 +319,20 @@ TEST(XData, AnswersAndEndsWithTheServer) {
         std::memcpy(&r, a->msg.payload_, sizeof(r));
         EXPECT_EQ(r.success_, 1u);
         EXPECT_TRUE(road.flush(5000));
+
+        const char* service[] = {"com.freebsdx.WebData", "com.freebsdx.WakeOnLan", "com.freebsdx.CrashReporter"};
+        const uint32_t op[] = {static_cast<uint32_t>(WebDataOpcode::Bookmarks), static_cast<uint32_t>(WakeOnLanOpcode::AddTarget), static_cast<uint32_t>(CrashOpcode::ListReports)};
+        for (int i = 0; i < 3; ++i) {                          // (one with no name can't be added: it says so)
+            road.ask(message(service[i], op[i], 20 + i), app.server);
+            std::optional<Came> b;
+            for (int n = 0; n < 100 && !b; ++n) { road.tick(); b = next(*app.own, 50); }
+            ASSERT_TRUE(b) << service[i];
+            EXPECT_STREQ(b->msg.service_name_, service[i]);
+            EXPECT_EQ(b->msg.transaction_id_, 20u + i);
+        }
+        for (int n = 0; n < 100 && notices.empty(); ++n) { road.tick(); std::this_thread::sleep_for(20ms); }
+        ASSERT_EQ(notices.size(), 1u);
+        EXPECT_EQ(notices[0].title.text, "The computer wasn't added");
     }
     int st = -1;
     for (int i = 0; i < 100 && ::waitpid(pid, &st, WNOHANG) == 0; ++i) std::this_thread::sleep_for(50ms);

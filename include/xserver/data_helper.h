@@ -9,7 +9,7 @@
 
 namespace fbx::xserver {
 
-// xdata, the program that keeps the person's own data (Notes so far), so that a mistake in
+// xdata, the program that keeps the person's own data (notes, the Browser's bookmarks and history, crash reports, computers to wake), so that a mistake in
 // reading a file of theirs can't take the desktop with it. The road to it: helper_road.h.
 class DataHelper {
 public:

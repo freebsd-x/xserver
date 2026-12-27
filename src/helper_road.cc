@@ -1,5 +1,7 @@
 #include "xserver/helper_road.h"
 #include "shared/logger.h"
+#include "xserver/shared_text.h"
+#include "xserver/told_text.h"
 
 #include <poll.h>
 
@@ -15,6 +17,8 @@ std::string_view serviceOf(const shared::XBusMessage& m) {
 }
 std::span<const uint8_t> bytes(const shared::XBusMessage& m) { return {reinterpret_cast<const uint8_t*>(&m), sizeof(m)}; }
 bool wouldBlock(const std::error_code& e) { return e.value() == EAGAIN || e.value() == EWOULDBLOCK || e.value() == ENOBUFS; }
+
+constexpr size_t kMostTold = 8192;
 
 }  // namespace
 
@@ -103,6 +107,8 @@ void HelperRoad::heardLocked(const shared::XBusMessage& msg, const UniqueFd& fd)
     if (msg.magic_ != shared::XBUS_MAGIC) return;
     if (service == kControl) {
         if (msg.opcode_ == static_cast<uint32_t>(Control::Flush)) flushed_ = msg.transaction_id_;
+        if (msg.opcode_ == static_cast<uint32_t>(Control::Tell) && hooks_.tell)
+            if (auto told = unpackTold(fromShared(fd.get(), kMostTold).value_or(""))) hooks_.tell(std::move(*told));
         return;
     }
     if (msg.transaction_id_ == 0) {

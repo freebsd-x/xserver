@@ -1,4 +1,5 @@
-// xdata — keeps the person's own data (com.freebsdx.Notes), for the desktop's server.
+// xdata — keeps the person's own data (notes, the Browser's bookmarks and history, crash
+// reports, computers to wake), for the desktop's server.
 //
 // Started by the server, which is the only one it hears: over the socket it's given as
 // descriptor 3. The server has checked who asks. When that socket closes (the server
@@ -6,10 +7,16 @@
 #include "shared/logger.h"
 #include "shared/protocol.h"
 #include "xserver/crash_handler.h"
+#include "xserver/crash_reporter_service.h"
 #include "xserver/helper_road.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/notes_service.h"
 #include "xserver/safe_store.h"
+#include "xserver/shared_text.h"
+#include "xserver/told_text.h"
+#include "xserver/web_data_service.h"
+#include "xserver/wol_service.h"
+#include "xserver/xbus_reply.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -22,7 +29,9 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string_view>
+#include <vector>
 
 using namespace fbx;
 using xserver::HelperRoad;
@@ -35,16 +44,37 @@ volatile sig_atomic_t               g_end = 0;
 void handle(const shared::XBusMessage& m, int fd) {
     const std::string_view service(m.service_name_, ::strnlen(m.service_name_, sizeof(m.service_name_)));
     if (service == "com.freebsdx.Notes") return xserver::NotesService::handleMessage(m, g_server, fd);
+    if (service == "com.freebsdx.WebData") return xserver::WebDataService::handleMessage(m, g_server, fd);
+    if (service == "com.freebsdx.WakeOnLan") return xserver::WakeOnLanService::handleMessage(m, g_server);
+    if (service == "com.freebsdx.CrashReporter") return xserver::CrashReporterService::handleMessage(m, g_server);
     if (service != HelperRoad::kControl) return;
     switch (static_cast<HelperRoad::Control>(m.opcode_)) {
     case HelperRoad::Control::Reread: {
         const std::string_view app(reinterpret_cast<const char*>(m.payload_), ::strnlen(reinterpret_cast<const char*>(m.payload_), sizeof(m.payload_)));
         if (app == "com.freebsdx.notes") xserver::NotesService::init();
+        if (app == "com.freebsdx.browser") xserver::WebDataService::init();
         return;
     }
     case HelperRoad::Control::Flush:
         if (xserver::safestore::flush(60'000)) (void)g_server->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         return;
+    case HelperRoad::Control::Tell: return;               // (ours to send)
+    }
+}
+
+// What the services want the person to know: the server shows it.
+void tellServer() {
+    std::vector<xserver::svc::Told> now;
+    {
+        std::lock_guard lk(xserver::svc::g_told_mu);
+        now.swap(xserver::svc::g_told);
+    }
+    for (const auto& t : now) {
+        shared::XBusMessage m{};
+        std::strncpy(m.service_name_, HelperRoad::kControl, sizeof(m.service_name_) - 1);
+        m.opcode_ = static_cast<uint32_t>(HelperRoad::Control::Tell);
+        const auto text = xserver::toShared(xserver::packTold(t));
+        (void)g_server->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, text.get());
     }
 }
 
@@ -87,6 +117,7 @@ int main() {
 
     g_server = std::make_shared<xserver::IpcSocket>(xserver::UniqueFd(3));
     xserver::NotesService::init();
+    xserver::WebDataService::init();
     while (!g_end) {
         pollfd p{3, POLLIN, 0};
         if (::ppoll(&p, 1, nullptr, &waiting) < 0) {
@@ -102,6 +133,7 @@ int main() {
         shared::XBusMessage m;
         std::memcpy(&m, r->first.data(), sizeof(m));
         if (m.magic_ == shared::XBUS_MAGIC) handle(m, r->second.get());
+        tellServer();
     }
     if (!xserver::safestore::flush(10'000)) LOG_ERROR("Some changes to notes aren't saved");
     std::fflush(nullptr);
