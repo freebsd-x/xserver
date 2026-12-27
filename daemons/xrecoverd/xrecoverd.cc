@@ -15,12 +15,16 @@
 // media there. A file "locked" there: an encrypted disk's password.
 #include "xserver/home_copy.h"
 #include "xserver/install_ops.h"
+#include "xserver/recovery_erase.h"
+#include "xserver/recovery_fill.h"
 #include "xserver/recovery_plan.h"
 
 #include <fstream>
 #include <iterator>
 #include <strings.h>
+#include <sys/disk.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 
@@ -50,6 +54,22 @@ public:
     std::string say(const std::vector<std::string>& argv) {
         if (!g_dry.empty()) {
             const std::string e = kEnvs;
+            if (std::ranges::find(argv, "filesystem,volume,snapshot") != argv.end()) {
+                const std::string old = e + "/default\n" + e + "/default@2026-12-26\nzroot/home/ann\nzroot/photos\n", put = e + "/default@as-installed\n",
+                                  ours = e + "/" + new_ + "\n" + e + "/" + new_ + "@as-installed\n";
+                return "zroot\n" + e + "\nzroot/home\nzroot/usr\nzroot/var\nzroot/var/log\nzroot/tmp\n" + (new_.empty() ? old + put : erased_ ? ours : old + ours);
+            }
+            if (argv[0] == "/usr/sbin/zdb") {                   // (four pieces of 16 MB, 8 KB of them used)
+                if (argv[1] == "-l")
+                    return "LABEL 0\nstate: 1\nname: 'zroot'\nvdev_children: 1\ntype: 'disk'\nashift: 12\nasize: 67108864\nid: 0\nmetaslab_shift: 24\nlabels = 0 1 2 3\n";
+                if (std::ranges::find(argv, "-b") != argv.end())
+                    return "No leaks (block sum matches space maps exactly)\nbp allocated: 8192 avg: 4096\nbp deduped: 0\nbp cloned: 0\n";
+                if (std::ranges::find(argv, "-mmmm") != argv.end()) return "Log Space Maps in Pool:\n";
+                return "vdev 0 metaslab shift 24\nmetaslabs 4 offset spacemap free\nmetaslab 0 offset 0 spacemap 1 free 16M\nALLOC: 0 8192\n"
+                       "metaslab 1 offset 1000000 spacemap 2 free 16M\nmetaslab 2 offset 2000000 spacemap 3 free 16M\nmetaslab 3 offset 3000000 spacemap 4 free 16M\n";
+            }
+            if (argv[1] == "status" && argv[2] == "-i")
+                return ++looks_ < 4 ? "(" + std::to_string(looks_ * 25) + "% initialized, started at now)\n" : "(100% initialized, completed at now)\n";
             if (argv[1] == "get") return e + "/default\n";
             if (std::ranges::find(argv, "snapshot") != argv.end()) return e + "/default@2026-12-26\n" + e + "/default@as-installed\n";
             if (argv[1] == "list") return e + "\n" + e + "/default\n" + e + "/freebsdx-1.0.0.202612242210\n" + e + "/before-try\n";
@@ -64,6 +84,8 @@ public:
 private:
     int dry(const std::vector<std::string>& argv, const std::string& input, const std::function<void(std::string_view)>& line) {
         const auto wait = [] { const timespec t{0, 60'000'000}; (void)::nanosleep(&t, nullptr); };
+        if (argv.size() == 5 && argv[3] == "activate") new_ = argv[4];
+        erased_ = erased_ || (argv[1] == "destroy" && !new_.empty());
         const bool big = std::ranges::find(argv, "install") != argv.end();
         std::ifstream lock(g_dry + "/locked");
         if (argv[0] == "/sbin/geli" || (lock && argv[1] == "import")) {
@@ -77,6 +99,8 @@ private:
     }
     bool settled_ = false;
     int looks_ = 0;
+    std::string new_;                                           // (dry: the system made, and whether the rest went)
+    bool erased_ = false;
 };
 
 bool all(const std::vector<Step>& steps, Ops& ops) {
@@ -256,6 +280,84 @@ Status copyHome(Ops& ops, Status st, const Ask& ask) {
     return st;
 }
 
+// After blank(): the computer starts the new system whatever happens now, so every end says how
+// much of the rest is gone. It ends with "left" when something couldn't be erased or written over.
+std::string everything(Ops& ops) { return ops.say({"/sbin/zfs", "list", "-H", "-t", "filesystem,volume,snapshot", "-o", "name", "-r", std::string(install::kPool)}); }
+// What the overwriting passed by (recovery_fill.h). The pool is closed.
+bool fillPassedBy(Ops& ops, const std::function<void(int)>& percent) {
+    const std::string pool(install::kPool), gpt = "/dev/gpt", plain = g_dry.empty() ? gpt + "/fbx-system" : g_dry + "/disk";
+    const std::string part = ::access((plain + ".eli").c_str(), F_OK) == 0 ? plain + ".eli" : plain;
+    uint64_t size = 0;
+    if (const int fd = ::open(part.c_str(), g_dry.empty() ? O_RDONLY | O_CLOEXEC : O_RDWR | O_CREAT | O_CLOEXEC, 0600); fd >= 0) {
+        if (!g_dry.empty()) (void)::ftruncate(fd, 80 << 20);
+        const off_t end = ::lseek(fd, 0, SEEK_END);              // (a disk's too: devfs knows it)
+        off_t media = 0;
+        if (g_dry.empty() && ::ioctl(fd, DIOCGMEDIASIZE, &media) == 0) size = static_cast<uint64_t>(media);
+        else if (end > 0) size = static_cast<uint64_t>(end);
+        ::close(fd);
+    }
+    const std::string label = ops.say({"/usr/sbin/zdb", "-l", part}), check = ops.say({"/usr/sbin/zdb", "-e", "-p", gpt, "-b", pool}),
+                      map = ops.say({"/usr/sbin/zdb", "-e", "-p", gpt, "-m", "--allocated-map", pool}),
+                      log = ops.say({"/usr/sbin/zdb", "-e", "-p", gpt, "-mmmm", pool, "0", "0"});
+    std::string why;
+    const auto places = passedBy(label, check, map, log, size, pool, &why);
+    uint64_t bytes = 0;
+    for (const auto& p : places) bytes += p.size;
+    ops.log(part + ", " + std::to_string(size) + " bytes: " + std::to_string(places.size()) + " places, " + std::to_string(bytes) + " bytes to write over");
+    if (places.empty()) {                                       // (why, for whoever looks: numbers only)
+        ops.log("what ZFS says of the closed pool doesn't agree; nothing was written: " + why);
+        for (const std::string& text : {label, check, map}) ops.log(text.substr(0, 3000));
+        const size_t changes = log.find("Log Space Maps in Pool:");
+        ops.log(changes == std::string::npos ? "no log of changes" : log.substr(changes, 3000));
+        return false;
+    }
+    return fill(part, places, percent);
+}
+
+Status eraseAll(Ops& ops, Status st, const std::string& env, bool quick) {
+    bool whole = true;
+    const auto doAll = [&](const std::vector<Step>& steps) {
+        whole = whole && !steps.empty();
+        for (const auto& s : steps) {
+            if (st.say != s.say) { st.say = s.say; st.percent = -1; ops.publish(st); }
+            ops.log("$ " + install::describe({s}));
+            if (ops.run(s.argv, s.input, [&](std::string_view l) { ops.log("  " + std::string(l)); }) != 0 && !s.may_fail) { whole = false; ops.log("NOT DONE: " + s.argv[0] + " " + s.argv.back()); }
+        }
+    };
+    // (Both are open since it was made. One that stays so isn't destroyed, and that's seen below.)
+    for (const auto& at : {kNew, kSystem}) (void)ops.run({"/sbin/umount", "-f", std::string(at)}, {}, [](std::string_view) {});
+    doAll(eraseRest(everything(ops), env));
+    whole = erased(everything(ops), env) && whole;
+    if (!quick) {
+        doAll(dropLogs(everything(ops), env));
+        doAll(overwrite());
+        bool over = false;
+        for (int idle = 0;;) {
+            const Overwritten o = overwritten(ops.say({"/sbin/zpool", "status", "-i", std::string(install::kPool)}));
+            if (o.over) { over = true; break; }
+            if (!o.going && ++idle > 10) { whole = false; ops.log("NOT DONE: overwriting"); break; }
+            if (o.going) { idle = 0; st.percent = o.percent; ops.publish(st); }
+            const timespec t{1, 0};
+            (void)::nanosleep(&t, nullptr);
+        }
+        if (over) {
+            const bool so_far = whole;
+            whole = true;
+            doAll(shutPool());                                  // (still open: nothing is written)
+            if (whole && !fillPassedBy(ops, [&](int p) { st.percent = p; ops.publish(st); })) { whole = false; ops.log("NOT DONE: what the overwriting passed by"); }
+            doAll(openPool());
+            const Scrub s = scrubbed(ops.say({"/sbin/zpool", "status", std::string(install::kPool)}));
+            if (g_dry.empty() && (!s.over || s.damage)) { whole = false; ops.log("NOT DONE: the check of the disk found damage"); }
+            whole = whole && so_far;
+        }
+    }
+    doAll(forget(quick, whole));
+    st.state = Status::State::Done;
+    st.percent = 100;
+    st.error = whole ? "" : "left";
+    return st;
+}
+
 int run(Ops& ops) {
     std::string text = install::everythingFrom(STDIN_FILENO);
     const auto ask = readAsk(text);
@@ -282,10 +384,17 @@ int run(Ops& ops) {
     char when[32];
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
-    std::strftime(when, sizeof(when), ask->what == Ask::What::Reset ? "reset.%Y%m%d%H%M" : "reinstalled.%Y%m%d%H%M", ::localtime_r(&t, &tm));
-    const std::string snapshot = ask->what == Ask::What::Reset ? fresh(ops) : "";
-    if (ask->what == Ask::What::Reset && snapshot.empty()) return fail("The system as it was installed isn't kept on this computer");
+    std::strftime(when, sizeof(when), ask->what == Ask::What::Reset || ask->what == Ask::What::Erase ? "reset.%Y%m%d%H%M" : "reinstalled.%Y%m%d%H%M", ::localtime_r(&t, &tm));
+    const bool erase = ask->what == Ask::What::Erase, resets = erase || ask->what == Ask::What::Reset;
+    const std::string snapshot = resets ? fresh(ops) : "";
+    if (resets && snapshot.empty()) return fail("The system as it was installed isn't kept on this computer");
     auto steps = stepsFor(*ask, env, when, kPackages, snapshot);
+    if (erase) {
+        if (!canErase(everything(ops))) return fail("There is something on the disk that Recovery doesn't know. Nothing was erased.");
+        steps = recovery::open(env, false);
+        const auto more = blank(when, snapshot);
+        steps.insert(steps.end(), more.begin(), more.end());
+    }
     if (steps.empty()) return fail("That isn't something Recovery does");
     steps.erase(steps.begin(), steps.begin() + 2);              // (the pool is in already)
     std::vector<std::vector<std::string>> back;
@@ -312,6 +421,10 @@ int run(Ops& ops) {
     if (st.state == Status::State::Done && ask->what == Ask::What::Copy) {
         st.state = Status::State::Running;
         st = copyHome(ops, st, *ask);
+    }
+    if (erase && st.state == Status::State::Done) {
+        st.state = Status::State::Running;
+        st = eraseAll(ops, st, when, ask->quick);
     }
     closeAll(ops);
     ops.publish(st);

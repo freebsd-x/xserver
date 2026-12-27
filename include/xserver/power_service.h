@@ -24,7 +24,8 @@ public:
     static void batteryTick() noexcept;
 
     // Powers this computer off, or restarts it. Only for the shell and Settings.
-    static void leave(bool restart) noexcept;
+    enum class Leave { Off, Restart, Recovery };       // (Recovery: a restart that starts it, once)
+    static void leave(Leave how) noexcept;
 
     // The lid was shut: what Settings > When Lid Closes says.
     static void lidClosed() noexcept;

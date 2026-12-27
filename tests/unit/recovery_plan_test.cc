@@ -128,7 +128,7 @@ TEST(Recovery, WhatWasAsked) {
     ASSERT_TRUE(p);
     for (const auto& s : stepsFor(*p, "default", "x", "/r"))
         for (const auto& w : s.argv) EXPECT_EQ(w.find(kHash), std::string::npos);
-    for (const std::string no : {"", "env=default", "what=goback", "what=goback\nenv=-r", "what=goback\nenv=a/../b", "what=check\nenv=x", "what=erase",
+    for (const std::string no : {"", "env=default", "what=goback", "what=goback\nenv=-r", "what=goback\nenv=a/../b", "what=check\nenv=x", "what=burn", "what=reset\nquick=1",
                                  "what=check\nwhat=check", "what=password\nlogin=sam", "what=password\nlogin=-n\npassword_hash=x", "what=reinstall\npackages=/tmp"})
         EXPECT_FALSE(readAsk(no)) << no;
 }

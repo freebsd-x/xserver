@@ -203,6 +203,7 @@ bool mayRegisterShellSurface(int fd, uint32_t id) {
     if (g_headless && !g_strict_shell_trust) return true;
     // The desktop's icons are Files' (and only that id is: it isn't trusted).
     if (id == shared::kDesktopSurfaceId) return peer::isOneOf(fd, {"files"});
+    if (LoginService::askingWho() && peer::isOneOf(fd, {"installer"})) return true;   // (the first-start page, for the sign-in screen)
     return peer::isOneOf(fd, {"xshell", "lockscreen", "xlogin"});
 }
 bool shellPopupOpen() noexcept {

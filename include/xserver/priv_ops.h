@@ -8,6 +8,7 @@
 #include "xserver/account_ops.h"
 #include "xserver/install_run.h"
 #include "xserver/recovery_plan.h"
+#include "xserver/first_person.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -40,7 +41,7 @@ inline constexpr const char* kWifiForget       = "wifi.forget";        // arg = 
 inline constexpr const char* kWifiAuto         = "wifi.autoconnect";   // arg = "0:" / "1:" + the name in hex
 
 inline constexpr const char* kPowerOff         = "power.off";          // arg = "1": power this computer off
-inline constexpr const char* kPowerRestart     = "power.restart";      // arg = "1": restart this computer
+inline constexpr const char* kPowerRestart     = "power.restart";      // arg = "1": restart this computer; "recovery": into Recovery, once
 inline constexpr const char* kWifiSave         = "wifi.save";          // arg = the name in hex + ":" + its key (64 hex digits; none: open)
 inline constexpr const char* kDiskMount        = "disk.mount";         // arg = a partition ("da0s1"): mounted in /media
 inline constexpr const char* kDiskUnmount      = "disk.unmount";       // arg = a partition
@@ -57,6 +58,8 @@ inline constexpr const char* kMediaGrant       = "media.grant";        // arg = 
 // The live stick's installer (install_run.h, daemons/xinstalld); refused anywhere else.
 inline constexpr const char* kInstallStart     = "install.start";      // arg = the answers, name=value a line
 inline constexpr const char* kInstallCancel    = "install.cancel";     // arg = "1"
+// A computer that nobody uses yet (first_person.h): the sign-in screen alone, once.
+inline constexpr const char* kFirstPerson      = "computer.first";     // arg = firstperson::read()'s lines
 // Recovery's (recovery_plan.h, daemons/xrecoverd), on the recovery partition; refused anywhere else.
 inline constexpr const char* kRecoveryLook     = "recovery.look";      // arg = "1"
 inline constexpr const char* kRecoveryDisk     = "recovery.disk";      // arg = the encrypted disk's password
@@ -85,13 +88,14 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kZfsSnapshot     ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
            v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
+           v == kFirstPerson     ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
            v == kAccountAdd      || v == kAccountRemove;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kDiskPassword || v == kAccountAdd || v == kInstallStart ||   // (a hash of one)
+    return v == kAccountPassword || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
            v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
@@ -195,6 +199,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kAccountPassword) return accounts::parsePasswordChange(arg).has_value();
     if (verb == kAccountAdd)      return accounts::parseAdd(arg).has_value();
     if (verb == kAccountRemove)   return accounts::parseRemove(arg).has_value();
+    if (verb == kFirstPerson)     return firstperson::read(arg).has_value();
     if (verb == kResolvConfWrite) {
         // The entire resolv.conf body. Every line must be blank, a '#' comment,
         // or "nameserver <field>" with an injection-safe field — nothing else,
@@ -301,6 +306,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         const std::string_view key = arg.substr(colon + 1);
         return key.empty() || (key.size() == 64 && ssidHexArg(key));
     }
+    if (verb == kPowerRestart && arg == "recovery") return true;
     if (verb == kPowerOff || verb == kPowerRestart || verb == kZfsSnapshot) return arg == "1";   // triggers
     // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
     if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskName) return diskops::deviceName(arg);

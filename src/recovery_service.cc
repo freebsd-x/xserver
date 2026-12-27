@@ -108,6 +108,7 @@ int start(const shared::RecoveryAsk& a) {
     case W::GoBack:    line("what", "goback"); line("env", str(a.name_)); break;
     case W::Reinstall: line("what", "reinstall"); break;
     case W::Reset:     line("what", "reset"); break;
+    case W::Erase:     line("what", "erase"); if (str(a.name_) == "quick") line("quick", "1"); break;
     case W::Check:     line("what", "check"); break;
     case W::Password:  line("what", "password"); line("login", str(a.name_)); line("password_hash", str(a.hash_)); break;
     case W::Copy:      line("what", "copy"); line("login", str(a.name_)); line("to", str(a.hash_)); break;

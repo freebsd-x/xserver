@@ -242,8 +242,10 @@ TEST(PrivOps, ASavedNetworkIsHexOnly) {
 TEST(PrivOps, PowerOffAndRestartTakeNothing) {
     for (const char* verb : {kPowerOff, kPowerRestart}) {
         EXPECT_TRUE(validateOp(verb, "1"));
-        for (const char* bad : {"", "0", "11", "now", "-r", "1 "}) EXPECT_FALSE(validateOp(verb, bad)) << verb << bad;
+        for (const char* bad : {"", "0", "11", "now", "-r", "1 ", "recovery ", "Recovery"}) EXPECT_FALSE(validateOp(verb, bad)) << verb << bad;
     }
+    EXPECT_TRUE(validateOp(kPowerRestart, "recovery"));       // (into Recovery, once)
+    EXPECT_FALSE(validateOp(kPowerOff, "recovery"));
 }
 
 TEST(PrivOps, AcceptedArgumentsAreAlwaysInert) {

@@ -578,6 +578,19 @@ int32_t shutDown(const char* how) {
     return runFixed(g_shutdown.c_str(), {"shutdown", how, "now"}) == 0 ? 0 : -EIO;
 }
 
+// Recovery, once: a word for the boot menu in place of its count of starts (packaging's
+// recovery/local.lua, which puts the count back as it goes there).
+int32_t restartToRecovery() {
+    if (!fbx::xserver::hasRecovery()) return -ENOENT;
+    const auto next = [](const char* v) {
+        return runFixed("/sbin/zfsbootcfg", {"zfsbootcfg", "-n", "freebsd:nvstore", "-k", "freebsdx_starts", "-v", v}) == 0;
+    };
+    if (!next("recovery")) return -EIO;
+    const int32_t rc = shutDown("-r");
+    if (rc != 0) (void)next("0");       // (not now: nor at some later start)
+    return rc;
+}
+
 // ── disk.mount / disk.unmount / disk.format (rules: disk_ops.h) ──
 // Each runs in a process of its own (runBeside): a disk can be slow.
 
@@ -1281,6 +1294,55 @@ int32_t accountOp(const std::string& verb, const std::string& arg, uid_t caller)
     return -EINVAL;
 }
 
+uid_t greeterUid();
+
+// The first person of a computer that was given away: who may ask is in first_person.h.
+int32_t firstPerson(const std::string& arg, uid_t caller) {
+    namespace fp = fbx::xserver::firstperson;
+    const bool test = !g_accounts_test.empty();
+    const std::string mark = test ? g_accounts_test + "/new-computer" : std::string(fbx::xserver::recovery::kNewComputer);
+    const uid_t greeter = greeterUid();
+    if (!fp::mayAsk(fbx::xserver::systemMarked(mark.c_str(), test ? ::geteuid() : 0), everyone(),
+                    greeter == static_cast<uid_t>(-1) ? std::nullopt : std::optional<uint32_t>(greeter), caller)) {
+        std::fprintf(stderr, "xsessiond: no first person made: not asked by the sign-in screen of a computer nobody uses (uid %d)\n", static_cast<int>(caller));
+        return -EPERM;
+    }
+    auto a = fp::read(arg);
+    if (!a) return -EINVAL;
+    for (auto& s : fp::steps(*a)) {
+        const bool write = s.kind == fbx::xserver::install::Step::Kind::Write, pw = !write && s.argv[0] == "/usr/sbin/pw";
+        if (test && !pw) {                              // (made up: said, not done; but for the mark)
+            std::string all = write ? "write " + s.path : "";
+            for (const auto& w : s.argv) all += w + " ";
+            std::fprintf(stderr, "xsessiond: first person: %s\n", all.c_str());
+            if (!write && s.argv.back() == fbx::xserver::recovery::kNewComputer) (void)::unlink(mark.c_str());
+            continue;
+        }
+        int rc = 0;
+        if (write) {
+            const std::string beside = s.path + ".new";
+            std::ofstream f(beside, std::ios::trunc);
+            f << s.text;
+            f.close();
+            rc = f && ::chmod(beside.c_str(), 0644) == 0 && ::rename(beside.c_str(), s.path.c_str()) == 0 ? 0 : 1;
+        } else {
+            std::vector<const char*> argv;
+            const std::string etc = etcDir();
+            for (const auto& w : s.argv) {
+                argv.push_back(w.c_str());
+                if (test && argv.size() == 1) { argv.push_back("-V"); argv.push_back(etc.c_str()); }
+            }
+            rc = runFixed(s.argv[0].c_str(), argv, s.input.empty() ? nullptr : s.input.c_str());
+            ::explicit_bzero(s.input.data(), s.input.size());
+        }
+        if (rc != 0) std::fprintf(stderr, "xsessiond: first person: %s: exit %d%s\n", (write ? s.path : s.argv[0]).c_str(), rc, s.may_fail ? ", which is fine here" : "");
+        if (rc != 0 && !s.may_fail) return -EIO;
+    }
+    std::fprintf(stderr, "xsessiond: the first person of this computer is %s\n", a->login.c_str());
+    ::explicit_bzero(a->password_hash.data(), a->password_hash.size());
+    return 0;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
     if (verb == kAdBlockApply) {
@@ -1360,7 +1422,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kVpnDown)      return downVpns(arg);
     if (verb == kZfsSnapshot)  return snapshotHome(caller_uid);
     if (verb == kPowerOff)     return shutDown("-p");
-    if (verb == kPowerRestart) return shutDown("-r");
+    if (verb == kPowerRestart) return arg == "recovery" ? restartToRecovery() : shutDown("-r");
     if (verb == kUpdateCheck) return startUpdate("check");
     if (verb == kUpdateInstall) return startUpdate("install");
     if (verb == kInstallStart)   return g_install.start(arg);
@@ -2538,6 +2600,11 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             if (verb.starts_with("account.")) {   // pw, PAM, a wrong password's wait
                 runBeside(fd, hdr.serial, [&] { return accountOp(verb, arg, peer_uid); });
                 ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
+                break;
+            }
+            if (verb == kFirstPerson) {
+                runBeside(fd, hdr.serial, [&] { return firstPerson(arg, peer_uid); });
+                ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
             if (verb == kDiskPassword) {          // (a second or more for each try, by design)

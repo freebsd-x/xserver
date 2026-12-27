@@ -163,6 +163,19 @@ void InstallService::handleMessage(const shared::XBusMessage& msg, std::shared_p
             reply(msg, *client, r);
             break;
         }
+        case O::FirstPerson: {
+            int rc = -EINVAL;
+            if (g_from.lock() == client && privops::validateOp(privops::kFirstPerson, g_answers))
+                rc = runPrivilegedOp(privops::kFirstPerson, g_answers);
+            forget();
+            g_from.reset();
+            shared::InstallResult r{};
+            r.ok_ = rc == 0;
+            put(r.why_, rc == 0 ? "" : rc == kBrokerUnreachable ? kNoRootHelper : rc == -EINVAL ? "Something on the pages before isn't right."
+                                     : "It couldn't be set up. Try again.");
+            reply(msg, *client, r);
+            break;
+        }
         case O::GetProgress: reply(msg, *client, progress()); break;
         case O::Log: {
             shared::InstallLogAsk ask{};

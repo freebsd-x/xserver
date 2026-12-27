@@ -1759,7 +1759,7 @@ int main(int argc, char** argv) {
         } else {
             LoginService::spawnGreeter();
         }
-    }
+    } else if (headless && sign_in_only) LoginService::decidePage();
     // Started with the lid closed: dark from the start (libinput reports changes only).
     // Read only now, with the login screen up: read before it, nobody was "at the login
     // screen" yet, so a lid shut (or misread) as the desktop started locked the screen,

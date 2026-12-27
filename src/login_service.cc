@@ -6,6 +6,8 @@
 #include "xserver/auth_helper.h"
 #include "xserver/auth_throttle.h"
 #include "xserver/login_people.h"
+#include "xserver/first_person.h"
+#include "xserver/system_mark.h"
 #include "xserver/compositor_state.h"
 #include "xserver/security_events_service.h"
 #include "xserver/xsessiond_session.h"
@@ -19,7 +21,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <strings.h>
 #include <vector>
@@ -36,6 +40,21 @@ std::weak_ptr<IpcSocket>    LoginService::greeter_client_;
 pid_t                       LoginService::greeter_pid_ = -1;
 std::function<void()>       LoginService::shell_spawner_;
 std::function<void()>       LoginService::hand_over_;
+std::atomic<bool>           LoginService::asking_who_{false};
+
+namespace {
+std::string firstPage() { return spawn::firstExecutable({peer::ownDirectory() + "installer", "/usr/local/bin/installer"}); }
+// Recovery's "Remove everything" left its mark, and nobody has an account since.
+// (Headless tests have made-up people and a mark of their own.)
+bool nobodyYet() {
+    const char* people = compositor::g_headless ? std::getenv("FBX_TEST_PASSWD") : nullptr;
+    const char* mark = compositor::g_headless ? std::getenv("FBX_TEST_NEW_COMPUTER") : nullptr;
+    const bool marked = mark ? systemMarked(mark, ::geteuid()) : systemMarked(std::string(recovery::kNewComputer).c_str());
+    if (!marked) return false;
+    std::ifstream f(people ? people : "/etc/passwd");
+    return f && firstperson::nobodyYet(marked, accounts::readPasswd(std::string{std::istreambuf_iterator<char>(f), {}}));
+}
+}  // namespace
 std::unique_ptr<XsessiondSession> LoginService::active_session_;
 
 void LoginService::setShellSpawner(std::function<void()> fn) noexcept {
@@ -178,13 +197,20 @@ void LoginService::startSession(const char* username) noexcept {
 
 // ── Spawn greeter ─────────────────────────────────────────────────────────────
 
+void LoginService::decidePage() noexcept {
+    asking_who_ = nobodyYet() && !firstPage().empty();
+    if (asking_who_) fbx::event::info("Nobody uses this computer yet: asking who will");
+}
+
 void LoginService::spawnGreeter() noexcept {
     std::cout << "[LoginService] Spawning xlogin greeter...\n";
     greeter_active_ = true;
     // posix_spawn, not fork + setenv (unsafe after fork here; a hang left the
     // login screen missing — spawn_util.h). The greeter next to this binary.
+    decidePage();
     greeter_pid_ = spawn::start(
-        spawn::firstExecutable({peer::ownDirectory() + "xlogin", "/usr/local/bin/xlogin"}), "xlogin", {},
+        asking_who_ ? firstPage() : spawn::firstExecutable({peer::ownDirectory() + "xlogin", "/usr/local/bin/xlogin"}), asking_who_ ? "installer" : "xlogin",
+        asking_who_ ? std::vector<std::string>{"--new-computer"} : std::vector<std::string>{},
         {.env = {{"XBUS_SOCKET", xbusSocket()}, {"FBX_LOCALE", LocaleService::currentLocale()}}});   // (in the desktop's language)
     if (greeter_pid_ < 0) {
         // No greeter binary: straight to the shell (dev workflow without xlogin).
@@ -249,6 +275,15 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
+
+    case LoginOpcode::FirstDone:
+        // To the real sign-in screen: a new one, in the language and with the keys chosen.
+        if (!asking_who_ || greeterClient() != client || nobodyYet()) break;
+        fbx::event::info("The computer has its first person");
+        if (hand_over_) { hand_over_(); break; }
+        if (greeter_pid_ > 0) { ::kill(greeter_pid_, SIGTERM); ::waitpid(greeter_pid_, nullptr, 0); greeter_pid_ = -1; }
+        spawnGreeter();
+        break;
 
     case LoginOpcode::ListUsers:
         listUsers(client);

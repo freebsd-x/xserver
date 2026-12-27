@@ -1004,7 +1004,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {
         if (msg->opcode_ == 0x02) {
             // Powers the computer off: for the shell, and Settings (which ask first)
-            if (trusted || peer::isOneOf(client->fd(), {"settings"})) PowerService::leave(false);
+            if (trusted || peer::isOneOf(client->fd(), {"settings"})) PowerService::leave(PowerService::Leave::Off);
             else std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted System/Shutdown\n";
         } else {
             SystemService::ProcessMessage(client, *msg);
@@ -1153,7 +1153,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // Reads are open to all apps; power-state transitions and policy writes
         // are denied to sandboxed (Capsicum) clients.
         const bool is_write = (msg->opcode_ >= static_cast<uint32_t>(shared::PowerOpcode::Suspend) &&
-                               msg->opcode_ <= static_cast<uint32_t>(shared::PowerOpcode::SetSleepTimeout));
+                               msg->opcode_ <= static_cast<uint32_t>(shared::PowerOpcode::SetSleepTimeout)) ||
+                              msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::RebootRecovery);
         const bool restarts = msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::Reboot) &&
                               (peer::isOneOf(client->fd(), {"installer"}) || recoveryMayRestart(client->fd()));
         if (!client->isTrusted() && is_write && !restarts && !peer::isOneOf(client->fd(), {"settings"})) {

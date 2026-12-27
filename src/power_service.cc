@@ -7,6 +7,7 @@
 #include "xserver/headless_service.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "xserver/system_mark.h"
 #include "xserver/xbus_reply.h"
 #include "xserver/async_shell.h"
 #include "xserver/lock_service.h"
@@ -118,6 +119,7 @@ shared::PowerState PowerService::getPowerState() noexcept {
     st.time_remaining_ = st.battery_state_ == 0 ? battery::minutesLeft(r.remaining, r.rate) : battery::kUnknown;
     st.time_to_full_ = st.battery_state_ == 1 ? battery::minutesToFull(r.remaining, r.full, r.rate) : battery::kUnknown;
     st.critical_ = r.present && !r.on_ac && (r.percent <= battery::kCriticalPercent || battery::critical(r.bits)) ? 1u : 0u;
+    st.recovery_ = hasRecovery() || (HeadlessService::isHeadless() && std::getenv("FBX_TEST_RECOVERY")) ? 1u : 0u;
     return st;
 }
 
@@ -188,21 +190,23 @@ void PowerService::pollAndBroadcast() noexcept {
 
 // ── Power off and restart ─────────────────────────────────────────────────────
 
-void PowerService::leave(bool restart) noexcept {
+void PowerService::leave(Leave how) noexcept {
+    const bool restart = how != Leave::Off;
     // A headless desktop is a test or a remote one beside the real desktop: the
     // computer isn't its to switch off.
     if (HeadlessService::isHeadless() || HeadlessService::isRemoteTest()) {
-        std::cout << "[PowerService] headless: not " << (restart ? "restarting" : "powering off") << "\n" << std::flush;
+        std::cout << "[PowerService] headless: not " << (how == Leave::Recovery ? "restarting into Recovery" : restart ? "restarting" : "powering off") << "\n" << std::flush;
         return;
     }
     // The system then ends this desktop too, as it does every program.
-    aside([restart]() {
+    aside([how, restart]() {
         try {
-            const int rc = runPrivilegedOp(restart ? privops::kPowerRestart : privops::kPowerOff, "1");
+            const int rc = runPrivilegedOp(restart ? privops::kPowerRestart : privops::kPowerOff, how == Leave::Recovery ? "recovery" : "1");
             if (rc == 0) return;
             const char* why = rc == -EBUSY ? "An update is being installed. Try again when it has finished."
                             : rc == -EINVAL ? "The system service is an older version. This time, run sudo shutdown -r now in the Terminal."
                             : rc == kBrokerUnreachable ? kNoRootHelper
+                            : rc == -ENOENT ? "This computer has no Recovery."
                             : "The system refused.";
             svc::tellUser("Power", restart ? "The computer wasn't restarted" : "The computer wasn't shut down", why);
         } catch (...) {}
@@ -215,7 +219,7 @@ void PowerService::lidClosed() noexcept {
     if (std::chrono::steady_clock::now() - g_started < std::chrono::seconds(10)) return;
     switch (getLidPolicy()) {
     case shared::PowerLidAction::Suspend:  (void)SleepService::now("lid"); break;
-    case shared::PowerLidAction::Shutdown: leave(false); break;
+    case shared::PowerLidAction::Shutdown: leave(Leave::Off); break;
     default: break;
     }
 }
@@ -254,7 +258,21 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case PowerOpcode::Reboot:
         std::cout << "[PowerService] Reboot requested\n";
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
-        leave(true);
+        leave(Leave::Restart);
+        break;
+
+    case PowerOpcode::RebootRecovery:
+        std::cout << "[PowerService] Restart into Recovery requested\n";
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        if (client->isTrusted()) { leave(Leave::Recovery); break; }
+        // An app's wish: the shell asks the open apps to close first, as for its own Restart.
+        {
+            XBusMessage wish{};
+            wish.magic_ = XBUS_MAGIC;
+            std::strncpy(wish.service_name_, "com.freebsdx.Power", sizeof(wish.service_name_) - 1);
+            wish.opcode_ = static_cast<uint32_t>(PowerOpcode::RebootRecovery);
+            BroadcastXBusMessage(wish);
+        }
         break;
 
     case PowerOpcode::SetLidPolicy: {

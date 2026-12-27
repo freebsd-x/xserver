@@ -33,6 +33,10 @@ public:
     /// True while the greeter process is alive and no session has started yet.
     static bool isGreeterActive() noexcept;
 
+    /// In the sign-in screen's place, the first-start page: nobody uses this computer yet.
+    static void decidePage() noexcept;      // (spawnGreeter does; a headless sign-in screen, which starts none, by itself)
+    static bool askingWho() noexcept { return asking_who_; }
+
     /// The IpcSocket of the greeter (may be null if it has not registered yet).
     static std::shared_ptr<IpcSocket> greeterClient() noexcept;
 
@@ -46,6 +50,7 @@ private:
     static void startSession(const char* username) noexcept;
 
     static std::atomic<bool>            greeter_active_;
+    static std::atomic<bool>            asking_who_;
     static std::mutex                   state_mutex_;
     static std::weak_ptr<IpcSocket>     greeter_client_;
     static pid_t                        greeter_pid_;

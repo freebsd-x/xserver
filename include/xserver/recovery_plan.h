@@ -209,10 +209,11 @@ inline std::vector<Row> readRows(std::string_view text) {
 // ── What was asked ──
 
 struct Ask {
-    enum class What : uint8_t { GoBack, Reinstall, Check, Password, Copy, Reset };
+    enum class What : uint8_t { GoBack, Reinstall, Check, Password, Copy, Reset, Erase };
     What what = What::Check;
     std::string env, login, hash;
     std::string to = {};               // Copy: the stick's partition, "da0s1", open in /media
+    bool quick = false;                // Erase: what was erased isn't written over
 };
 
 // "what=…", "env=…", "login=…", "password_hash=…", "to=…", one a line; nothing if any of it is odd.
@@ -238,14 +239,16 @@ inline std::optional<Ask> readAsk(std::string_view text) {
             else if (v == "password") a.what = Ask::What::Password;
             else if (v == "copy") a.what = Ask::What::Copy;
             else if (v == "reset") a.what = Ask::What::Reset;
+            else if (v == "erase") a.what = Ask::What::Erase;
             else return std::nullopt;
         } else if (name == "env") a.env = v;
         else if (name == "login") a.login = v;
         else if (name == "password_hash") a.hash = v;
         else if (name == "to") a.to = v;
+        else if (name == "quick" && v == "1") a.quick = true;
         else return std::nullopt;
     }
-    if (!said) return std::nullopt;
+    if (!said || (a.quick && a.what != Ask::What::Erase)) return std::nullopt;
     if (a.what == Ask::What::GoBack ? !goodEnv(a.env) : !a.env.empty()) return std::nullopt;
     if (a.what == Ask::What::Copy)
         return a.hash.empty() && goodLogin(a.login) && diskops::deviceName(a.to) ? std::optional(a) : std::nullopt;
@@ -350,6 +353,7 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
     case Ask::What::Password:  more = setPassword(a.login, a.hash); break;
     case Ask::What::Copy:      more = openHomes(); break;
     case Ask::What::Reset:     more = reset(fresh, snapshot); break;
+    case Ask::What::Erase:     break;                       // (recovery_erase.h's)
     }
     if (out.empty() || more.empty()) return {};
     out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
@@ -360,7 +364,7 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
 // of a system half put in nothing stays. (Each may fail: it may not have got that far.)
 inline std::vector<Step> undo(const Ask& a, const std::string& now, const std::string& fresh) {
     using detail::run;
-    const bool makes = a.what == Ask::What::Reinstall || a.what == Ask::What::Reset;
+    const bool makes = a.what == Ask::What::Reinstall || a.what == Ask::What::Reset || a.what == Ask::What::Erase;
     std::vector<Step> out;
     if (a.what == Ask::What::Check) out.push_back(run("Stopping", {"/sbin/zpool", "scrub", "-s", std::string(install::kPool)}, true));
     if (a.what == Ask::What::GoBack || makes)
