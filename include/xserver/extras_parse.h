@@ -12,24 +12,6 @@
 // Dependency-free / unit-testable.
 namespace fbx::xserver::extras {
 
-// `ifconfig wlanN list caps`: "drivercaps=580c201<STA,PMGT,…>" — does the
-// driver support access-point (HOSTAP) mode?
-inline bool driverSupportsHostap(std::string_view caps) {
-    size_t p = caps.find("drivercaps=");
-    if (p == std::string_view::npos) return false;
-    size_t lt = caps.find('<', p), gt = caps.find('>', p);
-    if (lt == std::string_view::npos || gt == std::string_view::npos || gt < lt) return false;
-    std::string_view list = caps.substr(lt + 1, gt - lt - 1);
-    size_t start = 0;
-    while (start <= list.size()) {
-        size_t comma = list.find(',', start);
-        if (comma == std::string_view::npos) comma = list.size();
-        if (list.substr(start, comma - start) == "HOSTAP") return true;
-        start = comma + 1;
-    }
-    return false;
-}
-
 // ── Syncthing ────────────────────────────────────────────────────────────────
 
 struct SyncFolder {

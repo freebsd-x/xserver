@@ -27,8 +27,8 @@ inline constexpr std::string_view kPrefix = "com.freebsdx.";
 inline constexpr std::string_view kShellOnly[] = {
         "AirplaneMode", "AppSandbox",
         "BatteryHealth", "ClipboardHistory", "ColorFilter", "ColorProfile", "CrashReporter",
-        "DisplayScale", "DnsConfig",
-        "DoNotDisturb", "Energy", "Firewall", "FocusMode", "FramePerf",
+        "DnsConfig",
+        "DoNotDisturb", "Energy", "Firewall", "FocusMode",
         "GameMode", "Gesture", "KeyboardBacklight", "Keychain",
         "Keymap", "Location", "LocationServices", "Login",
         "MonoAudio", "MountedVolumes", "NetConns",

@@ -71,36 +71,4 @@ inline std::string formatIdSet(const std::set<uint32_t>& ids) {
     return s;
 }
 
-// ── License ──────────────────────────────────────────────────────────────────
-
-// key=value lines; '#' comments; whitespace around both trimmed.
-inline std::map<std::string, std::string> parseKeyValues(std::string_view text) {
-    std::map<std::string, std::string> out;
-    auto trim = [](std::string_view v) {
-        while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
-        while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
-        return v;
-    };
-    size_t start = 0;
-    while (start < text.size()) {
-        size_t nl = text.find('\n', start);
-        if (nl == std::string_view::npos) nl = text.size();
-        std::string_view line = trim(text.substr(start, nl - start));
-        start = nl + 1;
-        if (line.empty() || line[0] == '#') continue;
-        size_t eq = line.find('=');
-        if (eq == std::string_view::npos) continue;
-        out[std::string(trim(line.substr(0, eq)))] = std::string(trim(line.substr(eq + 1)));
-    }
-    return out;
-}
-
-// Only the last 4 characters survive: "****-****-****-A3F7" (ASCII, so it fits
-// LicenseState::license_key_[32]). Keys of 4 characters or fewer show none.
-inline std::string maskKey(std::string_view key) {
-    if (key.empty()) return {};
-    std::string_view tail = key.size() > 4 ? key.substr(key.size() - 4) : std::string_view{};
-    return "****-****-****-" + std::string(tail);
-}
-
 }  // namespace fbx::xserver::personal

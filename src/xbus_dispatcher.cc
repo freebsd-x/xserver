@@ -84,7 +84,6 @@
 #include "xserver/desktop_services.h"
 #include "xserver/extras_services.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/frame_perf_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
 #include "xserver/location_service.h"
@@ -108,7 +107,6 @@
 #include "xserver/pointer_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/touchpad_service.h"
-#include "xserver/display_scale_service.h"
 #include "xserver/system_sounds_service.h"
 #include "xserver/privacy_service.h"
 #include "xserver/focus_mode_service.h"
@@ -1669,10 +1667,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         BatteryHealthService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.FramePerf") == 0) {
-        FramePerfService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Keymap") == 0) {
         KeymapService::handleMessage(*msg, client);
         return {true, std::nullopt};
@@ -1765,10 +1759,6 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Touchpad") == 0) {
         TouchpadService::handleMessage(*msg, client);
-        return {true, std::nullopt};
-    }
-    else if (std::strcmp(msg->service_name_, "com.freebsdx.DisplayScale") == 0) {
-        DisplayScaleService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SystemSounds") == 0) {

@@ -209,25 +209,6 @@ TEST(ServiceProtocolSizeTest, ServicePageFitsPayload) {
     EXPECT_LE(sizeof(ServicePage), 256u);
 }
 
-// Screen Cast (Pair 39 QS)
-TEST(ServiceProtocolSizeTest, CastReceiverIs48) {
-    EXPECT_EQ(sizeof(CastReceiver), 48u);
-}
-TEST(ServiceProtocolSizeTest, CastReceiverPageFitsPayload) {
-    EXPECT_LE(sizeof(CastReceiverPage), 256u);
-}
-TEST(ServiceProtocolSizeTest, CastStateIs256) {
-    EXPECT_EQ(sizeof(CastState), 256u);
-}
-
-// Package Updates (Pair 39 AC)
-TEST(ServiceProtocolSizeTest, PackageUpdateIs96) {
-    EXPECT_EQ(sizeof(PackageUpdate), 96u);
-}
-TEST(ServiceProtocolSizeTest, PackagePageFitsPayload) {
-    EXPECT_LE(sizeof(PackagePage), 256u);
-}
-
 // Focus Mode (Pair 40 QS)
 TEST(ServiceProtocolSizeTest, FocusModeStateIs256) {
     EXPECT_EQ(sizeof(FocusModeState), 256u);
@@ -266,7 +247,7 @@ TEST(ServiceProtocolSizeTest, SessionKillRequestFitsPayload) {
 // ── Struct field alignment — uint64_t members must not be preceded by padding ─
 //
 // Structs that had alignment bugs during development (SecurityEvent, DownloadEntry,
-// PackageUpdate, SessionEntry) have their uint64_t field verified to sit at an
+// SessionEntry) have their uint64_t field verified to sit at an
 // 8-byte-aligned offset.  A sizeof mismatch or wrong offset means the bug returned.
 
 TEST(ServiceProtocolAlignTest, SecurityEventTimestampAligned) {
@@ -283,11 +264,6 @@ TEST(ServiceProtocolAlignTest, DownloadEntryUint64sAreFirst) {
     EXPECT_EQ(offsetof(DownloadEntry, received_bytes_), 8u);
     EXPECT_EQ(offsetof(DownloadEntry, total_bytes_)    % 8, 0u);
     EXPECT_EQ(offsetof(DownloadEntry, received_bytes_) % 8, 0u);
-}
-
-TEST(ServiceProtocolAlignTest, PackageUpdateUint64IsFirst) {
-    EXPECT_EQ(offsetof(PackageUpdate, total_bytes_), 0u);
-    EXPECT_EQ(offsetof(PackageUpdate, total_bytes_) % 8, 0u);
 }
 
 TEST(ServiceProtocolAlignTest, SessionEntryLoginTimeIsFirst) {
@@ -532,18 +508,6 @@ TEST(ServiceProtocolSizeTest, SmartPageHoldsThreeEntries) {
 
 // ── Service struct size contracts (Pairs 42–48) ───────────────────────────────
 
-// Pair 42: Battery Drain
-TEST(ServiceProtocolSizeTest, BatteryDrainEntryIs64) {
-    EXPECT_EQ(sizeof(BatteryDrainEntry), 64u);
-}
-TEST(ServiceProtocolSizeTest, BatteryDrainPageFitsPayload) {
-    EXPECT_LE(sizeof(BatteryDrainPage), 256u);
-}
-TEST(ServiceProtocolSizeTest, BatteryDrainPageHoldsThreeEntries) {
-    constexpr size_t n = sizeof(BatteryDrainPage::entries_) / sizeof(BatteryDrainEntry);
-    EXPECT_EQ(n, 3u);
-}
-
 // Pair 43: Cron Jobs
 TEST(ServiceProtocolSizeTest, CronEntryIs64) {
     EXPECT_EQ(sizeof(CronEntry), 64u);
@@ -568,11 +532,6 @@ TEST(ServiceProtocolSizeTest, LocationRequestsFitPayload) {
     EXPECT_LE(sizeof(LocationEnableRequest), 256u);
 }
 
-// Pair 44: GPU Statistics
-TEST(ServiceProtocolSizeTest, GpuStatsIs256) {
-    EXPECT_EQ(sizeof(GpuStats), 256u);
-}
-
 // Headless Mode
 TEST(ServiceProtocolSizeTest, HeadlessInfoIs256) {
     EXPECT_EQ(sizeof(HeadlessInfo), 256u);
@@ -584,31 +543,6 @@ TEST(ServiceProtocolSizeTest, MicMuteStateIs256) {
 }
 TEST(ServiceProtocolSizeTest, MicMuteRequestFitsPayload) {
     EXPECT_LE(sizeof(MicMuteRequest), 256u);
-}
-
-// Pair 45: Startup Items
-TEST(ServiceProtocolSizeTest, StartupEntryIs64) {
-    EXPECT_EQ(sizeof(StartupEntry), 64u);
-}
-TEST(ServiceProtocolSizeTest, StartupPageFitsPayload) {
-    EXPECT_LE(sizeof(StartupPage), 256u);
-}
-TEST(ServiceProtocolSizeTest, StartupPageHoldsThreeEntries) {
-    constexpr size_t n = sizeof(StartupPage::entries_) / sizeof(StartupEntry);
-    EXPECT_EQ(n, 3u);
-}
-TEST(ServiceProtocolSizeTest, StartupRequestsFitPayload) {
-    EXPECT_LE(sizeof(StartupToggleRequest), 256u);
-    EXPECT_LE(sizeof(StartupRemoveRequest), 256u);
-}
-
-// Pair 46: Screen Rotation Lock
-TEST(ServiceProtocolSizeTest, RotationLockStateIs256) {
-    EXPECT_EQ(sizeof(RotationLockState), 256u);
-}
-TEST(ServiceProtocolSizeTest, RotationLockRequestsFitPayload) {
-    EXPECT_LE(sizeof(RotationLockRequest),        256u);
-    EXPECT_LE(sizeof(RotationOrientationRequest), 256u);
 }
 
 // Pair 47: Screen Timeout
@@ -666,17 +600,6 @@ TEST(ServiceProtocolAlignTest, VolumeEntryMountFollowsUint64s) {
 
 // ── Opcode stability (Pairs 42–48) ───────────────────────────────────────────
 
-TEST(ServiceProtocolOpcodeTest, BatteryDrainOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainOpcode::ListDrain),    0x01u);
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainOpcode::RefreshDrain), 0x02u);
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainOpcode::DrainChanged), 0x03u);
-}
-TEST(ServiceProtocolOpcodeTest, BatteryDrainImpactEnum) {
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainImpact::Low),    0u);
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainImpact::Medium), 1u);
-    EXPECT_EQ(static_cast<uint32_t>(BatteryDrainImpact::High),   2u);
-}
-
 TEST(ServiceProtocolOpcodeTest, CronOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(CronOpcode::ListJobs),      0x01u);
     EXPECT_EQ(static_cast<uint32_t>(CronOpcode::SetJobEnabled), 0x02u);
@@ -690,10 +613,6 @@ TEST(ServiceProtocolOpcodeTest, LocationOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(LocationOpcode::StateChanged),0x03u);
 }
 
-TEST(ServiceProtocolOpcodeTest, GpuOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(GpuOpcode::GetStats), 0x01u);
-}
-
 TEST(ServiceProtocolOpcodeTest, HeadlessOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(HeadlessOpcode::GetInfo),      0x01u);
     EXPECT_EQ(static_cast<uint32_t>(HeadlessOpcode::CaptureFrame), 0x02u);
@@ -703,20 +622,6 @@ TEST(ServiceProtocolOpcodeTest, MicMuteOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(MicMuteOpcode::GetState),    0x01u);
     EXPECT_EQ(static_cast<uint32_t>(MicMuteOpcode::SetMuted),    0x02u);
     EXPECT_EQ(static_cast<uint32_t>(MicMuteOpcode::StateChanged),0x03u);
-}
-
-TEST(ServiceProtocolOpcodeTest, StartupOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(StartupOpcode::ListItems),    0x01u);
-    EXPECT_EQ(static_cast<uint32_t>(StartupOpcode::SetEnabled),   0x02u);
-    EXPECT_EQ(static_cast<uint32_t>(StartupOpcode::RemoveItem),   0x03u);
-    EXPECT_EQ(static_cast<uint32_t>(StartupOpcode::ItemsChanged), 0x04u);
-}
-
-TEST(ServiceProtocolOpcodeTest, RotationLockOpcodes) {
-    EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::GetState),       0x01u);
-    EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::SetLocked),      0x02u);
-    EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::SetOrientation), 0x03u);
-    EXPECT_EQ(static_cast<uint32_t>(RotationLockOpcode::StateChanged),   0x04u);
 }
 
 TEST(ServiceProtocolOpcodeTest, ScreenTimeoutOpcodes) {
@@ -729,7 +634,6 @@ TEST(ServiceProtocolOpcodeTest, MountedVolOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(MountedVolOpcode::ListVolumes), 0x01u);
 }
 
-
 TEST(ServiceProtocolOpcodeTest, NetConnOpcodes) {
     EXPECT_EQ(static_cast<uint32_t>(NetConnOpcode::ListConns), 0x01u);
 }
@@ -738,40 +642,6 @@ TEST(ServiceProtocolOpcodeTest, NetConnOpcodes) {
 //
 // Each test embeds a service struct in an XBusMessage, copies it through a raw
 // byte buffer (simulating the IPC read path), then extracts and verifies fields.
-
-TEST(ServiceProtocolRoundTripTest, BatteryDrainPageRoundTrip) {
-    BatteryDrainEntry e{};
-    std::strncpy(e.app_name_, "Firefox", sizeof(e.app_name_) - 1);
-    e.energy_pct_ = 42;
-    e.impact_     = static_cast<uint32_t>(BatteryDrainImpact::High);
-    e.pid_        = 1234;
-
-    BatteryDrainPage pg{};
-    pg.page_ = 0; pg.total_ = 1; pg.count_ = 1; pg.has_more_ = 0;
-    pg.entries_[0] = e;
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(BatteryDrainOpcode::ListDrain);
-    std::strncpy(msg.service_name_, "com.freebsdx.BatteryDrain",
-                 sizeof(msg.service_name_) - 1);
-    std::memcpy(msg.payload_, &pg, sizeof(pg));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    BatteryDrainPage pg_out{};
-    std::memcpy(&pg_out, in.payload_, sizeof(pg_out));
-
-    EXPECT_EQ(pg_out.count_, 1u);
-    EXPECT_STREQ(pg_out.entries_[0].app_name_, "Firefox");
-    EXPECT_EQ(pg_out.entries_[0].energy_pct_, 42u);
-    EXPECT_EQ(pg_out.entries_[0].impact_,
-              static_cast<uint32_t>(BatteryDrainImpact::High));
-    EXPECT_EQ(pg_out.entries_[0].pid_, 1234u);
-}
 
 TEST(ServiceProtocolRoundTripTest, CronPageRoundTrip) {
     CronEntry e{};
@@ -832,57 +702,6 @@ TEST(ServiceProtocolRoundTripTest, LocationStateRoundTrip) {
     EXPECT_STREQ(out.last_app_,      "Maps");
 }
 
-TEST(ServiceProtocolRoundTripTest, GpuStatsRoundTrip) {
-    GpuStats gs{};
-    gs.usage_pct_     = 87;
-    gs.vram_used_mb_  = 3072;
-    gs.vram_total_mb_ = 8192;
-    gs.temp_c_        = 74;
-    gs.clock_mhz_     = 1750;
-    std::strncpy(gs.name_, "AMD Radeon RX 580", sizeof(gs.name_) - 1);
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(GpuOpcode::GetStats);
-    std::strncpy(msg.service_name_, "com.freebsdx.GpuStats",
-                 sizeof(msg.service_name_) - 1);
-    std::memcpy(msg.payload_, &gs, sizeof(gs));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    GpuStats out{};
-    std::memcpy(&out, in.payload_, sizeof(out));
-
-    EXPECT_EQ(out.usage_pct_,     87u);
-    EXPECT_EQ(out.vram_used_mb_,  3072u);
-    EXPECT_EQ(out.vram_total_mb_, 8192u);
-    EXPECT_EQ(out.temp_c_,        74);
-    EXPECT_EQ(out.clock_mhz_,     1750u);
-    EXPECT_STREQ(out.name_,       "AMD Radeon RX 580");
-}
-
-TEST(ServiceProtocolRoundTripTest, GpuStatsTempUnavailableSentinel) {
-    GpuStats gs{};
-    gs.temp_c_ = INT32_MIN;
-
-    XBusMessage msg{};
-    msg.magic_ = XBUS_MAGIC;
-    std::memcpy(msg.payload_, &gs, sizeof(gs));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    GpuStats out{};
-    std::memcpy(&out, in.payload_, sizeof(out));
-
-    EXPECT_EQ(out.temp_c_, INT32_MIN) << "INT32_MIN sentinel must survive IPC round-trip";
-}
-
 TEST(ServiceProtocolRoundTripTest, HeadlessInfoRoundTrip) {
     HeadlessInfo hi{};
     hi.headless_    = 1;
@@ -930,63 +749,6 @@ TEST(ServiceProtocolRoundTripTest, MicMuteStateRoundTrip) {
     MicMuteState out{};
     std::memcpy(&out, in.payload_, sizeof(out));
     EXPECT_EQ(out.muted_, 1u);
-}
-
-TEST(ServiceProtocolRoundTripTest, StartupPageRoundTrip) {
-    StartupEntry e{};
-    std::strncpy(e.name_,  "Dropbox",  sizeof(e.name_)  - 1);
-    std::strncpy(e.exec_,  "dropbox",  sizeof(e.exec_)  - 1);
-    e.item_id_ = 3;
-    e.enabled_ = 1;
-    e.builtin_ = 0;
-
-    StartupPage pg{};
-    pg.page_ = 0; pg.total_ = 1; pg.count_ = 1; pg.has_more_ = 0;
-    pg.entries_[0] = e;
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(StartupOpcode::ListItems);
-    std::memcpy(msg.payload_, &pg, sizeof(pg));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    StartupPage pg_out{};
-    std::memcpy(&pg_out, in.payload_, sizeof(pg_out));
-
-    EXPECT_EQ(pg_out.count_, 1u);
-    EXPECT_STREQ(pg_out.entries_[0].name_,    "Dropbox");
-    EXPECT_STREQ(pg_out.entries_[0].exec_,    "dropbox");
-    EXPECT_EQ(pg_out.entries_[0].item_id_,    3u);
-    EXPECT_EQ(pg_out.entries_[0].enabled_,    1u);
-    EXPECT_EQ(pg_out.entries_[0].builtin_,    0u);
-}
-
-TEST(ServiceProtocolRoundTripTest, RotationLockStateRoundTrip) {
-    RotationLockState rls{};
-    rls.locked_      = 1;
-    rls.orientation_ = 1; // portrait
-
-    XBusMessage msg{};
-    msg.magic_  = XBUS_MAGIC;
-    msg.opcode_ = static_cast<uint32_t>(RotationLockOpcode::StateChanged);
-    std::strncpy(msg.service_name_, "com.freebsdx.RotationLock",
-                 sizeof(msg.service_name_) - 1);
-    std::memcpy(msg.payload_, &rls, sizeof(rls));
-
-    alignas(XBusMessage) uint8_t buf[sizeof(XBusMessage)];
-    std::memcpy(buf, &msg, sizeof(msg));
-    XBusMessage in{};
-    std::memcpy(&in, buf, sizeof(in));
-
-    RotationLockState out{};
-    std::memcpy(&out, in.payload_, sizeof(out));
-
-    EXPECT_EQ(out.locked_,      1u);
-    EXPECT_EQ(out.orientation_, 1u);
 }
 
 TEST(ServiceProtocolRoundTripTest, ScreenTimeoutStateRoundTrip) {

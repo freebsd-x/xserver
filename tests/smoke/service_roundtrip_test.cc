@@ -43,7 +43,6 @@
 #include "xserver/keyboard_shortcuts_service.h"
 #include "xserver/lock_service.h"
 #include "xserver/battery_health_service.h"
-#include "xserver/frame_perf_service.h"
 #include "xserver/keymap_service.h"
 #include "xserver/adblock_service.h"
 #include "xserver/adblock_apply.h"
@@ -884,42 +883,6 @@ TEST_F(ServiceRoundtrip, KeymapRejectsBogusLayout) {
 }
 
 // ── FramePerf: publish()ed frames surface through GetStats ────────────────────
-
-TEST_F(ServiceRoundtrip, FramePerfReflectsPublishedFrames) {
-    FramePerfService::reset();
-    // Simulate the compositor feeding frames: mostly 10 ms, two janky.
-    for (int i = 0; i < 10; ++i) FramePerfService::publish(10.0f, static_cast<uint64_t>(i + 1));
-    FramePerfService::publish(20.0f, 11);   // jank
-    FramePerfService::publish(33.0f, 12);   // jank
-
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.FramePerf",
-                              static_cast<uint32_t>(FramePerfOpcode::GetStats), 0x66000001);
-    FramePerfService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.FramePerf",
-                                static_cast<uint32_t>(FramePerfOpcode::GetStats), 0x66000001);
-    FramePerfState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.total_frames_, 12u);
-    EXPECT_EQ(st.jank_count_, 2u);          // the 20 ms + 33 ms frames
-    EXPECT_EQ(st.gpu_submit_us_, 33000u);   // last published frame
-    EXPECT_EQ(st.recent_[15], 33);          // newest in the sparkline
-    EXPECT_GT(st.avg_frame_us_, 0u);
-}
-
-TEST_F(ServiceRoundtrip, FramePerfZeroWhenNoFrames) {
-    FramePerfService::reset();
-    auto p = makePipe();
-    XBusMessage req = makeReq("com.freebsdx.FramePerf",
-                              static_cast<uint32_t>(FramePerfOpcode::GetStats), 0x66000002);
-    FramePerfService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.FramePerf",
-                                static_cast<uint32_t>(FramePerfOpcode::GetStats), 0x66000002);
-    FramePerfState st{};
-    std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.total_frames_, 0u);        // headless / no compositor
-    EXPECT_EQ(st.avg_frame_us_, 0u);
-}
 
 // ── BatteryHealth: real wear data + persisted optimized-charging toggle ───────
 
@@ -1774,64 +1737,20 @@ TEST_F(ServiceRoundtrip, TouchpadAppliesThroughHook) {
     TouchpadService::init(nullptr);   // detach: the lambda captures a local by ref
 }
 
-TEST_F(ServiceRoundtrip, DisplayScaleAppliesThroughHook) {
-    int applied = -1;
-    DisplayScaleService::init([&applied](uint32_t pct) { applied = static_cast<int>(pct); });
-    EXPECT_NE(applied, -1) << "init pushes the persisted scale to the hook";
-
-    applied = -1;
-    DisplayScalePctRequest req{}; req.scale_pct_ = 200;
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.DisplayScale",
-                              static_cast<uint32_t>(DisplayScaleOpcode::SetScale), 0x44000401,
-                              &req, sizeof(req));
-    DisplayScaleService::handleMessage(set, p.svc);
-    EXPECT_EQ(applied, 200) << "SetScale drives the apply hook";
-
-    // Invalid value is clamped before the hook sees it.
-    applied = -1;
-    DisplayScalePctRequest bad{}; bad.scale_pct_ = 137;
-    auto p2 = makePipe();
-    XBusMessage set2 = makeReq("com.freebsdx.DisplayScale",
-                               static_cast<uint32_t>(DisplayScaleOpcode::SetScale), 0x44000402,
-                               &bad, sizeof(bad));
-    DisplayScaleService::handleMessage(set2, p2.svc);
-    EXPECT_EQ(applied, 100) << "invalid scale clamps to 100 before applying";
-
-    DisplayScaleService::init(nullptr);   // detach (lambda captures a local by ref)
-}
-
-TEST_F(ServiceRoundtrip, DisplayScaleValidatesAllowedValues) {
-    DisplayScalePctRequest bad{}; bad.scale_pct_ = 137;   // not an allowed step
-    auto p = makePipe();
-    XBusMessage set = makeReq("com.freebsdx.DisplayScale",
-                              static_cast<uint32_t>(DisplayScaleOpcode::SetScale), 0x44000001,
-                              &bad, sizeof(bad));
-    DisplayScaleService::handleMessage(set, p.svc);
-
-    auto q = makePipe();
-    XBusMessage get = makeReq("com.freebsdx.DisplayScale",
-                              static_cast<uint32_t>(DisplayScaleOpcode::GetScale), 0x44000002);
-    DisplayScaleService::handleMessage(get, q.svc);
-    XBusMessage rep = recvReply(q.peer, "com.freebsdx.DisplayScale",
-                                static_cast<uint32_t>(DisplayScaleOpcode::GetScale), 0x44000002);
-    DisplayScaleState st{}; std::memcpy(&st, rep.payload_, sizeof(st));
-    EXPECT_EQ(st.scale_pct_, 100u) << "invalid scale falls back to 100%";
-
-    DisplayScalePctRequest ok{}; ok.scale_pct_ = 200;
-    auto p2 = makePipe();
-    XBusMessage set2 = makeReq("com.freebsdx.DisplayScale",
-                               static_cast<uint32_t>(DisplayScaleOpcode::SetScale), 0x44000003,
-                               &ok, sizeof(ok));
-    DisplayScaleService::handleMessage(set2, p2.svc);
-    auto q2 = makePipe();
-    XBusMessage g2 = makeReq("com.freebsdx.DisplayScale",
-                             static_cast<uint32_t>(DisplayScaleOpcode::GetScale), 0x44000004);
-    DisplayScaleService::handleMessage(g2, q2.svc);
-    XBusMessage r2 = recvReply(q2.peer, "com.freebsdx.DisplayScale",
-                               static_cast<uint32_t>(DisplayScaleOpcode::GetScale), 0x44000004);
-    std::memcpy(&st, r2.payload_, sizeof(st));
-    EXPECT_EQ(st.scale_pct_, 200u);
+TEST_F(ServiceRoundtrip, DisplayScaleIsSavedWhenItsOneOfThoseOffered) {
+    int applied = 0;
+    const auto start = [&] { DisplayScaleService::init([&](uint32_t pct) { applied = static_cast<int>(pct); }); };
+    start();
+    EXPECT_EQ(applied, 100);
+    EXPECT_TRUE(DisplayScaleService::set(200));
+    EXPECT_EQ(applied, 200);
+    EXPECT_FALSE(DisplayScaleService::set(137));
+    EXPECT_EQ(applied, 200);
+    applied = 0;
+    start();                                           // (the next start)
+    EXPECT_EQ(applied, 200);
+    ConfigService::set("display.scale_pct", "");
+    DisplayScaleService::init(nullptr);
 }
 
 TEST_F(ServiceRoundtrip, SystemSoundsSetThenGet) {

@@ -54,30 +54,6 @@ TEST(SysadminRc, CommMatchesTruncatedKernelName) {
 
 // ── zpool ────────────────────────────────────────────────────────────────────
 
-TEST(SysadminZfs, ParsesZpoolList) {
-    auto p = parseZpoolList("zroot\t253403070464\t192021884928\tONLINE\n"
-                            "tank\t1000\t10\tDEGRADED\n");
-    ASSERT_EQ(p.size(), 2u);
-    EXPECT_EQ(p[0].name, "zroot");
-    EXPECT_EQ(p[0].size_bytes, 253403070464ull);
-    EXPECT_EQ(p[0].alloc_bytes, 192021884928ull);
-    EXPECT_EQ(p[0].health, "ONLINE");
-    EXPECT_EQ(p[1].health, "DEGRADED");
-    EXPECT_TRUE(parseZpoolList("").empty());
-}
-
-TEST(SysadminZfs, ScrubProgress) {
-    uint32_t pct = 99;
-    EXPECT_FALSE(parseScrubProgress("  pool: zroot\n state: ONLINE\n", pct));
-    EXPECT_EQ(pct, 0u);
-    EXPECT_FALSE(parseScrubProgress(
-        "  scan: scrub repaired 0B in 00:10:00 with 0 errors on Sun Jul 25\n", pct));
-    EXPECT_TRUE(parseScrubProgress(
-        "  scan: scrub in progress since Sun Jul 25 10:00:00 2026\n"
-        "\t1.2G / 10G scanned at 100M/s, 456M / 10G issued, 45.67% done, 00:10:00 to go\n", pct));
-    EXPECT_EQ(pct, 45u);
-}
-
 // ── bectl ────────────────────────────────────────────────────────────────────
 
 TEST(SysadminBe, ParsesActiveAndNextBootFlags) {
@@ -172,17 +148,6 @@ TEST(SysadminSshd, CountsInboundEstablishedOnly) {
 }
 
 // ── pkg ──────────────────────────────────────────────────────────────────────
-
-TEST(SysadminPkg, CountsOutdatedPackages) {
-    auto u = parsePkgOutdated(
-        "firefox-131.0_1                    <   needs updating (remote has 132.0,2)\n"
-        "Imath-3.2.3_1                      =   up-to-date with remote\n"
-        "py311-pip-24.0                     <   needs updating (remote has 24.2)\n");
-    EXPECT_EQ(u.count, 2u);
-    EXPECT_EQ(u.first, "firefox 132.0,2");
-    EXPECT_EQ(parsePkgOutdated("").count, 0u);
-    EXPECT_EQ(parsePkgOutdated("").first, "");
-}
 
 TEST(SysadminWlan, OnlyWifiInterfaces) {
     auto v = parseWlanIfaces("lo0 em0 wlan0 wlan12 wlanx bridge0\n");

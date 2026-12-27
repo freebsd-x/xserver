@@ -215,14 +215,6 @@ TEST(SecurityKeys, RecognisedByVendor) {
 
 #include "xserver/extras_parse.h"
 
-TEST(Extras, HostapCapabilityFromDrivercaps) {
-    // This laptop's iwm0: station only.
-    EXPECT_FALSE(extras::driverSupportsHostap("drivercaps=580c201<STA,PMGT,SHSLOT,SHPREAMBLE,WPA1,WPA2,WME>\n"));
-    EXPECT_TRUE(extras::driverSupportsHostap("drivercaps=..<STA,IBSS,HOSTAP,AHDEMO,WPA2>"));
-    EXPECT_FALSE(extras::driverSupportsHostap("drivercaps=..<STA,HOSTAPX>"));
-    EXPECT_FALSE(extras::driverSupportsHostap(""));
-}
-
 TEST(Extras, SyncthingConfigAndStatus) {
     constexpr std::string_view kXml =
         "<configuration version=\"37\">\n"

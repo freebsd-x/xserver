@@ -115,45 +115,6 @@ inline bool commMatches(std::string_view comm, std::string_view procname) {
 
 // ── zpool(8) ─────────────────────────────────────────────────────────────────
 
-struct Pool {
-    std::string name;
-    std::string health;
-    uint64_t    size_bytes  = 0;
-    uint64_t    alloc_bytes = 0;
-};
-
-// `zpool list -Hp -o name,size,alloc,health` — tab-separated, exact bytes.
-inline std::vector<Pool> parseZpoolList(std::string_view out) {
-    std::vector<Pool> pools;
-    for (auto line : detail::lines(out)) {
-        auto f = detail::split(line, '\t');
-        if (f.size() < 4 || f[0].empty()) continue;
-        Pool p;
-        p.name        = std::string(f[0]);
-        p.size_bytes  = detail::toU64(f[1]);
-        p.alloc_bytes = detail::toU64(f[2]);
-        p.health      = std::string(detail::trim(f[3]));
-        pools.push_back(std::move(p));
-    }
-    return pools;
-}
-
-// From `zpool status <pool>`: is a scrub running, and how far (0-100)?
-//   scan: scrub in progress since Sun Jul 25 10:00:00 2026
-//         1.2G / 10G scanned at 100M/s, 456M / 10G issued, 45.67% done, …
-inline bool parseScrubProgress(std::string_view status, uint32_t& pct) {
-    pct = 0;
-    if (status.find("scrub in progress") == std::string_view::npos) return false;
-    size_t done = status.find("% done");
-    if (done != std::string_view::npos) {
-        size_t b = done;
-        while (b > 0 && ((status[b - 1] >= '0' && status[b - 1] <= '9') || status[b - 1] == '.')) --b;
-        pct = static_cast<uint32_t>(std::atof(std::string(status.substr(b, done - b)).c_str()));
-        if (pct > 100) pct = 100;
-    }
-    return true;
-}
-
 // ── bectl(8) ─────────────────────────────────────────────────────────────────
 
 struct BootEnv {
@@ -305,30 +266,6 @@ struct PkgUpdates {
     uint32_t    count = 0;
     std::string first;   // "firefox 132.0" — the first outdated package + its new version
 };
-
-// `pkg version -vRl '<' -U`: "firefox-131.0   <   needs updating (remote has 132.0)".
-inline PkgUpdates parsePkgOutdated(std::string_view out) {
-    PkgUpdates u;
-    for (auto line : detail::lines(out)) {
-        auto t = detail::tokens(line);
-        if (t.size() < 2 || t[1] != "<") continue;
-        ++u.count;
-        if (!u.first.empty()) continue;
-        std::string_view pkg = t[0];
-        size_t dash = pkg.rfind('-');
-        std::string name(dash == std::string_view::npos ? pkg : pkg.substr(0, dash));
-        constexpr std::string_view kHas = "remote has ";
-        size_t h = line.find(kHas);
-        if (h != std::string_view::npos) {
-            std::string_view ver = line.substr(h + kHas.size());
-            ver = ver.substr(0, ver.find(')'));
-            u.first = name + " " + std::string(ver);
-        } else {
-            u.first = name;
-        }
-    }
-    return u;
-}
 
 // ── Wi-Fi interfaces ─────────────────────────────────────────────────────────
 

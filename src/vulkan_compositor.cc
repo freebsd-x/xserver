@@ -1,7 +1,6 @@
 #include "xserver/peer_identity.h"
 #include "shared/app_data.h"
 #include "xserver/vulkan_compositor.h"
-#include "xserver/frame_perf_service.h"
 #include "xserver/window_decorator.h"
 #include "xserver/window_stack.h"
 #include "xserver/notification_service.h"
@@ -1367,8 +1366,6 @@ void VulkanCompositor::readFrameTime(size_t output_idx) noexcept {
     GpuProfiler* profiler = output_idx < gpu_profilers_.size() ? gpu_profilers_[output_idx].get() : nullptr;
     if (!profiler) return;
     profiler->resolveFrame();
-    // Feed the primary output's frame time to com.freebsdx.FramePerf.
-    if (output_idx == 0) FramePerfService::publish(profiler->lastMs(), profiler->frameCount());
 }
 
 bool VulkanCompositor::deferFrames() noexcept {

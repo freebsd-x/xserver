@@ -1,23 +1,17 @@
 #pragma once
-#include "shared/protocol.h"
-#include "xserver/ipc_socket.h"
-#include <memory>
+#include <cstdint>
 #include <functional>
+
 namespace fbx::xserver {
-// com.freebsdx.DisplayScale — UI scale (100/150/200/300 %), persisted and applied
-// to the live output via the hook installed by init() (which recomputes logical
-// dims and notifies clients to re-layout).
+
+// The primary screen's scale, kept for the next start (Settings > Display, through
+// com.freebsdx.Display's SetOutputScale).
 class DisplayScaleService {
 public:
-    // Install the apply hook (wired to DisplayService::applyOutputScale in main;
-    // arg is scale percent) and push the persisted value immediately. nullptr detaches.
+    // `apply` is given the saved scale at once, then each new one.
     static void init(std::function<void(uint32_t)> apply) noexcept;
-
-    // A scale the user chose, in percent: saved, applied and told to everyone.
-    // False, and nothing done, if it isn't one of those offered.
+    // One of those offered (100, 150, 200, 300): applied and saved. Another: false, and nothing's done.
     static bool set(uint32_t pct) noexcept;
-
-    static void handleMessage(const shared::XBusMessage& msg,
-                              std::shared_ptr<IpcSocket> client) noexcept;
 };
+
 }  // namespace fbx::xserver

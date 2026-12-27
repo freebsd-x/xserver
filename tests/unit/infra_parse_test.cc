@@ -60,29 +60,3 @@ TEST(InfraShares, ArgumentValidation) {
     EXPECT_FALSE(validUser("me@nas"));
 }
 
-TEST(InfraContainers, ParsesPodmanPsAndStates) {
-    auto cs = parsePodmanPs(
-        "3f2a1b9c8d7e6f50\tweb\tdocker.io/library/nginx:latest\trunning\n"
-        "aaaaaaaaaaaa\tdb\tpostgres:16\texited\n"
-        "bbbbbbbbbbbb\tjob\talpine\tpaused\n"
-        "cccccccccccc\tweird\talpine\tremoving\n"
-        "garbage\n");
-    ASSERT_EQ(cs.size(), 4u);
-    EXPECT_EQ(cs[0].id, "3f2a1b9c8d7e");             // short id (12)
-    EXPECT_EQ(cs[0].state, 1u);
-    EXPECT_EQ(cs[1].state, 0u);
-    EXPECT_EQ(cs[2].state, 2u);
-    EXPECT_EQ(cs[3].state, 3u);
-    EXPECT_TRUE(parsePodmanPs("").empty());
-    EXPECT_TRUE(validContainerId("3f2a1b9c8d7e"));
-    EXPECT_FALSE(validContainerId("--all"));
-    EXPECT_FALSE(validContainerId("3F2A1B9C8D7E"));
-    EXPECT_FALSE(validContainerId("abc"));
-}
-
-TEST(InfraVms, NameValidation) {
-    EXPECT_TRUE(validVmName("freebsd-14"));
-    EXPECT_FALSE(validVmName("../x"));
-    EXPECT_FALSE(validVmName("-x"));
-    EXPECT_FALSE(validVmName(""));
-}

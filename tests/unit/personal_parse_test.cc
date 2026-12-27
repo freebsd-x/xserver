@@ -138,19 +138,6 @@ TEST(Reminders, WireIdsAndDoneSet) {
 
 // ── License ──────────────────────────────────────────────────────────────────
 
-TEST(License, KeyValuesAndMask) {
-    auto kv = personal::parseKeyValues("# installer\n key = ABCD-EFGH-IJKL-A3F7 \ntier=Pro\nnoequals\n");
-    EXPECT_EQ(kv["key"], "ABCD-EFGH-IJKL-A3F7");
-    EXPECT_EQ(kv["tier"], "Pro");
-    EXPECT_EQ(kv.count("noequals"), 0u);
-    std::string m = personal::maskKey(kv["key"]);
-    EXPECT_EQ(m, "****-****-****-A3F7");
-    EXPECT_LT(m.size(), 32u);
-    EXPECT_EQ(m.find("ABCD"), std::string::npos);
-    EXPECT_EQ(personal::maskKey("1234"), "****-****-****-");          // too short: show nothing
-    EXPECT_EQ(personal::maskKey(""), "");
-}
-
 // ── VNC authentication (remote desktop) ──────────────────────────────────────
 
 #include "xserver/vnc_auth.h"
