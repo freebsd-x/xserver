@@ -133,6 +133,7 @@ compositor_core_srcs = files(
   '../../../sdk/xrender/src/font_manager.cc',
   '../../../sdk/xrender/src/image_decoder.cc',
   '../../../sdk/xrender/src/svg_engine.cc',
+  '../../../sdk/xrender/src/raster.cc',   # (svg_engine.cc draws with it)
   # Wayland bridge
   '../../wayland-bridge/src/wayland_bridge.cc',
   '../../wayland-bridge/src/bridge_data_device.cc',
