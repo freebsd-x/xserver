@@ -80,6 +80,14 @@ inline std::vector<std::string> disksOn(std::string_view devlist, uint32_t unit)
     return disks;
 }
 
+// The same → every disk on USB, whichever drive it's of.
+inline std::vector<std::string> usbDisks(std::string_view devlist) {
+    std::vector<std::string> all;
+    for (uint32_t unit = 0; unit < 64; ++unit)
+        for (auto& d : disksOn(devlist, unit)) all.push_back(std::move(d));
+    return all;
+}
+
 // kern.geom.conftxt → the disk and everything made from it: its partitions and
 // the labels a filesystem may be mounted by (da0, da0s1, msdosfs/STICK):
 //   0 DISK da0 31457280 512 hd 255 sc 63

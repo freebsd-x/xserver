@@ -10,7 +10,9 @@
 // How it goes is in /var/run/freebsdx-install (Status::text), the whole story in
 // /var/log/freebsdx-install.log; no password is in either. SIGTERM cancels.
 
+#include "xserver/async_shell.h"
 #include "xserver/install_ops.h"
+#include "xserver/usb_eject.h"
 
 #include <array>
 #include <cerrno>
@@ -39,6 +41,7 @@ using namespace fbx::xserver::install;
 namespace {
 
 constexpr const char* kLiveMark = "/etc/freebsdx-live";
+constexpr const char* kUsbOnly = "/etc/freebsdx-live-usb-only";     // made to install on USB drives alone
 constexpr const char* kPackages = "/usr/local/share/freebsdx-live/repos";
 constexpr const char* kExtras = "/usr/local/share/freebsdx-live/extras";    // one package name a line
 
@@ -77,8 +80,17 @@ bool windowsWasHere() {
     return yes;
 }
 
+// Which disks are on USB. Only root may ask that, and only root installs. For the list, asked for
+// as the person, the name says it: "da" is USB on a laptop or a PC (or a server's SAS disk: that
+// one is then refused, or taken for the computer's own, when root looks).
+std::vector<std::string> onUsb() {
+    return fbx::xserver::usbeject::usbDisks(fbx::xserver::spawnArgvCapture({"/sbin/camcontrol", "devlist", "-v"}, {.timeout_sec = 10}));
+}
+
 std::vector<Disk> disks() {
     std::vector<Disk> out;
+    const bool root = ::geteuid() == 0;
+    const std::vector<std::string> usb = root ? onUsb() : std::vector<std::string>{};
     gmesh mesh{};
     if (geom_gettree(&mesh) != 0) return out;
     // Which disks what's mounted is on, whatever name it was mounted by (a label…).
@@ -102,6 +114,7 @@ std::vector<Disk> disks() {
             if (const char* m = config(pp->lg_config, "descr")) d.model = diskWords(m, kModelMost);
             if (const char* i = config(pp->lg_config, "ident"); i && std::strcmp(i, "(null)") != 0) d.serial = diskWords(i, kSerialMost);
             d.live = live.contains(d.name);
+            d.usb = root ? std::ranges::find(usb, d.name) != usb.end() : d.name.starts_with("da");
             // Open for writing or by one alone: mounted, swapped to, or a pool's (r1w1e2).
             const char* mode = pp->lg_mode ? pp->lg_mode : "";
             const char* w = std::strchr(mode, 'w');
@@ -160,8 +173,9 @@ int main(int argc, char** argv) {
     if (what == "disks") {
         std::printf("live\t%d\n", ::access(kLiveMark, F_OK) == 0 ? 1 : 0);
         std::printf("bios\t%d\n", startedByBios() ? 1 : 0);
+        const bool usb_only = ::access(kUsbOnly, F_OK) == 0;
         for (const auto& d : disks())
-            std::printf("%s\t%ju\t%s\t%s\t%s\n", d.name.c_str(), static_cast<uintmax_t>(d.bytes), whyNot(d).c_str(), d.model.c_str(), d.serial.c_str());
+            std::printf("%s\t%ju\t%s\t%s\t%s\n", d.name.c_str(), static_cast<uintmax_t>(d.bytes), whyNot(d, 0, usb_only).c_str(), d.model.c_str(), d.serial.c_str());
         return 0;
     }
     if (what != "run" && what != "dry-run") return usage();
@@ -214,8 +228,15 @@ int main(int argc, char** argv) {
         clock_why = said ? "as asked: the computer's clock is taken as local time"
                   : answers->clock_local ? "Windows was here: the computer's clock is taken as local time" : "";
         // A dry run may name any disk: it's never opened.
-        const auto there = dry ? std::vector<Disk>{{answers->disk, answers->disk_model, answers->disk_bytes, false, false, false, answers->disk_serial}} : disks();
-        bad = problems(*answers, there);
+        const auto there = dry ? std::vector<Disk>{{answers->disk, answers->disk_model, answers->disk_bytes, false, false, false, answers->disk_serial,
+                                                    answers->disk.starts_with("da")}} : disks();
+        if (const auto d = std::ranges::find(there, answers->disk, &Disk::name); d != there.end() && d->usb) {
+            char mark[9];
+            std::snprintf(mark, sizeof(mark), "%08x", ::arc4random());
+            answers->mark = mark;
+            answers->recovery_bytes = 0;
+        }
+        bad = problems(*answers, there, !dry && ::access(kUsbOnly, F_OK) == 0);
         if (!dry && startedByBios()) bad.insert(bad.begin(), "This computer starts with a BIOS: it can't be installed on yet");
     }
     const auto finish = [&](RunOps& ops) {
@@ -229,6 +250,7 @@ int main(int argc, char** argv) {
         }
         const auto steps = plan(*answers);
         ops.log(dry ? "a dry run: nothing is done" : "installing on " + answers->disk);
+        if (!answers->mark.empty()) ops.log("a USB drive: its system is called " + answers->pool() + ", and the computer's list of what it starts stays as it is");
         if (*clock_why) ops.log(clock_why);
         return execute(steps, ops, letGo(*answers)).state == Status::State::Done ? 0 : 1;
     };

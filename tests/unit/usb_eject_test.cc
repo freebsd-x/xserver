@@ -33,6 +33,8 @@ TEST(UsbEject, OnlyDisksOnThatDrivesOwnControllerCount) {
     EXPECT_EQ(disksOn(list, 1), (V{"cd0"}));
     EXPECT_EQ(disksOn(list, 10), (V{"da2"}));
     EXPECT_EQ(disksOn(list, 2), V{});
+    EXPECT_EQ(usbDisks(list), (V{"da0", "da1", "cd0", "da2"}));     // (and none of another bus)
+    EXPECT_EQ(usbDisks(""), V{});
     EXPECT_EQ(disksOn("", 0), V{});
 }
 

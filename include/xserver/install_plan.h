@@ -35,6 +35,7 @@ struct Disk {
     bool in_use = false;              // something on it is mounted, or a pool's
     bool read_only = false;
     std::string serial;               // tells two of the same model apart ("": it has none)
+    bool usb = false;                 // a drive that's plugged in: see Answers::mark
 };
 
 // A disk's model or serial number as it's shown, sent and compared: plain letters, no longer
@@ -67,6 +68,14 @@ struct Answers {
     std::vector<std::string> drivers{"xdrm", "xdrm_fb"};   // kld_list
     std::string packages;             // the stick's package repository's config folder
     std::vector<std::string> extras;  // more packages from it, by name (Wi-Fi firmware)
+    // For a USB drive: what its names end with ("3f9a01c2"), made up for this one. It's plugged into
+    // computers that have a system of their own, maybe FreeBSD-X too, and the kernel finds the system
+    // to start by the pool's name alone: with two of one name it could take the wrong one, on
+    // either's start. Its partitions are found by name as well: which da it is changes. The
+    // computer's own list of what it starts is left as it is, and there's no Recovery, which finds
+    // the system by its name too. Empty: a disk of the computer's own.
+    std::string mark;
+    std::string pool() const { return mark.empty() ? std::string(kPool) : "fbxusb" + mark; }
 };
 
 struct Step {
@@ -150,10 +159,17 @@ inline bool windowsPartition(std::string_view type, bool active) {
 // A 16 GB stick or card holds 14.9 GiB and often a little less.
 inline bool fits(uint64_t bytes, uint64_t recovery) { return bytes >= kSmallestDisk * 9 / 10 + recovery; }
 
-// Why this disk can't be chosen ("" if it can): under it, on the disks' page.
-inline std::string whyNot(const Disk& d, uint64_t recovery = 0) {
+// The mark of a USB drive: small letters and digits, as the kernel's names for partitions and pools take.
+inline bool goodMark(std::string_view s) {
+    return s.size() == 8 && std::ranges::all_of(s, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+// Why this disk can't be chosen ("" if it can): under it, on the disks' page. usb_only: the stick
+// was made to install on USB drives alone (make-live.sh -U), to try it on a computer that's in use.
+inline std::string whyNot(const Disk& d, uint64_t recovery = 0, bool usb_only = false) {
     if (!goodDiskName(d.name)) return "This kind of disk can't be used";
     if (d.live) return "FreeBSD-X is running from this one";
+    if (usb_only && !d.usb) return "This stick installs on USB drives only";
     if (d.in_use) return "In use now";
     if (d.read_only) return "It can only be read";
     if (!fits(d.bytes, recovery)) return "Too small: 16 GB is the least";
@@ -176,13 +192,15 @@ inline std::optional<DiskPasswordChange> readDiskPasswordChange(std::string_view
     return goodDiskPassword(c.current) && goodDiskPassword(c.next) ? std::optional(c) : std::nullopt;
 }
 
-inline std::vector<std::string> problems(const Answers& a, const std::vector<Disk>& disks) {
+inline std::vector<std::string> problems(const Answers& a, const std::vector<Disk>& disks, bool usb_only = false) {
     std::vector<std::string> out;
     const auto d = std::ranges::find(disks, a.disk, &Disk::name);
     if (a.disk.empty()) out.emplace_back("No disk was chosen");
     else if (d == disks.end()) out.push_back("The disk " + a.disk + " isn't there any more");
-    else if (const auto why = whyNot(*d, a.recovery_bytes); !why.empty()) out.push_back(a.disk + ": " + why);
+    else if (const auto why = whyNot(*d, a.recovery_bytes, usb_only); !why.empty()) out.push_back(a.disk + ": " + why);
     else if (d->bytes != a.disk_bytes || d->model != a.disk_model || d->serial != a.disk_serial) out.push_back("The disk " + a.disk + " isn't the one that was chosen");
+    // (Names of its own on a USB drive, always, and on no other.)
+    else if (d->usb ? !goodMark(a.mark) || a.recovery_bytes != 0 : !a.mark.empty()) out.push_back("The disk " + a.disk + " isn't prepared for rightly");
     if (!goodLogin(a.login)) out.emplace_back("The user name needs small letters and digits, a letter first");
     if (!goodFullName(a.full_name)) out.emplace_back("The name can't have : , or &");
     if (!goodHash(a.password_hash)) out.emplace_back("There's no password");
@@ -226,7 +244,8 @@ inline constexpr std::string_view kAsInstalled = "as-installed";
 inline std::vector<Step> plan(const Answers& a) {
     std::vector<Step> steps;
     std::string say;
-    const std::string t(kTarget), pool(kPool), dev = "/dev/" + a.disk;
+    const std::string t(kTarget), pool = a.pool(), dev = "/dev/" + a.disk;
+    const bool usb = !a.mark.empty();
     const auto run = [&](std::vector<std::string> argv, bool may_fail = false, std::string input = {}) {
         Step s;
         s.say = say; s.argv = std::move(argv); s.may_fail = may_fail; s.input = std::move(input);
@@ -246,8 +265,8 @@ inline std::vector<Step> plan(const Answers& a) {
     // The numbers matter: the loader starts the first partition, by number, that has a system on
     // it. So Recovery's comes after the system's, wherever it lies on the disk (before it, so that
     // the system has all the rest), and is started by itself only when there is no system to start.
-    const auto part = [&](int n, const char* type, const char* label, const std::string& size) {
-        std::vector<std::string> v{"/sbin/gpart", "add", "-i", std::to_string(n), "-t", type, "-a", "1m", "-l", label};
+    const auto part = [&](int n, const char* type, const std::string& label, const std::string& size) {
+        std::vector<std::string> v{"/sbin/gpart", "add", "-i", std::to_string(n), "-t", type, "-a", "1m", "-l", label + (usb ? "-" + a.mark : std::string{})};
         if (!size.empty()) { v.emplace_back("-s"); v.push_back(size); }
         v.push_back(a.disk);
         run(std::move(v));
@@ -324,14 +343,19 @@ inline std::vector<Step> plan(const Answers& a) {
     run({"/bin/cp", t + "/boot/loader.efi", t + "/boot/efi/EFI/freebsd/loader.efi"});
     // Its own line in the firmware's menu; without one (or started by the BIOS),
     // the firmware finds BOOTX64.EFI.
-    run({"/usr/sbin/efibootmgr", "-a", "-c", "-l", t + "/boot/efi/EFI/freebsd/loader.efi", "-L", "FreeBSD-X"}, true);
+    // (Not for a USB drive: the computer it's plugged into keeps starting what it did, and the
+    // drive is picked in the firmware's own menu, on any computer.)
+    if (!usb) run({"/usr/sbin/efibootmgr", "-a", "-c", "-l", t + "/boot/efi/EFI/freebsd/loader.efi", "-L", "FreeBSD-X"}, true);
+    // (A USB drive's by their names: it was da1 beside the stick, and is da0 without it.)
     write("/etc/fstab", "# Device\tMountpoint\tFStype\tOptions\tDump\tPass\n" +
-                            efi + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" + swap + (locked ? ".eli" : "") +    // (a new key at each start)
+                            (usb ? "/dev/gpt/fbx-efi-" + a.mark : efi) + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" +
+                            (usb ? "/dev/gpt/fbx-swap-" + a.mark : swap) + (locked ? ".eli" : "") +    // (a new key at each start)
                             "\tnone\tswap\tsw\t0\t0\n");
     // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)
     const bool intel = std::ranges::find(a.drivers, "xdrm_intel") != a.drivers.end();
     write("/boot/loader.conf", std::string("zfs_load=\"YES\"\n") + (locked ? "geom_eli_load=\"YES\"\naesni_load=\"YES\"\n" : "") +
-          (intel ? "hw.xdrm_intel.gt=\"1\"\nhw.xdrm_intel.panel_off=\"1\"\n" : ""));
+          (intel ? "hw.xdrm_intel.gt=\"1\"\nhw.xdrm_intel.panel_off=\"1\"\n" : "") +
+          (usb ? "kern.cam.boot_delay=\"10000\"\n" : ""));     // (ms: a USB drive is found late, and nothing waits for a pool)
 
     say = "Setting it up";
     std::string klds;
@@ -411,7 +435,7 @@ inline std::vector<Step> plan(const Answers& a) {
 inline std::vector<std::vector<std::string>> letGo(const Answers& a = {}) {
     const std::string t(kTarget);
     std::vector<std::vector<std::string>> out{{"/sbin/umount", "-f", t + "/mnt"}, {"/sbin/umount", "-f", t + "/dev"}, {"/sbin/umount", "-f", t + "/boot/efi"},
-            {"/sbin/zpool", "export", "-f", std::string(kPool)}};
+            {"/sbin/zpool", "export", "-f", a.pool()}};
     if (!a.disk_password.empty()) out.push_back({"/sbin/geli", "detach", "-f", "/dev/" + a.disk + "p4.eli"});
     return out;
 }

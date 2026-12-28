@@ -62,6 +62,76 @@ TEST(InstallPlan, NeverTheWrongDisk) {
     EXPECT_NE(whyNot({.name = "da3", .model = "", .bytes = 15'931'539'456}, 2 * kGiB), "");   // no room left for recovery
 }
 
+// A USB drive, installed from a computer whose own system (FreeBSD's "zroot", or FreeBSD-X) must
+// neither be touched nor be mistaken for the drive's.
+Answers onUsb() {
+    Answers a = good();
+    a.disk = "da3"; a.disk_bytes = 64 * kGiB; a.disk_model = "Portable"; a.disk_serial = "P1"; a.mark = "3f9a01c2";
+    return a;
+}
+const Disk kPortable{.name = "da3", .model = "Portable", .bytes = 64 * kGiB, .serial = "P1", .usb = true};
+
+TEST(InstallPlan, AUsbDriveHasNamesOfItsOwn) {
+    EXPECT_TRUE(problems(onUsb(), {kPortable}).empty());
+    for (const char* secret : {"", "a password"}) {
+        Answers a = onUsb();
+        a.disk_password = secret;
+        const auto p = plan(a);
+        for (const auto& s : p) {
+            EXPECT_EQ(line(s).find("efibootmgr"), std::string::npos);
+            // Not one name another installed system has: not the pool's, not a partition's.
+            for (const auto& w : s.argv) {
+                EXPECT_EQ(w.find("zroot"), std::string::npos) << line(s);
+                if (w.starts_with("fbx-")) { EXPECT_TRUE(w.ends_with("-3f9a01c2")) << w; }
+            }
+            EXPECT_EQ(s.text.find("zroot"), std::string::npos) << s.path;
+            EXPECT_EQ(line(s).find("nda0"), std::string::npos) << line(s);
+        }
+        EXPECT_NE(at(p, "zpool create"), -1);
+        EXPECT_NE(line(p[at(p, "zpool set")]).find("bootfs=fbxusb3f9a01c2/ROOT/default fbxusb3f9a01c2"), std::string::npos);
+        // Found by name: it's another da without the stick beside it.
+        const std::string fstab = p[at(p, "/etc/fstab")].text, eli = *secret ? ".eli" : "";
+        EXPECT_NE(fstab.find("/dev/gpt/fbx-efi-3f9a01c2\t/boot/efi"), std::string::npos) << fstab;
+        EXPECT_NE(fstab.find("/dev/gpt/fbx-swap-3f9a01c2" + eli + "\tnone\tswap"), std::string::npos) << fstab;
+        EXPECT_EQ(fstab.find("/dev/da"), std::string::npos) << fstab;
+        EXPECT_NE(p[at(p, "/boot/loader.conf")].text.find("kern.cam.boot_delay"), std::string::npos);
+        EXPECT_NE(at(p, "BOOTX64.EFI"), -1);                     // (how the firmware finds it)
+    }
+    bool ours = false;                                           // let go of by its own name, too
+    for (const auto& c : letGo(onUsb())) for (const auto& w : c) { EXPECT_NE(w, "zroot"); ours = ours || w == "fbxusb3f9a01c2"; }
+    EXPECT_TRUE(ours);
+    // The computer's own disk is as it always was.
+    const auto p = plan(good());
+    EXPECT_NE(at(p, "efibootmgr"), -1);
+    EXPECT_NE(at(p, "bootfs=zroot/ROOT/default zroot"), -1);
+    EXPECT_NE(at(p, "-l fbx-system "), -1);
+    EXPECT_EQ(p[at(p, "/boot/loader.conf")].text.find("boot_delay"), std::string::npos);
+}
+
+TEST(InstallPlan, NoMixingOfTheTwo) {
+    for (const char* mark : {"", "3f9a01c", "3F9A01C2", "3f9a01c2 ", "../../aa", "zzzzzzzz"}) {
+        Answers a = onUsb();
+        a.mark = mark;
+        EXPECT_EQ(problems(a, {kPortable}).size(), 1u) << mark;
+    }
+    Answers a = onUsb();
+    a.recovery_bytes = 3 * kGiB;                                 // (Recovery would look for "zroot")
+    EXPECT_EQ(problems(a, {kPortable}).size(), 1u);
+    a = good();
+    a.mark = "3f9a01c2";
+    EXPECT_EQ(problems(a, disks()).size(), 1u);
+}
+
+TEST(InstallPlan, AStickForUsbDrivesOnly) {
+    EXPECT_EQ(whyNot(disks()[0], 0, true), "This stick installs on USB drives only");
+    EXPECT_EQ(problems(good(), disks(), true), std::vector<std::string>{"nda0: This stick installs on USB drives only"});
+    EXPECT_EQ(whyNot(kPortable, 0, true), "");
+    EXPECT_TRUE(problems(onUsb(), {kPortable}, true).empty());
+    Disk stick = kPortable;
+    stick.live = true;
+    EXPECT_NE(whyNot(stick, 0, true), "");                       // never the stick itself
+}
+
 TEST(InstallPlan, ModelsAndSerialNumbersAsWords) {
     EXPECT_EQ(diskWords("  S4\tAA\x01 \n", kSerialMost), "S4 AA");
     EXPECT_EQ(diskWords("\xff\xfe", kSerialMost), "");
