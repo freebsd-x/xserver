@@ -347,8 +347,10 @@ inline std::vector<Step> plan(const Answers& a) {
     // drive is picked in the firmware's own menu, on any computer.)
     if (!usb) run({"/usr/sbin/efibootmgr", "-a", "-c", "-l", t + "/boot/efi/EFI/freebsd/loader.efi", "-L", "FreeBSD-X"}, true);
     // (A USB drive's by their names: it was da1 beside the stick, and is da0 without it.)
+    // (The EFI partition is only written by an update of the loader: one that can't be checked or mounted, after
+    // a drive was pulled out say, must not keep the system from starting. failok: said in the log, and gone on.)
     write("/etc/fstab", "# Device\tMountpoint\tFStype\tOptions\tDump\tPass\n" +
-                            (usb ? "/dev/gpt/fbx-efi-" + a.mark : efi) + "\t/boot/efi\tmsdosfs\trw\t2\t2\n" +
+                            (usb ? "/dev/gpt/fbx-efi-" + a.mark : efi) + "\t/boot/efi\tmsdosfs\trw,failok\t2\t2\n" +
                             (usb ? "/dev/gpt/fbx-swap-" + a.mark : swap) + (locked ? ".eli" : "") +    // (a new key at each start)
                             "\tnone\tswap\tsw\t0\t0\n");
     // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)

@@ -91,7 +91,7 @@ TEST(InstallPlan, AUsbDriveHasNamesOfItsOwn) {
         EXPECT_NE(line(p[at(p, "zpool set")]).find("bootfs=fbxusb3f9a01c2/ROOT/default fbxusb3f9a01c2"), std::string::npos);
         // Found by name: it's another da without the stick beside it.
         const std::string fstab = p[at(p, "/etc/fstab")].text, eli = *secret ? ".eli" : "";
-        EXPECT_NE(fstab.find("/dev/gpt/fbx-efi-3f9a01c2\t/boot/efi"), std::string::npos) << fstab;
+        EXPECT_NE(fstab.find("/dev/gpt/fbx-efi-3f9a01c2\t/boot/efi\tmsdosfs\trw,failok\t2\t2\n"), std::string::npos) << fstab;
         EXPECT_NE(fstab.find("/dev/gpt/fbx-swap-3f9a01c2" + eli + "\tnone\tswap"), std::string::npos) << fstab;
         EXPECT_EQ(fstab.find("/dev/da"), std::string::npos) << fstab;
         EXPECT_NE(p[at(p, "/boot/loader.conf")].text.find("kern.cam.boot_delay"), std::string::npos);
@@ -191,6 +191,8 @@ TEST(InstallPlan, InAnOrderThatWorks) {
     // The partitions' numbers are the ones used later.
     EXPECT_NE(line(p[at(p, "bootcode")]).find("-i 2 "), std::string::npos);
     EXPECT_NE(line(p[at(p, "zpool create")]).find("/dev/nda0p4"), std::string::npos);
+    // A broken EFI partition doesn't stop the start. (Checked second: failok isn't looked at in the first pass.)
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p1\t/boot/efi\tmsdosfs\trw,failok\t2\t2\n"), std::string::npos);
     EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3\tnone\tswap"), std::string::npos);
 }
 

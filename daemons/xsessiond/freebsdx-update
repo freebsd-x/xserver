@@ -237,7 +237,8 @@ loader_known() {
 loader_renew() {
     [ -e "$FBX_UPDATE_PENDING" ] || return 0
     efi=$(efi_partition)
-    [ -n "$efi" ] && [ -s "$efi/$OURS" ] && [ -s "$FBX_UPDATE_LOADER" ] || return 0
+    [ -d "$efi" ] || { note "the EFI partition isn't there to write on, so it's tried again with the next update"; return 0; }
+    [ -s "$efi/$OURS" ] && [ -s "$FBX_UPDATE_LOADER" ] || return 0
     known=$(cat "$efi/$OURS")
     for f in $LOADERS; do
         [ -f "$efi/$f" ] && ! cmp -s "$FBX_UPDATE_LOADER" "$efi/$f" || continue
