@@ -106,6 +106,12 @@ TEST(InstallPlan, AUsbDriveHasNamesOfItsOwn) {
     EXPECT_NE(at(p, "bootfs=zroot/ROOT/default zroot"), -1);
     EXPECT_NE(at(p, "-l fbx-system "), -1);
     EXPECT_EQ(p[at(p, "/boot/loader.conf")].text.find("boot_delay"), std::string::npos);
+    // On either, no second set of names for its partitions, which takes the first one away.
+    for (const auto& a : {good(), onUsb()}) {
+        const auto s = plan(a);
+        for (const char* off : {"kern.geom.label.disk_ident.enable=\"0\"\n", "kern.geom.label.gptid.enable=\"0\"\n"})
+            EXPECT_NE(s[at(s, "/boot/loader.conf")].text.find(off), std::string::npos) << off;
+    }
 }
 
 TEST(InstallPlan, NoMixingOfTheTwo) {

@@ -353,7 +353,9 @@ inline std::vector<Step> plan(const Answers& a) {
                             "\tnone\tswap\tsw\t0\t0\n");
     // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)
     const bool intel = std::ranges::find(a.drivers, "xdrm_intel") != a.drivers.end();
-    write("/boot/loader.conf", std::string("zfs_load=\"YES\"\n") + (locked ? "geom_eli_load=\"YES\"\naesni_load=\"YES\"\n" : "") +
+    // One name for each partition, as FreeBSD's installer has it. With the names by the disk's serial number
+    // (diskid/…) ZFS may open the system by one of those, and all the disk's other names go: fstab's too.
+    write("/boot/loader.conf", std::string("zfs_load=\"YES\"\nkern.geom.label.disk_ident.enable=\"0\"\nkern.geom.label.gptid.enable=\"0\"\n") + (locked ? "geom_eli_load=\"YES\"\naesni_load=\"YES\"\n" : "") +
           (intel ? "hw.xdrm_intel.gt=\"1\"\nhw.xdrm_intel.panel_off=\"1\"\n" : "") +
           (usb ? "kern.cam.boot_delay=\"10000\"\n" : ""));     // (ms: a USB drive is found late, and nothing waits for a pool)
 
