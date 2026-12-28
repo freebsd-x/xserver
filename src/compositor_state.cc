@@ -471,6 +471,30 @@ void tellWhoIsSeen(bool anyone) noexcept {
     }
 }
 
+void tellFullScreens(bool dark) noexcept {
+    using Clock = std::chrono::steady_clock;
+    struct Told {
+        std::weak_ptr<IpcSocket> whom;          // the one that's been told, or is about to be
+        std::optional<Clock::time_point> since;
+        bool dark = false;
+    };
+    static Told sign_in, lock;
+    const auto tell = [dark](Told& t, const std::shared_ptr<IpcSocket>& screen, uint32_t surface_id) {
+        if (!screen || screen != t.whom.lock()) t = {screen, std::nullopt, false};   // (a new one: it takes itself to be seen)
+        if (!screen) return;
+        if (!dark) t.since.reset();
+        else if (!t.since) t.since = Clock::now();
+        if (dark == t.dark || (dark && Clock::now() - *t.since < std::chrono::seconds(2))) return;
+        RenderMessage m{};
+        m.surface_id_ = surface_id;
+        m.status_ = RenderMessageStatus::Visibility;
+        m.width_ = dark ? 0u : 1u;
+        if (screen->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)})) t.dark = dark;
+    };
+    tell(sign_in, LoginService::greeterClient(), kShellSurfaceId);
+    tell(lock, LockService::isLocked() ? LockService::lockscreenClient() : nullptr, kLockSurfaceId);
+}
+
 void endsOverdue() noexcept {
     if (g_ending_tabs.empty()) return;
     const auto now = std::chrono::steady_clock::now();
