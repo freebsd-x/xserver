@@ -1,5 +1,6 @@
 #include "xserver/xbus_reply.h"
 #include "xserver/aside.h"
+#include "xserver/headless_service.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/vnc_auth.h"
 #include "xserver/vulkan_compositor.h"
@@ -19,6 +20,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <vector>
 #include <cerrno>
 
@@ -41,6 +43,17 @@ std::mutex                        RemoteDesktopService::password_mutex_;
 std::mutex                        RemoteDesktopService::inject_mutex_;
 std::deque<shared::InputMessage>  RemoteDesktopService::inject_queue_;
 std::mutex                        RemoteDesktopService::capture_mutex_;
+
+// Who's connected: a descriptor of our own for each, to end the connection with (the one its
+// thread reads from is that thread's to close, and its number another's right after).
+static std::mutex    g_clients_mutex;
+static std::set<int> g_clients;
+
+// 5900, on every address. A headless test's: its own port, to this computer alone.
+static uint16_t testPort() noexcept {
+    const char* given = HeadlessService::isHeadless() ? std::getenv("FBX_TEST_VNC_PORT") : nullptr;
+    return given ? static_cast<uint16_t>(std::atoi(given)) : uint16_t{0};
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -215,7 +228,7 @@ static void notStarted(int why) {
 void RemoteDesktopService::startServer() noexcept {
     if (running_.load()) return;
 
-    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd_ < 0) {
         const int why = errno;
         std::cerr << "[RemoteDesktop] socket() failed: " << strerror(why) << "\n";
@@ -228,8 +241,8 @@ void RemoteDesktopService::startServer() noexcept {
 
     struct sockaddr_in addr{};
     addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
-    addr.sin_port        = htons(kPort);
+    addr.sin_addr.s_addr = htonl(testPort() ? INADDR_LOOPBACK : INADDR_ANY);
+    addr.sin_port        = htons(testPort() ? testPort() : kPort);
 
     if (::bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
         const int why = errno;
@@ -261,17 +274,21 @@ void RemoteDesktopService::stopServer() noexcept {
 
     running_.store(false);
 
-    // Close the listen socket to unblock accept()
+    // shutdown() ends the accept() that waits; close() alone doesn't on FreeBSD: the desktop
+    // stood still here until someone connected.
+    if (listen_fd_ >= 0) (void)::shutdown(listen_fd_, SHUT_RDWR);
+    if (accept_thread_.joinable()) accept_thread_.join();
     if (listen_fd_ >= 0) {
         ::close(listen_fd_);
         listen_fd_ = -1;
     }
 
-    if (accept_thread_.joinable()) {
-        accept_thread_.join();
+    // And whoever is connected: they'd have gone on until their next key, and with that one.
+    // (Each thread takes its own off the count.)
+    {
+        std::lock_guard<std::mutex> lk(g_clients_mutex);
+        for (const int fd : g_clients) (void)::shutdown(fd, SHUT_RDWR);
     }
-
-    client_count_.store(0);
     std::cout << "[RemoteDesktop] RFB server stopped.\n";
     broadcastStatus();
 }
@@ -280,13 +297,23 @@ void RemoteDesktopService::acceptLoop() noexcept {
     while (running_.load()) {
         struct sockaddr_in client_addr{};
         socklen_t client_len = sizeof(client_addr);
-        int client_fd = ::accept(listen_fd_,
-            reinterpret_cast<struct sockaddr*>(&client_addr), &client_len);
+        int client_fd = ::accept4(listen_fd_,
+            reinterpret_cast<struct sockaddr*>(&client_addr), &client_len, SOCK_CLOEXEC);
         if (client_fd < 0) {
             if (!running_.load()) break; // server stopped
             if (errno == EINTR) continue;
             std::cerr << "[RemoteDesktop] accept() failed: " << strerror(errno) << "\n";
+            std::this_thread::sleep_for(std::chrono::seconds(1));   // (out of descriptors, say: not over and over)
             continue;
+        }
+        const int to_end_it = ::fcntl(client_fd, F_DUPFD_CLOEXEC, 0);
+        if (to_end_it < 0) {
+            ::close(client_fd);
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_clients_mutex);
+            g_clients.insert(to_end_it);
         }
 
         ++client_count_;
@@ -300,8 +327,11 @@ void RemoteDesktopService::acceptLoop() noexcept {
             // Get dimensions from compositor output 0 — best-effort
             // (VulkanCompositor doesn't expose a direct getter, use a known default)
         }
-        aside([client_fd, w, h]() {
+        aside([client_fd, to_end_it, w, h]() {
             try { clientLoop(client_fd, w, h); } catch (...) { ::close(client_fd); }
+            std::lock_guard<std::mutex> lk(g_clients_mutex);
+            g_clients.erase(to_end_it);
+            ::close(to_end_it);
         });
     }
 }
@@ -391,6 +421,7 @@ void RemoteDesktopService::clientLoop(int fd, uint32_t w, uint32_t h) noexcept {
             if (r < 0 && errno == EINTR) continue;
             break;
         }
+        if (!running_.load()) break;   // (turned off meanwhile: this one isn't done)
 
         switch (type) {
         case 3: { // FramebufferUpdateRequest
