@@ -78,6 +78,24 @@ TEST(XLogD, EveryLineIsTimedAndTheLastIsKept) {
     EXPECT_NE(std::string::npos, read(log).find(" fresh\n")) << read(log);
 }
 
+TEST(XLogD, NobodyElseReadsIt) {
+    ASSERT_FALSE(g_tool.empty());
+    Dir d;
+    const std::string log = d / "freebsdx.log";
+    std::ofstream(log) << "from before\n";
+    ASSERT_EQ(0, ::chmod(log.c_str(), 0644));
+    const auto mode = [](const std::string& f) {
+        struct stat st{};
+        return ::stat(f.c_str(), &st) == 0 ? st.st_mode & 0777 : 0u;
+    };
+    ASSERT_EQ(0, run("now\\n", "-k 5 " + log));
+    EXPECT_EQ(0600u, mode(log));
+    EXPECT_EQ(0600u, mode(xl::kept(log, 1)));       // the one that was open to others
+    ASSERT_EQ(0, ::chmod(log.c_str(), 0644));
+    ASSERT_EQ(0, run("more\\n", log));              // and one that's added to
+    EXPECT_EQ(0600u, mode(log));
+}
+
 TEST(XLogD, TheLastSessionsAreKept) {
     ASSERT_FALSE(g_tool.empty());
     Dir d;

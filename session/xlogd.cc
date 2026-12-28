@@ -45,9 +45,12 @@ long long g_written = 0;   // bytes in FILE
 long long g_limit = 10LL * 1024 * 1024;
 
 int openFile(bool truncate) {
-    const int fd = ::open(g_file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | (truncate ? O_TRUNC : 0), 0644);
+    const int fd = ::open(g_file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | (truncate ? O_TRUNC : 0), 0600);
     struct stat st{};
-    g_written = fd >= 0 && ::fstat(fd, &st) == 0 ? static_cast<long long>(st.st_size) : 0;
+    if (fd < 0 || ::fstat(fd, &st) != 0) return g_written = 0, fd;
+    g_written = static_cast<long long>(st.st_size);
+    // The person's own: one made before, that others could read, is closed to them now.
+    if (S_ISREG(st.st_mode) && (st.st_mode & 077) != 0) (void)::fchmod(fd, 0600);
     return fd;
 }
 
@@ -97,6 +100,8 @@ void rotate(int keep) {
     }
     (void)::rename(g_file.c_str(), xl::kept(g_file, 1).c_str());
     (void)::rename(xl::earlier(g_file).c_str(), xl::earlier(xl::kept(g_file, 1)).c_str());
+    for (int i = 1; i <= keep; ++i)
+        for (const auto& f : {xl::kept(g_file, i), xl::earlier(xl::kept(g_file, i))}) (void)::chmod(f.c_str(), 0600);
 }
 
 int usage() {
