@@ -460,7 +460,7 @@ static std::vector<uint32_t> idsOf(const std::vector<const Window*>& windows) {
 }
 // The desktop shown: every window that's out put away (into its taskbar button), and
 // remembered, to come back as it was, the one in front in front.
-static void showDesktop() {
+static void showDesktop(const char* how = "Swipe down") {
     std::vector<uint32_t> out;
     for (const Window* w : window_stack.openWindows())
         if (!w->is_minimized_) out.push_back(w->surface_id_);
@@ -468,9 +468,16 @@ static void showDesktop() {
     for (uint32_t id : out) minimizeWindow(id);
     g_desktop_shown.hide(out);
     RebuildAndBroadcastWindowList(&window_stack);
-    std::cout << "[wm] Swipe down: the desktop shown (" << out.size() << " windows put away)\n";
+    std::cout << "[wm] " << how << ": the desktop shown (" << out.size() << " windows put away)\n";
 }
-static void putWindowsBack() {
+// Whether it's shown still: not once a window has been opened or brought back over it (the
+// next time puts that one away too; the others came back instead).
+static bool desktopStillShown() {
+    for (const Window* w : window_stack.openWindows())
+        if (!w->is_minimized_) g_desktop_shown.forget();
+    return g_desktop_shown.on();
+}
+static void putWindowsBack(const char* how = "Swipe up") {
     const auto back = g_desktop_shown.putBack([](uint32_t id) {
         for (const Window* w : window_stack.openWindows())
             if (w->surface_id_ == id) return w->is_minimized_;
@@ -482,7 +489,7 @@ static void putWindowsBack() {
         g_scene_dirty = true;
         RebuildAndBroadcastWindowList(&window_stack);
     }
-    std::cout << "[wm] Swipe up: " << back.size() << " windows back\n";
+    std::cout << "[wm] " << how << ": " << back.size() << " windows back\n";
 }
 
 void endSwitcher() {
@@ -801,15 +808,9 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Workspace switching ---
     if (msg.type_ == InputEventType::WorkspaceSwitch) {
         if (msg.value_a_ == -1) {
-            // Super+Left/Right: snap focused window if one is active,
-            // otherwise slide the workspace.
-            if (focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
-                window_stack.snapWindow(focused_surface, msg.value_b_);
-            } else {
-                window_stack.slideWorkspace(msg.value_b_);
-                BroadcastWorkspaceChanged(
-                    static_cast<uint32_t>(window_stack.getActiveWorkspace()));
-            }
+            // (To the workspace beside this one: no key does, there is one.)
+            window_stack.slideWorkspace(msg.value_b_);
+            BroadcastWorkspaceChanged(static_cast<uint32_t>(window_stack.getActiveWorkspace()));
         } else if (msg.value_a_ == -2) {
             window_stack.cycleLayoutMode();
         } else if (msg.value_a_ == -3) {
@@ -835,10 +836,12 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         }
     }
 
-    // --- Move focused window to adjacent output: Super+Shift+Left/Right ---
+    // --- Move focused window to adjacent output: Super+Shift+Left/Right. With one screen
+    // it goes to that side's upper corner. (It did both, with two.) ---
     if (msg.type_ == InputEventType::MoveWindowToOutput
             && focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
         const auto& layout = window_stack.outputLayout();
+        if (layout.size() < 2) window_stack.snapWindowQuarter(focused_surface, msg.value_b_, -1);
         uint32_t cur_oi = window_stack.getWindowOutput(focused_surface);
         uint32_t new_oi = cur_oi;
         if (msg.value_b_ == -1 && cur_oi > 0)
@@ -923,7 +926,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             if (AllWindowsShown()) {                       // (all the windows up: away)
                 SendAllWindows(false);
                 std::cout << "[wm] Swipe down: all the windows put away\n";
-            } else if (!g_desktop_shown.on()) {
+            } else if (!desktopStillShown()) {
                 showDesktop();
             } else {
                 putWindowsBack();                          // (down again: back, as Super+D does it twice)
@@ -975,6 +978,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::QuickNoteToggle ||
         msg.type_ == InputEventType::EmojiToggle ||
         msg.type_ == InputEventType::WidgetsToggle ||
+        msg.type_ == InputEventType::TaskbarApp ||
         msg.type_ == InputEventType::SecureMenu ||
         msg.type_ == InputEventType::ShortcutHelpToggle) {
         if (g_surface_clients.contains(999u)) {
@@ -1001,10 +1005,18 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         MediaPlayerService::broadcastMediaKey(key);
     }
 
+    // A desktop shortcut's key is the desktop's: pressed or let go, no app is told of it.
+    // (Super+V typed a "v" into the window in front, Super+Enter sent its form, Alt+Tab
+    // was a Tab in the Terminal.)
+    static std::unordered_set<int32_t> ours_down;
+    const bool a_key = msg.type_ == InputEventType::KeyPress, press = a_key && msg.value_b_ != 0;
+    const auto shortcut = press ? shortcuts::meaningOf(static_cast<uint32_t>(msg.value_a_), msg.modifiers_) : shortcuts::Meaning{};
+    bool ours = false;
+    if (shortcut) ours = true, ours_down.insert(msg.value_a_);
+    else if (a_key) ours = ours_down.erase(msg.value_a_) != 0 && !press;
+
     // --- Super+Enter: launch terminal ---
-    if (shortcuts::enabled(shortcuts::kTerminal)
-        && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
-        && msg.value_b_ != 0 && msg.value_a_ == 28
+    if (shortcut.id == shortcuts::kTerminal
         && access((peer::ownDirectory() + "terminal").c_str(), X_OK) == 0) {
         // posix_spawn, not fork+setenv: the compositor is
         // multithreaded, and the child may only run
@@ -1030,34 +1042,32 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Super+Q: close the focused app window (reliable keyboard
     // fallback for the small title-bar close button). Never closes
     // the shell (999). Mirrors the title-bar close path. ---
-    if (shortcuts::enabled(shortcuts::kClose)
-        && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
-        && msg.value_b_ != 0 && msg.value_a_ == 16 /* KEY_Q */) {
-        const uint32_t id = focused_surface;
-        const bool asks = id != 999 && window_stack.isOpen(id);
-        closeWindow(id);
-        if (asks && window_stack.isOpen(id)) return;   // its app closes it when it's ready; the key isn't typed into it
+    if (shortcut.id == shortcuts::kClose) {
+        closeWindow(focused_surface);
         RebuildAndBroadcastWindowList(&window_stack);
+    }
+
+    // --- Super+D: the desktop, or (again) the windows back as they were. ---
+    if (shortcut.id == shortcuts::kDesktop) {
+        if (AllWindowsShown()) SendAllWindows(false);
+        if (desktopStillShown()) putWindowsBack("Super+D");
+        else showDesktop("Super+D");
     }
 
     // --- Super+L: lock the screen (spawns the lock screen via
     // LockService, same path as the Quick Settings Lock button). ---
-    if (shortcuts::enabled(shortcuts::kLock) && msg.modifiers_ & 8 && msg.type_ == InputEventType::KeyPress
-        && msg.value_b_ != 0 && msg.value_a_ == 38 /* KEY_L */) {
+    if (shortcut.id == shortcuts::kLock) {
         LockService::lock("Super+L");
     }
 
     // --- Super+H: the Assistant, listening (the shell starts it, or brings it to
-    // the front, with "listen"). With Shift it's directional focus (InputManager).
-    // The key isn't typed into the window in front. ---
-    if (shortcuts::enabled(shortcuts::kAssistant) && msg.modifiers_ & 8 && !(msg.modifiers_ & 1)
-        && msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0 && msg.value_a_ == 35 /* KEY_H */) {
+    // the front, with "listen"). ---
+    if (shortcut.id == shortcuts::kAssistant) {
         std::cout << "[xserver] Super+H: the Assistant, listening\n";
         assistantListen();
-        return;
     }
 
-    if (tabKey(msg)) return;
+    if (ours || tabKey(msg)) return;
 
     // --- Forward keyboard, mouse, touch, stylus, and pinch to apps ---
     // Suppress mouse move/button while a DnD drag is active.
@@ -1162,6 +1172,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 // consumed by IME
             } else {
                 shared::InputMessage out = msg;
+                // (Super with a key nobody uses isn't typing.)
+                if (a_key && (msg.modifiers_ & 8u)) out.char_value_ = 0;
                 // Touch/stylus carry screen-absolute coordinates; rewrite
                 // them to surface-local (as MouseMove already is) so the
                 // client hit-tests correctly for off-origin windows.
