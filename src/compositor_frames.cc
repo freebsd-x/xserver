@@ -479,6 +479,8 @@ void renderTick(CompositorContext& c) {
     }  // end if (must_render)
     ScreenshotService::getInstance().tick(drm_ptr, cursor_x, cursor_y, must_render, LockService::isLocked() || dark);
 
+    RemoteDesktopService::tick();
+
     // Drain remotely injected input from VNC clients and forward to focused app
     {
         auto injected = RemoteDesktopService::drainInjectedInput();

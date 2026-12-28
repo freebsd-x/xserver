@@ -1,7 +1,9 @@
 #pragma once
 #include "xserver/ipc_socket.h"
+#include "xserver/unique_fd.h"
 #include "shared/protocol.h"
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -30,14 +32,25 @@ public:
 
     static bool isRunning() noexcept;
 
+    // At each frame, on the event loop: the picture visitors wait for, if any does.
+    static void tick() noexcept;
+
 private:
     static void startServer() noexcept;
     static void stopServer() noexcept;
     static void acceptLoop() noexcept;
-    static void clientLoop(int client_fd, uint32_t screen_w, uint32_t screen_h) noexcept;
+    static void clientLoop(int client_fd) noexcept;
     static bool doVncAuth(int fd, const std::string& password) noexcept;
     static std::string currentPassword() noexcept;
-    static void sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexcept;
+    static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexcept;
+
+    // The screen's picture. Only the event loop may take one (the GPU's queue is its own); a
+    // visitor's thread asks, and tick() takes it.
+    struct Picture {
+        UniqueFd fd;
+        shared::ScreencopyFrameInfo info{};
+    };
+    static std::shared_ptr<Picture> askPicture() noexcept;   // null: there was none in time
     static void injectKeyEvent(uint32_t keysym, uint8_t down) noexcept;
     static void injectPointerEvent(uint8_t btn, uint16_t x, uint16_t y) noexcept;
     static void broadcastStatus() noexcept;
@@ -54,8 +67,10 @@ private:
     static std::mutex                       inject_mutex_;
     static std::deque<shared::InputMessage> inject_queue_;
 
-    // Capture mutex: captureToShm must not be called concurrently
-    static std::mutex capture_mutex_;
+    static std::mutex               picture_mutex_;          // for these four
+    static std::condition_variable  picture_taken_;
+    static uint64_t                 pictures_asked_, pictures_taken_;
+    static std::shared_ptr<Picture> picture_;
 };
 
 } // namespace fbx::xserver

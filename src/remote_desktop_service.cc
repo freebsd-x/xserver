@@ -20,6 +20,8 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <algorithm>
+#include <sys/time.h>
 #include <set>
 #include <vector>
 #include <cerrno>
@@ -42,7 +44,11 @@ std::string                       RemoteDesktopService::password_;
 std::mutex                        RemoteDesktopService::password_mutex_;
 std::mutex                        RemoteDesktopService::inject_mutex_;
 std::deque<shared::InputMessage>  RemoteDesktopService::inject_queue_;
-std::mutex                        RemoteDesktopService::capture_mutex_;
+std::mutex                        RemoteDesktopService::picture_mutex_;
+std::condition_variable           RemoteDesktopService::picture_taken_;
+uint64_t                          RemoteDesktopService::pictures_asked_ = 0;
+uint64_t                          RemoteDesktopService::pictures_taken_ = 0;
+std::shared_ptr<RemoteDesktopService::Picture> RemoteDesktopService::picture_;
 
 // Who's connected: a descriptor of our own for each, to end the connection with (the one its
 // thread reads from is that thread's to close, and its number another's right after).
@@ -210,6 +216,34 @@ std::vector<shared::InputMessage> RemoteDesktopService::drainInjectedInput() noe
     return out;
 }
 
+void RemoteDesktopService::tick() noexcept {
+    std::unique_lock<std::mutex> lock(picture_mutex_);
+    if (pictures_taken_ == pictures_asked_) return;
+    const uint64_t upto = pictures_asked_;
+    lock.unlock();
+    std::shared_ptr<Picture> got;
+    try {
+        if (comp_)
+            if (auto shot = comp_->captureToShm(0); shot.has_value()) {
+                got = std::make_shared<Picture>();
+                got->fd.reset(shot->first);
+                got->info = shot->second;
+            }
+    } catch (...) {}
+    lock.lock();
+    picture_ = std::move(got);
+    pictures_taken_ = upto;
+    lock.unlock();
+    picture_taken_.notify_all();
+}
+
+std::shared_ptr<RemoteDesktopService::Picture> RemoteDesktopService::askPicture() noexcept {
+    std::unique_lock<std::mutex> lock(picture_mutex_);
+    const uint64_t mine = ++pictures_asked_;
+    if (!picture_taken_.wait_for(lock, std::chrono::seconds(3), [mine] { return pictures_taken_ >= mine; })) return nullptr;
+    return picture_;
+}
+
 void RemoteDesktopService::pushInjectedInput(const shared::InputMessage& msg) noexcept {
     std::lock_guard<std::mutex> lock(inject_mutex_);
     // Cap queue at 256 events to avoid memory growth if the event loop stalls
@@ -322,13 +356,8 @@ void RemoteDesktopService::acceptLoop() noexcept {
         broadcastStatus();
 
         // Detach a thread per client
-        uint32_t w = 1920, h = 1080;
-        if (comp_) {
-            // Get dimensions from compositor output 0 — best-effort
-            // (VulkanCompositor doesn't expose a direct getter, use a known default)
-        }
-        aside([client_fd, to_end_it, w, h]() {
-            try { clientLoop(client_fd, w, h); } catch (...) { ::close(client_fd); }
+        aside([client_fd, to_end_it]() {
+            try { clientLoop(client_fd); } catch (...) { ::close(client_fd); }
             std::lock_guard<std::mutex> lk(g_clients_mutex);
             g_clients.erase(to_end_it);
             ::close(to_end_it);
@@ -338,7 +367,10 @@ void RemoteDesktopService::acceptLoop() noexcept {
 
 // ─── RFB client handshake + message loop ──────────────────────────────────────
 
-void RemoteDesktopService::clientLoop(int fd, uint32_t w, uint32_t h) noexcept {
+void RemoteDesktopService::clientLoop(int fd) noexcept {
+    // Ten seconds to say something, until the password is right: it's anyone on the network till then.
+    const timeval soon{10, 0};
+    (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &soon, sizeof(soon));
     // 1. Version handshake
     if (!write_all(fd, "RFB 003.008\n", 12)) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
@@ -382,6 +414,17 @@ void RemoteDesktopService::clientLoop(int fd, uint32_t w, uint32_t h) noexcept {
     // 3. ClientInit
     uint8_t client_init = 0;
     if (!read_all(fd, &client_init, 1)) { ::close(fd); --client_count_; broadcastStatus(); return; }
+
+    const timeval whenever{0, 0};
+    (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &whenever, sizeof(whenever));
+
+    // The screen's own size: what it's told now is what it can be sent.
+    uint32_t w = 0, h = 0;
+    if (const auto first = askPicture()) {
+        w = first->info.width_;
+        h = first->info.height_;
+    }
+    if (w == 0 || h == 0 || w > 0xffff || h > 0xffff) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
     // 4. ServerInit
     // Pixel format: 32 bpp, 24 depth, little-endian, true-colour
@@ -427,7 +470,7 @@ void RemoteDesktopService::clientLoop(int fd, uint32_t w, uint32_t h) noexcept {
         case 3: { // FramebufferUpdateRequest
             uint8_t fbur[9]{};
             if (!read_all(fd, fbur, 9)) goto done;
-            sendFrameUpdate(fd, w, h);
+            if (!sendFrameUpdate(fd, w, h)) goto done;
             break;
         }
         case 4: { // KeyEvent
@@ -509,94 +552,32 @@ std::string RemoteDesktopService::currentPassword() noexcept {
 
 // ─── Frame capture and send ───────────────────────────────────────────────────
 
-void RemoteDesktopService::sendFrameUpdate(int fd, [[maybe_unused]] uint32_t w, [[maybe_unused]] uint32_t h) noexcept {
-    if (!comp_) {
-        // Send a 1×1 black update as fallback
-        uint8_t hdr[4]  = {0, 0, 0, 1};
-        uint8_t rect[12]{};
-        write_be16(rect + 4, 1); // w
-        write_be16(rect + 6, 1); // h
-        // encoding = Raw (0)
-        uint8_t px[4] = {0, 0, 0, 0};
-        write_all(fd, hdr, 4);
-        write_all(fd, rect, 12);
-        write_all(fd, px, 4);
-        return;
+bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexcept {
+    const auto shot = askPicture();
+    void* at = MAP_FAILED;
+    size_t bytes = 0;
+    if (shot) {
+        bytes = static_cast<size_t>(shot->info.stride_) * shot->info.height_;
+        at = ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, shot->fd.get(), 0);
     }
-
-    std::lock_guard<std::mutex> lock(capture_mutex_);
-    auto res = comp_->captureToShm(0);
-    if (!res.has_value()) {
-        // Send 1×1 black fallback
-        uint8_t hdr[4]  = {0, 0, 0, 1};
-        uint8_t rect[12]{};
-        write_be16(rect + 4, 1);
-        write_be16(rect + 6, 1);
-        uint8_t px[4] = {0, 0, 0, 0};
-        write_all(fd, hdr, 4);
-        write_all(fd, rect, 12);
-        write_all(fd, px, 4);
-        return;
+    if (at == MAP_FAILED) {
+        const uint8_t nothing[4] = {0, 0, 0, 0};        // (an update without a rectangle: it asks again)
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return write_all(fd, nothing, 4);
     }
-
-    auto [shm_fd, info] = std::move(res.value());
-    uint32_t actual_w = info.width_;
-    uint32_t actual_h = info.height_;
-    const size_t shm_sz = info.stride_ * info.height_;
-
-    const uint8_t* pixels = static_cast<const uint8_t*>(
-        ::mmap(nullptr, shm_sz, PROT_READ, MAP_SHARED, shm_fd, 0));
-    ::close(shm_fd);
-
-    if (pixels == MAP_FAILED) {
-        // Send 1×1 black fallback
-        uint8_t hdr[4]  = {0, 0, 0, 1};
-        uint8_t rect[12]{};
-        write_be16(rect + 4, 1);
-        write_be16(rect + 6, 1);
-        uint8_t px[4] = {0, 0, 0, 0};
-        write_all(fd, hdr, 4);
-        write_all(fd, rect, 12);
-        write_all(fd, px, 4);
-        return;
-    }
-
-    // FramebufferUpdate header: msg_type=0, padding, num_rects=1
-    uint8_t hdr[4] = {0, 0, 0, 1};
-    write_all(fd, hdr, 4);
-
-    // Rectangle header (12 bytes): x, y, w, h, encoding
-    uint8_t rect[12]{};
-    rect[0] = 0; rect[1] = 0; // x = 0 (BE)
-    rect[2] = 0; rect[3] = 0; // y = 0 (BE)
-    write_be16(rect + 4, static_cast<uint16_t>(actual_w));
-    write_be16(rect + 6, static_cast<uint16_t>(actual_h));
-    // Encoding = Raw (0x00000000)
-    rect[8] = 0; rect[9] = 0; rect[10] = 0; rect[11] = 0;
-    write_all(fd, rect, 12);
-
-    // Pixel data: XRGB8888 (B=byte0, G=byte1, R=byte2, X=byte3).
-    // VNC Raw with R-shift=16, G-shift=8, B-shift=0 expects each 32-bit pixel as:
-    //   byte0=B, byte1=G, byte2=R, byte3=0  (same as XRGB8888 native layout)
-    // So no conversion needed — just send the raw SHM data.
-    //
-    // However, to match the ServerInit pixel format (R-shift=16 means R is in
-    // bits 23-16 of the 32-bit value), the client interprets received bytes as
-    // a little-endian uint32: byte0 is bits 7-0 (blue), byte2 is bits 23-16 (red).
-    // This matches XRGB8888 exactly: B at byte0, G at byte1, R at byte2, X at byte3.
-
-    // Send row by row using the actual stride from captureToShm
-    if (info.stride_ == actual_w * 4) {
-        // Contiguous — send in one shot
-        write_all(fd, pixels, actual_w * actual_h * 4);
-    } else {
-        // Strided — send row by row
-        for (uint32_t row = 0; row < actual_h; ++row) {
-            write_all(fd, pixels + row * info.stride_, actual_w * 4);
-        }
-    }
-
-    ::munmap(const_cast<uint8_t*>(pixels), shm_sz);
+    // Another resolution since it was told: as much as there's room for.
+    w = std::min(w, shot->info.width_);
+    h = std::min(h, shot->info.height_);
+    uint8_t head[16] = {0, 0, 0, 1};                    // an update of one rectangle, from 0, 0; Raw
+    write_be16(head + 8, static_cast<uint16_t>(w));
+    write_be16(head + 10, static_cast<uint16_t>(h));
+    bool sent = write_all(fd, head, sizeof(head));
+    // XRGB8888, B first: the pixels ServerInit described, as they are.
+    const auto* pixels = static_cast<const uint8_t*>(at);
+    if (shot->info.stride_ == w * 4) sent = sent && write_all(fd, pixels, static_cast<size_t>(w) * h * 4);
+    else for (uint32_t row = 0; sent && row < h; ++row) sent = write_all(fd, pixels + static_cast<size_t>(row) * shot->info.stride_, w * 4);
+    ::munmap(at, bytes);
+    return sent;
 }
 
 // ─── Input injection ──────────────────────────────────────────────────────────
