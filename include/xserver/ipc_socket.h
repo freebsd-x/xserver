@@ -24,8 +24,6 @@ public:
     [[nodiscard]] int fd() const noexcept { return fd_.get(); }
 
     // Send a payload with an optional file descriptor.
-    // Times the sendmsg(2) call with CLOCK_MONOTONIC and logs a rolling average
-    // every kSendLogInterval calls.
     std::expected<void, std::error_code> sendMessage(std::span<const uint8_t> data, int fd_to_send = -1) const noexcept;
 
     // Receive into a pool slot — zero heap allocation on the hot path.
@@ -45,8 +43,6 @@ public:
     // without waiting; true once none is left. hasUnsent(): whether some is.
     bool flushUnsent() const noexcept;
     [[nodiscard]] bool hasUnsent() const noexcept { return parts_ && parts_->has_unsent.load(std::memory_order_relaxed); }
-
-    static constexpr uint32_t kSendLogInterval = 10'000; // log every N sendmsg calls
 
     void setTrusted(bool trusted) noexcept { is_trusted_ = trusted; }
     [[nodiscard]] bool isTrusted() const noexcept { return is_trusted_; }

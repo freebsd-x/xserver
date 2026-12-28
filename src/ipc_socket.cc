@@ -8,7 +8,6 @@
 #include <unistd.h>
 #include <iostream>
 #include <stddef.h>
-#include <time.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -116,13 +115,6 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
     std::lock_guard lock(parts_->send_mu);
     if (!flushLocked()) return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
 
-    // Time the sendmsg(2) syscall with CLOCK_MONOTONIC.
-    // Atomic counters avoid any lock on the hot path; we only log periodically.
-    static std::atomic<uint64_t> g_total_ns{0};
-    static std::atomic<uint64_t> g_call_count{0};
-
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
     // MSG_EOR marks the end of a record. On FreeBSD's AF_UNIX SOCK_SEQPACKET the
     // boundary is NOT implicit per sendmsg: without MSG_EOR the kernel treats
     // back-to-back sends as one continued record, so recvmsg coalesces them and
@@ -130,7 +122,6 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
     // socket type was chosen to avoid). With MSG_EOR each message is its own
     // record and recvmsg returns exactly one per call.
     ssize_t sent = sendmsg(fd_.get(), &msg, MSG_EOR);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
 
     if (sent < 0) {
         return std::unexpected(std::error_code(errno, std::generic_category()));
@@ -143,18 +134,6 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
         parts_->unsent.assign(from + sent, from + whole);
         parts_->has_unsent.store(true, std::memory_order_relaxed);
         (void)flushLocked();
-    }
-
-    uint64_t elapsed_ns = static_cast<uint64_t>(t1.tv_sec  - t0.tv_sec)  * 1'000'000'000ULL
-                        + static_cast<uint64_t>(t1.tv_nsec - t0.tv_nsec);
-    g_total_ns.fetch_add(elapsed_ns, std::memory_order_relaxed);
-    uint64_t n = g_call_count.fetch_add(1, std::memory_order_relaxed) + 1;
-
-    if (n % kSendLogInterval == 0) {
-        double avg_us = static_cast<double>(g_total_ns.load(std::memory_order_relaxed))
-                      / static_cast<double>(n) / 1000.0;
-        std::cout << "[IpcSocket] sendmsg avg latency: " << avg_us
-                  << " µs over " << n << " calls\n";
     }
 
     return {};
