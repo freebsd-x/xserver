@@ -14,6 +14,8 @@ public:
     static void handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept;
     // The card's answer, for the request that's replayed next (AppSandboxService).
     static void answered(bool yes) noexcept;
+    // And after that: an answer no one was there for any more isn't kept for the next to ask.
+    static void answerOver() noexcept;
 };
 
 }  // namespace fbx::xserver

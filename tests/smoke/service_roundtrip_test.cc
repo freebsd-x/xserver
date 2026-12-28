@@ -22,6 +22,7 @@
 #include "xserver/process_service.h"
 #include "xserver/syslog_service.h"
 #include "xserver/usb_service.h"
+#include "xserver/local_ai_service.h"
 #include "xserver/smart_service.h"
 #include "xserver/kmod_service.h"
 #include "xserver/sysadmin_services.h"
@@ -3071,6 +3072,32 @@ TEST_F(ServiceRoundtrip, DownloadsListFinishedAndPartialAndClearHidesOnly) {
 }
 
 // ── Batch 16: AppTimeLimit / SecurityKey ──────────────────────────────────────
+
+// An AI on this computer is asked about each time: a yes that came once the Assistant was gone
+// isn't the answer to its next question.
+TEST_F(ServiceRoundtrip, AYesNoOneWaitedForIsntKept) {
+    constexpr const char* kApp = "com.freebsdx.assistant";
+    ::setenv("FBX_LOCAL_AI_TEST", "/nonexistent", 1);   // (nothing's fetched, whatever happens)
+    namespace consent = fbx::xserver::consent;
+    consent::setReplay([](std::shared_ptr<IpcSocket> c, const XBusMessage& m) { LocalAiService::handleMessage(m, c); });
+    const LocalAiAsk ask{0};
+    const XBusMessage set_up = makeReq("com.freebsdx.LocalAi", static_cast<uint32_t>(LocalAiOpcode::SetUp), 0x51200001, &ask, sizeof(ask));
+    AppSandboxPermRequest yes{};
+    std::strncpy(yes.identifier_, kApp, sizeof(yes.identifier_) - 1);
+    yes.permission_ = kConsentLocalAi;
+    yes.allowed_ = 1;
+    auto shell = makePipe(), first = makePipe(), next = makePipe();
+    LocalAiService::handleMessage(set_up, first.svc);
+    ASSERT_EQ(consent::pending(kApp, kConsentLocalAi), 1u);
+    first.svc.reset();
+    AppSandboxService::handleMessage(makeReq("com.freebsdx.AppSandbox", static_cast<uint32_t>(AppSandboxOpcode::SetPermission), 0x51200002, &yes, sizeof(yes)), shell.svc);
+    ASSERT_EQ(consent::pending(kApp, kConsentLocalAi), 0u);
+    LocalAiService::handleMessage(set_up, next.svc);
+    EXPECT_EQ(consent::pending(kApp, kConsentLocalAi), 1u);   // (asked again)
+    next.svc.reset();
+    consent::resolve(kApp, kConsentLocalAi);
+    ::unsetenv("FBX_LOCAL_AI_TEST");
+}
 
 TEST_F(ServiceRoundtrip, SecurityKeyListFraming) {
     auto p = makePipe();

@@ -113,7 +113,8 @@ void AppSandboxService::handleMessage(const shared::XBusMessage& msg,
         req.identifier_[sizeof(req.identifier_) - 1] = '\0';
         if (req.permission_ == shared::kConsentLocalAi) {    // (for this once: nothing's kept)
             LocalAiService::answered(req.allowed_ != 0);
-            consent::resolve(req.identifier_, req.permission_);
+            consent::resolve(req.identifier_, req.permission_);   // (replayed in here)
+            LocalAiService::answerOver();
         } else if (req.permission_ < PermissionStore::kNumCaps) {
             // Agreed to what the card showed, not to what the manifest says by now.
             if (std::string hosts = consent::asked(req.identifier_, req.permission_);

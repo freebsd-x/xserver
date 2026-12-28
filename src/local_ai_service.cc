@@ -77,6 +77,7 @@ void reply(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
 }  // namespace
 
 void LocalAiService::answered(bool yes) noexcept { g_answer = yes; }
+void LocalAiService::answerOver() noexcept { g_answer.reset(); }
 
 void LocalAiService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::LocalAiOpcode;
