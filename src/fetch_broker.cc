@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "xserver/told_url.h"
 #include "shared/app_data.h"
 #include <deque>
 #include <vector>
@@ -104,14 +105,14 @@ void downloadEndedLocked(uint32_t id, bool ok, uint64_t size) {
             d->name = name;
             d->state = shared::DownloadState::Done;
             d->received = d->total = size;
-            std::cout << "[Fetch] download finished: " << name << " (" << size << " bytes)\n";
+            std::cout << "[Fetch] download " << d->id << " finished" << toldName(name) << " (" << size << " bytes)\n";
             return;
         }
     }
     if (d->state == shared::DownloadState::Active) {
         ::unlink(part.c_str());
         d->state = shared::DownloadState::Failed;
-        std::cout << "[Fetch] download failed: " << d->name << "\n";
+        std::cout << "[Fetch] download " << d->id << " failed" << toldName(d->name) << "\n";
     }
 }
 
@@ -658,7 +659,7 @@ void startDownloadLocked(const std::shared_ptr<IpcSocket>& client, uint32_t txn,
     const std::string first = url + "\n";   // (xfetch reads it, then empties the file)
     if (!file || ::write(file.get(), first.data(), first.size()) != static_cast<ssize_t>(first.size())) {
         if (file) ::unlink((dir + "/" + name + ".part").c_str());
-        std::cerr << "[Fetch] download: can't make " << dir << "/" << name << ".part\n";
+        std::cerr << "[Fetch] download: can't make its file" << toldName(dir + "/" + name + ".part") << ": " << std::strerror(errno) << "\n";
         fail(client, txn, shared::FetchStatus::NetworkError);
         return;
     }
@@ -690,7 +691,7 @@ void startDownloadLocked(const std::shared_ptr<IpcSocket>& client, uint32_t txn,
     Pending p{};
     p.download = d.id;
     g_pending[id] = p;
-    std::cout << "[Fetch] download " << d.id << ": " << name << "\n";
+    std::cout << "[Fetch] download " << d.id << toldName(name) << "\n";
     shared::FetchReply r{};
     r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
     const std::string text = std::to_string(d.id) + "\n" + name + "\n";
@@ -772,7 +773,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::string suggested = asked.substr(eol + 1);
         suggested = suggested.substr(0, suggested.find('\n'));
         if (!fetch_policy::webUrlAllowed(url)) {
-            std::cerr << "[Fetch] DENIED: download of " << url.substr(0, 200) << "\n";
+            std::cerr << "[Fetch] DENIED: download of " << toldUrl(url, true) << "\n";
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
             return;
         }
@@ -1132,7 +1133,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const std::string http_url = fetch_policy::webSocketHttpUrl(url);
         if (http_url.empty() || !fetch_policy::webUrlAllowed(http_url) || !fetch_policy::webSocketOriginAllowed(origin) ||
             !fetch_policy::webSocketProtocolsAllowed(protocols)) {
-            std::cerr << "[Fetch] DENIED: WebSocket to " << url.substr(0, 200) << "\n";
+            std::cerr << "[Fetch] DENIED: WebSocket to " << toldUrl(url, true) << "\n";
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
             return;
         }
@@ -1292,7 +1293,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         // The compositor's identity can't be claimed by an app's manifest.
         if (app == fetch_policy::kCompositor || !permitted) {
-            std::cerr << "[Fetch] DENIED: " << (app.empty() ? "unknown app" : app) << " → " << url.substr(0, 200) << "\n";
+            std::cerr << "[Fetch] DENIED: " << (app.empty() ? "unknown app" : app) << " → " << toldUrl(url, web) << "\n";
             fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
             return;
         }
@@ -1301,7 +1302,8 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             WebClient& w = webClientLocked(client);
             if (w.site.empty()) w.site = site;
             if (site.empty() || site != w.site) {
-                std::cerr << "[Fetch] no cookies: " << site << " for a process of " << w.site << "\n";
+                std::cerr << "[Fetch] no cookies: asked for another site than its process's"
+                          << (wholeAddressesTold() ? ": " + site + ", " + w.site : std::string{}) << "\n";
                 req.flags_ &= ~shared::kFetchCookies;
                 if (doc_cookie) {   // another site's cookies: not this process's to read or set
                     fail(client, msg.transaction_id_, shared::FetchStatus::Denied);
@@ -1345,7 +1347,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
 FetchBroker::Result FetchBroker::fetchBlocking(const std::string& url, std::chrono::seconds timeout) noexcept {
     Result out;
     if (!fetch_policy::allowed(fetch_policy::kCompositor, url)) {
-        std::cerr << "[Fetch] DENIED: compositor → " << url << " (not in fetch_policy.h)\n";
+        std::cerr << "[Fetch] DENIED: compositor → " << toldUrl(url, false) << " (not in fetch_policy.h)\n";
         out.status = shared::FetchStatus::Denied;
         return out;
     }
@@ -1354,7 +1356,7 @@ FetchBroker::Result FetchBroker::fetchBlocking(const std::string& url, std::chro
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (std::this_thread::get_id() == g_loop_thread) {
-            std::cerr << "[Fetch] fetchBlocking called on the main loop (would deadlock): " << url << "\n";
+            std::cerr << "[Fetch] fetchBlocking called on the main loop (would deadlock): " << toldUrl(url, false) << "\n";
             return out;
         }
         auto provider = g_provider.lock();
@@ -1393,7 +1395,7 @@ bool FetchBroker::fetchToFile(const std::string& url, const std::string& path,
                               std::chrono::seconds timeout) noexcept {
     Result r = fetchBlocking(url, timeout);
     if (!r.ok()) {
-        std::cerr << "[Fetch] " << url << " failed (status " << static_cast<int>(r.status)
+        std::cerr << "[Fetch] " << toldUrl(url, false) << " failed (status " << static_cast<int>(r.status)
                   << ", HTTP " << r.http_status << ")\n";
         return false;
     }

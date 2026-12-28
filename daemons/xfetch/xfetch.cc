@@ -7,6 +7,7 @@
 // read-only anonymous shared-memory fd. It only moves bytes: decoding (PNG,
 // JSON) stays in the sandboxed app. The files of the Browser's pages are kept between
 // visits as their servers allow (web_cache.h).
+#include "xserver/told_url.h"
 #include "web_cache.h"
 
 #include "shared/aside.h"
@@ -364,7 +365,7 @@ void finish(const Job& job, shared::FetchReply r, const std::string& body,
         else r.size_ = body.size();
     }
     if (r.status_ != static_cast<int32_t>(shared::FetchStatus::Ok))
-        LOG_INFO("{} → status {} (HTTP {})", job.url, r.status_, r.http_status_);
+        LOG_INFO("{} → status {} (HTTP {})", xserver::toldUrl(job.url, job.web), r.status_, r.http_status_);
     reply(job.txn, r, fd);
     if (fd >= 0) ::close(fd);
     if (g_trace) {
@@ -860,7 +861,7 @@ void webSocketSession(xserver::UniqueFd stream) {
     const std::string& protocols = lines[2];
     const bool cookies = lines[3] == "1";
     const auto failed = [&](const std::string& why) {
-        LOG_INFO("WebSocket {}: {}", url.substr(0, 200), why);
+        LOG_INFO("WebSocket {}: {}", xserver::toldUrl(url, true), why);
         (void)ws::writeAll(out, ws::frame('E', why));
     };
     // (The compositor checked these; checked again, as everything it hands over is.)
@@ -1268,7 +1269,7 @@ void networkLoop() {
                     r.status_ = static_cast<int32_t>(rc == CURLE_OK ? shared::FetchStatus::HttpError : shared::FetchStatus::NetworkError);
                     if (t->write_failed) r.status_ = static_cast<int32_t>(shared::FetchStatus::TooLarge);
                 }
-                if (rc != CURLE_OK) LOG_INFO("download {} → curl {} after {} bytes", t->job.url.substr(0, 200), static_cast<int>(rc), t->written);
+                if (rc != CURLE_OK) LOG_INFO("download {} → curl {} after {} bytes", xserver::toldUrl(t->job.url, true), static_cast<int>(rc), t->written);
                 finish(t->job, r, {}, t->started);
                 curl_multi_remove_handle(multi, c);
                 if (t->job.cookies) g_cookies_dirty = true;

@@ -2,6 +2,7 @@
 // com.freebsdx.Fetch, and the URL parsing that decides it.
 
 #include "xserver/fetch_policy.h"
+#include "xserver/told_url.h"
 
 #include <gtest/gtest.h>
 
@@ -358,4 +359,15 @@ TEST(WebSocketStream, MessagesInPieces) {
     small.feed(ws::frame('T', "too long a message"));
     EXPECT_FALSE(small.next().has_value());
     EXPECT_TRUE(small.bad());
+}
+
+// What the log says of an address: nothing of a page's, an app's server alone.
+TEST(ToldUrl, KeepsWhatPeopleLookFor) {
+    using fbx::xserver::toldUrl;
+    EXPECT_EQ(toldUrl("https://search.example/?q=a+secret", true, false), "a page's address");
+    EXPECT_EQ(toldUrl("https://nominatim.openstreetmap.org/search?q=home", false, false), "https://nominatim.openstreetmap.org");
+    EXPECT_EQ(toldUrl("https://api.example?lat=37.5", false, false), "https://api.example");
+    EXPECT_EQ(toldUrl("https://me:word@mail.example:993/x@y", false, false), "https://mail.example:993");
+    EXPECT_EQ(toldUrl("a secret", false, false), "an address");
+    EXPECT_EQ(toldUrl("https://search.example/?q=x", true, true), "https://search.example/?q=x");
 }
