@@ -736,7 +736,9 @@ bool XBusDispatcher::openHere(const shared::OpenHere& o, WindowStack* stack) {
     std::shared_ptr<IpcSocket> to;
     uint32_t sid = 0;
     for (const auto& [id, sock] : compositor::g_surface_clients) {
-        if (id < sid || !sock || sock->isTrusted() || compositor::g_subsurface_ids.contains(id) || compositor::g_layer_surface_ids.contains(id)) continue;
+        // (The desktop's icons are Files too, but no window of it: with none open, a stick's
+        // "Show Files" went to them and nothing was seen to happen.)
+        if (id == shared::kDesktopSurfaceId || id < sid || !sock || sock->isTrusted() || compositor::g_subsurface_ids.contains(id) || compositor::g_layer_surface_ids.contains(id)) continue;
         const std::string exe = peer::executable(sock->fd());
         if (exe.empty() || (exe != app && !(app.starts_with(kOurs) && peer::isBuiltin(exe, app.substr(kOurs.size()))))) continue;
         to = sock;

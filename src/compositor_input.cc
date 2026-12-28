@@ -979,6 +979,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::EmojiToggle ||
         msg.type_ == InputEventType::WidgetsToggle ||
         msg.type_ == InputEventType::TaskbarApp ||
+        msg.type_ == InputEventType::OpenApp ||
         msg.type_ == InputEventType::SecureMenu ||
         msg.type_ == InputEventType::ShortcutHelpToggle) {
         if (g_surface_clients.contains(999u)) {

@@ -17,7 +17,7 @@ enum Id : uint32_t {
     kSearch, kDashboard, kClipboard, kColorPicker, kQuickNote, kHelp, kScreenshot,
     kLock, kClose, kTerminal, kSwitchWindows, kTaskbarApps, kSnap, kTiling, kDebugOverlay,
     kLauncher,   // (new ones last: which are off is kept as bits)
-    kEmoji, kSnapLayouts, kWidgets, kAssistant, kDesktop,
+    kEmoji, kSnapLayouts, kWidgets, kAssistant, kDesktop, kFiles, kSettings,
     kCount
 };
 
@@ -49,6 +49,8 @@ inline constexpr Def kAll[kCount] = {
     {kWidgets,       "Widgets",                        "Super+W"},
     {kAssistant,     "Assistant, listening",           "Super+H"},
     {kDesktop,       "Show the desktop",               "Super+D"},
+    {kFiles,         "Open Files",                     "Super+F"},
+    {kSettings,      "Open Settings",                  "Super+S"},
 };
 
 // Bit i set = shortcut i disabled. Written by KeyboardShortcutsService, read
@@ -94,6 +96,8 @@ inline Meaning meaningOf(uint32_t key, uint32_t mods) noexcept {
     case 28: return on({kTerminal});                                   // Enter
     case 16: return on({kClose});                                      // Q
     case 32: return on({kDesktop});                                    // D
+    case 33: return on({kFiles, T::OpenApp, 0});                       // F
+    case 31: return on({kSettings, T::OpenApp, 1});                    // S
     // Shift with H, J, K, L: to the window left, below, above, right.
     case 35: return on(shift ? Meaning{kTiling, T::WorkspaceSwitch, -4, 0} : Meaning{kAssistant});
     case 36: return shift ? on({kTiling, T::WorkspaceSwitch, -4, 3}) : Meaning{};
