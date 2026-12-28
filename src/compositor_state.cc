@@ -529,6 +529,7 @@ void focusShell() noexcept {
 // change instead of on every pointer-motion event.
 uint32_t g_cursor_shape = 1;
 bool g_cursor_shape_ours = true;
+uint32_t g_cursor_shape_asked = 1;
 
 // The accessibility cursor size, as a factor. Combined with the output (HiDPI) scale when rasterising the
 // DRM cursor glyph, so the effective scale is getOutputScale(0) * this.

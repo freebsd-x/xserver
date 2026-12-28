@@ -131,6 +131,7 @@ extern uint32_t g_focus_before_grab;   // the window that had it before the shel
 void focusShell() noexcept;
 extern uint32_t g_cursor_shape;
 extern bool g_cursor_shape_ours;     // set here (an edge, a drag), not by the app under the pointer
+extern uint32_t g_cursor_shape_asked;   // by the app under the pointer, since it came there; else the arrow
 extern float g_cursor_size_factor;
 // Reduce motion (an accessibility setting): windows open, close, move and
 // switch without animating.

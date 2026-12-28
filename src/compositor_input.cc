@@ -298,8 +298,10 @@ void processPointerMotion(CompositorContext& c) noexcept {
         // the default arrow — otherwise a cursor a client last set (e.g. an
         // I-beam) or one of ours (a drag's, an edge's) stays stuck there. Also
         // reset when crossing onto a new surface. (One the app itself asked for
-        // stays, a closed hand or an edge's arrows too.)
-        if (!hit || crossed || g_cursor_shape_ours) want = 1;
+        // stays, a closed hand or an edge's arrows too; and it's back when the pointer
+        // comes from the window's own edge or title bar, as the app asks only once.)
+        if (!hit || crossed) g_cursor_shape_asked = 1;
+        if (!hit || crossed || g_cursor_shape_ours) want = g_cursor_shape_asked;
     }
     if (want != g_cursor_shape) {
         g_cursor_shape = want;

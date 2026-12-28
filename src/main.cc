@@ -1184,7 +1184,7 @@ int main(int argc, char** argv) {
         const auto under = g_surface_clients.find(g_hover_surface);
         if (under == g_surface_clients.end() || under->second != client) return;
         if (drm_ptr) drm_ptr->setCursorShape(shape, window_stack.getOutputScale(0) * g_cursor_size_factor);
-        g_cursor_shape = shape;  // keep the hover tracker in sync with client requests
+        g_cursor_shape = g_cursor_shape_asked = shape;  // keep the hover tracker in sync with client requests
         g_cursor_shape_ours = false;
     });
     // Apply persisted cursor size to the DRM cursor glyph (re-rasterise at the new
