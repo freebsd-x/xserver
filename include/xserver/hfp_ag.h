@@ -141,7 +141,7 @@ private:
             if (comma != std::string::npos) {
                 const auto ind = number(std::string_view(v).substr(0, comma));
                 const auto val = number(std::string_view(v).substr(comma + 1));
-                if (ind && *ind == 2 && val) say(Event::Battery, *val);
+                if (ind && *ind == 2 && val && *val <= 100) say(Event::Battery, *val);
             }
             return ok();
         }
