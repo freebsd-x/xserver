@@ -27,8 +27,10 @@ localai::LocalAi& ai() {
         at.data = shared::appdata::data(kApp, "assistant");
         const char* config = std::getenv("XDG_CONFIG_HOME");
         at.autostart = (config && *config == '/' ? std::string(config) : h + "/.config") + "/autostart";
-        // One built for this very processor first (the Assistant's setup-local-model); then FreeBSD's package.
-        at.programs = {h + "/.local/opt/llama.cpp-b10975/bin/llama-server", "/usr/local/bin/llama-server"};
+        // One built for this very processor first (the Assistant's setup-local-model); then
+        // our own (packaging/mkllama.sh), and FreeBSD's package.
+        at.programs = {h + "/.local/opt/llama.cpp-b10975/bin/llama-server",
+                       "/usr/local/lib/freebsdx/llama/bin/llama-server", "/usr/local/bin/llama-server"};
         for (const auto& a : installedApps())
             if (a.id == kApp && a.exec.ends_with("/bin/assistant"))
                 at.helper = {a.exec.substr(0, a.exec.size() - 14) + "/Resources/freebsdx-local-model"};
