@@ -2,6 +2,7 @@
 #include "xserver/config_service.h"
 #include "xserver/consent_broker.h"
 #include "xserver/fetch_policy.h"
+#include "xserver/local_ai_service.h"
 #include "xserver/desktop_services.h"
 #include "shared/logger.h"
 
@@ -110,7 +111,10 @@ void AppSandboxService::handleMessage(const shared::XBusMessage& msg,
         shared::AppSandboxPermRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.identifier_[sizeof(req.identifier_) - 1] = '\0';
-        if (req.permission_ < PermissionStore::kNumCaps) {
+        if (req.permission_ == shared::kConsentLocalAi) {    // (for this once: nothing's kept)
+            LocalAiService::answered(req.allowed_ != 0);
+            consent::resolve(req.identifier_, req.permission_);
+        } else if (req.permission_ < PermissionStore::kNumCaps) {
             // Agreed to what the card showed, not to what the manifest says by now.
             if (std::string hosts = consent::asked(req.identifier_, req.permission_);
                 req.permission_ == PermissionStore::Net && req.allowed_ != 0 && !hosts.empty()) {

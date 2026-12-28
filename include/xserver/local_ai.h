@@ -47,7 +47,7 @@ struct Places {
     std::string autostart;               // ~/.config/autostart
     std::vector<std::string> programs;   // where llama-server may be, the best first
     std::vector<std::string> fetcher{"/usr/bin/fetch"};
-    std::string helper;                  // what starts the model at sign-in (freebsdx-local-model)
+    std::vector<std::string> helper;     // what starts the model, its script last (freebsdx-local-model)
     uint16_t    port = 8080;
     uint64_t    spare = 500u << 20;      // left free on the disk
 };

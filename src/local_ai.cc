@@ -230,7 +230,9 @@ bool LocalAi::setUp(bool with_speech) {
         ok = folderFor(to);
         if (ok) {
             std::ofstream f(next, std::ios::trunc);
-            f << "[Desktop Entry]\nType=Application\nName=Assistant's AI on this computer\nExec=" << at_.helper << "\nOnlyShowIn=FreeBSD-X;\n";
+            f << "[Desktop Entry]\nType=Application\nName=Assistant's AI on this computer\nExec=";
+            for (size_t i = 0; i < at_.helper.size(); ++i) f << (i ? " " : "") << at_.helper[i];
+            f << "\nOnlyShowIn=FreeBSD-X;\n";
             f.close();
             ok = !f.fail() && ::rename(next.c_str(), to.c_str()) == 0;
         }
@@ -247,14 +249,14 @@ bool LocalAi::setUp(bool with_speech) {
 bool LocalAi::start() {
     if (busy_ || !here(model_)) return false;
     if (answers(at_.port) != 0) return true;                 // (there already)
-    if (program().empty() || ::access(at_.helper.c_str(), X_OK) != 0) {
+    if (program().empty() || at_.helper.empty() || ::access(at_.helper.front().c_str(), X_OK) != 0) {
         fail("The program that runs it isn't on this computer.");
         return false;
     }
     std::lock_guard lk(m_);
     if (server_ > 0) return true;
     status_ = {};
-    server_ = launch({at_.helper});
+    server_ = launch(at_.helper);
     return server_ > 0;
 }
 

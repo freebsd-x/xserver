@@ -56,7 +56,7 @@ struct LocalAiTest : testing::Test {
         at.autostart = (root / "autostart").string();
         at.programs = {(root / "none").string(), (root / "llama-server").string()};
         at.fetcher = {(root / "fetcher").string()};
-        at.helper = (root / "helper").string();
+        at.helper = {"/bin/sh", (root / "helper").string()};
         at.port = 1;                                         // (nothing's there)
         at.spare = 0;
         return at;
@@ -75,7 +75,7 @@ TEST_F(LocalAiTest, SetUpAndRemoved) {
     ASSERT_EQ(::stat((root / "data/models/big.gguf").c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600);
     const std::string entry = read(root / "autostart/freebsdx-local-model.desktop");
-    EXPECT_NE(entry.find("Exec=" + (root / "helper").string() + "\n"), std::string::npos) << entry;
+    EXPECT_NE(entry.find("Exec=/bin/sh " + (root / "helper").string() + "\n"), std::string::npos) << entry;
 
     ASSERT_TRUE(ai.setUp(true));                             // the speech too: the model isn't fetched again
     EXPECT_TRUE(ai.status().speech);

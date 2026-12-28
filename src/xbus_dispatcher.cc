@@ -59,6 +59,7 @@
 #include "xserver/clipboard_history_service.h"
 #include "xserver/security_events_service.h"
 #include "xserver/app_sandbox_service.h"
+#include "xserver/local_ai_service.h"
 #include "xserver/locale_service.h"
 #include "xserver/session_service.h"
 #include "shared/event_log.h"
@@ -188,6 +189,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return !is(FileChooserOpcode::Respond);   // saying it would get any file it names
     if (svc == "com.freebsdx.WebData")         // the Browser's bookmarks and history: its own
         return from({"xwebview", "browser"});
+    if (svc == "com.freebsdx.LocalAi")         // (and setting it up is asked of the person)
+        return from({"assistant"});
     if (svc == "com.freebsdx.MicMute")         // whether it's muted: the Assistant asks before it
         return is(MicMuteOpcode::GetState);     // listens; muting is the shell's (Quick Settings)
     if (svc == "com.freebsdx.ScreenLock")      // (turning auto-lock off is the user's to do)
@@ -1720,6 +1723,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Firewall") == 0) {
         // Off the loop: pfctl and the root helper are asked, and it may be busy.
         aside([m = *msg, client] { FirewallService::handleMessage(m, client); });
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.LocalAi") == 0) {
+        LocalAiService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.PkgUpdates") == 0) {
