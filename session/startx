@@ -112,6 +112,47 @@ if [ ! -S /var/run/xsessiond.sock ]; then
     exit 1
 fi
 
+# Which Vulkan driver draws the desktop. As before, the loader picks (the software
+# driver, where no other is installed) unless a driver is named in
+#     ${XDG_CONFIG_HOME:-~/.config}/freebsdx/vulkan-driver
+# one line, the full path of the driver's .json (its ICD manifest): for the iMac's
+# Radeon, Terakan's. It is used only if the manifest, the library it names and a
+# card (/dev/dri/renderD*) are there; and if the desktop doesn't come up with it,
+# or the GPU stops later (76 below), the desktop starts again in software.
+# VK_ICD_FILENAMES or VK_DRIVER_FILES already set by hand are left alone.
+GPU_DRIVER=""
+GPU_DRIVER_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/freebsdx/vulkan-driver"
+if [ -z "$VK_ICD_FILENAMES" ] && [ -z "$VK_DRIVER_FILES" ] && [ -r "$GPU_DRIVER_FILE" ]; then
+    read -r GPU_DRIVER < "$GPU_DRIVER_FILE"
+    GPU_LIB="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$GPU_DRIVER" 2>/dev/null | head -n 1)"
+    case "$GPU_LIB" in
+        /*) ;;
+        */*) GPU_LIB="$(dirname "$GPU_DRIVER")/$GPU_LIB" ;;   # (a bare name is the loader's to find)
+    esac
+    if [ ! -r "$GPU_DRIVER" ]; then
+        echo "=> Vulkan driver $GPU_DRIVER (from $GPU_DRIVER_FILE) isn't there: software rendering."
+        GPU_DRIVER=""
+    elif [ -z "$GPU_LIB" ] || { [ "${GPU_LIB#*/}" != "$GPU_LIB" ] && [ ! -r "$GPU_LIB" ]; }; then
+        echo "=> Vulkan driver $GPU_DRIVER names no library that is there: software rendering."
+        GPU_DRIVER=""
+    elif ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+        echo "=> No card for $GPU_DRIVER (/dev/dri/renderD*): software rendering."
+        GPU_DRIVER=""
+    else
+        echo "=> Vulkan driver: $GPU_DRIVER"
+        export VK_ICD_FILENAMES="$GPU_DRIVER" VK_DRIVER_FILES="$GPU_DRIVER"
+    fi
+fi
+# The desktop didn't come up with the named driver: once more without it.
+gpu_driver_off() {
+    [ -n "$GPU_DRIVER" ] || return 1
+    echo "=> The desktop didn't start with $GPU_DRIVER. Starting it in software..."
+    cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
+    GPU_DRIVER=""
+    unset VK_ICD_FILENAMES VK_DRIVER_FILES
+    return 0
+}
+
 echo "=> Starting Master Compositor (freebsdx)..."
 echo "=> (Note: You do NOT need sudo if you are in the 'video' group)"
 
@@ -161,6 +202,7 @@ while [ ! -S "/tmp/freebsdx.sock" ] || ! [ /tmp/freebsdx.sock -nt "$STARTED_MARK
         echo "--- LOG SNIPPET ---"
         tail -n 20 "$LOG_DIR/freebsdx.log"
         echo "-------------------"
+        gpu_driver_off && continue 2
         exit 1
     fi
     sleep 0.1
@@ -168,6 +210,7 @@ while [ ! -S "/tmp/freebsdx.sock" ] || ! [ /tmp/freebsdx.sock -nt "$STARTED_MARK
     if [ $COUNT -ge $MAX_TRIES ]; then
         echo "ERROR: Socket timed out. Check $LOG_DIR/freebsdx.log"
         kill -9 $FREEBSDX_PID
+        gpu_driver_off && continue 2
         exit 1
     fi
 done
@@ -190,6 +233,10 @@ fi
 if [ "$RC" -eq 76 ]; then     # the GPU stopped: on without it
     echo "=> The GPU stopped. Restarting FreeBSD-X, rendering in software..."
     cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu"
+    if [ -n "$GPU_DRIVER" ]; then      # (the named driver's: the loader picks again)
+        GPU_DRIVER=""
+        unset VK_ICD_FILENAMES VK_DRIVER_FILES
+    fi
     export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
     continue
 fi
