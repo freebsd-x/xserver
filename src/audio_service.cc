@@ -114,7 +114,11 @@ void AudioService::shutdown() noexcept {
     mic::stopAll();
     std::lock_guard<std::mutex> starting(init_mutex_);
     if (!running_) return;
-    running_ = false;
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex_);
+        running_ = false;
+    }
+    clients_changed_.notify_all();
     if (audio_thread_.joinable()) audio_thread_.join();
     if (dsp_fd_ >= 0) { ::close(dsp_fd_); dsp_fd_ = -1; }
 
@@ -293,7 +297,7 @@ void AudioService::audioThreadLoop() noexcept {
     std::vector<int16_t> heard_out;
 
     while (running_) {
-        bool eq_changed = false;
+        bool eq_changed = false, nothing = false;
         if (uint32_t v = eq_version_.load(); v != eq_seen) {
             std::lock_guard<std::mutex> lk(eq_mutex_);
             eq_gains = eq_gains_;
@@ -338,6 +342,7 @@ void AudioService::audioThreadLoop() noexcept {
         {
             std::lock_guard<std::mutex> lock(clients_mutex_);
             heard.assign(listener_ ? mix_frames * 2 : 0, 0);
+            nothing = clients_.empty() && !listener_;
             for (const auto& [id, client] : clients_) {
                 if (!client->mapped_buffer_) continue;
                 Output* o = &outputFor(client->route_path_.empty() ? default_sink_path_ : client->route_path_);
@@ -399,6 +404,13 @@ void AudioService::audioThreadLoop() noexcept {
             o.fd = -1;
         }
 
+        // No one plays or listens (and what played last has been let go, above): nothing to
+        // do till someone does. It went round 43 times a second, day and night (2026-12-28).
+        if (nothing) {
+            std::unique_lock<std::mutex> lock(clients_mutex_);
+            clients_changed_.wait(lock, [&] { return !running_ || listener_ || !clients_.empty(); });
+            continue;
+        }
         const uint32_t sleep_us =
             static_cast<uint32_t>(mix_frames) * 1000000u / dsp_sample_rate_;
         std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
@@ -411,6 +423,7 @@ void AudioService::audioThreadLoop() noexcept {
 void AudioService::setListener(Listener l) noexcept {
     std::lock_guard<std::mutex> lock(clients_mutex_);
     listener_ = std::move(l);
+    clients_changed_.notify_all();
 }
 
 // ── Routing ───────────────────────────────────────────────────────────────────
@@ -512,6 +525,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             ac->route_path_ = r->second;
         uint32_t stream_id = msg.transaction_id_;
         clients_[stream_id] = ac;
+        clients_changed_.notify_all();
         std::cout << "[AudioService] Stream " << stream_id
                   << " opened by " << ac->app_name_ << "\n";
         std::memcpy(response.payload_, &stream_id, sizeof(stream_id));

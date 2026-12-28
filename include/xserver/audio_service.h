@@ -7,6 +7,7 @@
 #include <span>
 #include <thread>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -97,6 +98,7 @@ private:
 
     std::unordered_map<uint32_t, std::shared_ptr<AudioClient>> clients_;
     std::mutex clients_mutex_;
+    std::condition_variable clients_changed_;            // with it: there may be something to mix again, or an end
 
     int      dsp_fd_{-1};
     uint32_t dsp_sample_rate_{44100};
