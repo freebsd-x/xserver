@@ -36,6 +36,7 @@ REPO=FreeBSD-X
 : "${FBX_SHARES_STATUS:=/var/run/freebsdx-shares}" "${FBX_SHARES_LOG:=/var/log/freebsdx-shares.log}"
 : "${FBX_UPDATE_BASE:=}"            # (a test's own: a folder with FreeBSD-base's configuration)
 : "${FBX_UPDATE_EFI:=}" "${FBX_UPDATE_LOADER:=/boot/loader.efi}" "${FBX_UPDATE_PENDING:=/var/db/freebsdx-loader}"
+: "${FBX_UPDATE_BOOTMENU:=/boot/lua/local.lua}"     # (there where the installer made a recovery partition)
 : "${FBX_UPDATE_RECOVERY:=}" "${FBX_UPDATE_RPKG:=}" "${FBX_UPDATE_BOOTED:=}"     # (a test's own: a folder for the partition, a pkg for it, when this system started)
 : "${FBX_UPDATE_NETS:=/etc/wpa_supplicant.conf}" "${FBX_UPDATE_ZPOOL:=zpool}"
 : "${FBX_UPDATE_RDONE:=/var/db/freebsdx-recovery-has}" "${FBX_UPDATE_RLOG:=/var/log/freebsdx-recovery.log}"
@@ -326,6 +327,8 @@ install_new() {
 }
 
 # ── The recovery partition ────────────────────────────────────────────────────
+# This system's own: it has the boot menu's line for it. A system on a USB drive has none, and one
+# by that name is then the computer's, whose Recovery isn't to be touched, nor told the Wi-Fi's passwords.
 RECOVERY=/dev/gpt/fbx-recovery
 MARK=/etc/freebsdx-recovery          # (on it: it's whole. The boot menu offers nothing without)
 rpkg() { ${FBX_UPDATE_RPKG:-pkg --rootdir "$rmnt"} --repo-conf-dir "$made/conf" -o PKG_CACHEDIR="$made/cache" -o IGNORE_OSVERSION=yes "$@"; }
@@ -346,6 +349,7 @@ unlocked() {
 
 refresh_recovery() {
     [ ! -e "$MARK" ] || return 0                                 # (this is Recovery)
+    [ -e "$FBX_UPDATE_BOOTMENU" ] || return 0
     [ -n "$FBX_UPDATE_RECOVERY" ] || [ -c "$RECOVERY" ] || return 0
     pkgcmd query '%n %v' | sort > "$made/here"
     # And the Wi-Fi networks this computer knows, with their passwords: not where the disk is
@@ -429,7 +433,7 @@ refresh_recovery() {
 
 # Beside the rest, and out of the way: it can take minutes.
 recovery_later() {
-    [ -z "$FBX_UPDATE_RECOVERY" ] && [ -c "$RECOVERY" ] && [ ! -e "$MARK" ] || return 0
+    [ -z "$FBX_UPDATE_RECOVERY" ] && [ -c "$RECOVERY" ] && [ -e "$FBX_UPDATE_BOOTMENU" ] && [ ! -e "$MARK" ] || return 0
     daemon -f nice -n 15 lockf -s -t 0 /var/run/freebsdx-recovery.lock "$0" recovery
 }
 
