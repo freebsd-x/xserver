@@ -78,6 +78,17 @@ TEST(XLogD, EveryLineIsTimedAndTheLastIsKept) {
     EXPECT_NE(std::string::npos, read(log).find(" fresh\n")) << read(log);
 }
 
+// A session is asked to end all of it at once: what the desktop says as it closes is kept.
+TEST(XLogD, AskedToEndItWritesTheLastLinesFirst) {
+    if (g_tool.empty()) GTEST_SKIP();
+    Dir d;
+    const std::string log = d / "s.log";
+    EXPECT_EQ(0, std::system(("mkfifo " + (d / "in") + " && { " + g_tool + " " + log + " < " + (d / "in") + " & p=$!; exec 3> " + (d / "in") +
+                              "; echo first >&3; sleep 0.3; kill -TERM $p; sleep 0.2; echo 'the console is back' >&3; exec 3>&-; wait $p; }").c_str()));
+    EXPECT_NE(std::string::npos, read(log).find("first\n"));
+    EXPECT_NE(std::string::npos, read(log).find("the console is back\n")) << read(log);
+}
+
 TEST(XLogD, NobodyElseReadsIt) {
     ASSERT_FALSE(g_tool.empty());
     Dir d;

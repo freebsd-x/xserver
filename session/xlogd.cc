@@ -16,8 +16,10 @@
 // output: one log for the session, in order. xlog reads it. It's a process of
 // its own, so what a program wrote just before it crashed still reaches the
 // file: it reads until the last writer has gone. Each line is written as it
-// comes (no buffer of ours to lose). Ctrl+C in startx's terminal and a
-// hang-up are for the desktop, not for this: it ends when its input does.
+// comes (no buffer of ours to lose). Ctrl+C in startx's terminal, a hang-up and
+// being asked to end (xsessiond asks a whole session to, all of it at once) are
+// for the desktop, not for this: how that closed is logged too, and it ends when
+// its input does.
 
 #include "xserver/xlogd.h"
 
@@ -125,7 +127,7 @@ int main(int argc, char** argv) {
     }
     if (optind + 1 != argc || keep < 0) return usage();
     g_file = argv[optind];
-    for (int sig : {SIGINT, SIGHUP, SIGQUIT, SIGPIPE}) ::signal(sig, SIG_IGN);
+    for (int sig : {SIGINT, SIGHUP, SIGQUIT, SIGTERM, SIGPIPE}) ::signal(sig, SIG_IGN);
 
     if (keep > 0) rotate(keep);
     g_out = openFile(truncate);
