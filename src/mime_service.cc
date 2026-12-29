@@ -81,23 +81,29 @@ static std::string_view preferred(std::string_view mime) {
 // ─── MimeService::loadFromAppsDir ────────────────────────────────────────────
 
 namespace {
-std::jthread g_loading;                 // (joined at the end, should nothing have asked)
-std::mutex  g_loading_mutex;
+// The thread that reads them, joined at the program's end should nothing have asked.
+// (A plain thread with its own ending: FreeBSD 15.1's libc++ has no std::jthread.)
+struct Loading {
+    std::thread thread;
+    ~Loading() { if (thread.joinable()) thread.join(); }
+};
+Loading    g_loading;
+std::mutex g_loading_mutex;
 }
 
 void MimeService::loadInBackground(std::vector<std::string> apps_dirs) noexcept {
     settle();
     std::lock_guard<std::mutex> lk(g_loading_mutex);
     try {
-        g_loading = std::jthread([dirs = std::move(apps_dirs)] { for (const auto& d : dirs) load(d); });
+        g_loading.thread = std::thread([apps_dirs] { for (const std::string& d : apps_dirs) load(d); });
     } catch (...) {
-        for (const auto& d : apps_dirs) load(d);     // (no thread to be had: now, then)
+        for (const std::string& d : apps_dirs) load(d);     // (no thread to be had: now, then)
     }
 }
 
 void MimeService::settle() noexcept {
     std::lock_guard<std::mutex> lk(g_loading_mutex);
-    if (g_loading.joinable() && g_loading.get_id() != std::this_thread::get_id()) g_loading.join();
+    if (g_loading.thread.joinable() && g_loading.thread.get_id() != std::this_thread::get_id()) g_loading.thread.join();
 }
 
 void MimeService::loadFromAppsDir(const std::string& apps_dir) noexcept {
