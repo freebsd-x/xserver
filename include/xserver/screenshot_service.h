@@ -26,7 +26,9 @@ public:
     // The whole first display: saved, copied, and the shell told.
     void captureFullScreen() noexcept;
     // Output `output_idx` to `path` (a PNG) and nothing else (xscreenshot's).
-    bool captureTo(uint32_t output_idx, const char* path) noexcept;
+    // False if the screen couldn't be read. Else `done` is told, off the event loop, if
+    // the file was saved.
+    bool captureTo(uint32_t output_idx, std::string path, std::function<void(bool saved)> done) noexcept;
     // Print Screen: the shell's bar, which starts with a part of the screen.
     void showBar(uint32_t part) noexcept;
 

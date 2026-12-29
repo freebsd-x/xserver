@@ -847,27 +847,32 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         shared::ScreenshotRequest req{};
         std::memcpy(&req, msg->payload_, sizeof(req));
         req.save_path_[sizeof(req.save_path_) - 1] = '\0';
-        shared::ScreenshotResponse resp{};
-        if (answer == devcapture::Answer::Capture && req.save_path_[0] == '/') {
-            resp.success_ = ScreenshotService::getInstance().captureTo(req.output_idx_, req.save_path_) ? 1u : 0u;
-            std::strncpy(resp.path_, resp.success_ ? req.save_path_ : "the capture failed", sizeof(resp.path_) - 1);
-            if (resp.success_) {   // never silently
-                shared::NotificationPayload n{};
-                n.timeout_ms_ = 3000;
-                shared::personal::put(n.title_, xkit::tr("Screen captured"));
-                shared::personal::put(n.message_, xkit::tr("By xscreenshot (Settings > App Permissions)"));
-                std::strncpy(n.app_name_, "xscreenshot", sizeof(n.app_name_) - 1);
-                NotificationService::post(n);
-            }
-        } else {
-            const auto why = answer == devcapture::Answer::Capture ? std::string_view("the path isn't absolute")
-                                                                    : devcapture::why(answer);
-            std::strncpy(resp.path_, std::string(why).c_str(), sizeof(resp.path_) - 1);
+        const auto say = [client, asked = *msg](bool captured, std::string_view what) {
+            shared::ScreenshotResponse resp{};
+            resp.success_ = captured ? 1u : 0u;
+            std::strncpy(resp.path_, std::string(what).c_str(), sizeof(resp.path_) - 1);
+            std::cerr << (captured ? "[XBusDispatcher] xscreenshot: captured " : "[XBusDispatcher] xscreenshot: refused: ") + std::string(resp.path_) + "\n";
+            shared::XBusMessage reply = asked;
+            std::memcpy(reply.payload_, &resp, sizeof(resp));
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
+        };
+        if (answer != devcapture::Answer::Capture) {
+            say(false, devcapture::why(answer));
+        } else if (req.save_path_[0] != '/') {
+            say(false, "the path isn't absolute");
+        } else if (const std::string path = req.save_path_;
+                   !ScreenshotService::getInstance().captureTo(req.output_idx_, path, [say, path](bool saved) {
+                       say(saved, saved ? std::string_view(path) : "it couldn't be saved");
+                   })) {
+            say(false, "the capture failed");
+        } else {   // never silently
+            shared::NotificationPayload n{};
+            n.timeout_ms_ = 3000;
+            shared::personal::put(n.title_, xkit::tr("Screen captured"));
+            shared::personal::put(n.message_, xkit::tr("By xscreenshot (Settings > App Permissions)"));
+            std::strncpy(n.app_name_, "xscreenshot", sizeof(n.app_name_) - 1);
+            NotificationService::post(n);
         }
-        std::cerr << "[XBusDispatcher] xscreenshot: " << (resp.success_ ? "captured " : "refused: ") << resp.path_ << "\n";
-        shared::XBusMessage reply = *msg;
-        std::memcpy(reply.payload_, &resp, sizeof(resp));
-        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return {true, std::nullopt};
     }
     // (Of the shell's services, those Settings has the controls of.)

@@ -166,13 +166,16 @@ void ScreenshotService::take(const CaptureWhat& what) noexcept {
     save(std::move(pixels), part->w, part->h, static_cast<size_t>(part->w) * 4);
 }
 
-bool ScreenshotService::captureTo(uint32_t output_idx, const char* path) noexcept {
+bool ScreenshotService::captureTo(uint32_t output_idx, std::string path, std::function<void(bool saved)> done) noexcept {
     if (!comp_) return false;
-    const Frame frame(*comp_, output_idx);
-    if (!frame.pixels) return false;
-    const std::string png = pngOf(frame.pixels, frame.info.width_, frame.info.height_, frame.info.stride_);
-    const UniqueFd fd(png.empty() ? -1 : ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
-    return fd && writeAll(fd.get(), png);
+    auto frame = std::make_shared<Frame>(*comp_, output_idx);
+    if (!frame->pixels) return false;
+    aside([frame, path = std::move(path), done = std::move(done)] {   // (the desktop stood still for it, a quarter of a second)
+        const std::string png = pngOf(frame->pixels, frame->info.width_, frame->info.height_, frame->info.stride_);
+        const UniqueFd fd(png.empty() ? -1 : ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+        done(fd && writeAll(fd.get(), png));
+    });
+    return true;
 }
 
 void ScreenshotService::tick(const DrmDevice* drm, float cursor_x, float cursor_y, bool drawn, bool is_secret) {
