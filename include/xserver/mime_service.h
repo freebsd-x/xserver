@@ -17,12 +17,19 @@ class IpcSocket;
 // (key pattern: "mime.default.<mime_type>").
 //
 // Thread safety: all methods are called from the single-threaded event
-// loop; no locking needed.
+// loop; no locking needed. (loadInBackground()'s thread is the one other that
+// touches the registry, and every method waits for it to end first.)
 class MimeService {
 public:
     // Scan .xapp bundles in apps_dirs (tried in order) and build the
     // initial registry. Call once at server startup.
     static void loadFromAppsDir(const std::string& apps_dir) noexcept;
+
+    // The same for several folders, in order, on a thread of its own: the
+    // desktop's start doesn't wait for a cold disk to give every manifest (half
+    // a second of the first start after a boot). Whatever asks before it's done
+    // waits for it then.
+    static void loadInBackground(std::vector<std::string> apps_dirs) noexcept;
 
     // Handle a com.freebsdx.MIME XBus message.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
@@ -48,6 +55,9 @@ public:
     [[nodiscard]] static std::string nameOfProgram(const std::string& program) noexcept;
 
 private:
+    static void load(const std::string& apps_dir) noexcept;
+    static void settle() noexcept;       // loadInBackground()'s thread has ended
+
     struct AppEntry {
         std::string app_id;
         std::string app_name;

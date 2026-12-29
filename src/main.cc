@@ -1959,15 +1959,16 @@ int main(int argc, char** argv) {
         const std::string& own = peer::ownDirectory();
         const std::string sys = own.empty() ? std::string() : own + "../share/freebsdx/apps";
         const std::string user = fbx::shared::appdata::dataRoot() + "/apps";
+        // (Which app opens what is read beside the rest of the start: nothing asks before
+        // the sign-in screen is up, and reading every manifest from a cold disk held it back.)
         if (!sys.empty() && fsn::exists(sys)) {
-            MimeService::loadFromAppsDir(sys);
+            MimeService::loadInBackground({sys, user});
             setSystemAppsDir(sys);
         } else {
             const std::string tree = fsn::exists("./apps") ? "./apps" : "../apps";
-            MimeService::loadFromAppsDir(tree);
+            MimeService::loadInBackground({tree, user});
             setSystemAppsDir(tree);
         }
-        MimeService::loadFromAppsDir(user);
         AppManagerService::setAppsDir(user);
     }
 

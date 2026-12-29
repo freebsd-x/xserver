@@ -1,5 +1,7 @@
 #include "xserver/mini_json.h"
 #include "xserver/mime_service.h"
+#include <mutex>
+#include <thread>
 #include "xserver/ipc_socket.h"
 #include "xserver/config_service.h"
 #include <filesystem>
@@ -78,7 +80,32 @@ static std::string_view preferred(std::string_view mime) {
 
 // ─── MimeService::loadFromAppsDir ────────────────────────────────────────────
 
+namespace {
+std::jthread g_loading;                 // (joined at the end, should nothing have asked)
+std::mutex  g_loading_mutex;
+}
+
+void MimeService::loadInBackground(std::vector<std::string> apps_dirs) noexcept {
+    settle();
+    std::lock_guard<std::mutex> lk(g_loading_mutex);
+    try {
+        g_loading = std::jthread([dirs = std::move(apps_dirs)] { for (const auto& d : dirs) load(d); });
+    } catch (...) {
+        for (const auto& d : apps_dirs) load(d);     // (no thread to be had: now, then)
+    }
+}
+
+void MimeService::settle() noexcept {
+    std::lock_guard<std::mutex> lk(g_loading_mutex);
+    if (g_loading.joinable() && g_loading.get_id() != std::this_thread::get_id()) g_loading.join();
+}
+
 void MimeService::loadFromAppsDir(const std::string& apps_dir) noexcept {
+    settle();
+    load(apps_dir);
+}
+
+void MimeService::load(const std::string& apps_dir) noexcept {
     try {
         if (!std::filesystem::exists(apps_dir)) return;
         for (const auto& entry : std::filesystem::directory_iterator(apps_dir)) {
@@ -148,12 +175,14 @@ std::string MimeService::mimeFromExtension(std::string_view ext) noexcept {
 }
 
 std::string MimeService::defaultHandler(const std::string& mime_type) noexcept {
+    settle();
     auto it = registry_.find(mime_type);
     if (it == registry_.end() || it->second.empty()) return "";
     return it->second.front().app_id;
 }
 
 std::vector<std::string> MimeService::allHandlers(const std::string& mime_type) noexcept {
+    settle();
     std::vector<std::string> ids;
     auto it = registry_.find(mime_type);
     if (it == registry_.end()) return ids;
@@ -165,6 +194,7 @@ std::vector<std::string> MimeService::allHandlers(const std::string& mime_type) 
 
 void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                   const shared::XBusMessage& msg) noexcept {
+    settle();
     using namespace shared;
     XBusMessage resp = msg;
 
@@ -296,6 +326,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 }
 
 bool MimeService::setDefault(const std::string& mime, const std::string& app_id) noexcept {
+    settle();
     // Promote app_id to the front of the handler list
     auto it = registry_.find(mime);
     if (it == registry_.end()) return false;
@@ -311,11 +342,13 @@ bool MimeService::setDefault(const std::string& mime, const std::string& app_id)
 }
 
 std::string MimeService::appName(const std::string& app_id) noexcept {
+    settle();
     auto it = app_names_.find(app_id);
     return it == app_names_.end() ? std::string{} : it->second;
 }
 
 std::string MimeService::nameOfProgram(const std::string& program) noexcept {
+    settle();
     auto it = programs_.find(program);
     if (it == programs_.end() && program.ends_with("_app")) it = programs_.find(program.substr(0, program.size() - 4));
     return it == programs_.end() ? std::string{} : it->second;

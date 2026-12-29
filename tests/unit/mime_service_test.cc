@@ -5,6 +5,10 @@
 #include "xserver/mime_service.h"
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage&) {} }   // (the configuration tells the shell)
 
 namespace fbx::xserver::testing {
@@ -107,6 +111,43 @@ TEST(MimeServiceTest, LoadFromNonExistentDirDoesNotCrash) {
     EXPECT_NO_FATAL_FAILURE(
         MimeService::loadFromAppsDir("/nonexistent/path/to/apps")
     );
+}
+
+// ── loadInBackground: read beside the desktop's start, waited for by whoever asks ──
+
+TEST(MimeServiceTest, LoadedInTheBackgroundItsThereWhenAsked) {
+    namespace fs = std::filesystem;
+    const fs::path top = fs::temp_directory_path() / ("fbx-mime-test-" + std::to_string(::getpid()));
+    const auto app = [&](const char* dir, const char* folder, const char* id, const char* name, const char* program) {
+        fs::create_directories(top / dir / folder);
+        std::ofstream(top / dir / folder / "manifest.json")
+            << "{\"identifier\": \"" << id << "\", \"name\": \"" << name << "\", \"executable\": \"bin/" << program
+            << "\", \"mime_types\": [\"application/x-fbx-test\"]}";
+    };
+    for (int i = 0; i < 40; ++i) {                     // (enough of them that the reading takes a moment)
+        const std::string n = std::to_string(i);
+        app("system", ("App" + n + ".xapp").c_str(), ("com.example.app" + n).c_str(), ("App " + n).c_str(), ("app" + n).c_str());
+    }
+    app("user", "Mine.xapp", "com.example.mine", "Mine", "mine");
+    fs::create_directories(top / "system" / "NotAnApp");
+
+    MimeService::loadInBackground({(top / "system").string(), (top / "user").string(), "/nonexistent/apps"});
+    // Asked at once: the answer is the whole of it, both folders'.
+    const auto all = MimeService::allHandlers("application/x-fbx-test");
+    EXPECT_EQ(all.size(), 41u);
+    EXPECT_EQ(all.back(), "com.example.mine") << "the folders in their order: the system's, then the person's";
+    EXPECT_EQ(MimeService::appName("com.example.app7"), "App 7");
+    EXPECT_EQ(MimeService::nameOfProgram("mine"), "Mine");
+    EXPECT_FALSE(MimeService::defaultHandler("application/x-fbx-test").empty());
+
+    // Read again in the ordinary way (as after an app is installed): nothing twice.
+    MimeService::loadFromAppsDir((top / "user").string());
+    EXPECT_EQ(MimeService::allHandlers("application/x-fbx-test").size(), 41u);
+    // And in the background a second time, and at once a third: each waits for the one before.
+    MimeService::loadInBackground({(top / "system").string()});
+    MimeService::loadInBackground({(top / "user").string()});
+    EXPECT_EQ(MimeService::allHandlers("application/x-fbx-test").size(), 41u);
+    fs::remove_all(top);
 }
 
 } // namespace fbx::xserver::testing
