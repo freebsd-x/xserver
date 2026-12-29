@@ -180,6 +180,10 @@ void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
                 g_flips.sent(i);
                 if (i == 0) SystemService::incrementFrameCount();
             } else {
+                // Only what changed was drawn, into the picture that's not on the screen: that
+                // one wasn't shown, and the next is drawn on the other. All of it, then (old
+                // pieces of windows stayed on a television after refused flips).
+                g_show_whole = g_scene_dirty = true;
                 LOG_ERROR("Output {}: DRM page flip failed: {}", i, flip_res.error().message());
             }
         }
