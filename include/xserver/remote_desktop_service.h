@@ -1,5 +1,6 @@
 #pragma once
 #include "xserver/ipc_socket.h"
+#include "xserver/rfb_encode.h"
 #include "xserver/unique_fd.h"
 #include "shared/protocol.h"
 #include <atomic>
@@ -42,7 +43,16 @@ private:
     static void clientLoop(int client_fd) noexcept;
     static bool doVncAuth(int fd, const std::string& password) noexcept;
     static std::string currentPassword() noexcept;
-    static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexcept;
+    // A visitor: how it wants its pixels, whether it unpacks ZRLE, and the picture it has.
+    struct Visitor {
+        rfb::PixelFormat     format;
+        bool                 zrle = false;
+        rfb::Zrle            packer;
+        std::vector<uint8_t> last;            // the picture sent last, a row right after another
+        bool                 wanted = false;  // it asked for a picture and hasn't had it
+        bool                 whole = true;    // ... all of it, not only what changed
+    };
+    static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept;
 
     // The screen's picture. Only the event loop may take one (the GPU's queue is its own); a
     // visitor's thread asks, and tick() takes it.

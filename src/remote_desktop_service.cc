@@ -2,6 +2,7 @@
 #include "xserver/aside.h"
 #include "xserver/headless_service.h"
 #include "xserver/remote_desktop_service.h"
+#include "xserver/rfb_encode.h"
 #include "xserver/vnc_auth.h"
 #include "xserver/vulkan_compositor.h"
 #include "shared/protocol.h"
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <algorithm>
 #include <sys/time.h>
+#include <poll.h>
 #include <set>
 #include <vector>
 #include <cerrno>
@@ -456,21 +458,61 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
 
     if (!write_all(fd, sinit, sizeof(sinit))) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
-    // 5. Message loop
+    // 5. Message loop. A picture that was asked for and has nothing new in it yet waits here,
+    // looked at again every 50 ms, and what the visitor types and points at is read meanwhile.
+    Visitor v;
     uint8_t type = 0;
     while (running_.load()) {
+        struct pollfd waiting{fd, POLLIN, 0};
+        const int ready = ::poll(&waiting, 1, v.wanted ? 50 : 1000);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (!running_.load()) break;   // (turned off meanwhile: this one isn't done)
+        if (ready == 0) {
+            if (v.wanted && !sendFrameUpdate(fd, w, h, v)) goto done;
+            continue;
+        }
         ssize_t r = ::read(fd, &type, 1);
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
             break;
         }
-        if (!running_.load()) break;   // (turned off meanwhile: this one isn't done)
 
         switch (type) {
+        case 0: { // SetPixelFormat: every viewer says how it wants its pixels
+            uint8_t spf[19]{};
+            if (!read_all(fd, spf, 19)) goto done;   // 3 pad + the format
+            const auto asked = rfb::PixelFormat::parse(spf + 3);
+            if (!asked) {
+                std::cerr << "[RemoteDesktop] A viewer asked for pixels that can't be sent (a colour map, or "
+                          << static_cast<int>(spf[3]) << " bits), closing it\n";
+                goto done;
+            }
+            v.format = *asked;
+            break;
+        }
+        case 2: { // SetEncodings: what it can unpack, the one it likes best first
+            uint8_t se[3]{};
+            if (!read_all(fd, se, 3)) goto done;     // 1 pad + how many
+            const size_t count = static_cast<size_t>(se[1]) << 8 | se[2];
+            std::vector<uint8_t> list(count * 4);
+            if (count != 0 && !read_all(fd, list.data(), list.size())) goto done;
+            v.zrle = false;
+            for (size_t i = 0; i < count; ++i) {
+                const auto coding = static_cast<int32_t>(static_cast<uint32_t>(list[i * 4]) << 24 | static_cast<uint32_t>(list[i * 4 + 1]) << 16 |
+                                                         static_cast<uint32_t>(list[i * 4 + 2]) << 8 | list[i * 4 + 3]);
+                if (coding == rfb::kZrle) v.zrle = true;
+            }
+            break;
+        }
         case 3: { // FramebufferUpdateRequest
             uint8_t fbur[9]{};
             if (!read_all(fd, fbur, 9)) goto done;
-            if (!sendFrameUpdate(fd, w, h)) goto done;
+            if (fbur[0] == 0) v.whole = true;        // not incremental: all of it, changed or not
+            v.wanted = true;
+            if (!sendFrameUpdate(fd, w, h, v)) goto done;
             break;
         }
         case 4: { // KeyEvent
@@ -552,7 +594,9 @@ std::string RemoteDesktopService::currentPassword() noexcept {
 
 // ─── Frame capture and send ───────────────────────────────────────────────────
 
-bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexcept {
+// The picture `v` asked for, if there is one to send: all of it, or what changed since the
+// last it was sent. Nothing new: nothing is sent and it stays wanted. False: the visitor's gone.
+bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept {
     const auto shot = askPicture();
     void* at = MAP_FAILED;
     size_t bytes = 0;
@@ -560,23 +604,46 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h) noexc
         bytes = static_cast<size_t>(shot->info.stride_) * shot->info.height_;
         at = ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, shot->fd.get(), 0);
     }
-    if (at == MAP_FAILED) {
-        const uint8_t nothing[4] = {0, 0, 0, 0};        // (an update without a rectangle: it asks again)
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        return write_all(fd, nothing, 4);
-    }
+    if (at == MAP_FAILED) return true;                  // (none in time: looked for again)
     // Another resolution since it was told: as much as there's room for.
     w = std::min(w, shot->info.width_);
     h = std::min(h, shot->info.height_);
-    uint8_t head[16] = {0, 0, 0, 1};                    // an update of one rectangle, from 0, 0; Raw
-    write_be16(head + 8, static_cast<uint16_t>(w));
-    write_be16(head + 10, static_cast<uint16_t>(h));
-    bool sent = write_all(fd, head, sizeof(head));
-    // XRGB8888, B first: the pixels ServerInit described, as they are.
-    const auto* pixels = static_cast<const uint8_t*>(at);
-    if (shot->info.stride_ == w * 4) sent = sent && write_all(fd, pixels, static_cast<size_t>(w) * h * 4);
-    else for (uint32_t row = 0; sent && row < h; ++row) sent = write_all(fd, pixels + static_cast<size_t>(row) * shot->info.stride_, w * 4);
-    ::munmap(at, bytes);
+    bool sent = true;
+    try {
+        // Our own copy, a row right after another: the next is compared with it.
+        std::vector<uint8_t> now(static_cast<size_t>(w) * h * 4);
+        const auto* pixels = static_cast<const uint8_t*>(at);
+        for (uint32_t row = 0; row < h; ++row)
+            std::memcpy(now.data() + static_cast<size_t>(row) * w * 4, pixels + static_cast<size_t>(row) * shot->info.stride_, static_cast<size_t>(w) * 4);
+        ::munmap(at, bytes);
+        at = MAP_FAILED;
+
+        std::vector<rfb::Rect> rects;
+        if (v.whole || v.last.size() != now.size()) rects.push_back({0, 0, static_cast<uint16_t>(w), static_cast<uint16_t>(h)});
+        else rects = rfb::changed(now.data(), v.last.data(), w, h, w * 4);
+        if (rects.empty()) return true;
+
+        std::vector<uint8_t> out = {0, 0, static_cast<uint8_t>(rects.size() >> 8), static_cast<uint8_t>(rects.size())};
+        for (const rfb::Rect& r : rects) {
+            uint8_t head[12]{};
+            write_be16(head, r.x);
+            write_be16(head + 2, r.y);
+            write_be16(head + 4, r.w);
+            write_be16(head + 6, r.h);
+            const size_t head_at = out.size();
+            out.insert(out.end(), head, head + sizeof(head));
+            // Packed for a viewer that takes it; as they are otherwise (and if packing fails).
+            if (v.zrle && v.packer.encode(v.format, now.data(), w * 4, r, out)) out[head_at + 11] = static_cast<uint8_t>(rfb::kZrle);
+            else rfb::raw(v.format, now.data(), w * 4, r, out);
+        }
+        sent = write_all(fd, out.data(), out.size());
+        v.last = std::move(now);
+        v.whole = false;
+        v.wanted = false;
+    } catch (...) {
+        sent = false;                                   // (out of memory: this visitor goes)
+    }
+    if (at != MAP_FAILED) ::munmap(at, bytes);
     return sent;
 }
 
