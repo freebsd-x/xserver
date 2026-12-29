@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <libdrm/drm_fourcc.h>
 #include <libdrm/drm_mode.h>
 
@@ -1234,12 +1235,14 @@ void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
 
     scale = std::clamp(scale, 0.5f, 2.0f);
 
-    auto*    pixels = static_cast<uint32_t*>(cursor_.mapped);
-    uint32_t stride = cursor_.pitch / sizeof(uint32_t);
-    std::memset(pixels, 0, kCursorSize * cursor_.pitch);
-
+    // Drawn beside the one that's on the screen, and then put in its place: cleared and drawn
+    // there, it blinked, or showed in part, whenever the screen was refreshed meanwhile.
+    static std::array<uint32_t, size_t{kCursorSize} * kCursorSize> drawn;
+    drawn.fill(0);
     int32_t hot_x = 0, hot_y = 0;
-    DrawCursorShape(shape, scale, pixels, stride, kCursorSize, hot_x, hot_y);
+    DrawCursorShape(shape, scale, drawn.data(), kCursorSize, kCursorSize, hot_x, hot_y);
+    for (uint32_t y = 0; y < kCursorSize; ++y)
+        std::memcpy(static_cast<uint8_t*>(cursor_.mapped) + size_t{y} * cursor_.pitch, drawn.data() + size_t{y} * kCursorSize, kCursorSize * sizeof(uint32_t));
 
     cursor_.hot_x = hot_x;
     cursor_.hot_y = hot_y;
