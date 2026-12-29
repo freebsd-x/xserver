@@ -575,7 +575,7 @@ std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     if (shellregion::contains(p.x_, p.y_) && g_surface_clients.contains(999u)) return 999u;
     // The taskbar is over the windows that reach under it, except over a full-screen one in use.
     const auto& outs = window_stack.outputLayout();
-    if (!window_stack.cover() && !outs.empty() && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
+    if (!window_stack.cover() && !outs.empty() && p.x_ >= 0.0f && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
         g_surface_clients.contains(999u)) return 999u;
     // The desktop's popups, lifted over the windows (#39).
     if (window_stack.lifted(p) && g_surface_clients.contains(shared::kDesktopSurfaceId)) return shared::kDesktopSurfaceId;

@@ -296,6 +296,10 @@ public:
         updateLayout();
     }
 
+    // How large an output is, or the first where there's none of that number.
+    [[nodiscard]] xkit::Size screenOf(uint32_t idx) const noexcept {
+        return idx < outputs_.size() ? xkit::Size{outputs_[idx].width_, outputs_[idx].height_} : xkit::Size{screen_w_, screen_h_};
+    }
     // The output this x is on.
     [[nodiscard]] uint32_t outputForX(float x) const noexcept {
         for (uint32_t i = 0; i < outputs_.size(); ++i) {
@@ -607,8 +611,9 @@ public:
         // stays fully on-screen even for a near-fullscreen window.
         uint32_t oi = outputForX(cursor_x_);
         float x_off = (oi < outputs_.size()) ? outputs_[oi].x_offset_ : 0.0f;
-        float init_x = x_off + std::max(24.0f, (screen_w_ - w) * 0.5f);
-        float init_y = std::max(48.0f, (screen_h_ - h) * 0.5f);
+        const xkit::Size room = screenOf(oi);
+        float init_x = x_off + std::max(24.0f, (room.width_ - w) * 0.5f);
+        float init_y = std::max(48.0f, (room.height_ - h) * 0.5f);
         ws.windows_.push_back({
             .surface_id_      = surface_id,
             .surface_image_   = image,
@@ -1105,6 +1110,8 @@ public:
         for (auto& ws : workspaces_)
             for (auto& w : ws.windows_) {
                 if (!w.scales_ || w.is_subsurface_ || w.layer_ >= 0) continue;
+                const xkit::Size screen = screenOf(w.output_idx_);         // (the one it's on)
+                const float left = w.output_idx_ < outputs_.size() ? outputs_[w.output_idx_].x_offset_ : 0.0f;
                 if (w.is_shell_) {
                     w.size_ = w.target_size_ = {screen_w_, screen_h_};
                     w.restore_rect_ = {{0, 0}, {screen_w_, screen_h_}};
@@ -1114,10 +1121,10 @@ public:
                     // It keeps its logical size, as far as the screen's new one has room
                     // for it (below the title bar), and stays on the screen.
                     const float bar = w.barAbove();
-                    const float room_h = std::max(200.0f, screen_h_ - bar);
-                    w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, room_h)};
-                    w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
-                                          std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
+                    const float room_h = std::max(200.0f, screen.height_ - bar);
+                    w.target_size_ = {std::min(w.target_size_.width_, screen.width_), std::min(w.target_size_.height_, room_h)};
+                    w.target_position_ = {left + std::clamp(w.target_position_.x_ - left, 0.0f, std::max(0.0f, screen.width_ - w.target_size_.width_)),
+                                          std::clamp(w.target_position_.y_, bar, std::max(bar, screen.height_ - w.target_size_.height_))};
                 }
                 // An outside program's (the Wayland bridge's) takes the size it draws, so it's
                 // asked for one that fits: of its content, without the shadow it may draw.
@@ -1125,9 +1132,9 @@ public:
                 if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {   // (a full-screen one resizes)
                     constexpr float kTitleBar = 28.0f;
                     if (w.geom_w_ > 0) wanted = {static_cast<float>(w.geom_w_), static_cast<float>(w.geom_h_)};
-                    wanted = {std::min(wanted.width_, screen_w_), std::min(wanted.height_, std::max(200.0f, screen_h_ - kTitleBar))};
-                    w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - wanted.width_)),
-                                          std::clamp(w.target_position_.y_, kTitleBar, std::max(kTitleBar, screen_h_ - wanted.height_))};
+                    wanted = {std::min(wanted.width_, screen.width_), std::min(wanted.height_, std::max(200.0f, screen.height_ - kTitleBar))};
+                    w.target_position_ = {left + std::clamp(w.target_position_.x_ - left, 0.0f, std::max(0.0f, screen.width_ - wanted.width_)),
+                                          std::clamp(w.target_position_.y_, kTitleBar, std::max(kTitleBar, screen.height_ - wanted.height_))};
                 }
                 if (seen(w.surface_id_)) continue;
                 const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : wanted.width_);

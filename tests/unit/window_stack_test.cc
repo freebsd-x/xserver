@@ -684,6 +684,21 @@ TEST_F(WindowStackTest, WindowsStayOnTheirScreenWhenTheScreensAreArranged) {
     stack_.setOutputLayout({laptop, tv});
     on(1, 0, 100.0f);
     on(2, 1, 1920.0f + 300.0f);
+    // Told of their screens' new sizes, as the desktop does: none is put on the first for that.
+    for (uint32_t id : {1u, 2u}) { stack_.setScales(id); stack_.setResizes(id); }
+    stack_.setOutputLayout({tv, laptop});
+    (void)stack_.rescaled();
+    on(1, 1, 2560.0f + 100.0f);
+    stack_.setSecondLeft(true);
+    stack_.setOutputLayout({tv, laptop});
+    (void)stack_.rescaled();
+    on(1, 1, -1920.0f + 100.0f);
+    on(2, 0, 300.0f);
+    stack_.setSecondLeft(false);
+    stack_.setOutputLayout({laptop, tv});
+    (void)stack_.rescaled();
+    on(1, 0, 100.0f);
+    on(2, 1, 1920.0f + 300.0f);
     stack_.setOutputScale(0, 1.5f);                     // 1280 wide now: the monitor begins there
     on(2, 1, 1280.0f + 300.0f);
 }
