@@ -52,7 +52,10 @@ constexpr float kTitleBarHeight = 28.0f;
 // How wide the window's buttons are together, at its right end.
 constexpr float kButtonsWidth = 138.0f;
 // How much of an output's bottom the shell's dock covers (it's drawn over windows).
-constexpr float kDockHeight = 72.0f;
+// What the taskbar is (xshell main.cc and shell_second_bar.cc draw theirs this tall, and Files'
+// desktop icons keep clear of it): 72 had a maximized window end 16 px above the bar drawn,
+// the wallpaper showing between, and clicks there went to the bar and did nothing.
+constexpr float kDockHeight = 56.0f;
 
 struct Window {
     uint32_t surface_id_;

@@ -128,6 +128,8 @@ Outcome trash(const Areas& areas, const std::vector<std::string>& items, const H
 Outcome restore(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks);
 // `only`: of what's there, just these (Entry::path); without, all of it.
 Outcome emptyTrash(const Areas& areas, const Hooks& hooks, const std::vector<std::string>* only = nullptr);
+// Deleted for good, with all that's in them (Shift+Delete): nothing to undo.
+Outcome erase(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks);
 // Undoes `changes`, the last first, and takes out of them those it has undone.
 Outcome undo(const Areas& areas, std::vector<Change>& changes, const Hooks& hooks);
 
@@ -146,7 +148,7 @@ void drop(Staging& staging);
 
 // An errno, in words; and a whole outcome ("3 items copied", "1 couldn't be moved…").
 [[nodiscard]] std::string errorText(int error);
-enum class Verb : uint32_t { Copy = 1, Move = 2, Trash = 3, Restore = 4, Empty = 5, Undo = 6 };
+enum class Verb : uint32_t { Copy = 1, Move = 2, Trash = 3, Restore = 4, Empty = 5, Undo = 6, Erase = 9 };
 [[nodiscard]] std::string say(Verb verb, const Outcome& o);
 // Of an undo; `what`: the kind of the changes there were.
 [[nodiscard]] std::string sayUndone(Change::What what, const Outcome& o);

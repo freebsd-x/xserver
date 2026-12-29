@@ -481,10 +481,10 @@ TEST_F(WindowStackTest, TellsTheAppItsNewSizeOnce) {
     const auto told = stack_.takeSizesToTell(now);
     ASSERT_EQ(told.size(), 1u);
     EXPECT_EQ(told[0].width, 1920u);
-    EXPECT_EQ(told[0].height, 1080u - 28u - 72u);   // (its title bar, and the dock)
+    EXPECT_EQ(told[0].height, 1080u - 28u - static_cast<uint32_t>(kDockHeight));   // (its title bar, and the dock)
     EXPECT_TRUE(stack_.takeSizesToTell(now).empty());
     stack_.maximizeWindow(1);   // and back
-    stack_.updateSurface(1, VK_NULL_HANDLE, 1920, 980);
+    stack_.updateSurface(1, VK_NULL_HANDLE, 1920, 1080 - 28 - static_cast<uint32_t>(kDockHeight));
     const auto back = stack_.takeSizesToTell(now);
     ASSERT_EQ(back.size(), 1u);
     EXPECT_EQ(back[0].width, 400u);
@@ -1626,7 +1626,7 @@ TEST(SnapLayouts, NarrowScreensGetFewer) {
 }
 
 TEST(SnapLayouts, PanelStaysOnScreenAndFindsItsZones) {
-    const sl::Rect screen{0, 0, 1920, 1008};
+    const sl::Rect screen{0, 0, 1920, 1080.0f - kDockHeight};
     const uint32_t bits = sl::fitting(1920);
     const auto n = sl::shown(bits).size();
     const auto p = sl::panelAt(1900, 28, screen, n);   // under a maximize button at the right edge
@@ -1667,12 +1667,12 @@ TEST_F(SnapGroups, ATileThenSnapAssistFillTheLayout) {
     settle();
     EXPECT_FLOAT_EQ(of(1).position_.x_, 0.0f);
     EXPECT_FLOAT_EQ(of(1).size_.width_, 960.0f);
-    EXPECT_FLOAT_EQ(of(1).position_.y_ + of(1).size_.height_, 1008.0f);   // down to the taskbar
+    EXPECT_FLOAT_EQ(of(1).position_.y_ + of(1).size_.height_, 1080.0f - kDockHeight);   // down to the taskbar
     auto a = stack_.assistFor(g);
     ASSERT_TRUE(a);
     EXPECT_EQ(a->zone_, 1);
     EXPECT_FLOAT_EQ(a->frame_.x, 960.0f);
-    EXPECT_FLOAT_EQ(a->frame_.h, 504.0f);
+    EXPECT_FLOAT_EQ(a->frame_.h, (1080.0f - kDockHeight) / 2);
     EXPECT_EQ(a->ids_.size(), 3u);                      // the others, not itself
     EXPECT_EQ(std::count(a->ids_.begin(), a->ids_.end(), 1u), 0);
     EXPECT_EQ(stack_.snapIntoZone(4, a->layout_, a->zone_, g), g);
@@ -1765,7 +1765,7 @@ TEST_F(SnapGroups, TheLineBetweenThemMovesForBoth) {
     stack_.endResize();
     settle();
     EXPECT_FLOAT_EQ(of(3).position_.y_ - of(3).barAbove(), line - 100);
-    EXPECT_FLOAT_EQ(of(3).position_.y_ + of(3).size_.height_, 1008.0f);
+    EXPECT_FLOAT_EQ(of(3).position_.y_ + of(3).size_.height_, 1080.0f - kDockHeight);
     // Not past what the other can shrink to.
     stack_.startResize(1, {1160, 500}, 8);
     (void)stack_.updateResize({1900, 500});

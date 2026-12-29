@@ -280,7 +280,7 @@ TEST_F(FilesServiceTest, NonsenseIsRefused) {
     EXPECT_TRUE(w.read().any);
     ::close(p[0]);
     ::close(p[1]);
-    for (const uint32_t v : {0u, 9u, 99u})
+    for (const uint32_t v : {0u, 10u, 99u})                                  // (9 is Erase)
         EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{static_cast<FilesVerb>(v)}, {home, home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Start, FilesJob{FilesVerb::Copy}, {home}).first.error_);
     EXPECT_EQ(EINVAL, w.ask(FilesOpcode::Hold, FilesJob{FilesVerb::Empty}, {home}).first.error_);

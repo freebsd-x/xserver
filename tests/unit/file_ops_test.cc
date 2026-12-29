@@ -341,6 +341,36 @@ TEST_F(FileOps, WhatCameToTheTrashSinceTheQuestionStays) {
     EXPECT_EQ("another", read(home + "/b"));
 }
 
+// Shift+Delete: gone for good, with what's in them, and not to the Trash. What a link
+// points to stays; the Trash itself, a name that isn't one and a place outside aren't touched.
+TEST_F(FileOps, DeletedForGood) {
+    write(home + "/keep", "keep");
+    write(home + "/d/sub/f", "f");
+    write(home + "/one.txt", "1");
+    fs::create_symlink(outside, home + "/d/out");
+    write(other + "/x", "x");
+    Outcome o = erase(*areas, {home + "/d", home + "/one.txt", other + "/x"}, quiet);
+    EXPECT_EQ(3u, o.done) << errorText(o.error);
+    EXPECT_EQ("3 items deleted.", say(Verb::Erase, o));
+    EXPECT_FALSE(fs::exists(home + "/d"));
+    EXPECT_FALSE(fs::exists(home + "/one.txt"));
+    EXPECT_FALSE(fs::exists(other + "/x"));
+    EXPECT_TRUE(fs::exists(outside));
+    EXPECT_TRUE(inTrash().empty()) << "nothing went to the Trash";
+    EXPECT_TRUE(o.changes.empty()) << "nothing to undo";
+    EXPECT_EQ("keep", read(home + "/keep"));
+
+    write(home + "/t", "t");
+    ASSERT_EQ(1u, trash(*areas, {home + "/t"}, quiet).done);
+    const auto t = inTrash();
+    ASSERT_EQ(1u, t.size());
+    o = erase(*areas, {t[0].path, home + "/.local/share/Trash", home + "/..", outside}, quiet);
+    EXPECT_EQ(0u, o.done);
+    EXPECT_EQ(4u, o.failed);
+    EXPECT_EQ(1u, inTrash().size());
+    EXPECT_TRUE(fs::exists(outside));
+}
+
 TEST_F(FileOps, OnlyTheTrashIsEmptied) {
     write(home + "/keep", "keep");
     write(home + "/d/sub/f", "f");

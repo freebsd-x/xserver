@@ -925,6 +925,21 @@ Outcome trash(const Areas& areas, const std::vector<std::string>& items, const H
     return job.out;
 }
 
+Outcome erase(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks) {
+    Job job{areas, hooks, {}, {}};
+    job.progress.items = static_cast<uint32_t>(items.size());
+    for (const auto& path : items) {
+        if (job.stopped()) break;
+        const auto [parent, name] = split(path);
+        job.step(name);
+        int e = goodName(name) ? 0 : EINVAL;
+        const Dir d = e ? Dir{} : areas.open(parent, true, e);
+        if (!e && isTrash(areas, join(d.path, name))) e = EINVAL;      // (the Trash itself: emptied, not erased)
+        job.count(name, e ? e : removeTree(d.fd.get(), name, d.dev, nullptr, hooks.stop));
+    }
+    return job.out;
+}
+
 Outcome restore(const Areas& areas, const std::vector<std::string>& items, const Hooks& hooks) {
     Job job{areas, hooks, {}, {}};
     job.progress.items = static_cast<uint32_t>(items.size());
@@ -1117,7 +1132,7 @@ std::string sayUndone(Change::What what, const Outcome& o) {
 
 std::string say(Verb verb, const Outcome& o) {
     static const char* kDone[] = {"", "copied", "moved", "moved to the Trash", "put back", "deleted"};
-    const char* done = kDone[std::clamp(static_cast<int>(verb), 1, 5)];
+    const char* done = kDone[verb == Verb::Erase ? 5 : std::clamp(static_cast<int>(verb), 1, 5)];
     auto items = [](uint32_t n) { return std::to_string(n) + (n == 1 ? " item " : " items "); };
     std::string s;
     if (o.failed == 1) {

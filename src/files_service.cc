@@ -390,7 +390,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
     const bool media = verb != FilesVerb::Undo && verb != FilesVerb::Empty && (mediaops::anyOwned(text) || (!to.empty() && mediaops::owns(to)));
     if (media) {
         if (verb == FilesVerb::Copy || verb == FilesVerb::Move) o = mediaops::copy(areas, text, to, hooks, verb == FilesVerb::Move);
-        else if (verb == FilesVerb::Trash) o = mediaops::remove(text, hooks);
+        else if (verb == FilesVerb::Trash || verb == FilesVerb::Erase) o = mediaops::remove(text, hooks);
         else { o.failed = static_cast<uint32_t>(text.size()); o.error = ENOTSUP; o.failed_name = text.empty() ? "" : text[0].substr(text[0].rfind('/') + 1); }
     } else switch (verb) {
         case FilesVerb::Undo:    o = fileops::undo(areas, changes, hooks); break;
@@ -399,6 +399,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         case FilesVerb::Trash:   o = fileops::trash(areas, text, hooks); break;
         case FilesVerb::Restore: o = fileops::restore(areas, text, hooks); break;
         case FilesVerb::Empty:   o = fileops::emptyTrash(areas, hooks, text.empty() ? nullptr : &text); break;
+        case FilesVerb::Erase:   o = fileops::erase(areas, text, hooks); break;
         case FilesVerb::Pack:    o = archiveops::pack(areas, text.at(0), {text.begin() + 1, text.end()}, hooks); break;
         case FilesVerb::Unpack:  o = archiveops::unpack(areas, text.at(0), text.at(1), text.at(2), {text.begin() + 3, text.end()}, hooks); break;
     }
@@ -418,7 +419,7 @@ void run(const std::shared_ptr<Job>& job, FilesVerb verb, std::vector<std::strin
         undoable = g_undo.contains(job->client);
     }
     shared::FilesEvent ev{job->id, shared::FilesEventKind::Done, at.bytes, at.total, at.item, at.items, undoable ? 1u : 0u, o.failed, o.error, {}};
-    putText(ev.text_, media && verb == FilesVerb::Trash ? mediaops::sayRemoved(o) : archive ? archiveops::say(verb == FilesVerb::Pack, o) : verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
+    putText(ev.text_, media && (verb == FilesVerb::Trash || verb == FilesVerb::Erase) ? mediaops::sayRemoved(o) : archive ? archiveops::say(verb == FilesVerb::Pack, o) : verb == FilesVerb::Undo ? fileops::sayUndone(what, o) : fileops::say(static_cast<fileops::Verb>(verb), o));
     tell(*job, ev, true);
 }
 
@@ -515,7 +516,7 @@ void FilesService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr
             const auto v = static_cast<uint32_t>(want.verb_);
             const bool places = want.verb_ == FilesVerb::Copy || want.verb_ == FilesVerb::Move;
             const size_t least = want.verb_ == FilesVerb::Unpack ? 3 : places || want.verb_ == FilesVerb::Pack ? 2 : 1;
-            if (v < 1 || v > 8 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start ? least : 1u))) {
+            if (v < 1 || v > 9 || (op == FilesOpcode::Hold && !places) || (!wordless && text.size() < (op == FilesOpcode::Start ? least : 1u))) {
                 refuse(EINVAL);
                 return;
             }
