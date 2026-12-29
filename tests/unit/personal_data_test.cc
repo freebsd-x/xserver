@@ -304,6 +304,17 @@ TEST(Vcf, OtherPeoplesCards) {
     EXPECT_EQ(birthdayText(r[2]), "--03-02");
 }
 
+TEST(Contacts, NamesAsTheyreSaid) {
+    EXPECT_EQ(fullName("Ann", "Lee"), "Ann Lee");
+    EXPECT_EQ(fullName("길동", "홍"), "홍길동");
+    EXPECT_EQ(fullName("太郎", "山田"), "山田太郎");
+    EXPECT_EQ(fullName("Mina", "김"), "Mina 김");
+    EXPECT_EQ(fullName("길동 ", "홍"), "길동  홍");         // (not only a name's letters: left as written)
+    EXPECT_EQ(fullName("", "홍"), "홍");
+    EXPECT_EQ(fullName("길동", ""), "길동");
+    EXPECT_EQ(fullName("\xEA\xB8", "홍"), "\xEA\xB8 홍");
+}
+
 // Whatever is in the file, it's read to its end without harm.
 TEST(Formats, Nonsense) {
     const std::string good = writeIcs({event(D(2026, 12, 16), Repeat::Weekly)}) + "RRULE:FREQ=MONTHLY;BYDAY=2TU\nDTSTART;TZID=Asia/Seoul:20261216T000000\n"
