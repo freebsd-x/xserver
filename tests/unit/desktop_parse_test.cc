@@ -193,9 +193,10 @@ TEST(AppLimit, UsageResetsOnANewDayAndNotifiesOnce) {
     EXPECT_EQ(told.size(), 2u);
     EXPECT_TRUE(applimit::parseNotified("C|com.a", "D").empty());
     EXPECT_EQ(applimit::parseNotified(applimit::formatNotified("D", told), "D"), told);
-    EXPECT_TRUE(applimit::crossed(590, 600, 10));        // 10 min = 600 s
-    EXPECT_FALSE(applimit::crossed(600, 610, 10));       // already over: not again
-    EXPECT_FALSE(applimit::crossed(10, 20, 0));          // no limit
+    EXPECT_TRUE(applimit::over(600, 10));                // 10 min = 600 s
+    EXPECT_FALSE(applimit::over(599, 10));
+    EXPECT_TRUE(applimit::over(6000, 10));               // set below what's used already
+    EXPECT_FALSE(applimit::over(20, 0));                 // no limit
     EXPECT_EQ(applimit::parseMap("a=1;bad;b=x;c=;=3;d=4294967296;e=7").size(), 2u);
     EXPECT_EQ(applimit::dayKey(0).size(), 10u);
 }

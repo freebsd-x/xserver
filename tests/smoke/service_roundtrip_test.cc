@@ -3490,6 +3490,25 @@ TEST_F(ServiceRoundtrip, AppTimeLimitTracksUsageAndNotifiesOnceAtTheLimit) {
     AppTimeLimitService::tick("com.freebsdx.browser", 60);
     EXPECT_EQ(notes.size(), 2u);
 
+    // Asked for long after the card came (240 s used, 180 allowed): from now, not used up already.
+    AppTimeLimitService::tick("com.freebsdx.browser", 180);                         // 420 s = 7 min
+    appReq(AppTimeLimitOpcode::Extend, "com.freebsdx.browser", 2, 0x41200013);     // till 9 min
+    AppTimeLimitService::tick("com.freebsdx.browser", 110);
+    EXPECT_EQ(notes.size(), 2u);
+    AppTimeLimitService::tick("com.freebsdx.browser", 10);
+    EXPECT_EQ(notes.size(), 3u);
+    // Another limit, higher and then lower than what's used: each is said, once.
+    setLimit("Browser", 10, 0x41200014);
+    AppTimeLimitService::tick("com.freebsdx.browser", 50);
+    EXPECT_EQ(notes.size(), 3u);
+    AppTimeLimitService::tick("com.freebsdx.browser", 10);
+    EXPECT_EQ(notes.size(), 4u);
+    setLimit("Browser", 5, 0x41200015);
+    AppTimeLimitService::tick("com.freebsdx.browser", 10);
+    EXPECT_EQ(notes.size(), 5u);
+    AppTimeLimitService::tick("com.freebsdx.browser", 10);
+    EXPECT_EQ(notes.size(), 5u);
+
     appReq(AppTimeLimitOpcode::CloseApp, "com.freebsdx.browser", 0, 0x41200012);
     ASSERT_EQ(closed.size(), 1u);
     EXPECT_EQ(closed[0], "com.freebsdx.browser");
@@ -3500,6 +3519,17 @@ TEST_F(ServiceRoundtrip, AppTimeLimitTracksUsageAndNotifiesOnceAtTheLimit) {
     AppTimeLimitService::handleMessage(req, p.svc);
     recvReply(p.peer, "com.freebsdx.AppTimeLimit", static_cast<uint32_t>(AppTimeLimitOpcode::RemoveLimit), 0x41200005);
     EXPECT_EQ(list(0x41200006).total_, 0u);
+
+    // The app is taken off the computer: its limit is listed by its identifier, and can go.
+    setLimit("Browser", 5, 0x41200016);
+    std::filesystem::remove_all(apps + "/Browser.xapp");
+    pg = list(0x41200017);
+    ASSERT_EQ(pg.total_, 1u);
+    EXPECT_STREQ(pg.app_name_, "com.freebsdx.browser");
+    std::memcpy(rm.app_name_, pg.app_name_, sizeof(rm.app_name_));
+    AppTimeLimitService::handleMessage(makeReq("com.freebsdx.AppTimeLimit", static_cast<uint32_t>(AppTimeLimitOpcode::RemoveLimit), 0x41200018, &rm, sizeof(rm)), p.svc);
+    recvReply(p.peer, "com.freebsdx.AppTimeLimit", static_cast<uint32_t>(AppTimeLimitOpcode::RemoveLimit), 0x41200018);
+    EXPECT_EQ(list(0x41200019).total_, 0u);
     AppTimeLimitService::init(nullptr, nullptr);
     setUserAppsDir(nullptr);
 }

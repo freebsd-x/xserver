@@ -8,7 +8,7 @@
 #include <string_view>
 
 // Pure helpers for com.freebsdx.AppTimeLimit: per-app daily limits, today's
-// foreground usage, and when a limit has just been crossed.
+// foreground usage, and whether a limit is used up.
 // Dependency-free / unit-testable.
 namespace fbx::xserver::applimit {
 
@@ -82,11 +82,9 @@ inline std::string formatNotified(std::string_view today, const std::set<std::st
     return s;
 }
 
-// Did adding time take usage from below the limit to at/over it?
-inline bool crossed(uint32_t before_secs, uint32_t after_secs, uint32_t limit_min) {
-    if (limit_min == 0) return false;
-    const uint64_t limit = static_cast<uint64_t>(limit_min) * 60;
-    return before_secs < limit && after_secs >= limit;
+// Is it used up? (0: no limit)
+inline bool over(uint32_t used_secs, uint32_t limit_min) {
+    return limit_min != 0 && used_secs >= static_cast<uint64_t>(limit_min) * 60;
 }
 
 }  // namespace fbx::xserver::applimit

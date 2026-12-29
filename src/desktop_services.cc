@@ -422,16 +422,15 @@ void AppTimeLimitService::tick(const std::string& app_id, uint32_t seconds) noex
     std::lock_guard lk(g_limit_mu);
     const std::string today = applimit::dayKey(std::time(nullptr));
     syncDay(today);
-    uint32_t before = g_usage[app_id];
-    uint32_t after  = before + seconds;
-    g_usage[app_id] = after;
+    const uint32_t after = g_usage[app_id] += seconds;
 
     auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
     auto extra  = applimit::parseUsage(ConfigService::get(kExtraKey), today);
     bool hit = false;
     auto it = limits.find(app_id);
     uint32_t allowed = it == limits.end() ? 0 : it->second + (extra.count(app_id) ? extra[app_id] : 0);
-    if (it != limits.end() && applimit::crossed(before, after, allowed)) {
+    // (Over it and not said yet, not only as it's crossed: a limit may be set below what's used.)
+    if (it != limits.end() && applimit::over(after, allowed)) {
         auto told = applimit::parseNotified(ConfigService::get(kNotifiedKey), today);
         if (told.insert(app_id).second) {
             ConfigService::set(kNotifiedKey, applimit::formatNotified(today, told));
@@ -448,8 +447,8 @@ void AppTimeLimitService::tick(const std::string& app_id, uint32_t seconds) noex
             r.limit_minutes_ = it->second;
             broadcast("com.freebsdx.AppTimeLimit",
                       static_cast<uint32_t>(shared::AppTimeLimitOpcode::LimitReached), &r);
+            hit = true;
         }
-        hit = true;
     }
     // Persist about once a minute (and right away when a limit is hit).
     auto now = std::chrono::steady_clock::now();
@@ -535,12 +534,23 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
         }
         auto apps = installedApps();
         const InstalledApp* a = findApp(apps, name_buf);
-        bool ok = a && (!set || (minutes >= 1 && minutes <= 24 * 60));
+        auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
+        // (An app that's gone is in the list by its identifier, and its limit can go too.)
+        const std::string id = a ? a->id : !set && limits.contains(name_buf) ? name_buf : "";
+        bool ok = !id.empty() && (!set || (minutes >= 1 && minutes <= 24 * 60));
         if (ok) {
-            auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
-            if (set) limits[a->id] = minutes;
-            else ok = limits.erase(a->id) > 0;
+            if (set) limits[id] = minutes;
+            else ok = limits.erase(id) > 0;
             if (ok) ConfigService::set(kLimitsKey, applimit::formatMap(limits));
+        }
+        if (ok) {
+            // From now on it's the new limit, whatever was said or allowed today for the old one.
+            std::lock_guard lk(g_limit_mu);
+            const std::string today = applimit::dayKey(std::time(nullptr));
+            auto told = applimit::parseNotified(ConfigService::get(kNotifiedKey), today);
+            if (told.erase(id)) ConfigService::set(kNotifiedKey, applimit::formatNotified(today, told));
+            auto extra = applimit::parseUsage(ConfigService::get(kExtraKey), today);
+            if (extra.erase(id)) ConfigService::set(kExtraKey, applimit::formatUsage(today, extra));
         }
         if (!ok) {
             LOG_WARN("AppTimeLimit: can't {} limit for '{}'", set ? "set" : "remove", name_buf);
@@ -563,6 +573,12 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
                 const std::string today = applimit::dayKey(std::time(nullptr));
                 auto extra = applimit::parseUsage(ConfigService::get(kExtraKey), today);
                 extra[id] += req.minutes_;
+                // Pressed long after the card came: that many minutes from now, not from then.
+                syncDay(today);
+                const auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
+                const auto it = limits.find(id);
+                const uint32_t used = g_usage.contains(id) ? g_usage[id] : 0;
+                if (it != limits.end() && applimit::over(used, it->second + extra[id])) extra[id] = used / 60 - it->second + req.minutes_;
                 ConfigService::set(kExtraKey, applimit::formatUsage(today, extra));
                 // Let the card come back when the extra time runs out.
                 auto told = applimit::parseNotified(ConfigService::get(kNotifiedKey), today);
