@@ -83,6 +83,26 @@ inline std::string nameOn(std::string_view conftxt, std::string_view dev) {
     return name;
 }
 
+// The partition (or whole disk) that a name of GEOM's stands for: "gpt/efiboot0" is nda0p1's.
+// Itself where it's no such name.
+inline std::string deviceOfLabel(std::string_view conftxt, std::string_view name) {
+    std::string under[100], found;                                 // the last one seen of each rank
+    usb::detail::forEachLine(conftxt, [&](std::string_view s) {
+        std::string_view w[3];
+        for (auto& x : w) {
+            const size_t end = std::min(s.find(' '), s.size());
+            x = s.substr(0, end);
+            s.remove_prefix(std::min(end + 1, s.size()));
+        }
+        if (!found.empty() || w[0].empty() || w[0].size() > 2 || w[2].empty()) return;
+        size_t rank = 0;
+        for (char c : w[0]) { if (c < '0' || c > '9') return; rank = rank * 10 + static_cast<size_t>(c - '0'); }
+        under[rank] = w[1] == "PART" || w[1] == "DISK" ? std::string(w[2]) : rank > 0 ? under[rank - 1] : std::string();
+        if (w[1] == "LABEL" && w[2] == name && rank > 0) found = under[rank - 1];
+    });
+    return found.empty() ? std::string(name) : found;
+}
+
 // How big a disk or partition is, in bytes; 0 where GEOM doesn't list it.
 inline uint64_t sizeOn(std::string_view conftxt, std::string_view dev) {
     uint64_t bytes = 0;

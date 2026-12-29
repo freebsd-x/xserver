@@ -128,3 +128,19 @@ TEST(StickList, WhichDeviceToSwitchOff) {
     EXPECT_EQ(deviceOf({a}, "", 2), "");
     EXPECT_EQ(deviceOf({a, b}, "CCC", 2), "");
 }
+
+TEST(StickList, APartitionByItsLabel) {
+    const char* all = "0 DISK nda0 256060514304 512 hd 0 sc 0\n"
+                      "1 PART nda0p2 524288 512 i 2 o 272650240 ty freebsd-boot xs GPT xt x\n"
+                      "2 LABEL gpt/gptboot0 524288 512 i 0 o 0\n"
+                      "1 PART nda0p1 272629760 512 i 1 o 20480 ty efi xs GPT xt x\n"
+                      "2 LABEL gpt/efiboot0 272629760 512 i 0 o 0\n"
+                      "0 DISK da0 1000 512 hd 0 sc 0\n"
+                      "1 LABEL msdosfs/STICK 1000 512 i 0 o 0\n";
+    EXPECT_EQ(deviceOfLabel(all, "gpt/efiboot0"), "nda0p1");
+    EXPECT_EQ(deviceOfLabel(all, "gpt/gptboot0"), "nda0p2");
+    EXPECT_EQ(deviceOfLabel(all, "msdosfs/STICK"), "da0") << "a disk used whole";
+    EXPECT_EQ(deviceOfLabel(all, "nda0p1"), "nda0p1");
+    EXPECT_EQ(deviceOfLabel(all, "gpt/elsewhere"), "gpt/elsewhere");
+    EXPECT_EQ(deviceOfLabel("", "da0"), "da0");
+}

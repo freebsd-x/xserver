@@ -167,7 +167,9 @@ static void describe(PartitionInfo& pi) {
     std::memcpy(pi.label_, name.data(), name.size());
     struct statfs fs{};
     // (Only while it's mounted, and only if that's what is mounted there.)
-    if (!pi.is_mounted_ || ::statfs(pi.mount_point_, &fs) != 0 || std::string("/dev/") + pi.name_ != fs.f_mntfromname) return;
+    if (!pi.is_mounted_ || ::statfs(pi.mount_point_, &fs) != 0) return;
+    const std::string_view from = fs.f_mntfromname;
+    if (!from.starts_with("/dev/") || xserver::sticks::deviceOfLabel(geomList(), from.substr(5)) != pi.name_) return;
     pi.used_bytes_ = (fs.f_blocks - std::min(fs.f_bfree, fs.f_blocks)) * fs.f_bsize;
     pi.used_known_ = 1;
 }
@@ -177,6 +179,7 @@ static void describe(PartitionInfo& pi) {
 std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) noexcept {
     std::vector<PartitionInfo> parts;
 
+    const std::string conf = geomList();
     // Get mount info: device → mountpoint
     std::map<std::string, std::string> mounts, kinds;
     {
@@ -187,7 +190,8 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
             auto on_pos = mline.find(" on ");
             if (on_pos == std::string::npos) continue;
             std::string dev = mline.substr(0, on_pos);
-            if (dev.rfind("/dev/", 0) == 0) dev = dev.substr(5);
+            // (By its label, often: /dev/gpt/efiboot0 is what's mounted, and the partition said it wasn't.)
+            if (dev.rfind("/dev/", 0) == 0) dev = xserver::sticks::deviceOfLabel(conf, std::string_view(dev).substr(5));
             auto paren = mline.find(" (", on_pos + 4);
             if (paren == std::string::npos) continue;
             std::string mnt = mline.substr(on_pos + 4, paren - on_pos - 4);
@@ -196,7 +200,6 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
         }
     }
 
-    const std::string conf = geomList();
     // gpart show -p: full provider names (bounded so it can't hang the loop)
     std::istringstream gss(xserver::runCapped({"gpart", "show", "-p", disk}));
     std::string line;
