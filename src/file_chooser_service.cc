@@ -118,7 +118,7 @@ bool FileChooserService::askShell(const std::string& title, const std::string& s
     req.save_mode_ = folder ? 0u : 1u;
     shared::personal::put(req.title_, title);
     if (folder) std::strncpy(req.filter_mime_, shared::kPickFolder, sizeof(req.filter_mime_) - 1);
-    if (start.size() < sizeof(req.initial_path_)) std::strncpy(req.initial_path_, start.c_str(), sizeof(req.initial_path_) - 1);
+    shared::personal::put(req.initial_path_, shared::personal::cutSaveStart(start, sizeof(req.initial_path_) - 1));
     shared::XBusMessage show{};
     std::strncpy(show.service_name_, "com.freebsdx.FileChooser", sizeof(show.service_name_) - 1);
     show.opcode_ = req.opcode_;

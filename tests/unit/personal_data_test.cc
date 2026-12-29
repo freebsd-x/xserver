@@ -70,6 +70,21 @@ TEST(PersonalData, CutsAtACharacter) {
     EXPECT_STREQ(small, "한");
 }
 
+// What a save window is told to start with has 127 bytes: the ending stays, no letter is halved.
+TEST(PersonalData, LongNamesToSaveKeepTheirEnding) {
+    std::string ko;
+    for (int i = 0; i < 60; ++i) ko += "한";
+    EXPECT_EQ(cutName("notes.txt", 127), "notes.txt");
+    const std::string pdf = cutName(ko + ".pdf", 127);
+    EXPECT_EQ(pdf, ko.substr(0, 123) + ".pdf");
+    EXPECT_EQ(cutName(ko, 127), ko.substr(0, 126));
+    EXPECT_EQ(cutName(ko + ". " + ko, 127), ko.substr(0, 126));      // (no ending, only a full stop)
+    EXPECT_EQ(cutSaveStart("/home/me//" + ko + ".pdf", 127), "/home/me//" + ko.substr(0, 111) + ".pdf");
+    EXPECT_EQ(cutSaveStart("/" + ko + "//a.pdf", 127), "a.pdf");         // no room for the folder: not half of it
+    EXPECT_EQ(cutSaveStart("/" + ko, 127), "");
+    EXPECT_EQ(cutSaveStart("/home/me", 127), "/home/me");
+}
+
 TEST(PersonalData, Days) {
     EXPECT_EQ(dayOf(1970, 1, 1), 0);
     EXPECT_EQ(dayText(dayOf(2000, 2, 29)), "2000-02-29");
