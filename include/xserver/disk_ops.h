@@ -193,12 +193,14 @@ inline May mayErase(const Place& p, const std::map<std::string, bool>& modes, co
 }
 
 // How a disk is divided anew: what `gpart` is told, and what its one partition is called. An
-// old-style table, which cameras and TVs read, up to the 2^32 sectors that can count.
+// old-style table, which cameras and TVs read, up to the 2^32 sectors that can count. XTFS always
+// in a new-style one (GPT) with its own type: Windows gives a letter to what might be its own, and
+// asks to format it.
 struct Division { const char *scheme, *type, *ending; };
 inline Division divide(std::string_view fs, uint64_t bytes, uint32_t sector) noexcept {
     const bool old = sector != 0 && bytes / sector <= 0xFFFFFFFFu;
     if (fs == "ufs")  return old ? Division{"mbr", "freebsd", "s1"} : Division{"gpt", "freebsd-ufs", "p1"};
-    if (fs == "xtfs") return old ? Division{"mbr", "!127", "s1"} : Division{"gpt", "!f355a792-b5bb-4611-9349-884e4cbbdacb", "p1"};
+    if (fs == "xtfs") return {"gpt", "!f355a792-b5bb-4611-9349-884e4cbbdacb", "p1"};
     return old ? Division{"mbr", "fat32lba", "s1"} : Division{"gpt", "ms-basic-data", "p1"};
 }
 

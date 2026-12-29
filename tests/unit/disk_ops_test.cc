@@ -100,7 +100,7 @@ TEST(DiskOps, HowItsDividedAnew) {
         return std::string(d.scheme) + " " + d.type + " " + d.ending;
     };
     EXPECT_EQ(is("fat32", 15931539456), "mbr fat32lba s1");
-    EXPECT_EQ(is("xtfs", 15931539456), "mbr !127 s1");                       // (0x7F: docs/xtfs.md)
+    EXPECT_EQ(is("xtfs", 15931539456), "gpt !f355a792-b5bb-4611-9349-884e4cbbdacb p1");   // (docs/xtfs.md)
     EXPECT_EQ(is("ufs", 15931539456), "mbr freebsd s1");
     EXPECT_EQ(is("fat32", 512ull * 0xFFFFFFFF), "mbr fat32lba s1");
     EXPECT_EQ(is("fat32", 512ull * 0x100000000), "gpt ms-basic-data p1");
