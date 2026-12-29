@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+struct ssl_ctx_st;
+
 namespace fbx::xserver {
 
 class VulkanCompositor; // forward
@@ -65,6 +67,7 @@ private:
         std::string          clip_own;        // what it copied itself: not sent back to it
     };
     static bool sendFrameUpdate(int fd, Visitor& v) noexcept;
+    static ssl_ctx_st* tlsContext() noexcept;
 
     // The screen's picture. Only the event loop may take one (the GPU's queue is its own); a
     // visitor's thread asks, and tick() takes it.

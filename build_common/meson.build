@@ -207,6 +207,7 @@ xbus_service_srcs = files(
   '../src/idle_service.cc',
   '../src/remote_desktop_service.cc',
   '../src/rfb_encode.cc',
+  '../src/rfb_tls.cc',
   '../src/clock_service.cc',
   '../src/clock_rules.cc',
   '../src/power_profile_service.cc',

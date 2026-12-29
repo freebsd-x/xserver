@@ -3,6 +3,10 @@
 #include "xserver/headless_service.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/rfb_encode.h"
+#include "xserver/rfb_tls.h"
+#include "shared/app_data.h"
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include "xserver/cursor_glyphs.h"
 #include "xserver/clipboard_service.h"
 #include "xserver/clipboard_history_service.h"
@@ -84,11 +88,37 @@ static uint16_t testPort() noexcept {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+// This visitor's encrypted channel, once it has one (each visitor has a thread of its own):
+// what's read and written goes through it from then on.
+static thread_local SSL* t_tls = nullptr;
+namespace {
+struct TlsEnd {   // (the socket isn't written to again: it's closed by then)
+    ~TlsEnd() {
+        if (t_tls) SSL_free(t_tls);
+        t_tls = nullptr;
+        ERR_clear_error();
+    }
+};
+}  // namespace
+
+// Some of what there is to read, up to n bytes: as ::read.
+static ssize_t read_some(int fd, void* buf, size_t n) noexcept {
+    if (!t_tls) return ::read(fd, buf, n);
+    const int r = SSL_read(t_tls, buf, static_cast<int>(std::min<size_t>(n, 1 << 30)));
+    if (r <= 0) {
+        // (Cut off, a timeout, or its goodbye: the same to us. EINTR is tried again by the caller.)
+        if (SSL_get_error(t_tls, r) != SSL_ERROR_SYSCALL || errno != EINTR) errno = ECONNRESET;
+        ERR_clear_error();
+        return r == 0 ? 0 : -1;
+    }
+    return r;
+}
+
 // Read exactly n bytes, looping on EINTR/short reads. Returns false on EOF/error.
 static bool read_all(int fd, void* buf, size_t n) noexcept {
     uint8_t* p = static_cast<uint8_t*>(buf);
     while (n > 0) {
-        ssize_t r = ::read(fd, p, n);
+        ssize_t r = read_some(fd, p, n);
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
             return false;
@@ -103,7 +133,14 @@ static bool read_all(int fd, void* buf, size_t n) noexcept {
 static bool write_all(int fd, const void* buf, size_t n) noexcept {
     const uint8_t* p = static_cast<const uint8_t*>(buf);
     while (n > 0) {
-        ssize_t w = ::write(fd, p, n);
+        ssize_t w = 0;
+        if (t_tls) {
+            w = SSL_write(t_tls, p, static_cast<int>(std::min<size_t>(n, 1 << 30)));
+            if (w <= 0 && (SSL_get_error(t_tls, static_cast<int>(w)) != SSL_ERROR_SYSCALL || errno != EINTR)) errno = ECONNRESET;
+            if (w <= 0) ERR_clear_error();
+        } else {
+            w = ::write(fd, p, n);
+        }
         if (w <= 0) {
             if (w < 0 && errno == EINTR) continue;
             return false;
@@ -400,6 +437,7 @@ void RemoteDesktopService::acceptLoop() noexcept {
 // ─── RFB client handshake + message loop ──────────────────────────────────────
 
 void RemoteDesktopService::clientLoop(int fd) noexcept {
+    const TlsEnd tls_end;
     // Ten seconds to say something, until the password is right: it's anyone on the network till then.
     const timeval soon{10, 0};
     (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &soon, sizeof(soon));
@@ -420,12 +458,41 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
         write_all(fd, kReason, sizeof(kReason) - 1);
         ::close(fd); --client_count_; broadcastStatus(); return;
     } else {
-        // Security type 2 (VNC Auth)
-        uint8_t sec[2] = {1, 2};
-        if (!write_all(fd, sec, 2)) { ::close(fd); --client_count_; broadcastStatus(); return; }
+        // The password is asked for either way (VNC Auth); a viewer that can, has the
+        // connection encrypted first (VeNCrypt), and that's offered first.
+        SSL_CTX* const tls = tlsContext();
+        const uint8_t sec[3] = {static_cast<uint8_t>(tls ? 2 : 1), tls ? rfb::kVeNCrypt : uint8_t{2}, 2};
+        if (!write_all(fd, sec, tls ? 3 : 2)) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
         uint8_t picked = 0;
         if (!read_all(fd, &picked, 1)) { ::close(fd); --client_count_; broadcastStatus(); return; }
+        if (picked == rfb::kVeNCrypt && tls) {
+            // Its version (0.2, the one there is), the one way of it we speak (X509Vnc),
+            // a byte that says go on, and then both sides are in TLS.
+            uint8_t theirs[2]{}, way[4]{};
+            const uint8_t ours[2] = {0, 2}, ways[5] = {1, 0, 0, static_cast<uint8_t>(rfb::kX509Vnc >> 8), static_cast<uint8_t>(rfb::kX509Vnc)};
+            bool on = write_all(fd, ours, 2) && read_all(fd, theirs, 2);
+            if (on && !(theirs[0] == 0 && theirs[1] == 2)) {
+                const uint8_t no = 1;
+                write_all(fd, &no, 1);
+                on = false;
+            }
+            const uint8_t yes = 0, go = 1;
+            on = on && write_all(fd, &yes, 1) && write_all(fd, ways, 5) && read_all(fd, way, 4) &&
+                 (static_cast<uint32_t>(way[0]) << 24 | static_cast<uint32_t>(way[1]) << 16 | static_cast<uint32_t>(way[2]) << 8 | way[3]) == rfb::kX509Vnc &&
+                 write_all(fd, &go, 1);
+            SSL* ssl = on ? SSL_new(tls) : nullptr;
+            if (ssl && SSL_set_fd(ssl, fd) == 1 && SSL_accept(ssl) == 1) {
+                t_tls = ssl;
+            } else {
+                if (ssl) SSL_free(ssl);
+                ERR_clear_error();
+                std::cerr << "[RemoteDesktop] A viewer's encrypted sign-in didn't come about, closing it\n";
+                ::close(fd); --client_count_; broadcastStatus(); return;
+            }
+        } else if (picked != 2) {
+            ::close(fd); --client_count_; broadcastStatus(); return;
+        }
 
         if (!doVncAuth(fd, password)) {
             std::cerr << "[RemoteDesktop] VNC auth failed — closing\n";
@@ -529,7 +596,8 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             }
         }
         struct pollfd waiting{fd, POLLIN, 0};
-        const int ready = ::poll(&waiting, 1, v.wanted ? 50 : 250);
+        // (What TLS has already read and unpacked is there without the socket saying so.)
+        const int ready = t_tls && SSL_pending(t_tls) > 0 ? 1 : ::poll(&waiting, 1, v.wanted ? 50 : 250);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
@@ -539,7 +607,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             if (v.wanted && !sendFrameUpdate(fd, v)) goto done;
             continue;
         }
-        ssize_t r = ::read(fd, &type, 1);
+        ssize_t r = read_some(fd, &type, 1);
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
             break;
@@ -686,6 +754,22 @@ bool RemoteDesktopService::doVncAuth(int fd, const std::string& password) noexce
 
     // The response must be the challenge DES-encrypted with the password.
     return vnc::verify(password, challenge, response);
+}
+
+// The certificate, read or made the first time a visitor comes. Null: there's none, and
+// sign-in is unencrypted as it was.
+ssl_ctx_st* RemoteDesktopService::tlsContext() noexcept {
+    static std::once_flag once;
+    static SSL_CTX* ctx = nullptr;
+    try {
+        std::call_once(once, [] {
+            std::string fingerprint;
+            ctx = rfb::serverContext(fbx::shared::appdata::desktop("remote-desktop.pem"), fingerprint);
+            if (ctx) std::cout << "[RemoteDesktop] Encrypted sign-in, certificate SHA-256 " << fingerprint << "\n" << std::flush;
+            else std::cerr << "[RemoteDesktop] No certificate could be made: sign-in is unencrypted\n";
+        });
+    } catch (...) {}
+    return ctx;
 }
 
 std::string RemoteDesktopService::currentPassword() noexcept {
