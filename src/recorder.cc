@@ -40,7 +40,7 @@ int64_t now() noexcept {
 }
 
 const Window* windowOf(const WindowStack& stack, uint32_t id) noexcept {
-    for (const Window* w : stack.openWindows()) if (w->surface_id_ == id) return w;
+    for (const Window* w : stack.allWindows()) if (w->surface_id_ == id) return w;
     return nullptr;
 }
 

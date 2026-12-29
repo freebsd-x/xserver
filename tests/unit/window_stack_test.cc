@@ -639,6 +639,82 @@ TEST_F(WindowStackTest, RaiseToFocusMakesWindowTopmost) {
     EXPECT_EQ(wins.back().surface_id_, 1u);
 }
 
+// ── Workspaces (Super+1..9) ──────────────────────────────────────────────────
+static bool shows(const WindowStack& s, uint32_t id) {
+    for (const auto& w : s.getWindows()) if (w.surface_id_ == id) return !w.is_minimized_ && w.target_opacity_ > 0.5f;
+    return false;
+}
+
+TEST_F(WindowStackTest, AWorkspacesWindowsAreThereOnlyOnIt) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400, 300);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400, 300);
+    stack_.minimizeWindow(1);
+    EXPECT_FALSE(stack_.goToDesk(0));                 // (there already)
+    EXPECT_FALSE(stack_.goToDesk(9));
+    ASSERT_TRUE(stack_.goToDesk(3));
+    EXPECT_TRUE(stack_.openWindows().empty());
+    EXPECT_FALSE(shows(stack_, 2));
+    stack_.addWindow(3, VK_NULL_HANDLE, 400, 300);
+    ASSERT_EQ(stack_.openWindows().size(), 1u);
+    ASSERT_EQ(stack_.allWindows().size(), 3u);
+    EXPECT_EQ(stack_.allWindows()[0]->surface_id_, 3u);   // (this one's first)
+    ASSERT_TRUE(stack_.goToDesk(0));
+    EXPECT_TRUE(shows(stack_, 2));
+    EXPECT_FALSE(shows(stack_, 1));                   // minimized before, minimized still
+    EXPECT_FALSE(shows(stack_, 3));
+}
+
+TEST_F(WindowStackTest, RaisingAWindowGoesToItsWorkspace) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400, 300);
+    stack_.goToDesk(1);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400, 300);
+    stack_.raiseToFocus(1);
+    EXPECT_EQ(stack_.desk(), 0);
+    EXPECT_TRUE(shows(stack_, 1));
+    EXPECT_FALSE(shows(stack_, 2));
+}
+
+TEST_F(WindowStackTest, AWindowMovesToAWorkspaceWithItsDialog) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400, 300);
+    stack_.addWindow(2, VK_NULL_HANDLE, 200, 100);
+    stack_.setToplevelParent(2, 1);
+    stack_.addWindow(3, VK_NULL_HANDLE, 400, 300);
+    EXPECT_FALSE(stack_.moveToDesk(1, 0));
+    ASSERT_TRUE(stack_.moveToDesk(1, 5));
+    EXPECT_FALSE(shows(stack_, 1));
+    EXPECT_FALSE(shows(stack_, 2));
+    EXPECT_TRUE(shows(stack_, 3));
+    stack_.goToDesk(5);
+    EXPECT_TRUE(shows(stack_, 1));
+    EXPECT_TRUE(shows(stack_, 2));
+    EXPECT_FALSE(shows(stack_, 3));
+}
+
+// A dialog, or another tab, that comes while its window is on another workspace is there too.
+TEST_F(WindowStackTest, WhatComesToAWindowAwayIsAwayToo) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 400, 300);
+    stack_.goToDesk(2);
+    stack_.addWindow(2, VK_NULL_HANDLE, 200, 100);
+    stack_.setToplevelParent(2, 1);
+    EXPECT_FALSE(shows(stack_, 2));
+    stack_.addWindow(3, VK_NULL_HANDLE, 400, 300);
+    ASSERT_TRUE(stack_.showTabInPlaceOf(3, 1));
+    EXPECT_FALSE(shows(stack_, 3));
+    stack_.goToDesk(0);
+    EXPECT_TRUE(shows(stack_, 2));
+    EXPECT_TRUE(shows(stack_, 3));
+    EXPECT_FALSE(shows(stack_, 1));                   // the tab behind it
+}
+
+// The desktop's icons are on every workspace.
+TEST_F(WindowStackTest, TheDesktopIsOnEveryWorkspace) {
+    stack_.addWindow(997, VK_NULL_HANDLE, 1920, 1080);
+    stack_.goToDesk(4);
+    EXPECT_TRUE(shows(stack_, 997));
+    stack_.raiseToFocus(997);
+    EXPECT_EQ(stack_.desk(), 4);
+}
+
 // ── Workspace switching ───────────────────────────────────────────────────────
 
 // These exercise multi-workspace switching, so they build a multi-workspace

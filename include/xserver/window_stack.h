@@ -92,6 +92,10 @@ struct Window {
     // in no list (the taskbar's, Alt+Tab's), and not brought back by a raise. The group
     // shows as the one in front.
     bool tab_hidden_{false};
+    // The workspace it's on (0 the first). On another than the one in view it's put aside:
+    // minimized, to all that asks, and back as it was when that workspace is gone to.
+    uint8_t desk_{0};
+    bool aside_{false};
     bool is_maximized_{false};
     bool is_snapped_{false};     // in a half or a quarter of the screen
     // Snapped with others (#38): its group (0: none), and the layout and zone it's in
@@ -244,9 +248,9 @@ public:
 
 class WindowStack {
 public:
-    // Number of virtual workspaces. Single workspace for now; the multi-workspace
-    // machinery (switch/slide, per-workspace window lists) is kept intact — raise
-    // this (and the shell's kNumWorkspaces) to re-enable multiple workspaces.
+    // The workspaces a person has (Super+1..9): a window's desk_ says which it's on, and all
+    // the windows are in the one list. (The lists of kWorkspaceCount are an older way, unused.)
+    static constexpr uint8_t kDesks = 9;
     static constexpr int kWorkspaceCount = 1;
     // workspace_count defaults to kWorkspaceCount (production); tests pass a larger
     // count to exercise the multi-workspace paths while the default stays single.
@@ -555,6 +559,7 @@ public:
             .restore_rect_    = {{init_x, init_y}, {w, h}},
             .output_idx_      = oi
         });
+        ws.windows_.back().desk_ = desk_;
         ws.windows_.back().gen_ = ++next_gen_;
         ws.windows_.back().born_ = next_gen_;
         // Apply any parent relationship set before this surface was added
@@ -831,6 +836,7 @@ public:
             return;
         }
         if (parent_id == 0) return;
+        followDesk(child_id, parent_id);
 
         // Center child on parent and z-order child above parent in active workspace
         auto& wins = workspaces_[active_workspace_].windows_;
@@ -1352,6 +1358,7 @@ public:
         auto& wins = workspaces_[active_workspace_].windows_;
         auto it = std::find_if(wins.begin(), wins.end(),
             [surface_id](const Window& w) { return w.surface_id_ == surface_id; });
+        if (it != wins.end() && onDesks(*it)) goToDesk(it->desk_);       // (it's where it is)
         if (it != wins.end() && !it->is_shell_ && it->layer_ < 0) {
             Window win = std::move(*it);
             wins.erase(it);
@@ -1359,7 +1366,7 @@ public:
             // Minimized, it and its dialogs come back.
             for (auto& w : wins) {
                 if (!w.is_minimized_ || w.tab_hidden_ || (w.surface_id_ != surface_id && w.toplevel_parent_id_ != surface_id)) continue;
-                w.is_minimized_   = false;
+                w.is_minimized_   = w.aside_ = false;
                 w.target_opacity_ = 1.0f;
                 w.target_scale_   = 1.0f;   // (out of the button it went into: scale_about_ stays)
                 if (reduce_motion_) { w.scale_ = 1.0f; w.opacity_ = 1.0f; }
@@ -1408,6 +1415,7 @@ public:
             if ((w.surface_id_ == surface_id || w.toplevel_parent_id_ == surface_id)
                     && !w.is_shell_ && w.layer_ < 0) {
                 w.is_minimized_   = true;
+                w.aside_          = false;
                 w.target_opacity_ = 0.0f;
                 w.target_scale_   = kMinimizedScale;
                 // Into its taskbar button (its dialogs into its); else the taskbar below it.
@@ -1583,13 +1591,50 @@ public:
         return std::nullopt;
     }
 
-    // The app windows, the one used last first; those minimized come last.
+    // The workspace in view's app windows, the one used last first; those minimized come last.
     [[nodiscard]] std::vector<const Window*> openWindows() const {
+        auto out = allWindows();
+        std::erase_if(out, [this](const Window* w) { return w->desk_ != desk_; });
+        return out;
+    }
+    // And the other workspaces' after them.
+    [[nodiscard]] std::vector<const Window*> allWindows() const {
         std::vector<const Window*> out;
         const auto& wins = workspaces_[active_workspace_].windows_;
         for (auto it = wins.rbegin(); it != wins.rend(); ++it)
             if (isAppWindow(*it) && !it->tab_hidden_) out.push_back(&*it);   // (a tab group: one)
+        std::ranges::stable_partition(out, [this](const Window* w) { return w->desk_ == desk_; });
         return out;
+    }
+
+    // ── Workspaces ──
+    [[nodiscard]] uint8_t desk() const noexcept { return desk_; }
+    // That one in view: its windows as they were, the others' put aside. False: it was already,
+    // or there's none such.
+    bool goToDesk(uint8_t to) noexcept {
+        if (to >= kDesks || to == desk_) return false;
+        endDrag();
+        endResize();
+        desk_ = to;
+        for (auto& w : workspaces_[active_workspace_].windows_)
+            if (onDesks(w) && !w.tab_hidden_) putAsideOrBack(w);
+        updateLayout();
+        return true;
+    }
+    // A window, with its dialogs, moved to another workspace. (It's not in view then, till that is.)
+    bool moveToDesk(uint32_t surface_id, uint8_t to) noexcept {
+        if (to >= kDesks) return false;
+        auto& wins = workspaces_[active_workspace_].windows_;
+        const auto it = std::ranges::find(wins, surface_id, &Window::surface_id_);
+        if (it == wins.end() || !isAppWindow(*it) || !onDesks(*it) || it->desk_ == to) return false;
+        it->snap_group_ = 0;                                // (those beside it stay)
+        for (auto& w : wins)
+            if (onDesks(w) && (w.surface_id_ == surface_id || w.toplevel_parent_id_ == surface_id)) {
+                w.desk_ = to;
+                if (!w.tab_hidden_) putAsideOrBack(w);
+            }
+        updateLayout();
+        return true;
     }
 
     [[nodiscard]] bool isOpen(uint32_t surface_id) const noexcept {
@@ -1712,6 +1757,8 @@ public:
                 w.output_idx_ = from.output_idx_;
                 w.opacity_ = w.target_opacity_ = 1.0f;
                 w.scale_ = w.target_scale_ = 1.0f;   // (not opening: it's the same window to see)
+                w.desk_ = from.desk_;
+                putAsideOrBack(w);
                 return w.target_size_;
             }
         return std::nullopt;
@@ -1740,11 +1787,13 @@ public:
         for (auto& ws : workspaces_)
             for (auto& w : ws.windows_) {
                 if (w.surface_id_ == surface_id) {
-                    w.is_minimized_ = w.tab_hidden_ = false;
+                    w.is_minimized_ = w.tab_hidden_ = w.aside_ = false;
                     w.scale_ = w.target_scale_ = 1.0f;
+                    putAsideOrBack(w);
                 }
                 if (w.surface_id_ == old_id) {
                     w.is_minimized_ = w.tab_hidden_ = true;
+                    w.aside_ = false;
                     w.opacity_ = w.target_opacity_ = 0.0f;
                 }
             }
@@ -1979,6 +2028,32 @@ private:
                                           : placeOf(w, w.target_position_, w.target_size_));
     }
     std::function<void(const std::string&, const place::Place&)> on_place_;
+
+    // What's on one workspace: an app's window or its dialog, not the shell or the desktop's icons.
+    [[nodiscard]] static bool onDesks(const Window& w) noexcept {
+        return !w.is_shell_ && !w.is_subsurface_ && w.layer_ < 0 && w.surface_id_ != kDesktopId;
+    }
+    // At once: a workspace is there or not, it doesn't fade.
+    void putAsideOrBack(Window& w) const noexcept {
+        if (w.desk_ != desk_ && !w.is_minimized_) {
+            w.is_minimized_ = w.aside_ = true;
+            w.opacity_ = w.target_opacity_ = 0.0f;
+        } else if (w.desk_ == desk_ && w.aside_) {
+            w.is_minimized_ = w.aside_ = false;
+            w.opacity_ = w.target_opacity_ = 1.0f;
+            w.scale_ = w.target_scale_ = 1.0f;
+            w.damage_full_ = true;
+        }
+    }
+    // A dialog is where its window is.
+    void followDesk(uint32_t child_id, uint32_t parent_id) noexcept {
+        auto& wins = workspaces_[active_workspace_].windows_;
+        const auto parent = std::ranges::find(wins, parent_id, &Window::surface_id_), child = std::ranges::find(wins, child_id, &Window::surface_id_);
+        if (parent == wins.end() || child == wins.end() || !onDesks(*parent) || !onDesks(*child)) return;
+        child->desk_ = parent->desk_;
+        putAsideOrBack(*child);
+    }
+    uint8_t desk_{0};
 
     std::vector<Workspace> workspaces_;
     size_t active_workspace_{0};

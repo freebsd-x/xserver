@@ -452,7 +452,8 @@ void minimizeWindow(uint32_t id) {
 
 static WindowSwitcher g_switcher;
 static SwipeGesture g_swipe;
-static DesktopShown g_desktop_shown;
+static std::array<DesktopShown, WindowStack::kDesks> g_desktops_shown;   // (each workspace its own)
+static DesktopShown& desktopShown() { return g_desktops_shown[window_stack.desk()]; }
 static std::vector<uint32_t> idsOf(const std::vector<const Window*>& windows) {
     std::vector<uint32_t> ids;
     for (const Window* w : windows) ids.push_back(w->surface_id_);
@@ -466,7 +467,7 @@ static void showDesktop(const char* how = "Swipe down") {
         if (!w->is_minimized_) out.push_back(w->surface_id_);
     if (out.empty()) return;
     for (uint32_t id : out) minimizeWindow(id);
-    g_desktop_shown.hide(out);
+    desktopShown().hide(out);
     RebuildAndBroadcastWindowList(&window_stack);
     std::cout << "[wm] " << how << ": the desktop shown (" << out.size() << " windows put away)\n";
 }
@@ -474,11 +475,11 @@ static void showDesktop(const char* how = "Swipe down") {
 // next time puts that one away too; the others came back instead).
 static bool desktopStillShown() {
     for (const Window* w : window_stack.openWindows())
-        if (!w->is_minimized_) g_desktop_shown.forget();
-    return g_desktop_shown.on();
+        if (!w->is_minimized_) desktopShown().forget();
+    return desktopShown().on();
 }
 static void putWindowsBack(const char* how = "Swipe up") {
-    const auto back = g_desktop_shown.putBack([](uint32_t id) {
+    const auto back = desktopShown().putBack([](uint32_t id) {
         for (const Window* w : window_stack.openWindows())
             if (w->surface_id_ == id) return w->is_minimized_;
         return false;
@@ -490,6 +491,24 @@ static void putWindowsBack(const char* how = "Swipe up") {
         RebuildAndBroadcastWindowList(&window_stack);
     }
     std::cout << "[wm] " << how << ": " << back.size() << " windows back\n";
+}
+
+// Another workspace in view; `with` (0: none): that window goes there too. The one in front there
+// is in use then, or with none the desktop.
+void goToWorkspace(uint32_t workspace, uint32_t with) {
+    const auto to = static_cast<uint8_t>(std::min<uint32_t>(workspace, 255));
+    if (to >= WindowStack::kDesks || LockService::isLocked()) return;
+    endSwitcher();
+    if (AllWindowsShown()) SendAllWindows(false);
+    const uint32_t moved = with && window_stack.isOpen(with) && window_stack.moveToDesk(with, to) ? with : 0;
+    if (with && !moved) return;                              // (nothing to take along)
+    if (!window_stack.goToDesk(to)) return;
+    if (moved) window_stack.raiseToFocus(moved);
+    g_focus_before_grab = 0;
+    const auto open = window_stack.openWindows();
+    focused_surface = !open.empty() && !open.front()->is_minimized_ ? open.front()->surface_id_ : 999u;
+    g_scene_dirty = true;
+    std::cout << "[wm] Workspace " << to + 1 << (moved ? ", with the window in use\n" : "\n");
 }
 
 void endSwitcher() {
@@ -808,9 +827,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Workspace switching ---
     if (msg.type_ == InputEventType::WorkspaceSwitch) {
         if (msg.value_a_ == -1) {
-            // (To the workspace beside this one: no key does, there is one.)
-            window_stack.slideWorkspace(msg.value_b_);
-            BroadcastWorkspaceChanged(static_cast<uint32_t>(window_stack.getActiveWorkspace()));
+            // To the workspace beside this one (no key does yet).
+            goToWorkspace(static_cast<uint32_t>(window_stack.desk() + msg.value_b_), 0);
         } else if (msg.value_a_ == -2) {
             window_stack.cycleLayoutMode();
         } else if (msg.value_a_ == -3) {
@@ -827,12 +845,10 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         } else if (msg.value_a_ == -5) {
             // Super+M: promote the focused window to master.
             window_stack.swapWithMaster(focused_surface);
-        } else {
-            window_stack.setWorkspace(static_cast<size_t>(msg.value_a_));
-        }
-        if (msg.value_a_ >= 0) {
-            BroadcastWorkspaceChanged(
-                static_cast<uint32_t>(window_stack.getActiveWorkspace()));
+        } else if (msg.value_a_ == -6) {
+            goToWorkspace(static_cast<uint32_t>(msg.value_b_), focused_surface);    // Super+Shift+1..9
+        } else if (msg.value_a_ >= 0) {
+            goToWorkspace(static_cast<uint32_t>(msg.value_a_), 0);   // Super+1..9
         }
     }
 
@@ -916,7 +932,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             if (const uint32_t id = g_switcher.end(idsOf(window_stack.openWindows()))) {
                 window_stack.raiseToFocus(id);
                 focused_surface = id;
-                g_desktop_shown.forget();
+                desktopShown().forget();
                 g_scene_dirty = true;
                 std::cout << "[wm] Swipe: switched to " << id << "\n";
             }
@@ -933,7 +949,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             }
             break;
         case SwipeGesture::Ends::Up:
-            if (g_desktop_shown.on()) {
+            if (desktopShown().on()) {
                 putWindowsBack();
             } else if (!AllWindowsShown() && !window_stack.openWindows().empty()) {
                 SendAllWindows(true);
@@ -978,7 +994,6 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::QuickNoteToggle ||
         msg.type_ == InputEventType::EmojiToggle ||
         msg.type_ == InputEventType::WidgetsToggle ||
-        msg.type_ == InputEventType::TaskbarApp ||
         msg.type_ == InputEventType::OpenApp ||
         msg.type_ == InputEventType::SecureMenu ||
         msg.type_ == InputEventType::ShortcutHelpToggle) {

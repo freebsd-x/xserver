@@ -44,6 +44,8 @@ struct CompositorContext {
 void handleInput(CompositorContext& c, shared::InputMessage& msg);
 void closeWindow(uint32_t id);      // as its title bar's buttons
 void minimizeWindow(uint32_t id);
+// Another workspace in view (0 the first), with this window if it isn't 0.
+void goToWorkspace(uint32_t workspace, uint32_t with);
 void endSwitcher();                 // Alt+Tab, without going anywhere
 void assistantListen();             // Super+H, a headset's button: the shell opens it listening
 void processPointerMotion(CompositorContext& c) noexcept;

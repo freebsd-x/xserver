@@ -649,6 +649,7 @@ int main(int argc, char** argv) {
         g_scene_dirty = true;
         endSwitcher();            // (one of its pictures was clicked)
     });
+    XBusDispatcher::OnWorkspace(goToWorkspace);
     XBusDispatcher::OnWindow([](uint32_t sid, bool close) {
         if (close) closeWindow(sid);
         else minimizeWindow(sid);

@@ -15,7 +15,7 @@ namespace fbx::xserver::shortcuts {
 
 enum Id : uint32_t {
     kSearch, kDashboard, kClipboard, kColorPicker, kQuickNote, kHelp, kScreenshot,
-    kLock, kClose, kTerminal, kSwitchWindows, kTaskbarApps, kSnap, kTiling, kDebugOverlay,
+    kLock, kClose, kTerminal, kSwitchWindows, kWorkspaces, kSnap, kTiling, kDebugOverlay,
     kLauncher,   // (new ones last: which are off is kept as bits)
     kEmoji, kSnapLayouts, kWidgets, kAssistant, kDesktop, kFiles, kSettings,
     kCount
@@ -39,7 +39,7 @@ inline constexpr Def kAll[kCount] = {
     {kClose,         "Close window",                   "Super+Q"},
     {kTerminal,      "Open terminal",                  "Super+Enter"},
     {kSwitchWindows, "Switch windows",                 "Alt+Tab"},
-    {kTaskbarApps,   "Open an app on the taskbar",     "Super+1..9"},
+    {kWorkspaces,    "Workspaces (Shift: move window)", "Super+1..9"},
     {kSnap,          "Snap / maximize / move window",  "Super+Arrows"},
     {kTiling,        "Tiling (layout, resize, focus)", "Super+A/[/]/M"},
     {kDebugOverlay,  "GPU frame-time overlay",         "Super+F3"},
@@ -81,7 +81,8 @@ inline Meaning meaningOf(uint32_t key, uint32_t mods) noexcept {
     if (key == 15 && (mods & 4u)) return on({kSwitchWindows, T::CycleFocus, 0, shift ? -1 : 1});            // Alt+Tab
     if (key == 99) return on({kScreenshot, shift ? T::ScreenshotCaptureRegion : T::ScreenshotCapture});     // PrtSc
     if (!(mods & 8u)) return {};
-    if (key >= 2 && key <= 10) return on({kTaskbarApps, T::TaskbarApp, static_cast<int32_t>(key) - 2});   // 1..9
+    if (key >= 2 && key <= 10) return on(shift ? Meaning{kWorkspaces, T::WorkspaceSwitch, -6, static_cast<int32_t>(key) - 2}
+                                                   : Meaning{kWorkspaces, T::WorkspaceSwitch, static_cast<int32_t>(key) - 2});   // 1..9
     switch (key) {
     case 57: return on({kSearch, T::SearchToggle});                    // Space
     case 46: return on({kDashboard, T::DashboardToggle});              // C

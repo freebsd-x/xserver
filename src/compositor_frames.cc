@@ -231,6 +231,15 @@ static void followDesktopFocus() {
         dropDesktopLifts();
 }
 
+// The workspace in view, told once it's another: by a key, or by raising a window that's there.
+static void followWorkspace() {
+    static uint8_t told = 0;
+    if (std::exchange(told, window_stack.desk()) == window_stack.desk()) return;
+    BroadcastWorkspaceChanged(window_stack.desk());
+    RebuildAndBroadcastWindowList(&window_stack);
+    g_scene_dirty = true;
+}
+
 static void followFullscreen(DrmDevice* drm) {
     using clock = std::chrono::steady_clock;
     const bool shell_shows = shellPopupOpen();
@@ -341,6 +350,7 @@ void renderTick(CompositorContext& c) {
 
     followFullscreen(drm_ptr);
     followDesktopFocus();
+    followWorkspace();
     snapTick(c);                                    // snap layouts and snap assist (#38)
     // Windows maximized, snapped, dragged larger…: their apps draw at the new size.
     for (const auto& told : window_stack.takeSizesToTell(std::chrono::steady_clock::now())) {

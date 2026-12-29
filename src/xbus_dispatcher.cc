@@ -487,6 +487,7 @@ XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
 XBusDispatcher::RedrawCallback      XBusDispatcher::redraw_cb_       = nullptr;
 XBusDispatcher::RaiseCallback       XBusDispatcher::raise_cb_        = nullptr;
 XBusDispatcher::WindowCallback      XBusDispatcher::window_cb_       = nullptr;
+XBusDispatcher::WorkspaceCallback   XBusDispatcher::workspace_cb_    = nullptr;
 XBusDispatcher::AskToCloseCallback  XBusDispatcher::ask_to_close_cb_ = nullptr;
 XBusDispatcher::LeaveCallback       XBusDispatcher::leave_cb_        = nullptr;
 
@@ -629,11 +630,12 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
     static uint32_t list = 0;
     std::vector<shared::WindowRow> rows;
     const bool groups_on = ConfigService::get("snap.groups", "1") != "0";
-    for (const Window* w : stack->openWindows()) {
+    for (const Window* w : stack->allWindows()) {
         shared::WindowRow r{};
         r.index_ = static_cast<uint32_t>(rows.size());
         r.window_ = r.surface_id_ = w->surface_id_;       // (each has the one surface, so far)
         r.minimized_ = w->is_minimized_ ? 1u : 0u;
+        r.desk_ = w->desk_;
         const bool geom = w->geom_w_ > 0 && w->geom_h_ > 0;
         const auto side = [](float v) { return static_cast<uint16_t>(std::clamp(v, 1.0f, 65535.0f)); };
         r.w_ = side(geom ? static_cast<float>(w->geom_w_) : w->target_size_.width_);
@@ -1329,7 +1331,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // A shell that starts, maybe after another crashed: what's there already.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::GetState) && client->isTrusted() && stack) {
             g_all_windows = false;   // (a new shell has nothing up)
-            BroadcastWorkspaceChanged(static_cast<uint32_t>(stack->getActiveWorkspace()));
+            BroadcastWorkspaceChanged(stack->desk());
             RebuildAndBroadcastWindowList(stack);
         }
         // The shell answers: it still runs. (Only the shell's own answer counts.)
@@ -2015,6 +2017,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             for (const Window* w : stack->openWindows())
                 if (w->surface_id_ == target && !w->is_maximized_) { stack->maximizeWindow(target); break; }
             if (redraw_cb_) redraw_cb_();
+        }
+        else if (trusted && msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::SetWorkspace)) {
+            shared::WinWorkspaceRequest req{};
+            std::memcpy(&req, msg->payload_, sizeof(req));
+            if (workspace_cb_) workspace_cb_(req.workspace_idx_, req.surface_id_);
         }
         else if (trusted && (msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Minimize) ||
                              msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Close))) {

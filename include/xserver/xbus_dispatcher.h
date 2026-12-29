@@ -112,6 +112,9 @@ public:
     static void OnLeave(LeaveCallback cb)              { leave_cb_         = std::move(cb); }
     static void OnAskToClose(AskToCloseCallback cb)    { ask_to_close_cb_  = std::move(cb); }
     static void OnWindow(WindowCallback cb)            { window_cb_        = std::move(cb); }
+    // The shell asks for a workspace (0 the first), with this window if it isn't 0.
+    using WorkspaceCallback = std::function<void(uint32_t workspace, uint32_t surface_id)>;
+    static void OnWorkspace(WorkspaceCallback cb)      { workspace_cb_     = std::move(cb); }
     // Fired when a server-side change (e.g. wallpaper) needs the scene recomposited.
     static void OnRedraw(RedrawCallback cb)            { redraw_cb_        = std::move(cb); }
 
@@ -124,6 +127,7 @@ private:
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
     static WindowCallback      window_cb_;
+    static WorkspaceCallback   workspace_cb_;
     static AskToCloseCallback  ask_to_close_cb_;
     static LeaveCallback       leave_cb_;
     static RedrawCallback      redraw_cb_;

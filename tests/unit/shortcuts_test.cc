@@ -51,7 +51,10 @@ TEST(Shortcuts, WhatShiftChanges) {
     EXPECT_EQ(meaningOf(32, kSuper).id, kDesktop);
     EXPECT_EQ(meaningOf(33, kSuper).id, kFiles);
     EXPECT_EQ(meaningOf(31, kSuper).id, kSettings);
-    EXPECT_EQ(meaningOf(2, kSuper).a, 0);                   // Super+1: the first on the taskbar
+    EXPECT_EQ(meaningOf(2, kSuper).a, 0);                   // Super+1: the first workspace
+    EXPECT_EQ(meaningOf(10, kSuper).a, 8);
+    EXPECT_EQ(meaningOf(4, kSuper | kShift).a, -6);         // Super+Shift+3: with the window
+    EXPECT_EQ(meaningOf(4, kSuper | kShift).b, 2);
     EXPECT_EQ(meaningOf(10, kSuper).a, 8);
 }
 
