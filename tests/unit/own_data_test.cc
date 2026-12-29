@@ -534,6 +534,23 @@ TEST_F(OwnData, TheAssistantMovesOnlyItsOwnReminders) {
     CalendarService::isAssistant = was;
 }
 
+// "At 3: call home", or from a calendar file with no end: it ends as it starts.
+TEST_F(OwnData, AReminderAtTheStartOfWhatHasNoLength) {
+    restart();
+    Event call = weekly("Call home", kDec1);
+    call.repeat = Repeat::Never;
+    call.start = call.end = 15 * 60;
+    call.reminder = 0;
+    call.remind_at_start = true;
+    ASSERT_NE(add(call), 0u);
+    const auto at = [](int h, int m, int s) { return static_cast<std::time_t>(kDec1) * 86400 + (h - 9) * 3600 + m * 60 + s; };
+    EXPECT_TRUE(come(at(14, 59, 20), at(14, 59, 50)).empty());
+    EXPECT_EQ(come(at(14, 59, 50), at(15, 0, 20)).size(), 1u);
+    EXPECT_TRUE(come(at(15, 0, 20), at(15, 0, 50)).empty());          // (once)
+    EXPECT_EQ(come(at(14, 50, 0), at(15, 10, 0)).size(), 1u);         // asleep for a little
+    EXPECT_TRUE(come(at(14, 50, 0), at(17, 0, 0)).empty());           // or till long after
+}
+
 TEST_F(OwnData, TheAssistantMovesItsOwnRepeatingReminders) {
     restart();
     const auto was = CalendarService::isAssistant;

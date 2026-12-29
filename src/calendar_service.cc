@@ -382,7 +382,9 @@ std::vector<due::Due> CalendarService::dueBetween(std::time_t since, std::time_t
             const std::time_t start = timeOf(d, e.all_day ? 0 : e.start), at = start - static_cast<std::time_t>(e.reminder) * 60;
             if (at <= since || at > now) continue;
             const std::time_t end = e.all_day ? timeOf(d + 1, 0) : timeOf(d + (e.end < e.start), e.end);
-            if (end < now && start < now) continue;             // (the computer slept through it)
+            // (The computer slept through it. One that ends as it starts isn't over by the next
+            // look, some seconds later: "at the start" was never said of those.)
+            if (std::max(end, start + 15 * 60) < now) continue;
             const long long minutes = (start - now + 30) / 60;
             out.push_back({.event = e.id, .day = d, .ahead = d - today, .start = e.start, .minutes = static_cast<int>(minutes), .all_day = e.all_day, .title = e.title, .place = e.place});
         }
