@@ -2009,25 +2009,51 @@ int main(int argc, char** argv) {
         follow_lid();
     }
 
-    // ── Gamepad / controller support ──────────────────────────────────────
-    // Scan /dev/input/event* for gamepad devices and add each fd to the
-    // event loop.  Events are forwarded to the focused client as InputMessages.
-    auto gamepad_mgr = std::make_unique<GamepadManager>();
-    {
-        int n = gamepad_mgr->scan();
-        if (n > 0) std::cout << "[xserver] " << n << " gamepad(s) detected\n";
-        for (int gfd : gamepad_mgr->fds()) {
-            (void)loop->addFd(gfd, [&gamepad_mgr, gfd]() {
-                auto gmsgs = gamepad_mgr->read(gfd);
-                for (const auto& gmsg : gmsgs) {
-                    // Forward to focused client (same routing as KeyPress)
-                    if (focused_surface != 0 && g_surface_clients.contains(focused_surface)) {
-                        (void)g_surface_clients[focused_surface]->sendSurely(
-                            {reinterpret_cast<const uint8_t*>(&gmsg), sizeof(gmsg)});
-                    }
-                }
-            });
+    // ── Game controllers ──────────────────────────────────────────────────
+    // Opened by the seat, as the keyboard is, and looked for every other second: one may be
+    // plugged in at any time. To the window with the keyboard. (Not a test's: the machine's.)
+    std::map<int, int> pad_devices;                  // file → the seat's number for it
+    std::unique_ptr<GamepadManager> pads;
+    const auto to_player = [](const std::vector<shared::InputMessage>& all) {
+        if (LoginService::isGreeterActive() || LockService::isLocked()) return;
+        const auto client = g_surface_clients.find(focused_surface);
+        for (const auto& m : all) {
+            // (Playing is using the computer. A stick's trembling at rest isn't.)
+            if (std::abs(m.value_b_) > (m.type_ == shared::InputEventType::GamepadButton ? 0 : 300)) (void)IdleService::noteInput("a game controller");
+            if (client != g_surface_clients.end()) (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         }
+    };
+    const auto drop_pad = [&pads, &to_player, lp = loop.get()](int fd) {
+        lp->removeFd(fd);
+        to_player(pads->drop(fd));
+    };
+    const auto look_for_pads = [&pads, &to_player, &drop_pad, lp = loop.get()] {
+        if (!pads || !g_seat_active) return;
+        for (const int fd : pads->look())
+            (void)lp->addFd(fd, [&pads, &to_player, &drop_pad, fd] {
+                const auto got = pads->read(fd);
+                to_player(got.messages);
+                if (got.gone) drop_pad(fd);
+            });
+    };
+    if (input && seat) {
+        pads = std::make_unique<GamepadManager>(GamepadManager::Hooks{
+            GamepadManager::plugged,
+            [&pad_devices, s = seat.get()](int n) {
+                auto got = s->openDevice("/dev/input/event" + std::to_string(n));
+                if (!got) return -1;
+                const int fd = got->fd_.release();
+                pad_devices[fd] = got->device_id_;
+                return fd;
+            },
+            [&pad_devices, s = seat.get()](int fd) {
+                if (const auto it = pad_devices.find(fd); it != pad_devices.end()) {
+                    (void)s->closeDevice(it->second);    // (its file too)
+                    pad_devices.erase(it);
+                }
+            }});
+        look_for_pads();
+        (void)loop->addTimer(8, 2000, look_for_pads);
     }
 
     // Silence the console tty so physical keystrokes go only to the compositor
@@ -2052,7 +2078,8 @@ int main(int argc, char** argv) {
             g_scene_dirty = g_show_whole = true;
         });
         g_native_vt->setActivationHandlers(
-            [&input]() {
+            [&input, &pads, &drop_pad]() {
+                if (pads) for (const int fd : pads->fds()) drop_pad(fd);   // (the seat takes them back; found again after)
                 g_seat_active = false;
                 g_key_repeat.stop();   // its release goes to the other VT
                 if (input) input->suspend();
@@ -2148,6 +2175,7 @@ int main(int argc, char** argv) {
 
     // Make any remaining closeDevice() calls local (no blocking daemon trips).
     if (seat) seat->beginShutdown();
+    pads.reset();                 // (it closes its files through the seat)
 
     // Left dark by idle: the displays and backlight back on for the console.
     if (g_dpms_off && drm_ptr) {

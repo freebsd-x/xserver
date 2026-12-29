@@ -1,30 +1,45 @@
 #pragma once
 
 #include "shared/protocol.h"
-#include <vector>
-#include <string>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
 #include <unordered_map>
+#include <vector>
 
 namespace fbx::xserver {
 
-// Manages evdev-based gamepad devices found in /dev/input/event*.
-// Detects devices that advertise EV_ABS + BTN_GAMEPAD capability,
-// normalises axis ranges to [-1000, +1000], and converts raw
-// struct input_event records to InputMessages.
+// The game controllers plugged in (evdev devices with BTN_GAMEPAD and axes), wherever they
+// come from: found with look(), as often as one likes, opened as the seat opens the keyboard
+// (/dev/input is root's alone), and gone when they are unplugged. Axes come out as -1000 to
+// 1000, triggers as 0 to 1000.
 class GamepadManager {
 public:
-    // Scan /dev/input/event* for gamepad devices.
-    // Returns the count of gamepads found.
-    int scan() noexcept;
+    struct Hooks {
+        std::function<std::vector<int>()> there;     // N of each /dev/input/eventN that is one
+        std::function<int(int n)>         open;      // its file, or -1
+        std::function<void(int fd)>       close;
+    };
+    // `there` as the kernel says it, without opening any (sysctl kern.evdev.input).
+    static std::vector<int> plugged() noexcept;
 
-    // File descriptors for all open gamepad devices (add to the event loop).
-    [[nodiscard]] const std::vector<int>& fds() const noexcept { return fds_; }
-
-    // Read and convert all pending events on fd into InputMessages.
-    // fd must be one of the fds returned by fds().
-    [[nodiscard]] std::vector<shared::InputMessage> read(int fd) noexcept;
-
+    explicit GamepadManager(Hooks hooks) : hooks_(std::move(hooks)) {}
+    GamepadManager(const GamepadManager&) = delete;
+    GamepadManager& operator=(const GamepadManager&) = delete;
     ~GamepadManager() noexcept;
+
+    // Opens those that are new; their files, for the event loop.
+    [[nodiscard]] std::vector<int> look() noexcept;
+
+    struct Read {
+        std::vector<shared::InputMessage> messages;
+        bool gone = false;       // unplugged: `fd` is closed after this (take it off the loop first)
+    };
+    [[nodiscard]] Read read(int fd) noexcept;
+    // What it held down let go, and its file closed.
+    std::vector<shared::InputMessage> drop(int fd) noexcept;
+    [[nodiscard]] std::vector<int> fds() const;
 
 private:
     struct AxisInfo {
@@ -32,19 +47,18 @@ private:
         int32_t  maximum;
         uint32_t logical_id; // 0=LX,1=LY,2=RX,3=RY,4=LT,5=RT,6=DpadX,7=DpadY
     };
-
-    struct GamepadDev {
-        int                                 fd{-1};
-        uint32_t                            controller_idx{0};
-        std::unordered_map<int, AxisInfo>   axes;  // evdev ABS_* → AxisInfo
+    struct Dev {
+        int                               n = -1;             // of its eventN
+        uint32_t                          idx = 0;            // the first controller is 0, also after it was unplugged
+        std::unordered_map<int, AxisInfo> axes;               // evdev ABS_* → AxisInfo
+        std::set<int32_t>                 down;               // buttons
+        std::map<int32_t, int32_t>        off;                // axes not at rest
     };
-
-    // Map evdev ABS_* code → logical axis ID used in GamepadAxis messages.
     static int absToLogical(int abs_code) noexcept;
 
-    std::vector<int>        fds_;
-    std::vector<GamepadDev> devices_;
-    uint32_t                next_idx_{0};
+    Hooks                hooks_;
+    std::map<int, Dev>   devices_;       // by file
+    std::map<int, int>   refused_;       // N → looks to skip before it's tried again
 };
 
 } // namespace fbx::xserver
