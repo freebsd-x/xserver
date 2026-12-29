@@ -52,7 +52,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         info.height_      = height_;
         info.frame_count_ = frame_count_.load(std::memory_order_relaxed);
         std::memcpy(resp.payload_, &info, sizeof(info));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
@@ -69,7 +69,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         else std::cerr << "[Headless] DENIED: Unlock\n";
         std::memset(resp.payload_, 0, sizeof(resp.payload_));   // (not the secret back)
         resp.payload_[0] = ok ? 1 : 0;
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
     if (!headless_ && !client->isTester()) {
@@ -85,7 +85,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             // No compositor — return zero ScreencopyFrameInfo as failure signal
             shared::ScreencopyFrameInfo fail{};
             std::memcpy(resp.payload_, &fail, sizeof(fail));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             return true;
         }
@@ -102,7 +102,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             LOG_ERROR("HeadlessService: captureToShm failed");
             shared::ScreencopyFrameInfo fail{};
             std::memcpy(resp.payload_, &fail, sizeof(fail));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         return true;
@@ -123,7 +123,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     if (op == shared::HeadlessOpcode::GetCursorShape) {
         uint32_t shape = cursor_shape_query_ ? cursor_shape_query_() : 0u;
         std::memcpy(resp.payload_, &shape, sizeof(shape));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
@@ -137,7 +137,7 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             p.y_ = y;
         }
         std::memcpy(resp.payload_, &p, sizeof(p));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }

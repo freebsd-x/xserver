@@ -40,7 +40,7 @@ template <typename T> void reply(const shared::XBusMessage& msg, IpcSocket& clie
     shared::XBusMessage r = msg;
     std::memset(r.payload_, 0, sizeof(r.payload_));
     std::memcpy(r.payload_, &t, sizeof(t));
-    (void)client.sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
+    (void)client.sendSurely({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
 }
 
 shared::InstallDiskPage diskPage(uint32_t index) {

@@ -44,7 +44,7 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
         }
         std::memset(out.payload_, 0, sizeof(out.payload_));
         std::memcpy(out.payload_, &s, sizeof(s));
-        if (client) (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+        if (client) (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
         return;
     }
 

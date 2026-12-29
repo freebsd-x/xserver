@@ -159,7 +159,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
         std::strncpy(pg.display_name_, users[i].display.c_str(),  sizeof(pg.display_name_) - 1);
         pg.signed_in_ = std::ranges::find(signed_in, users[i].username) != signed_in.end() ? 1 : 0;
         std::memcpy(resp.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
     }
 
     // Sentinel page: valid_=0 signals end-of-list
@@ -172,7 +172,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
     end_pg.total_ = total;
     end_pg.valid_ = 0;
     std::memcpy(end_resp.payload_, &end_pg, sizeof(end_pg));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&end_resp), sizeof(end_resp)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&end_resp), sizeof(end_resp)});
 }
 
 // ── Session start ─────────────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::lock_guard<std::mutex> lk(state_mutex_);
         greeter_client_ = client;
         std::cout << "[LoginService] Greeter registered\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -347,7 +347,7 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         resp.opcode_ = static_cast<uint32_t>(LoginOpcode::AuthResult);
         std::memcpy(resp.payload_, &result, sizeof(result));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
         if (ok && hand_over_) {
             std::cout << "[LoginService] " << saved_user << " signed in: their desktop is xsessiond's to start\n";

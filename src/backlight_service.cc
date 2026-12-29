@@ -233,7 +233,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         st.none_ = g_none ? 1u : 0u;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -245,7 +245,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BacklightState st{};
         st.level_ = current_level_;
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -258,7 +258,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BacklightState st{};
         st.level_ = current_level_;
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -271,7 +271,7 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BacklightState st{};
         st.level_ = current_level_;
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 

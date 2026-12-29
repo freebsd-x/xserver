@@ -330,6 +330,7 @@ static void watch_shell(ShellWatch::Clock::time_point now) {
         msg.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::Alive);
         const uint32_t serial = g_shell_watch.serial();
         std::memcpy(msg.payload_, &serial, sizeof(serial));
+        // (Not sendSurely: with no room for it, it isn't reading, which is what's asked.)
         (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
         break;
     }

@@ -200,7 +200,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &list, sizeof(list));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
         if (list.count_ == 0)
             std::cout << "[MimeService] QueryHandler: no handler for " << mime << "\n";
@@ -242,7 +242,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &page, sizeof(page));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -265,7 +265,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             MimeHandlerList empty{};
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &empty, sizeof(empty));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
 
@@ -283,7 +283,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             page.handler_.is_default_ = (i == 0) ? 1 : 0;
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &page, sizeof(page));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         break;
     }

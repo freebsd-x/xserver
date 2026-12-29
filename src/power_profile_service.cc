@@ -147,7 +147,7 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         PowerProfileState st = getState();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
@@ -157,7 +157,7 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         auto level = static_cast<PowerProfileLevel>(req.profile_);
         if (req.profile_ <= static_cast<uint32_t>(PowerProfileLevel::Emergency)) applyProfile(level, true);
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
@@ -193,7 +193,7 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             resp.opcode_ = static_cast<uint32_t>(PowerProfileOpcode::ProfilePage);
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &pp, sizeof(pp));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         return true;

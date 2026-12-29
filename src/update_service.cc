@@ -124,7 +124,7 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const auto st = stateOf(count, pendingNames());
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         // Also broadcast so all connected clients learn about pending updates
         // (once there's been a check: the 0 cached before it means "don't know yet").
@@ -135,7 +135,7 @@ bool UpdateService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     default:
         std::cerr << "[UpdateService] Unknown opcode " << msg.opcode_ << "\n";
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

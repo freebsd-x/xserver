@@ -455,7 +455,7 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         NetworkStatus status = getStatus();
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &status, sizeof(status));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -487,7 +487,7 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -495,26 +495,26 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case NetworkOpcode::Connect: {
         WifiConnectRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         aside([req]() { try { connect(req); } catch (...) {} });
         break;
     }
 
     case NetworkOpcode::Disconnect:
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         aside([]() { try { disconnect(); } catch (...) {} });
         break;
 
     case NetworkOpcode::TurnOff:
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         aside([]() { try { turnOff(); } catch (...) {} });
         break;
 
     case NetworkOpcode::Reconnect:
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         aside([]() { try { reconnect(); } catch (...) {} });
         break;

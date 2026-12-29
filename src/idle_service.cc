@@ -65,7 +65,7 @@ void reply(const shared::XBusMessage& msg, const std::shared_ptr<IpcSocket>& cli
     shared::XBusMessage m = msg;
     std::memset(m.payload_, 0, sizeof(m.payload_));
     std::memcpy(m.payload_, &st, sizeof(st));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 }  // namespace
 

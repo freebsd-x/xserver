@@ -42,7 +42,7 @@ template <typename T> void reply(const shared::XBusMessage& msg, IpcSocket& clie
     r.opcode_ = msg.opcode_;
     r.transaction_id_ = msg.transaction_id_;
     std::memcpy(r.payload_, &t, sizeof(t));
-    (void)client.sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
+    (void)client.sendSurely({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
 }
 
 void answer(const shared::XBusMessage& msg, IpcSocket& client, int rc) noexcept {

@@ -132,7 +132,7 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             resp.opcode_ = static_cast<uint32_t>(SeatOpcode::SeatPage);
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &sp, sizeof(sp));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         } else {
             // Empty response — signal end of list
@@ -143,7 +143,7 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             resp.opcode_ = static_cast<uint32_t>(SeatOpcode::SeatPage);
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &sp, sizeof(sp));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         return true;
@@ -159,7 +159,7 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 resp.opcode_ = static_cast<uint32_t>(SeatOpcode::SeatPage);
                 std::memset(resp.payload_, 0, sizeof(resp.payload_));
                 std::memcpy(resp.payload_, &sp, sizeof(sp));
-                (void)client->sendMessage(
+                (void)client->sendSurely(
                     {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
                 return true;
             }
@@ -170,7 +170,7 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         resp.opcode_ = static_cast<uint32_t>(SeatOpcode::SeatPage);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &sp, sizeof(sp));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
@@ -190,14 +190,14 @@ bool SeatService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 break;
             }
         }
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
     }
 
     case SeatOpcode::SeatChanged:
         // Just ack
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
 

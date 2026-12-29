@@ -461,8 +461,8 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
     if (data)      std::strncpy(ev.data_,      data,      sizeof(ev.data_)      - 1);
     std::memcpy(msg.payload_, &ev, sizeof(ev));
 
-    (void)client->sendMessage(
-        {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, fd);
+    (void)client->sendSurely(
+        {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, false, fd);
 }
 
 UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept {
@@ -576,7 +576,7 @@ void InjectInputAction(const shared::InputMessage& input_msg) {
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     std::span<const uint8_t> payload_span(reinterpret_cast<const uint8_t*>(&input_msg), sizeof(input_msg));
     for (auto it = g_active_clients.begin(); it != g_active_clients.end();) {
-        if (auto client = it->lock()) { (void)client->sendMessage(payload_span); ++it; }
+        if (auto client = it->lock()) { (void)client->sendSurely(payload_span); ++it; }
         else it = g_active_clients.erase(it);
     }
 }
@@ -585,7 +585,7 @@ static void broadcastXBusMsg(const shared::XBusMessage& msg) noexcept {
     // Helper: send an XBusMessage to all registered broadcast clients
     std::span<const uint8_t> span(reinterpret_cast<const uint8_t*>(&msg), sizeof(msg));
     for (auto it = g_active_clients.begin(); it != g_active_clients.end();) {
-        if (auto client = it->lock()) { (void)client->sendMessage(span); ++it; }
+        if (auto client = it->lock()) { (void)client->sendSurely(span); ++it; }
         else it = g_active_clients.erase(it);
     }
 }
@@ -704,7 +704,7 @@ bool SendToShell(const shared::XBusMessage& to_shell) {
     for (const auto& weak : g_active_clients) {
         auto client = weak.lock();
         if (client && client->isTrusted()) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
             sent = true;
         }
     }
@@ -716,7 +716,7 @@ bool SendToShell(const shared::XBusMessage& to_shell) {
 void SendPresentFeedback(const shared::PresentFeedback& fb) {
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     if (auto client = g_present_feedback_client.lock())
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&fb), sizeof(fb)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&fb), sizeof(fb)});
 }
 
 void tellClipboardChanged(const IpcSocket* by, bool picture) {
@@ -728,7 +728,7 @@ void tellClipboardChanged(const IpcSocket* by, bool picture) {
     std::memcpy(m.payload_, &is, sizeof(is));
     std::lock_guard<std::mutex> lock(g_clients_mutex);
     if (const auto bridge = g_present_feedback_client.lock(); bridge && bridge.get() != by)
-        (void)bridge->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+        (void)bridge->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
 // The app has a window: to the front with it, and the app is told what to show.
@@ -851,7 +851,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         std::cerr << "[XBusDispatcher] xscreenshot: " << (resp.success_ ? "captured " : "refused: ") << resp.path_ << "\n";
         shared::XBusMessage reply = *msg;
         std::memcpy(reply.payload_, &resp, sizeof(resp));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return {true, std::nullopt};
     }
     // (Of the shell's services, those Settings has the controls of.)
@@ -915,7 +915,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             // waiting for the user's answer — replayed then
         } else if (chooses && !client->isTrusted() && !settings_app) {
             // Which input everyone records from is the user's (Settings), not an app's.
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});
         } else if (mic == Gate::Deny) {
             shared::XBusMessage resp = *msg;          // empty page reply / refused
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
@@ -927,7 +927,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 shared::AudioDevicePage pg{};
                 std::memcpy(resp.payload_, &pg, sizeof(pg));
             }
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::AudioOpcode::GetVolume)) {
             // Opening the mixer waits for the sound chip, up to 0.4 s in daily use.
             mixer_worker.post([m = *msg, client] {
@@ -956,10 +956,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // (Only xsession gets here: appMayCall.) Answered first, then ended.
         const bool restart = msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Restart);
         if (restart || msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Stop)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             if (session_end_cb_) session_end_cb_(restart);
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::SignOut)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Sign out asked for");
             SessionService::signOut();
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::AskToClose)) {
@@ -967,15 +967,15 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&req, msg->payload_, sizeof(req));
             const shared::DesktopCloseReply r = trusted && ask_to_close_cb_ ? ask_to_close_cb_(req.begin_ != 0) : shared::DesktopCloseReply{};
             std::memcpy(response.payload_, &r, sizeof(r));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Leave)) {
             shared::DesktopLeave leave{};
             std::memcpy(&leave, msg->payload_, sizeof(leave));
             leave.taken_ = leave_cb_ && leave_cb_(leave) ? 1u : 0u;
             std::memcpy(response.payload_, &leave, sizeof(leave));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::SwitchUser)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             fbx::event::info("Switch user asked for");
             SessionService::switchUser();
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Info)) {
@@ -984,7 +984,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             info.can_switch_ = can ? 1u : 0u;
             info.others_ = others;
             std::memcpy(response.payload_, &info, sizeof(info));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {
@@ -1159,7 +1159,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             shared::XBusMessage resp = *msg;
             shared::ScreencopyFrameInfo fail{};   // zero dims = failure
             std::memcpy(resp.payload_, &fail, sizeof(fail));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         else if (msg->opcode_ == 0x01 && comp) {
             shared::ScreencopyCaptureRequest req{};
@@ -1170,14 +1170,14 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (res.has_value()) {
                 auto [shm_fd, info] = std::move(res.value());
                 std::memcpy(resp.payload_, &info, sizeof(info));
-                (void)client->sendMessage(
-                    {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}, shm_fd);
+                (void)client->sendSurely(
+                    {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}, false, shm_fd);
                 ::close(shm_fd); // kernel duplicates the fd for the recipient
             } else {
                 // Signal failure: zero dimensions
                 shared::ScreencopyFrameInfo fail{};
                 std::memcpy(resp.payload_, &fail, sizeof(fail));
-                (void)client->sendMessage(
+                (void)client->sendSurely(
                     {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             }
         }
@@ -1217,10 +1217,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         auto respond = [&](const auto& payload) {
             shared::XBusMessage resp = *msg;
             std::memcpy(resp.payload_, &payload, sizeof(payload));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         };
         auto respond_ok = [&]() {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         };
 
         // Settings > Apps: an app's data folder, in Files (the shell starts it there).
@@ -1308,7 +1308,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             shared::XBusMessage deny = *msg;
             std::memset(deny.payload_, 0, sizeof(deny.payload_));
             std::memcpy(deny.payload_, &sr, sizeof(sr));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&deny), sizeof(deny)});
         } else {
             PkgSigningService::ProcessMessage(client, *msg);
@@ -1357,7 +1357,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             response = *msg;
             std::memset(response.payload_, 0, sizeof(response.payload_));
             std::memcpy(response.payload_, &there, sizeof(there));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
         // A shell just started: it has no list yet, and no pictures up.
         else if (trusted && msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::WindowRows)) {
@@ -1412,7 +1412,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Ping") == 0) {
         std::strncpy(reinterpret_cast<char*>(response.payload_), "PONG", 255);
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DnD") == 0) {
         if (msg->opcode_ == static_cast<uint32_t>(shared::DnDOpcode::StartDrag)) {
@@ -1439,7 +1439,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 std::cerr << "[Sandbox] DENIED: " << (client->appId().empty() ? "a client" : client->appId())
                           << " says it entered the sandbox, but the kernel says it didn't\n";
             // Echo the message back as acknowledgement
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.SecurityContext") == 0) {
@@ -1453,7 +1453,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             ts.dark_mode_  = g_dark_mode  ? 1u : 0u;
             ts.accent_idx_ = static_cast<uint32_t>(g_accent_idx);
             std::memcpy(response.payload_, &ts, sizeof(ts));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ThemeOpcode::SetTheme)) {
             // System-wide theme changes are denied for sandboxed apps (but Settings, and the
@@ -1493,7 +1493,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memcpy(&vk, msg->payload_, sizeof(vk));
             VirtualKeyboardService::queueKey(vk);
         }
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         return {true};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Camera") == 0) {
@@ -1503,7 +1503,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         switch (gatePermission(client, *msg, PermissionStore::Camera, "camera")) {
             case Gate::Held: return {true};                  // replayed after the user's answer
             case Gate::Deny:
-                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+                (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
                 return {true};
             case Gate::Allow: break;
         }
@@ -1534,10 +1534,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         auto respond = [&](const auto& payload) {
             shared::XBusMessage resp = *msg;
             std::memcpy(resp.payload_, &payload, sizeof(payload));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         };
         auto respond_ok = [&]() {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         };
         switch (static_cast<shared::TrayOpcode>(msg->opcode_)) {
             case shared::TrayOpcode::Register: {
@@ -1602,7 +1602,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             // transaction id); a payload-only 256B send would be dropped by the
             // client's 300B framing and never reach the Call callback.
             shared::XBusMessage ack = *msg;
-            client->sendMessage({reinterpret_cast<const uint8_t*>(&ack), sizeof(ack)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&ack), sizeof(ack)});
         }
         return {true, std::nullopt};
     }
@@ -1903,7 +1903,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (comp) comp->setWallpaper(req.path_, req.fit_mode_);
             if (redraw_cb_) redraw_cb_();  // mark scene dirty → recomposite
             // Broadcast to all clients so other listeners (e.g. lock screen) update.
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
             shared::XBusMessage bcast = *msg;
             bcast.transaction_id_ = 0;                  // (the rest: news, not the answer to a question of theirs)
             BroadcastXBusMessage(bcast);
@@ -1915,7 +1915,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             cur.fit_mode_ = static_cast<uint32_t>(
                 safeConfigU32(ConfigService::get("wallpaper.fit", "0")));
             std::memcpy(resp.payload_, &cur, sizeof(cur));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::WallpaperOpcode::SetWorkspaceWallpaper)) {
             shared::WallpaperWorkspaceRequest req{};
             std::memcpy(&req, msg->payload_, sizeof(req));
@@ -1927,7 +1927,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (comp) comp->setWallpaper(req.path_, req.fit_mode_);
             if (redraw_cb_) redraw_cb_();  // mark scene dirty → recomposite
             // Broadcast so other listeners can react if this is the active workspace
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(msg), sizeof(*msg)});   // (who asked: its answer)
             shared::XBusMessage bcast = *msg;
             bcast.transaction_id_ = 0;                  // (the rest: news, not the answer to a question of theirs)
             BroadcastXBusMessage(bcast);
@@ -1946,7 +1946,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::strncpy(resp_data.path_, path.c_str(), sizeof(resp_data.path_) - 1);
             shared::XBusMessage resp = *msg;
             std::memcpy(resp.payload_, &resp_data, sizeof(resp_data));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         }
         return {true, std::nullopt};
     }

@@ -36,7 +36,7 @@ void HelperRoad::answerNothing(const Waiting& w) noexcept {
     m.transaction_id_ = w.txn;
     m.opcode_ = w.opcode;
     std::memcpy(m.service_name_, w.service.data(), std::min(w.service.size(), sizeof(m.service_name_) - 1));
-    (void)client->sendMessage(bytes(m));
+    (void)client->sendSurely(bytes(m));
 }
 
 bool HelperRoad::startLocked() noexcept {

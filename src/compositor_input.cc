@@ -181,7 +181,7 @@ static void sayPointerHeld(uint32_t surface, bool on) {
     m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::PointerHeld);
     std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
     std::memcpy(m.payload_, &r, sizeof(r));
-    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
 // Only the window in use can, with nothing of the desktop's over it.
@@ -261,7 +261,7 @@ void processPointerMotion(CompositorContext& c) noexcept {
                 .width_      = static_cast<uint32_t>(rsize.width_),
                 .height_     = static_cast<uint32_t>(rsize.height_)
             };
-            (void)g_surface_clients[rsid]->sendMessage(
+            (void)g_surface_clients[rsid]->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
         }
     }
@@ -332,7 +332,7 @@ static bool askedToClose(uint32_t id) {
     RenderMessage ask{};
     ask.surface_id_ = id;
     ask.status_ = RenderMessageStatus::CloseRequested;
-    (void)g_surface_clients[id]->sendMessage({reinterpret_cast<const uint8_t*>(&ask), sizeof(ask)});
+    (void)g_surface_clients[id]->sendSurely({reinterpret_cast<const uint8_t*>(&ask), sizeof(ask)});
     return true;
 }
 
@@ -350,7 +350,7 @@ void closeWindow(uint32_t id) {
     RenderMessage close_msg{};
     close_msg.surface_id_ = id;
     close_msg.status_ = RenderMessageStatus::SurfaceClosed;
-    (void)g_surface_clients[id]->sendMessage({reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
+    (void)g_surface_clients[id]->sendSurely({reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
     window_stack.removeWindow(id);
     if (g_focus_before_grab == id) g_focus_before_grab = 0;
     if (focused_surface == id) focused_surface = 999;   // fall back to shell
@@ -521,7 +521,7 @@ void assistantListen() {
     InputMessage listen{};
     listen.type_ = InputEventType::AssistantListen;
     if (g_surface_clients.contains(999u))
-        (void)g_surface_clients[999u]->sendMessage({reinterpret_cast<const uint8_t*>(&listen), sizeof(listen)});
+        (void)g_surface_clients[999u]->sendSurely({reinterpret_cast<const uint8_t*>(&listen), sizeof(listen)});
 }
 
 // One input event from libinput or injected (VNC, the headless harness):
@@ -885,7 +885,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 wi.output_height_ = static_cast<uint32_t>(layout[new_oi].height_);
                 wi.x_offset_      = layout[new_oi].x_offset_;
                 std::memcpy(disp_msg.payload_, &wi, sizeof(wi));
-                (void)g_surface_clients[focused_surface]->sendMessage(
+                (void)g_surface_clients[focused_surface]->sendSurely(
                     {reinterpret_cast<const uint8_t*>(&disp_msg),
                      sizeof(disp_msg)});
             }
@@ -1003,7 +1003,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         msg.type_ == InputEventType::SecureMenu ||
         msg.type_ == InputEventType::ShortcutHelpToggle) {
         if (g_surface_clients.contains(999u)) {
-            (void)g_surface_clients[999u]->sendMessage(
+            (void)g_surface_clients[999u]->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
         }
     }

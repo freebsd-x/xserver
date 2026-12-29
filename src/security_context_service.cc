@@ -39,7 +39,7 @@ void SecurityContextService::ProcessMessage(
 
         // Echo back as acknowledgement
         shared::XBusMessage resp = msg;
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
     }
     else if (op == shared::SecurityContextOpcode::GetContext) {
@@ -68,7 +68,7 @@ void SecurityContextService::ProcessMessage(
 
         shared::XBusMessage resp = msg;
         std::memcpy(resp.payload_, &info, sizeof(info));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
     }
 }

@@ -49,7 +49,7 @@ bool MonoAudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         st.balance_ = balance_.load();
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -63,14 +63,14 @@ bool MonoAudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ConfigService::set("monoaudio.balance", std::to_string(balance_.load()));
         std::cout << "[MonoAudio] State: enabled=" << enabled_.load()
                   << " balance=" << balance_.load() << "\n";
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         broadcastState();
         break;
     }
 
     default:
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

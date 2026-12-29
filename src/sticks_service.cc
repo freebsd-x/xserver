@@ -570,7 +570,7 @@ void SticksService::handleMessage(const shared::XBusMessage& msg, std::shared_pt
     aside([msg, client, op] {        // (a slow stick holds up nobody)
         const auto answer = [&](const auto& payload) {
             const auto m = message(op, payload, msg.transaction_id_);
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         };
         if (op == StickOpcode::List) {
             shared::StickPage p{};

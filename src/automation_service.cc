@@ -97,7 +97,7 @@ std::optional<shared::InputMessage> AutomationService::ProcessMessage(std::share
 
     // Send Response back to client
     std::span<const uint8_t> resp_span(reinterpret_cast<const uint8_t*>(&response), sizeof(response));
-    (void)client->sendMessage(resp_span);
+    (void)client->sendSurely(resp_span);
 
     return injected_input;
 }

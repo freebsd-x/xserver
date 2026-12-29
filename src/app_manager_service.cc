@@ -283,7 +283,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             empty.total_ = total;
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &empty, sizeof(empty));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
 
@@ -299,7 +299,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             skip.has_more_ = (requested_page + 1 < total) ? 1 : 0;
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &skip, sizeof(skip));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
 
@@ -311,7 +311,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         list.app_      = makeAppInfo(bundle, meta);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &list, sizeof(list));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -325,7 +325,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         uint32_t ack = 1;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &ack, sizeof(ack));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
         std::string identifier = "unknown";
 
@@ -478,7 +478,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         uint32_t ack = 1;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &ack, sizeof(ack));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
         broadcastProgress(target_id, 10, 0, "Locating " + target_id + "…");
 
@@ -556,7 +556,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &e, sizeof(e));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -572,7 +572,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (done.result_ == 0) fbx::event::info("Reset " + it->app.name + ": what it kept is deleted");
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &done, sizeof(done));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -600,7 +600,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &result, sizeof(result));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 

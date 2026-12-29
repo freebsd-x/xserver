@@ -194,7 +194,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         VpnStatus st = getStatus();
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -203,7 +203,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         VpnConnectRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.interface_[sizeof(req.interface_) - 1] = '\0';
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         char iface[16];
         std::strncpy(iface, req.interface_, sizeof(iface));
@@ -215,7 +215,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         VpnConnectRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.interface_[sizeof(req.interface_) - 1] = '\0';
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         char iface[16];
         std::strncpy(iface, req.interface_, sizeof(iface));
@@ -238,7 +238,7 @@ bool VpnService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::strncpy(res.interface_, name.c_str(), sizeof(res.interface_) - 1);
             std::strncpy(res.message_, why.c_str(), sizeof(res.message_) - 1);
             std::memcpy(response.payload_, &res, sizeof(res));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         });
         break;
     }

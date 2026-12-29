@@ -23,7 +23,7 @@ void AccessibilityService::broadcast(const shared::XBusMessage& msg) noexcept {
             [&](const std::weak_ptr<IpcSocket>& wp) {
                 auto client = wp.lock();
                 if (!client) return true; // dead — remove
-                (void)client->sendMessage(
+                (void)client->sendSurely(
                     {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
                 return false;
             }),
@@ -57,7 +57,7 @@ void AccessibilityService::sendStoredTree(const std::shared_ptr<IpcSocket>& clie
                      sizeof(reply.service_name_) - 1);
         reply.opcode_ = static_cast<uint32_t>(shared::AccessibilityOpcode::UpdateTree);
         std::memcpy(reply.payload_, &page, sizeof(page));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
     }
 }
@@ -149,7 +149,7 @@ void AccessibilityService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::strncpy(reply.service_name_, "com.freebsdx.Accessibility", sizeof(reply.service_name_) - 1);
         reply.opcode_ = msg.opcode_;
         std::memcpy(reply.payload_, &prefs, sizeof(prefs));
-        if (client) (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
+        if (client) (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         return;
     }
 

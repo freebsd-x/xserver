@@ -173,7 +173,7 @@ void MediaFolderService::handleMessage(const shared::XBusMessage& msg, std::shar
                 }
                 shared::XBusMessage m = message(op, tid);
                 std::memcpy(m.payload_, &e, sizeof(e));
-                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+                (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
                 return;
             }
             shared::MediaFolderEntry e{};

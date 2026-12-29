@@ -301,7 +301,7 @@ void ScreenshotService::ProcessMessage(const std::shared_ptr<IpcSocket>& client,
             const auto s = recorder().state();
             std::memset(r.payload_, 0, sizeof(r.payload_));
             std::memcpy(r.payload_, &s, sizeof(s));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&r), sizeof(r)});
             break;
         }
         default: break;

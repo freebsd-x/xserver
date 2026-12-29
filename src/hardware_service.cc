@@ -50,7 +50,7 @@ bool HardwareService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sh
     }
 
     std::span<const uint8_t> resp_span(reinterpret_cast<const uint8_t*>(&response), sizeof(response));
-    (void)client->sendMessage(resp_span);
+    (void)client->sendSurely(resp_span);
     return true;
 }
 

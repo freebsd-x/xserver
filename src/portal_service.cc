@@ -77,7 +77,7 @@ void PortalService::handleListDir(std::shared_ptr<IpcSocket> client, const share
     if (!allowed) {
         std::cerr << "[PortalService] ListDir DENIED: " << req.path_ << "\n";
         std::memcpy(response.payload_, &listing, sizeof(listing));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         return;
     }
 
@@ -123,7 +123,7 @@ void PortalService::handleListDir(std::shared_ptr<IpcSocket> client, const share
     }
 
     std::memcpy(response.payload_, &listing, sizeof(listing));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
     std::cout << "[PortalService] ListDir " << req.path_ << " page=" << page
               << " count=" << count << "/" << total << "\n";
 }
@@ -138,7 +138,7 @@ static void sendZfsResponse(std::shared_ptr<fbx::xserver::IpcSocket> client,
     resp.success_ = success ? 1u : 0u;
     std::strncpy(resp.message_, message.c_str(), sizeof(resp.message_) - 1);
     std::memcpy(response.payload_, &resp, sizeof(resp));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
 }
 
 void PortalService::handleZfsRollback(std::shared_ptr<IpcSocket> client, const shared::XBusMessage& msg) noexcept {

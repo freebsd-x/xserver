@@ -63,7 +63,7 @@ void DisplayService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         DisplayOutputList list = buildOutputList();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &list, sizeof(list));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         std::cout << "[DisplayService] QueryOutputs → " << list.count_ << " output(s)\n";
         break;
     }
@@ -83,7 +83,7 @@ void DisplayService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &wi, sizeof(wi));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -150,7 +150,7 @@ void DisplayService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &cap, sizeof(cap));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -193,7 +193,7 @@ void DisplayService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &cap, sizeof(cap));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 

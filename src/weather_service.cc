@@ -284,7 +284,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
                 out.opcode_ = static_cast<uint32_t>(WeatherOpcode::Report);
                 std::strncpy(out.service_name_, "com.freebsdx.Weather", sizeof(out.service_name_) - 1);
                 std::memcpy(out.payload_, &r, sizeof(r));
-                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)}, r.when_ ? fd.get() : -1);
+                (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&out), sizeof(out)}, false, r.when_ ? fd.get() : -1);
                 --waiting;
             });
         } catch (...) { --waiting; }

@@ -571,7 +571,7 @@ void ImeService::askContext() noexcept {
     shared::InputMessage m{};
     m.type_ = shared::InputEventType::ImeQuery;
     m.value_a_ = static_cast<int32_t>(query_);
-    (void)active_client_->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)active_client_->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
 void ImeService::takeContext(const shared::IMEContext& c) noexcept {

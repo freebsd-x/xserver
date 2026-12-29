@@ -271,7 +271,7 @@ void acceptClient(CompositorContext& c) {
                         r->status_ == RenderMessageStatus::ShellSurfaceCreated) {
                         RenderMessage rej{};   // zero size: the client unblocks and gives up
                         rej.surface_id_ = r->surface_id_; rej.status_ = RenderMessageStatus::SurfaceReady;
-                        (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
+                        (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
                     }
                     return;
                 }
@@ -286,7 +286,7 @@ void acceptClient(CompositorContext& c) {
                     if (r->status_ == RenderMessageStatus::SurfaceCreated) {
                         RenderMessage rej{};
                         rej.surface_id_ = r->surface_id_; rej.status_ = RenderMessageStatus::SurfaceReady;
-                        (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
+                        (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
                     }
                     return;
                 }
@@ -359,7 +359,7 @@ void acceptClient(CompositorContext& c) {
                         RenderMessage rej{};
                         rej.surface_id_ = r->surface_id_; rej.status_ = RenderMessageStatus::SurfaceReady;
                         rej.width_ = 0; rej.height_ = 0; rej.stride_ = 0;
-                        (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
+                        (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
                         return;
                     }
                     bool is_s = (r->status_ == RenderMessageStatus::ShellSurfaceCreated);
@@ -368,7 +368,7 @@ void acceptClient(CompositorContext& c) {
                                   << " from a process that isn't a shell binary\n";
                         RenderMessage rej{};   // zero size: the client unblocks and gives up
                         rej.surface_id_ = r->surface_id_; rej.status_ = RenderMessageStatus::SurfaceReady;
-                        (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
+                        (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&rej), sizeof(rej)});
                         return;
                     }
                     // Logical screen dims (apps lay out in logical pixels; the
@@ -431,13 +431,13 @@ void acceptClient(CompositorContext& c) {
                     a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
                     if (scales) { a.geom_x_ = static_cast<int32_t>(shared::kScales); a.damage_x_ = sc0; }   // "draw at this scale"
                     if (own_bar) { a.geom_w_ = static_cast<int32_t>(shared::kDrawsBar); a.geom_h_ = static_cast<int32_t>(kButtonsWidth); }
-                    (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
+                    (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
                     if (r->buffer_index_ == shared::kReleases) {   // "I send releases" (protocol.h)
                         RenderMessage hello{};
                         hello.surface_id_ = r->surface_id_;
                         hello.status_ = RenderMessageStatus::BufferReleased;
                         hello.buffer_index_ = shared::kReleases;
-                        (void)c_sock->sendMessage({reinterpret_cast<const uint8_t*>(&hello), sizeof(hello)});
+                        (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&hello), sizeof(hello)});
                     }
                 } else if (r->status_ == RenderMessageStatus::FrameReady) {
                     // A surface's first frame, then (FBX_LOG_FRAMES=1) every 60th: frame by

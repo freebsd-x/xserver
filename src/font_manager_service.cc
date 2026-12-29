@@ -207,7 +207,7 @@ static void sendStatus(std::shared_ptr<fbx::IpcSocket> client,
     st.success_ = ok ? 1u : 0u;
     std::strncpy(st.message_, msg.c_str(), sizeof(st.message_) - 1);
     std::memcpy(resp.payload_, &st, sizeof(st));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 }
 
 // ── saveDesktopFont ───────────────────────────────────────────────────────────
@@ -293,7 +293,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
             pg.count_    = 0;
             shared::XBusMessage resp = msg;
             std::memcpy(resp.payload_, &pg, sizeof(pg));
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
@@ -307,7 +307,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
 
         shared::XBusMessage resp = msg;
         std::memcpy(resp.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
@@ -372,7 +372,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         shared::XBusMessage resp = msg;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -388,7 +388,7 @@ void FontManagerService::handleMessage(const shared::XBusMessage& msg,
         shared::XBusMessage resp = msg;
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (saved) {
             std::cout << "[FontManager] the desktop's font: " << shared::desktopfont::line(font, style)
                       << " (apps opened from now on)\n";

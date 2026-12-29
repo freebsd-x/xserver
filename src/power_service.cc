@@ -237,7 +237,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         PowerState st = getPowerState();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -245,25 +245,25 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Locks, waits for the locked screen to be shown, then xsessiond
         // suspends (acpiconf as the user did nothing: it needs root).
         std::cout << "[PowerService] Suspend requested\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (!SleepService::now("power menu")) std::cout << "[PowerService] already going to sleep\n";
         break;
 
     case PowerOpcode::Hibernate:
         // FreeBSD's S4 doesn't resume dependably: not offered.
         std::cout << "[PowerService] Hibernate isn't supported\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
 
     case PowerOpcode::Reboot:
         std::cout << "[PowerService] Reboot requested\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         leave(Leave::Restart);
         break;
 
     case PowerOpcode::RebootRecovery:
         std::cout << "[PowerService] Restart into Recovery requested\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (client->isTrusted()) { leave(Leave::Recovery); break; }
         // An app's wish: the shell asks the open apps to close first, as for its own Restart.
         {
@@ -283,7 +283,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             ConfigService::set(kLidKey, std::to_string(req.action_));
             std::cout << "[PowerService] Lid policy set to " << req.action_ << "\n" << std::flush;
         }
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -292,7 +292,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         rep.action_ = static_cast<uint32_t>(getLidPolicy());
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &rep, sizeof(rep));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -302,7 +302,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         setSetting(kSleepKey, req.which_, std::to_string(req.seconds_));
         std::cout << "[PowerService] Sleep timeout set to " << req.seconds_ << "s"
                   << (req.which_ == 1 ? " (plugged in)" : req.which_ == 2 ? " (on battery)" : "") << "\n";
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -314,7 +314,7 @@ void PowerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         rep.on_battery_secs_ = static_cast<uint32_t>(std::strtoul(battery.c_str(), nullptr, 10));
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &rep, sizeof(rep));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 

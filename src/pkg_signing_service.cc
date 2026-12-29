@@ -153,7 +153,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::strncpy(sr.message_, text.c_str(), sizeof(sr.message_) - 1);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &sr, sizeof(sr));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
     };
 
@@ -285,7 +285,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &lp, sizeof(lp));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
@@ -315,7 +315,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         auto policy = GetPolicy();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &policy, sizeof(policy));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }

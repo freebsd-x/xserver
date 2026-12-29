@@ -43,7 +43,7 @@ void answer(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage&
     m.opcode_ = to.opcode_;
     static_assert(sizeof(what) == sizeof(m.payload_));
     std::memcpy(m.payload_, &what, sizeof(what));
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 }  // namespace
 

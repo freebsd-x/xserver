@@ -98,7 +98,7 @@ void reply(IpcSocket& to, uint32_t tid, Op op, const T& payload) {
     std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
     m.opcode_ = static_cast<uint32_t>(op);
     std::memcpy(m.payload_, &payload, sizeof(payload));
-    (void)to.sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)to.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
 void choice(const std::weak_ptr<IpcSocket>& to, uint32_t tid, const shared::PrintChoice& c) {

@@ -112,7 +112,7 @@ void TrayService::dispatchClick(uint32_t id) noexcept {
     shared::TrayIdRequest cr{};
     cr.id_ = id;
     std::memcpy(msg.payload_, &cr, sizeof(cr));
-    (void)owner->sendMessage(
+    (void)owner->sendSurely(
         {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
 }
 

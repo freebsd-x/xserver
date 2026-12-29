@@ -85,7 +85,7 @@ void TerminalService::readerLoop(uint32_t session_id, int master_fd,
 
         it->second.last_active = static_cast<uint32_t>(std::time(nullptr));
         for (auto& client : it->second.attached_clients) {
-            (void)client->sendMessage(
+            (void)client->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
         }
     }
@@ -327,7 +327,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &ready, sizeof(ready));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -342,7 +342,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             theirs = reach(req.session_id_, code) != nullptr;
         }
         if (theirs) doDestroy(req.session_id_);
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         broadcastChanged();
         break;
@@ -388,7 +388,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &lp, sizeof(lp));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -411,7 +411,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &ready, sizeof(ready));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -426,7 +426,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (it != sessions_.end())
                 it->second.attached_clients.erase(client);
         }
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -440,7 +440,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::lock_guard<std::mutex> lock(sessions_mutex_);
             if (Session* s = reach(req.session_id_, code)) s->name = req.name_;
         }
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         broadcastChanged();
         break;
@@ -461,7 +461,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                     ::kill(s->pid, SIGWINCH);
             }
         }
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

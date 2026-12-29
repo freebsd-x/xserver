@@ -141,7 +141,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case LockOpcode::Lock: {
         lock(client && peer::isOneOf(client->fd(), {"xshell"}) ? "Lock, from Start" : "asked by an app");
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -155,7 +155,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             no.timeout_secs_ = timeout_seconds_.load();
             std::memset(response.payload_, 0, sizeof(response.payload_));
             std::memcpy(response.payload_, &no, sizeof(no));
-            if (client) (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            if (client) (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
             break;
         }
         LockAuthRequest req{};
@@ -201,7 +201,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -212,7 +212,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         st.timeout_secs_ = timeout_seconds_.load();
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -225,7 +225,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ConfigService::set("screenlock.enabled", req.seconds_ ? "1" : "0");
         if (req.seconds_) ConfigService::set("screenlock.timeout", std::to_string(req.seconds_));
         std::cout << "[LockService] Idle timeout set to " << req.seconds_ << " s\n";
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -235,7 +235,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         rep.seconds_ = timeout_seconds_.load();
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &rep, sizeof(rep));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -252,7 +252,7 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             lockscreen_client_ = client;
         }
         std::cout << "[LockService] Lock screen registered.\n";
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

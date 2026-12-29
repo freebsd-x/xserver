@@ -180,7 +180,7 @@ void AppSettingsService::handleMessage(const shared::XBusMessage& msg, std::shar
         }
         std::memcpy(out.payload_, &rep, sizeof(rep));
     }
-    (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+    (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
 }
 
 }  // namespace fbx::xserver

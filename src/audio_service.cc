@@ -529,7 +529,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::cout << "[AudioService] Stream " << stream_id
                   << " opened by " << ac->app_name_ << "\n";
         std::memcpy(response.payload_, &stream_id, sizeof(stream_id));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -565,7 +565,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -587,7 +587,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case AudioOpcode::VoiceRecognitionOff:
         bluetoothaudio::voiceRecognitionOff();
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
 
     case AudioOpcode::SetDefaultSource: {
@@ -595,7 +595,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.path_[sizeof(req.path_) - 1] = '\0';
         mic::setDefault(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));   // (it tells: onChanged)
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
 
@@ -619,7 +619,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             }
             std::cout << "[AudioService] Default sink → " << path << "\n";
         }
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         if (known) broadcastVolumeChanged();   // (the output lists follow)
         break;
@@ -635,7 +635,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &vs, sizeof(vs));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -652,14 +652,14 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (req.muted_ == 0u || req.muted_ == 1u) muted_.store(req.muted_ == 1u);
         writeMixerVolume(muted_ ? 0 : master_vol_.load());
         broadcastVolumeChanged();
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
 
     case AudioOpcode::Mute: {
         toggleMute();
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -671,7 +671,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         auto it = clients_.find(req.stream_id_);
         if (it != clients_.end())
             it->second->volume_ = std::min(req.volume_, 100u);
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -703,7 +703,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }

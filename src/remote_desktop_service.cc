@@ -1066,7 +1066,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case Op::GetStatus: {
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -1080,7 +1080,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Ack: send current status
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -1089,7 +1089,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         keepOn(false);
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -1109,7 +1109,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (cleared && running_.load()) stopServer();   // no password → no server
         if (cleared) keepOn(false);
         // Ack
-        (void)client->sendMessage(
+        (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
@@ -1128,7 +1128,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         broadcastStatus();
         break;
     }

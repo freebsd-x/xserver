@@ -326,7 +326,7 @@ bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& clien
         std::memcpy(resp.payload_, &st, sizeof(st));
         return true;
     };
-    auto send = [&] { (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}); };
+    auto send = [&] { (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}); };
 
     switch (op) {
     case BluetoothOpcode::GetState:
@@ -424,7 +424,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothState st = getState();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -435,12 +435,12 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothState st = getState();
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
     case BluetoothOpcode::Scan: {
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         if (!scanning_) {
             aside([]() { try { runScan(); } catch (...) {} });
         }
@@ -449,7 +449,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     case BluetoothOpcode::StopScan:
         scanning_ = false; // runScan() checks this; inquiry will still finish
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
 
     case BluetoothOpcode::ListDevices: {
@@ -467,7 +467,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &pg, sizeof(pg));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -475,7 +475,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         if (!isValidMacAddress(req.addr_.str_)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
         // Connect HID device via bthidcontrol
@@ -490,7 +490,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
         BroadcastXBusMessage(bcast);
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -498,7 +498,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         if (!isValidMacAddress(req.addr_.str_)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
         (void)spawnArgvRun({"bthidcontrol", "-a", req.addr_.str_, "-c", "/etc/bluetooth/bthidd.conf", "disconnect"}, 10);
@@ -511,7 +511,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
         BroadcastXBusMessage(bcast);
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -519,7 +519,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         if (!isValidMacAddress(req.addr_.str_)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
         // Initiate pairing: hccontrol create_connection + hcsecd handles key exchange
@@ -533,7 +533,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
         BroadcastXBusMessage(bcast);
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
@@ -541,7 +541,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         BluetoothDeviceRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         if (!isValidMacAddress(req.addr_.str_)) {
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
             break;
         }
         // Remove stored link key
@@ -551,7 +551,7 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             const std::lock_guard lk(devices_mutex_);
             std::erase_if(known_devices_, [&req](const BluetoothDevice& d) { return std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0; });
         }
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
 
