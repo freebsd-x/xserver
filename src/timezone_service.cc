@@ -45,7 +45,7 @@ bool zoneExists(const std::string& name) {
     if (name.empty() || name.find("..") != std::string::npos || name.front() == '/')
         return false;   // reject traversal / absolute paths
     std::error_code ec;
-    return fs::exists("/usr/share/zoneinfo/" + name, ec);
+    return fs::is_regular_file("/usr/share/zoneinfo/" + name, ec);   // ("Asia" is a folder of them)
 }
 
 // Apply the persisted zone (if any) to this process's TZ, once.
