@@ -2841,6 +2841,34 @@ TEST_F(ServiceRoundtrip, BackupRunsTarOnAWorker) {
     EXPECT_NE(archives[0].find("/data-"), std::string::npos);
     std::string listing = spawnArgvCapture({"tar", "-tzf", archives[0]});
     EXPECT_NE(listing.find("a.txt"), std::string::npos);
+    EXPECT_EQ(std::filesystem::status(archives[0]).permissions(), std::filesystem::perms(0600)) << "a home folder's copy, for its owner only";
+
+    // One file that can't be read (left by a command run as root): the whole backup was thrown away.
+    std::filesystem::remove(archives[0]);
+    writeHomeFile(src + "/locked.txt", "not mine");
+    ASSERT_EQ(::chmod((src + "/locked.txt").c_str(), 0), 0);
+    const auto run = [&](uint32_t tid) {
+        XBusMessage again = makeReq("com.freebsdx.Backup", static_cast<uint32_t>(BackupOpcode::RunJob), tid, &r, sizeof(r));
+        BackupService::handleMessage(again, p.svc);
+        recvReply(p.peer, "com.freebsdx.Backup", static_cast<uint32_t>(BackupOpcode::RunJob), tid);
+        for (int i = 0; i < 100 && list(tid + 1 + i).status_ == 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        archives.clear();
+        for (const auto& de : std::filesystem::directory_iterator(dst)) archives.push_back(de.path().string());
+        return list(tid + 200).status_;
+    };
+    if (::geteuid() != 0) {                                    // (root reads it all the same)
+        EXPECT_EQ(run(0x42001000), 0u);
+        ASSERT_EQ(archives.size(), 1u);
+        EXPECT_TRUE(archives[0].ends_with(".tar.gz"));
+        listing = spawnArgvCapture({"tar", "-tzf", archives[0]});
+        EXPECT_NE(listing.find("a.txt"), std::string::npos);
+        EXPECT_EQ(listing.find("locked"), std::string::npos);
+        std::filesystem::remove(archives[0]);
+    }
+    // What's to be kept isn't there: failed, and nothing is left behind.
+    std::filesystem::remove_all(src);
+    EXPECT_EQ(run(0x42002000), 2u);
+    EXPECT_TRUE(archives.empty());
 }
 
 TEST_F(ServiceRoundtrip, GameControllerFraming) {

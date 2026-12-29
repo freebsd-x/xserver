@@ -28,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+#include <fcntl.h>
 #include <sys/sysctl.h>
 
 namespace fbx::xserver {
@@ -68,17 +70,28 @@ void runBackup(desktop::BackupJob job, std::string id) {
         std::time_t now = std::time(nullptr);
         std::string archive = job.destination + "/" + desktop::slug(job.name) + "-" +
                               localStamp(now, "%Y%m%d-%H%M%S") + ".tar.gz";
-        std::vector<std::string> argv{"/usr/bin/tar", "-czf", archive, "-C", job.source};
+        // Its own name once it's whole; and what's in a home folder is for its owner only
+        // (tar keeps the rights of a file that's there).
+        const std::string part = archive + ".part";
+        ::close(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+        std::vector<std::string> argv{"/usr/bin/tar", "-czf", part, "-C", job.source};
         if (auto rel = desktop::relativeInside(job.source, job.destination); !rel.empty())
             argv.insert(argv.end(), {"--exclude", "./" + rel});
         argv.insert(argv.end(), {"--exclude", "./.cache", "."});
         LOG_INFO("BackupService: '{}' → {}", job.name, archive);
         int rc = spawnArgvStatus(argv);
-        bool ok = rc == 0;
+        // One file it may not read (left by a command run as root) and tar says 1, as for a full
+        // disk; but it goes on, and what it wrote is whole. All of that was thrown away.
+        const bool some_left = rc == 1 && spawnArgvStatus({"/usr/bin/gzip", "-t", part}) == 0;
+        const bool ok = (rc == 0 || some_left) && ::rename(part.c_str(), archive.c_str()) == 0;
+        if (ok && some_left) {
+            LOG_WARN("BackupService: '{}' left out what couldn't be read", job.name);
+            svc::tell({"System", {"The backup {0} is missing some files", job.name}, "They couldn't be read. The others are in it.", 10000, true});
+        }
         if (!ok) {
             LOG_WARN("BackupService: '{}' failed (tar exit {})", job.name, rc);
             svc::tell({"System", {"The backup {0} failed", job.name}, "Is the disk it goes to connected, and is there room on it?", 10000, true});   // (in the list too: it may take an hour)
-            ::unlink(archive.c_str());
+            ::unlink(part.c_str());
         }
         ConfigService::set("backup." + id + ".last", localStamp(now, "%Y-%m-%d %H:%M"));
         ConfigService::set("backup." + id + ".status", ok ? "0" : "2");
