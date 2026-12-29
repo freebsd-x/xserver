@@ -31,7 +31,7 @@ uint32_t                  PowerProfileService::cpu_cur_mhz_ = 0;
 
 void PowerProfileService::readCpuFreqRange() noexcept {
     // Read dev.cpu.0.freq_levels — space-separated "freq/power" pairs
-    char buf[256] = {};
+    char buf[2048] = {};   // (a dozen characters for each speed; some processors have thirty)
     size_t len = sizeof(buf) - 1;
     if (sysctlbyname("dev.cpu.0.freq_levels", buf, &len, nullptr, 0) != 0) {
         cpu_min_mhz_ = 0;
