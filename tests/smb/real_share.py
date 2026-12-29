@@ -51,8 +51,9 @@ def main():
                     time.sleep(0.25)
             else:
                 print("the server didn't answer")
-            return subprocess.run([test], env=dict(os.environ, XSMB=xsmb, SHARE_PORT=str(port), SHARE_DISK=at("share"),
-                                                   SHARE_USER=NAME, SHARE_PASSWORD=PASSWORD)).returncode
+            env = dict(os.environ, XSMB=xsmb, SHARE_PORT=str(port), SHARE_DISK=at("share"), SHARE_USER=NAME, SHARE_PASSWORD=PASSWORD)
+            return subprocess.run([test], env=env).returncode or subprocess.run(
+                [test, "--gtest_filter=Shares.ARealOneGoneIsSaid"], env=dict(env, SHARE_SERVER=str(p.pid))).returncode
         finally:
             try:
                 os.killpg(p.pid, signal.SIGTERM)      # (a session of its own: only what it started)

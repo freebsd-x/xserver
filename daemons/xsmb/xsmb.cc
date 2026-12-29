@@ -31,11 +31,17 @@ constexpr int kSock = 0;
 constexpr size_t kPiece = 1 << 20;
 constexpr int kDeep = 64;
 
+// Samba's library asked for the password again: its connection has gone, and it's making another.
+// In the sandbox it can't, and says EACCES (as of a folder that isn't to be read).
+bool g_lost = false;
+
 // The connection has gone (in the sandbox no other can be made): said as one thing.
 int why(int e) {
+    if (g_lost) return ENOTCONN;
     switch (e) {
     case 0: return EIO;                                          // (it failed without saying why)
-    case ENOTCAPABLE: case ECAPMODE: case EPIPE: case ECONNRESET: case ECONNABORTED: case ESHUTDOWN: case EBADF: return ENOTCONN;
+    case ENOTCAPABLE: case ECAPMODE: case EPIPE: case ECONNRESET: case ECONNABORTED: case ESHUTDOWN: case EBADF:
+    case ETIMEDOUT: return ENOTCONN;                              // (asleep; the library has given it up too)
     default: return e;
     }
 }
@@ -59,7 +65,7 @@ void put(char* to, int room, const std::string& s) {
 // (libsmbclient asks for the password as it connects, and so only before the sandbox.)
 const shares::SignIn* g_who = nullptr;
 void who(SMBCCTX*, const char*, const char*, char* group, int group_room, char* user, int user_room, char* pw, int pw_room) {
-    if (!g_who) return;
+    if (!g_who) { g_lost = true; return; }
     const size_t at = g_who->user.find('\\');
     if (at != std::string::npos) put(group, group_room, g_who->user.substr(0, at));
     put(user, user_room, g_who->user.empty() ? "guest" : g_who->user.substr(at == std::string::npos ? 0 : at + 1));

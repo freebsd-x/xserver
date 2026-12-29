@@ -7,6 +7,7 @@
 #include "shared/protocol.h"
 #include "xserver/share_names.h"
 
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -259,6 +260,19 @@ TEST_F(Shares, FoldersMadeAndDeleted) {
     const auto o = mediaops::remove({root + "/old"}, fileops::Hooks{});
     EXPECT_EQ(1u, o.done) << fileops::errorText(o.error);
     EXPECT_FALSE(fs::exists(there + "/old"));
+}
+
+// The real server gone in the middle (real_share.py runs this one last, by itself).
+TEST_F(Shares, ARealOneGoneIsSaid) {
+    const int server = std::atoi(said("SHARE_SERVER").c_str());
+    if (server <= 1) GTEST_SKIP();
+    write(there + "/a.txt", "a");
+    open();
+    EXPECT_EQ(Names{"a.txt"}, names(root));
+    ASSERT_EQ(0, ::killpg(server, SIGKILL));
+    std::vector<fileops::Entry> got;
+    EXPECT_EQ(ENOTCONN, mediaops::list(root, got, true));
+    EXPECT_EQ(ENOTCONN, mediaops::list(root, got, true));       // (and not that it isn't allowed)
 }
 
 TEST_F(Shares, ALostConnectionIsSaid) {
