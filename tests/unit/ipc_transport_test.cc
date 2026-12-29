@@ -226,7 +226,7 @@ TEST(IpcTransportTest, WhatsTypedWaitsForABusyWindow) {
     const auto put = [&](InputEventType type, int x, int y) {
         InputMessage m{};
         m.type_ = type, m.value_a_ = x, m.value_b_ = y;
-        return a.sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, type == InputEventType::MouseMove);
+        return a.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, type == InputEventType::MouseMove);
     };
     for (int i = 1; i <= 20000; ++i) ASSERT_TRUE(put(InputEventType::MouseMove, i, 0));
     ASSERT_TRUE(a.hasUnsent());

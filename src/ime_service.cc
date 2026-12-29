@@ -204,7 +204,7 @@ static void ensureTable() noexcept {
 
 static void sendText(IpcSocket& to, shared::InputEventType type, const std::string& utf8, std::size_t replace = 0) noexcept {
     for (const auto& m : shared::imeMessages(type, utf8, static_cast<uint32_t>(replace)))
-        (void)to.sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});   // (in turn with the keys)
+        (void)to.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});   // (in turn with the keys)
 }
 
 void ImeService::sendPreedit(const std::string& preedit) noexcept {

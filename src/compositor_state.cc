@@ -161,7 +161,7 @@ void sendReleases() {
         m.surface_id_ = rel.surface;
         m.status_ = RenderMessageStatus::BufferReleased;
         m.buffer_index_ = rel.index;
-        (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+        (void)it->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
     }
 }
 
@@ -396,7 +396,7 @@ void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
         RenderMessage bye{};
         bye.surface_id_ = id;
         bye.status_ = RenderMessageStatus::SurfaceClosed;
-        (void)tab->sendMessage({reinterpret_cast<const uint8_t*>(&bye), sizeof(bye)});
+        (void)tab->sendSurely({reinterpret_cast<const uint8_t*>(&bye), sizeof(bye)});
         window_stack.removeWindow(id);
         if (g_focus_before_grab == id) g_focus_before_grab = 0;
         if (focused_surface == id) focused_surface = 999;
@@ -435,7 +435,7 @@ void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept {
     cfg.status_ = RenderMessageStatus::ConfigureRequest;
     cfg.width_ = static_cast<uint32_t>(size->width_);
     cfg.height_ = static_cast<uint32_t>(size->height_);
-    (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+    (void)to->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     tellSeen(new_id, true);
 }
 
@@ -447,7 +447,7 @@ void tellSeen(uint32_t surface_id, bool seen) noexcept {
     m.surface_id_ = surface_id;
     m.status_ = RenderMessageStatus::Visibility;
     m.width_ = seen ? 1u : 0u;
-    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
     g_told_seen[surface_id] = seen;
 }
 

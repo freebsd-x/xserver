@@ -724,7 +724,7 @@ int main(int argc, char** argv) {
             .width_      = static_cast<uint32_t>(size->width_),
             .height_     = static_cast<uint32_t>(size->height_)
         };
-        (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        (void)g_surface_clients[new_id]->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
         const auto asked = std::chrono::steady_clock::now();
         swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id, asked, placed = std::move(placed)] {
             if (g_surface_clients.contains(new_id) && window_stack.takePlaceOf(new_id, old_id)) {
@@ -764,7 +764,7 @@ int main(int argc, char** argv) {
             .width_      = static_cast<uint32_t>(size->width_),
             .height_     = static_cast<uint32_t>(size->height_)
         };
-        (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        (void)g_surface_clients[new_id]->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
         tellSeen(new_id, true);
         swapWhenDrawn(new_id, old_id, size->width_, size->height_, [old_id, new_id, shown = std::move(shown)] {
             if (!g_surface_clients.contains(new_id) || !window_stack.showTabInPlaceOf(new_id, old_id)) {
@@ -801,7 +801,7 @@ int main(int argc, char** argv) {
             cfg.height_ = told.height;
             cfg.geom_x_ = static_cast<int32_t>(shared::kScales);
             cfg.damage_x_ = scale;
-            (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+            (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
         }
         g_scene_dirty = true;
     });
@@ -992,7 +992,7 @@ int main(int argc, char** argv) {
             RenderMessage close_msg{};
             close_msg.surface_id_ = sid;
             close_msg.status_ = RenderMessageStatus::SurfaceClosed;
-            (void)g_surface_clients[sid]->sendMessage(
+            (void)g_surface_clients[sid]->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
             window_stack.removeWindow(sid);
             if (focused_surface == sid) focused_surface = 999;
@@ -1786,7 +1786,7 @@ int main(int argc, char** argv) {
                 for (const auto& gmsg : gmsgs) {
                     // Forward to focused client (same routing as KeyPress)
                     if (focused_surface != 0 && g_surface_clients.contains(focused_surface)) {
-                        (void)g_surface_clients[focused_surface]->sendMessage(
+                        (void)g_surface_clients[focused_surface]->sendSurely(
                             {reinterpret_cast<const uint8_t*>(&gmsg), sizeof(gmsg)});
                     }
                 }

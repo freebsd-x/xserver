@@ -529,7 +529,7 @@ void assistantListen() {
 // To a window that's too busy to read, too: what's typed and clicked waits for it. (A mouse's
 // moves alone fill its queue in seconds, and what came after them was lost.)
 static void sendInput(const IpcSocket& to, const shared::InputMessage& m) noexcept {
-    (void)to.sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, m.type_ == InputEventType::MouseMove);
+    (void)to.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, m.type_ == InputEventType::MouseMove);
 }
 
 void handleInput(CompositorContext& c, shared::InputMessage& msg) {

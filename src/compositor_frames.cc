@@ -223,7 +223,7 @@ void dropDesktopLifts() {
     shared::XBusMessage m{};
     m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::DesktopLift);
     std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
-    (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 static void followDesktopFocus() {
     static uint32_t last = 0;
@@ -260,7 +260,7 @@ static void followFullscreen(DrmDevice* drm) {
             m.opcode_ = static_cast<uint32_t>(shared::ShellOpcode::FullscreenChanged);
             std::strncpy(m.service_name_, "com.freebsdx.Shell", sizeof(m.service_name_) - 1);
             std::memcpy(m.payload_, &r, sizeof(r));
-            (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+            (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         };
         for (const uint32_t id : now) if (!told.contains(id)) tell(id, true);
         for (const uint32_t id : told) if (!now.contains(id)) tell(id, false);
@@ -361,7 +361,7 @@ void renderTick(CompositorContext& c) {
         cfg.status_ = RenderMessageStatus::ConfigureRequest;
         cfg.width_ = told.width;
         cfg.height_ = told.height;
-        (void)client->second->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+        (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     }
     {   // FBX_MOTION_SLOW=N (headless only): N times slower, so a picture can be taken mid-way.
         static const float slow = [] {
@@ -515,7 +515,7 @@ void renderTick(CompositorContext& c) {
             release.value_b_ = 0;
             release.char_value_ = 0;
             const auto send = [](const std::shared_ptr<IpcSocket>& to, const shared::InputMessage& m) {
-                (void)to->sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+                (void)to->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
             };
             if (LockService::isLocked()) {
                 if (auto ls = LockService::lockscreenClient()) {

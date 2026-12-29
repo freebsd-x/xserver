@@ -567,7 +567,7 @@ void BroadcastThemeChanged() {
     };
     std::span<const uint8_t> payload_span(reinterpret_cast<const uint8_t*>(&theme_msg), sizeof(theme_msg));
     for (auto it = g_active_clients.begin(); it != g_active_clients.end();) {
-        if (auto client = it->lock()) { (void)client->sendMessage(payload_span); ++it; }
+        if (auto client = it->lock()) { (void)client->sendSurely(payload_span); ++it; }
         else it = g_active_clients.erase(it);
     }
 }

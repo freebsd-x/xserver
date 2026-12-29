@@ -163,7 +163,7 @@ bool IpcSocket::flushLocked() const noexcept {
     return true;
 }
 
-bool IpcSocket::sendInput(std::span<const uint8_t> data, bool latest) const noexcept {
+bool IpcSocket::sendSurely(std::span<const uint8_t> data, bool latest) const noexcept {
     constexpr size_t kMost = 4096;
     if (data.empty()) return false;
     const auto sent = sendMessage(data);
