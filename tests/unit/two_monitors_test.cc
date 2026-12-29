@@ -134,8 +134,10 @@ protected:
     void plugged(bool in) {
         sim_plug('B', in ? tv.data() : nullptr, in ? tv.size() : 0, SIM_MON_OK);
         const unsigned told = xdrm_test_hotplugs();
-        xdrm_test_advance(2'100'000'000);
-        xdrm_test_work();
+        for (int look = 0; look < (in ? 1 : 2); look++) {   // (gone on two looks, not one)
+            xdrm_test_advance(2'100'000'000);
+            xdrm_test_work();
+        }
         ASSERT_EQ(told + 1, xdrm_test_hotplugs());
         ASSERT_TRUE(drm->rescan());
         ASSERT_TRUE(drm->forceEnableDisplay());
