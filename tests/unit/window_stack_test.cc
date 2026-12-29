@@ -1323,6 +1323,33 @@ TEST(WindowStackOutside, WithItsOwnFrameHasNoTitleBarOfOurs) {
     EXPECT_FLOAT_EQ(y + 50, only(ws, 1).target_position_.y_);
 }
 
+TEST(WindowStackOutside, IsToldWhereItIsForItsMenus) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    EXPECT_TRUE(ws.takePlacesToTell().empty());               // (another kind of window: no need)
+    ws.setAsks(1);
+    draws(ws, 1, 700, 500, 12);
+    auto p = ws.takePlacesToTell();
+    ASSERT_EQ(1u, p.size());
+    EXPECT_EQ(std::lround(only(ws, 1).target_position_.x_), p[0].at[0]);
+    EXPECT_EQ(1920, p[0].at[4]);
+    EXPECT_LT(p[0].at[5], 1080);                              // not under the taskbar
+    EXPECT_TRUE(ws.takePlacesToTell().empty());               // once
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    p = ws.takePlacesToTell();
+    ASSERT_EQ(1u, p.size());
+    EXPECT_EQ((std::array<int32_t, 6>{0, 0, 0, 0, 1920, 1080}), p[0].at);
+}
+
+TEST(WindowStackOutside, AMenuGivenAnotherPlaceIsStillOneMenu) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.addSubsurface(2, 1, 10, 10);
+    ws.addSubsurface(2, 1, 30, 40);
+    EXPECT_EQ(2u, ws.getWindows().size());
+    EXPECT_FLOAT_EQ(40, only(ws, 2).sub_y_);
+}
+
 TEST(WindowStackMinimize, ComesBackWhenRaisedAndGoesToTheEndOfTheList) {
     fbx::xserver::WindowStack ws;
     for (uint32_t id : {1u, 2u, 3u}) ws.addWindow(id, VK_NULL_HANDLE, 800, 600);

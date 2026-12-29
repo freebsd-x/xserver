@@ -454,13 +454,32 @@ static void sendInput(const IpcSocket& to, const shared::InputMessage& m) noexce
 static uint32_t g_pointer_over = 0;   // the window that hears where the pointer is
 // The bridge has many windows on one connection, so it has to be told which one the
 // pointer is over. Apps have the one and need no telling.
-static void tellPointerOver(uint32_t client_of, uint32_t surface) noexcept {
+static void tellBridge(InputEventType what, uint32_t client_of, uint32_t surface) noexcept {
     const auto it = g_surface_clients.find(client_of);
     if (it == g_surface_clients.end() || !it->second || !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) return;
     shared::InputMessage over{};
-    over.type_ = InputEventType::PointerSurface;
+    over.type_ = what;
     over.value_a_ = static_cast<int32_t>(surface);
     sendInput(*it->second, over);
+}
+
+static void tellPointerOver(uint32_t client_of, uint32_t surface) noexcept { tellBridge(InputEventType::PointerSurface, client_of, surface); }
+// (With two of its windows open, what was typed after Alt+Tab went to the one clicked last,
+// and to none once that was closed.)
+void tellKeyboardOver() noexcept {
+    static uint32_t with = 0;
+    if (focused_surface == with) return;
+    tellBridge(InputEventType::KeyboardSurface, with, 0);
+    with = focused_surface;
+    tellBridge(InputEventType::KeyboardSurface, with, with);
+}
+
+// The person's last press or Enter, unless something else was typed since: what comes to the
+// front within a few seconds is what they opened, and takes nobody's typing.
+static std::chrono::steady_clock::time_point g_opened_something{};
+static bool justOpenedSomething() noexcept {
+    return g_opened_something.time_since_epoch().count() != 0 &&
+           std::chrono::steady_clock::now() - g_opened_something < std::chrono::seconds(10);
 }
 
 // A program moves or sizes its window by the title bar or the edge it draws: from here on
@@ -484,6 +503,12 @@ void windowAsked(uint32_t id, shared::WindowAsk what) noexcept {
         case shared::WindowAsk::Move:       if (takePointerFor(id)) window_stack.startDrag(id, {cursor_x, cursor_y}); break;
         case shared::WindowAsk::OwnFrame:   window_stack.setOwnFrame(id, true);   break;
         case shared::WindowAsk::OurFrame:   window_stack.setOwnFrame(id, false);  break;
+        case shared::WindowAsk::Front:
+            if (!justOpenedSomething() || LockService::isLocked()) break;
+            focused_surface = id;
+            window_stack.raiseToFocus(id);
+            RebuildAndBroadcastWindowList(&window_stack);
+            break;
     }
     g_scene_dirty = true;
 }
@@ -594,6 +619,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     const bool woke = IdleService::noteInput(why);
     if (msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0) super_woke = woke && SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_));
     if (woke) return;   // it woke a dark screen, no more
+    if (msg.value_b_ != 0 && msg.type_ == InputEventType::MouseButton) g_opened_something = std::chrono::steady_clock::now();
+    if (msg.value_b_ != 0 && msg.type_ == InputEventType::KeyPress && !SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_))) {
+        const bool enter = msg.value_a_ == 28 || msg.value_a_ == 96;   // KEY_ENTER, KEY_KPENTER
+        g_opened_something = enter ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    }
     if (msg.type_ == InputEventType::LauncherToggle && super_woke) return;
     if (msg.type_ == InputEventType::KeyPress)
         g_key_repeat.note(msg, fbx::xserver::KeyRepeat::Clock::now());
@@ -1198,6 +1228,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             }
         }
         if (g_surface_clients.contains(focused_surface)) {
+            tellKeyboardOver();
             auto& focused_client = g_surface_clients[focused_surface];
             // A press in the window ends the syllable being typed there. (A finger on the
             // on-screen keyboard over it doesn't: that's typing it.)

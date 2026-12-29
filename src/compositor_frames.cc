@@ -362,6 +362,18 @@ void renderTick(CompositorContext& c) {
         cfg.stride_ = told.is;
         (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     }
+    for (const auto& p : window_stack.takePlacesToTell()) {   // (for where their menus have room)
+        const auto client = g_surface_clients.find(p.surface_id);
+        if (client == g_surface_clients.end()) continue;
+        RenderMessage at{};
+        at.surface_id_ = p.surface_id;
+        at.status_ = RenderMessageStatus::WindowAt;
+        at.damage_x_ = static_cast<float>(p.at[0]);
+        at.damage_y_ = static_cast<float>(p.at[1]);
+        at.geom_x_ = p.at[2]; at.geom_y_ = p.at[3]; at.geom_w_ = p.at[4]; at.geom_h_ = p.at[5];
+        (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&at), sizeof(at)});
+    }
+    tellKeyboardOver();
     {   // FBX_MOTION_SLOW=N (headless only): N times slower, so a picture can be taken mid-way.
         static const float slow = [] {
             const char* v = std::getenv("FBX_MOTION_SLOW");

@@ -5,6 +5,7 @@
 #include "xserver/window_place.h"
 #include "xserver/window_snap.h"
 #include "shared/protocol.h"
+#include <array>
 #include <chrono>
 #include <functional>
 #include <cmath>
@@ -174,6 +175,7 @@ struct Window {
     bool     asks_{false};
     std::optional<xkit::Size> ask_;
     uint32_t told_is_{0};
+    std::array<int32_t, 6> told_at_place_{};   // (takePlacesToTell)
     // Its client draws its whole frame (title bar, edges, shadow): we draw none.
     bool     own_frame_{false};
 
@@ -669,7 +671,16 @@ public:
 
     // Add a wl_subsurface. The subsurface is rendered on top of its parent at
     // (parent.position + sub_x, parent.position + sub_y) — resolved each frame.
+    // One that's there already is only moved (a menu given another place while it's open).
     void addSubsurface(uint32_t id, uint32_t parent_id, float sub_x, float sub_y) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == id && w.is_subsurface_) {
+                    w.parent_id_ = parent_id;
+                    w.sub_x_ = sub_x;
+                    w.sub_y_ = sub_y;
+                    return;
+                }
         auto& ws = workspaces_[active_workspace_];
         ws.windows_.push_back({
             .surface_id_      = id,
@@ -1336,6 +1347,24 @@ public:
                 w.told_at_ = now;
                 out.push_back({w.surface_id_, width, height});
             }
+        return out;
+    }
+
+    // Where windows whose clients place their own menus are now (protocol.h's WindowAt), if
+    // that isn't what they were last told: x, y, and what of the screen there's room in.
+    struct Place { uint32_t surface_id; std::array<int32_t, 6> at; };
+    [[nodiscard]] std::vector<Place> takePlacesToTell() noexcept {
+        std::vector<Place> out;
+        for (auto& w : workspaces_[active_workspace_].windows_) {
+            if (!w.asks_ || w.is_dragging_ || w.is_resizing_ || w.is_minimized_) continue;
+            shared::snaps::Rect a = areaOf(w.surface_id_);
+            if (w.is_fullscreen_) a.h = w.output_idx_ < outputs_.size() ? outputs_[w.output_idx_].height_ : screen_h_;
+            const auto px = [](float v) { return static_cast<int32_t>(std::lround(v)); };
+            const std::array<int32_t, 6> at{px(w.target_position_.x_), px(w.target_position_.y_), px(a.x), px(a.y), px(a.w), px(a.h)};
+            if (at == w.told_at_place_) continue;
+            w.told_at_place_ = at;
+            out.push_back({w.surface_id_, at});
+        }
         return out;
     }
 
