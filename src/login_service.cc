@@ -17,6 +17,7 @@
 #include <sys/sysctl.h>
 #include "xserver/config_service.h"
 #include "shared/event_log.h"
+#include "shared/personal_data.h"
 #include <security/pam_appl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -160,7 +161,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
         pg.total_ = total;
         pg.valid_ = 1;
         std::strncpy(pg.username_,     users[i].username.c_str(), sizeof(pg.username_) - 1);
-        std::strncpy(pg.display_name_, users[i].display.c_str(),  sizeof(pg.display_name_) - 1);
+        shared::personal::put(pg.display_name_, users[i].display);   // (whole letters)
         pg.signed_in_ = std::ranges::find(signed_in, users[i].username) != signed_in.end() ? 1 : 0;
         std::memcpy(resp.payload_, &pg, sizeof(pg));
         (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});

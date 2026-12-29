@@ -7,6 +7,7 @@
 #include "xserver/user_files.h"
 #include "xserver/xbus_reply.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <chrono>
@@ -81,7 +82,7 @@ void FileSyncService::handleMessage(const shared::XBusMessage& msg,
         Syncthing st = loadSyncthing();
         auto pg = makePage<shared::FileSyncPage>(readPage(msg), st.folders,
             [&st](shared::FileSyncEntry& e, const extras::SyncFolder& f) {
-                std::strncpy(e.name_, f.label.c_str(), sizeof(e.name_) - 1);
+                shared::personal::put(e.name_, f.label);
                 std::strncpy(e.path_, f.path.c_str(), sizeof(e.path_) - 1);
                 std::string status = extras::safeFolderId(f.id) ? restGet(st, "/rest/db/status?folder=" + f.id) : "";
                 extras::folderState(status, f.paused, e.state_, e.progress_);

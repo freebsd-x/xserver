@@ -13,6 +13,7 @@
 #include "xserver/user_files.h"
 #include "xserver/xbus_reply.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <atomic>
@@ -357,7 +358,7 @@ void BackupService::handleMessage(const shared::XBusMessage& msg,
             std::string id = desktop::jobId(j);
             pg.valid_    = 1;
             pg.has_more_ = page + 1 < jobs.size() ? 1u : 0u;
-            std::strncpy(pg.name_, j.name.c_str(), sizeof(pg.name_) - 1);
+            shared::personal::put(pg.name_, j.name);
             std::strncpy(pg.id_, id.c_str(), sizeof(pg.id_) - 1);
             std::strncpy(pg.last_run_, ConfigService::get("backup." + id + ".last").c_str(), sizeof(pg.last_run_) - 1);
             std::strncpy(pg.next_run_, "Manual", sizeof(pg.next_run_) - 1);
