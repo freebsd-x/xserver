@@ -20,6 +20,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstring>
+#include <strings.h>
 #include <ctime>
 #include <filesystem>
 #include <chrono>
@@ -605,8 +606,15 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
         auto apps = installedApps();
         const InstalledApp* a = findApp(apps, name_buf);
         auto limits = applimit::parseMap(ConfigService::get(kLimitsKey));
-        // (An app that's gone is in the list by its identifier, and its limit can go too.)
-        const std::string id = a ? a->id : !set && limits.contains(name_buf) ? name_buf : "";
+        // An app that's gone is in the list by its identifier, and its limit can go too. So is one
+        // of FreeBSD's own (Firefox): it can have a limit once it has been used today.
+        std::string id = a ? a->id : !set && limits.contains(name_buf) ? name_buf : "";
+        if (set && !a) {
+            std::lock_guard lk(g_limit_mu);
+            syncDay(applimit::dayKey(std::time(nullptr)));
+            for (const auto& [used, secs] : g_usage)
+                if (::strcasecmp(used.c_str(), name_buf) == 0) id = used;
+        }
         bool ok = !id.empty() && (!set || (minutes >= 1 && minutes <= 24 * 60));
         if (ok) {
             if (set) limits[id] = minutes;
@@ -625,7 +633,7 @@ void AppTimeLimitService::handleMessage(const shared::XBusMessage& msg,
         if (!ok) {
             LOG_WARN("AppTimeLimit: can't {} limit for '{}'", set ? "set" : "remove", name_buf);
             tellUser("Screen Time", set ? "No limit is set" : "The limit wasn't removed",
-                     !a ? Words("There's no app called {0}.", name_buf) : set ? Words("It needs the name of an app, and 1 to 1440 minutes.") : Words("It isn't in the list any more."));
+                     !a && id.empty() ? Words("There's no app called {0}.", name_buf) : set ? Words("It needs the name of an app, and 1 to 1440 minutes.") : Words("It isn't in the list any more."));
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::LimitsChanged), nullptr);

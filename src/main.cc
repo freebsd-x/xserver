@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "shared/app_data.h"
+#include "xserver/security_context_service.h"
 #include "xserver/aside.h"
 #include "shared/personal_data.h"
 #include "xkit/translator.h"
@@ -1144,7 +1145,7 @@ int main(int argc, char** argv) {
         // Close every window of the app, as Super+Q / the title-bar close does.
         std::vector<uint32_t> ids;
         for (const auto& [sid, c] : g_surface_clients)
-            if (sid != 999 && sid != 998 && c && c->appId() == app_id) ids.push_back(sid);
+            if (sid != 999 && sid != 998 && c && SecurityContextService::GetAppId(*c, sid) == app_id) ids.push_back(sid);
         for (uint32_t sid : ids) {
             RenderMessage close_msg{};
             close_msg.surface_id_ = sid;
@@ -1873,8 +1874,8 @@ int main(int argc, char** argv) {
         // shell or lock screen, and not while locked).
         if (!LockService::isLocked() && focused_surface != 999u && focused_surface != 998u) {
             auto it = g_surface_clients.find(focused_surface);
-            if (it != g_surface_clients.end() && it->second && !it->second->appId().empty())
-                AppTimeLimitService::tick(it->second->appId(), 10);
+            if (it != g_surface_clients.end() && it->second)
+                AppTimeLimitService::tick(SecurityContextService::GetAppId(*it->second, focused_surface), 10);
         }
     });
 

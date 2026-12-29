@@ -12,6 +12,7 @@
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
 #include "xserver/airplane_mode_service.h"
+#include "xserver/security_context_service.h"
 #include "xserver/font_manager_service.h"
 #include "xserver/refused.h"
 #include "xserver/ipc_socket.h"
@@ -3608,6 +3609,51 @@ TEST_F(ServiceRoundtrip, LoginItemsAreRealAutostartEntries) {
     EXPECT_FALSE(std::filesystem::exists(entry));
     EXPECT_EQ(list(0, 0x4c100006).enabled_, 0u);
     setUserAppsDir(nullptr);
+}
+
+// Every Wayland app comes through the bridge: whose a window is, is said for that window, by the
+// bridge alone; and such an app has its time counted and may have a limit.
+TEST_F(ServiceRoundtrip, AWaylandAppHasItsOwnTimeAndLimit) {
+    auto bridge = makePipe(), other = makePipe();
+    const auto say = [](Pipe& from, uint32_t surface, const char* app) {
+        SecurityContextInfo i{};
+        i.surface_id_ = surface;
+        std::strncpy(i.app_id_, app, sizeof(i.app_id_) - 1);
+        SecurityContextService::ProcessMessage(from.svc, makeReq("com.freebsdx.SecurityContext", static_cast<uint32_t>(SecurityContextOpcode::SetContext), 0x53300001, &i, sizeof(i)));
+    };
+    const auto whose = [](const Pipe& of, uint32_t surface) { return SecurityContextService::GetAppId(*of.svc, surface); };
+    say(bridge, 601, "firefox");
+    say(bridge, 602, "a;b=c|d");
+    EXPECT_EQ(whose(bridge, 601), "firefox");
+    EXPECT_EQ(whose(bridge, 602), "a_b_c_d");
+    EXPECT_EQ(whose(bridge, 603), "");
+    say(other, 601, "calculator");
+    EXPECT_EQ(whose(bridge, 601), "firefox") << "another app named it";
+    say(other, 0, "com.freebsdx.notes");
+    EXPECT_EQ(whose(other, 601), "com.freebsdx.notes");
+
+    std::vector<std::string> notes;
+    AppTimeLimitService::init([&](const std::string&, const std::string& m) { notes.push_back(m); }, [](const std::string&) {});
+    const auto limit = [&](const char* app) {
+        AppTimeLimitSetRequest r{};
+        std::strncpy(r.app_name_, app, sizeof(r.app_name_) - 1);
+        r.limit_minutes_ = 1;
+        AppTimeLimitService::handleMessage(makeReq("com.freebsdx.AppTimeLimit", static_cast<uint32_t>(AppTimeLimitOpcode::SetLimit), 0x53300002, &r, sizeof(r)), other.svc);
+    };
+    limit("Gimp");                                            // (never used: no such app)
+    AppTimeLimitService::tick("gimp", 120);
+    EXPECT_TRUE(notes.empty());
+    AppTimeLimitService::tick(whose(bridge, 601), 50);
+    limit("Firefox");
+    EXPECT_TRUE(notes.empty());
+    AppTimeLimitService::tick(whose(bridge, 601), 10);
+    EXPECT_EQ(notes.size(), 1u);
+    AppTimeLimitService::init({}, {});
+
+    SecurityContextService::OnSurfaceClosed(601);
+    EXPECT_EQ(whose(bridge, 601), "");
+    SecurityContextService::OnClientDisconnected(bridge.svc);
+    EXPECT_EQ(whose(bridge, 602), "");
 }
 
 TEST_F(ServiceRoundtrip, AppTimeLimitTracksUsageAndNotifiesOnceAtTheLimit) {

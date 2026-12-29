@@ -30,8 +30,10 @@ void SecurityContextService::ProcessMessage(
                       << " engine=" << info.sandbox_engine_ << "\n";
         } else {
             // Per-surface identity (Wayland bridge client)
+            if (const auto at = surface_contexts_.find(info.surface_id_); at != surface_contexts_.end())
+                if (const auto owner = at->second.owner.lock(); owner && owner != client) return;
             surface_contexts_[info.surface_id_] = {
-                info.app_id_, info.sandbox_engine_, info.instance_id_};
+                info.app_id_, info.sandbox_engine_, info.instance_id_, client};
             std::cout << "[SecurityContext] Surface " << info.surface_id_
                       << " identity: app_id=" << info.app_id_
                       << " engine=" << info.sandbox_engine_ << "\n";
@@ -75,16 +77,20 @@ void SecurityContextService::ProcessMessage(
 
 std::string SecurityContextService::GetAppId(
         const IpcSocket& socket, uint32_t surface_id) noexcept {
-    if (surface_id != 0) {
-        auto it = surface_contexts_.find(surface_id);
-        if (it != surface_contexts_.end() && !it->second.app_id.empty())
-            return it->second.app_id;
-    }
-    return socket.appId();
+    std::string id = socket.appId();
+    if (const auto it = surface_contexts_.find(surface_id); surface_id != 0 && it != surface_contexts_.end() && !it->second.app_id.empty())
+        if (it->second.owner.lock().get() == &socket) id = it->second.app_id;
+    for (char& c : id)
+        if (c == ';' || c == '=' || c == '|') c = '_';
+    return id;
 }
 
 void SecurityContextService::OnSurfaceClosed(uint32_t surface_id) noexcept {
     surface_contexts_.erase(surface_id);
+}
+
+void SecurityContextService::OnClientDisconnected(const std::shared_ptr<IpcSocket>& client) noexcept {
+    std::erase_if(surface_contexts_, [&](const auto& c) { const auto owner = c.second.owner.lock(); return !owner || owner == client; });
 }
 
 } // namespace fbx::xserver

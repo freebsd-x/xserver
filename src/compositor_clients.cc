@@ -1,6 +1,7 @@
 // The compositor: clients connecting on the XBus socket. Moved out of main() (review #8);
 // compositor_loop.h says how the parts fit together.
 
+#include "xserver/security_context_service.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
 #include <sys/types.h>
@@ -189,6 +190,7 @@ void acceptClient(CompositorContext& c) {
                 }
                 for (const uint32_t id : to_remove) windowLeft(id);
                 AccessibilityService::OnClientDisconnected(c_sock);
+                SecurityContextService::OnClientDisconnected(c_sock);
                 if (std::ranges::find(to_remove, 999u) != to_remove.end()) {
                     // The shell: its popups are gone, and the keys go back to the window.
                     shellregion::set({});
@@ -622,6 +624,7 @@ void acceptClient(CompositorContext& c) {
                     for (const uint32_t id : gone) {
                         windowLeft(id);
                         AccessibilityService::surfaceGone(id);
+                        SecurityContextService::OnSurfaceClosed(id);
                     }
                     RebuildAndBroadcastWindowList(&window_stack);
                 }
