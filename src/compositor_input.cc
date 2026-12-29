@@ -183,9 +183,21 @@ static void sayPointerHeld(uint32_t surface, bool on) {
     (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
+// The window a surface is in: a Wayland program draws some in parts, and a part is what's
+// pointed at.
+static uint32_t windowOf(uint32_t surface) noexcept {
+    for (int deep = 0; deep < 8; ++deep) {
+        const auto& all = window_stack.getWindows();
+        const auto w = std::ranges::find(all, surface, &Window::surface_id_);
+        if (w == all.end() || !w->is_subsurface_ || !w->parent_id_) break;
+        surface = w->parent_id_;
+    }
+    return surface;
+}
+
 // Only the window in use can, with nothing of the desktop's over it.
 static bool mayHoldPointer(uint32_t surface) {
-    return focused_surface == surface && surface != 999u && surface != 998u && surface != shared::kDesktopSurfaceId &&
+    return windowOf(focused_surface) == windowOf(surface) && surface != 999u && surface != 998u && surface != shared::kDesktopSurfaceId &&
            g_surface_clients.contains(surface) && !LockService::isLocked() && !LoginService::isGreeterActive() && !shellPopupOpen();
 }
 
@@ -197,7 +209,7 @@ void holdPointer(uint32_t surface, bool on) noexcept {
         return;
     }
     // (Not in the middle of a drag, nor while the pointer's somewhere else.)
-    if (!mayHoldPointer(surface) || GetDnDState().active || window_stack.isDragging() || pointerTarget({cursor_x, cursor_y}) != std::optional<uint32_t>(surface)) {
+    if (!mayHoldPointer(surface) || GetDnDState().active || window_stack.isDragging() || windowOf(pointerTarget({cursor_x, cursor_y}).value_or(999u)) != windowOf(surface)) {
         sayPointerHeld(surface, false);
         return;
     }

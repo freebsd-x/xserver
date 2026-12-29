@@ -483,7 +483,6 @@ UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept {
 // ─── Dispatcher statics ───────────────────────────────────────────────────────
 
 XBusDispatcher::SessionEndCallback  XBusDispatcher::session_end_cb_  = nullptr;
-XBusDispatcher::CursorLockCallback  XBusDispatcher::cursor_lock_cb_  = nullptr;
 XBusDispatcher::CursorShapeCallback XBusDispatcher::cursor_shape_cb_ = nullptr;
 XBusDispatcher::RedrawCallback      XBusDispatcher::redraw_cb_       = nullptr;
 XBusDispatcher::RaiseCallback       XBusDispatcher::raise_cb_        = nullptr;
@@ -1187,11 +1186,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         HeadlessService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Input") == 0) {
-        if (msg->opcode_ == 0x01 || msg->opcode_ == 0x02) {
-            // Pointer lock/unlock request from the Wayland bridge
-            bool locked = (msg->opcode_ == 0x01);
-            if (cursor_lock_cb_) cursor_lock_cb_(locked);
-        } else if (msg->opcode_ == 0x03) {
+        // (1 and 2 hid the pointer everywhere, for any app that asked, till it said otherwise:
+        // it's held for a window now, ShellOpcode::PointerHold.)
+        if (msg->opcode_ == 0x03) {
             // Cursor shape change request (wp_cursor_shape_v1)
             uint32_t shape = 0;
             std::memcpy(&shape, msg->payload_, sizeof(shape));

@@ -1292,13 +1292,6 @@ int main(int argc, char** argv) {
 
     DrmDevice* drm_ptr = drm.get();
 
-    // Pointer lock callback: called by XBusDispatcher when the Wayland bridge
-    // sends com.freebsdx.Input/LockPointer or UnlockPointer.
-    XBusDispatcher::OnCursorLock([drm_ptr](bool locked) {
-        if (!drm_ptr) return;
-        if (locked) drm_ptr->hideCursorAll();
-        else        drm_ptr->showCursorAll();
-    });
     // Server-side scene changes (e.g. wallpaper reload) request a recomposite.
     XBusDispatcher::OnRedraw([]() { g_scene_dirty = true; });
     XBusDispatcher::OnCursorShape([drm_ptr](const std::shared_ptr<IpcSocket>& client, uint32_t shape) {

@@ -92,7 +92,6 @@ class WindowStack;
 
 class XBusDispatcher {
 public:
-    using CursorLockCallback    = std::function<void(bool locked)>;
     // (Who asked: only the app under the pointer may set it.)
     using CursorShapeCallback   = std::function<void(const std::shared_ptr<IpcSocket>& client, uint32_t shape)>;
     using RaiseCallback         = std::function<void(uint32_t surface_id)>;
@@ -103,7 +102,6 @@ public:
     static void OnSessionEnd(SessionEndCallback cb)    { session_end_cb_   = std::move(cb); }
     // The desktop ends, or starts again. (From any thread: it only stops the loop.)
     static void endSession(bool restart) { if (session_end_cb_) session_end_cb_(restart); }
-    static void OnCursorLock(CursorLockCallback cb)    { cursor_lock_cb_   = std::move(cb); }
     static void OnCursorShape(CursorShapeCallback cb)  { cursor_shape_cb_  = std::move(cb); }
     static void OnRaise(RaiseCallback cb)              { raise_cb_         = std::move(cb); }
     using AskToCloseCallback    = std::function<shared::DesktopCloseReply(bool begin)>;
@@ -123,7 +121,6 @@ public:
 
 private:
     static SessionEndCallback  session_end_cb_;
-    static CursorLockCallback  cursor_lock_cb_;
     static CursorShapeCallback cursor_shape_cb_;
     static RaiseCallback       raise_cb_;
     static WindowCallback      window_cb_;
