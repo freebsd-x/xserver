@@ -1849,6 +1849,21 @@ public:
                 if (w.surface_id_ == surface_id && !w.is_subsurface_ && !w.is_shell_ && !w.is_minimized_) w.target_opacity_ = 1.0f;
     }
 
+    // A new tab that stays behind `old_id`: its place, size and state, and not shown till
+    // it's asked for. The size it now has; nothing if either isn't a window here.
+    std::optional<xkit::Size> putTabBehind(uint32_t surface_id, uint32_t old_id) noexcept {
+        const auto size = takePlaceOf(surface_id, old_id);
+        if (!size) return size;
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id) continue;
+                w.is_minimized_ = w.tab_hidden_ = true;
+                w.aside_ = false;
+                w.opacity_ = w.target_opacity_ = 0.0f;
+            }
+        return size;
+    }
+
     // Another tab of a group shown: `surface_id` at once where `old_id` is (its place, size
     // and state), and `old_id` hidden behind it at once.
     std::optional<xkit::Size> showTabInPlaceOf(uint32_t surface_id, uint32_t old_id) noexcept {

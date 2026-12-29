@@ -88,6 +88,10 @@ extern bool g_scene_dirty;
 void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::function<void()> swap) noexcept;
 // Whether one is waiting to be shown in `old_id`'s place.
 [[nodiscard]] bool swapWaitingFor(uint32_t old_id) noexcept;
+// The same, but for a swap to another window than `but`.
+[[nodiscard]] bool swapWaitingForOther(uint32_t old_id, uint32_t but) noexcept;
+// Whether a window is held back for the one it carries on from (holdForHandoff).
+[[nodiscard]] bool heldForHandoff(uint32_t surface_id) noexcept;
 // From each frame: `surface_id` drew one of that logical size.
 void noteDrawn(uint32_t surface_id, float w, float h) noexcept;
 // Its title changed (a Browser window's "Loading..." gone: its page is shown).

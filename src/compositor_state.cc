@@ -332,6 +332,12 @@ bool swapWaitingFor(uint32_t old_id) noexcept {
     return std::ranges::any_of(g_waiting_swaps, [&](const WaitingSwap& s) { return s.old_id == old_id; });
 }
 
+bool swapWaitingForOther(uint32_t old_id, uint32_t but) noexcept {
+    return std::ranges::any_of(g_waiting_swaps, [&](const WaitingSwap& s) { return s.old_id == old_id && s.new_id != but; });
+}
+
+bool heldForHandoff(uint32_t surface_id) noexcept { return g_handoff_holds.contains(surface_id); }
+
 // When the desktop's process began: the taskbar's first frame is timed from it.
 static const auto g_process_start = std::chrono::steady_clock::now();
 

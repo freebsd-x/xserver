@@ -834,7 +834,28 @@ int main(int argc, char** argv) {
         }
         // (One on its way there already: once is enough, and asking again would show it
         // before it has drawn.)
-        if (!shown && old_id && swapWaitingFor(old_id)) return;
+        if (!shown && old_id && swapWaitingFor(old_id)) {
+            // A new tab opened meanwhile goes behind. (Left where it was, it came up by itself
+            // seconds later, as a window of its own.)
+            if (new_id && heldForHandoff(new_id)) {
+                if (const auto size = window_stack.putTabBehind(new_id, old_id)) {
+                    releaseHandoffHold(new_id);
+                    RenderMessage cfg{
+                        .surface_id_ = new_id,
+                        .status_     = RenderMessageStatus::ConfigureRequest,
+                        .width_      = static_cast<uint32_t>(size->width_),
+                        .height_     = static_cast<uint32_t>(size->height_)
+                    };
+                    (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+                    tellSeen(new_id, false);
+                    RebuildAndBroadcastWindowList(&window_stack);
+                }
+            }
+            return;
+        }
+        // (The second half of a tab opened behind, the one before it back in front: not when
+        // that one is on its way out for another tab, which would be put behind instead.)
+        if (!shown && new_id && swapWaitingForOther(new_id, old_id)) return;
         const auto size = old_id && new_id ? window_stack.takePlaceOf(new_id, old_id) : std::nullopt;
         if (!size) {
             if (shown) shown();

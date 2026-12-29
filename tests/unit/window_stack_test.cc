@@ -871,6 +871,28 @@ TEST_F(WindowStackTest, AWindowMovesToAWorkspaceWithItsDialog) {
     EXPECT_FALSE(shows(stack_, 3));
 }
 
+// A tab opened while another is on its way to the front: behind, not a window of its own.
+TEST_F(WindowStackTest, ANewTabCanGoStraightBehind) {
+    const auto window = [&](uint32_t id) -> const Window& {
+        return *std::ranges::find(stack_.getWindows(), id, &Window::surface_id_);
+    };
+    stack_.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400, 300);
+    stack_.holdBack(2);
+    const auto size = stack_.putTabBehind(2, 1);
+    ASSERT_TRUE(size);
+    EXPECT_EQ(size->width_, 800.0f);
+    EXPECT_TRUE(stack_.isTabHidden(2));
+    EXPECT_FALSE(stack_.isTabHidden(1));
+    stack_.releaseHold(2);                            // (its wait over: still not shown)
+    EXPECT_EQ(window(2).target_opacity_, 0.0f);
+    EXPECT_EQ(window(1).target_opacity_, 1.0f);      // (opening, as it was)
+    ASSERT_TRUE(stack_.showTabInPlaceOf(2, 1));       // (looked at)
+    EXPECT_FALSE(stack_.isTabHidden(2));
+    EXPECT_EQ(window(2).opacity_, 1.0f);
+    EXPECT_FALSE(stack_.putTabBehind(9, 1));
+}
+
 // A dialog, or another tab, that comes while its window is on another workspace is there too.
 TEST_F(WindowStackTest, WhatComesToAWindowAwayIsAwayToo) {
     stack_.addWindow(1, VK_NULL_HANDLE, 400, 300);
