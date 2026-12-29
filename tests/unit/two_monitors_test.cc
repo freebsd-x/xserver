@@ -244,6 +244,7 @@ class Arranged : public TwoMonitors {
 protected:
     void SetUp() override {
         TwoMonitors::SetUp();
+        if (IsSkipped()) return;      // (it only ended the one above)
         sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
         start();
     }
