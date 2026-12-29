@@ -148,7 +148,49 @@ void line(std::string& out, const std::string& s) {
 
 struct When { int day = kNoDay, minute = 0, raw_day = kNoDay; bool date_only = false; };   // raw_day: where it was written
 
-When whenFrom(const std::string& value, const std::string& zone) {
+// The zones a file itself describes (VTIMEZONE), by the names it gives them: Outlook's
+// "Eastern Standard Time" is in no list of ours.
+struct Change {
+    int offset = 0, before = 0;                         // seconds from UTC, from then on and until then
+    int day = kNoDay, minute = 0;                       // the first time, by the clocks before it
+    int month = 0, weekday = -1, nth = 0;               // each year: month 0 = only that once
+    int until = kNoDay;
+    [[nodiscard]] int dayIn(int year) const {
+        const Date first = dateOf(day);
+        const int days = daysIn(year, month);
+        if (weekday < 0) return dayOf(year, month, std::min(first.day, days));
+        if (nth < 0) return dayOf(year, month, days) - (weekdayOf(dayOf(year, month, days)) - weekday + 7) % 7;
+        const int d = 1 + (weekday - weekdayOf(dayOf(year, month, 1)) + 7) % 7 + 7 * (nth - 1);
+        return dayOf(year, month, d > days ? d - 7 : d);
+    }
+};
+using Zones = std::map<std::string, std::vector<Change>>;
+
+bool describedOffset(const Zones& zones, const std::string& zone, long long local, int& seconds) {
+    const auto it = zones.find(zone);
+    if (it == zones.end() || it->second.empty()) return false;
+    long long last = 0;
+    const Change* now = nullptr;
+    const int year = dateOf(static_cast<int>(local / 86400)).year;
+    for (const Change& c : it->second) {
+        const auto at = [&](int day) {
+            const long long t = static_cast<long long>(day) * 86400 + c.minute * 60;
+            if (day < c.day || (c.until != kNoDay && day > c.until) || t > local || (now && t <= last)) return;
+            last = t;
+            now = &c;
+        };
+        at(c.day);
+        if (!c.month) continue;
+        const int end = c.until == kNoDay ? year : std::min(year, dateOf(c.until).year);
+        for (int y = std::max(1, end - 1); y <= end; ++y) at(c.dayIn(y));
+    }
+    if (now) { seconds = now->offset; return true; }
+    const auto first = std::min_element(it->second.begin(), it->second.end(), [](const Change& a, const Change& b) { return a.day < b.day; });
+    seconds = first->before;
+    return true;
+}
+
+When whenFrom(const std::string& value, const std::string& zone, const Zones* zones = nullptr) {
     When w;
     const std::string v = trimmed(value);
     if (v.size() < 8) return w;
@@ -161,7 +203,8 @@ When whenFrom(const std::string& value, const std::string& zone) {
     int offset = 0;
     const long long shown = static_cast<long long>(day) * 86400 + w.minute * 60;
     const bool utc = v.ends_with('Z') || v.ends_with('z');
-    if (!utc && (zone.empty() || !zoneOffset(zone, shown, offset))) return w;     // the time here, then
+    if (!utc && (zone.empty() || (!zoneOffset(zone, shown, offset) && !(zones && describedOffset(*zones, zone, shown, offset)))))
+        return w;                                                                 // the time here, then
     const std::time_t t = static_cast<std::time_t>(shown - offset);
     std::tm here{};
     if (!::localtime_r(&t, &here)) return w;
@@ -169,7 +212,7 @@ When whenFrom(const std::string& value, const std::string& zone) {
     w.minute = here.tm_hour * 60 + here.tm_min;
     return w;
 }
-When whenFrom(const Line& l) { return whenFrom(l.value, l.param("TZID")); }
+When whenFrom(const Line& l, const Zones& zones) { return whenFrom(l.value, l.param("TZID"), &zones); }
 
 // "-P1DT2H30M" in minutes; nothing if it isn't a duration.
 std::optional<long long> minutesOf(std::string_view s) {
@@ -303,14 +346,71 @@ bool zoneOffset(const std::string& zone, long long local, int& seconds) {
 
 // ── .ics ────────────────────────────────────────────────────────────────────
 
+namespace {
+Zones zonesIn(const std::vector<Line>& all) {
+    // "-0500", "+053000"
+    const auto offset = [](const std::string& value) {
+        const std::string v = trimmed(value);
+        if (v.size() < 5 || (v[0] != '+' && v[0] != '-')) return 0;
+        const std::string_view s = v;
+        const int n = static_cast<int>(intOr(s.substr(1, 2), 0, 23, 0) * 3600 + intOr(s.substr(3, 2), 0, 59, 0) * 60);
+        return v[0] == '-' ? -n : n;
+    };
+    Zones out;
+    std::string id;
+    std::vector<Change> some;
+    bool zone = false, change = false;
+    Change c;
+    std::map<std::string, std::string> rule;
+    for (const Line& l : all) {
+        const std::string what = l.name == "BEGIN" || l.name == "END" ? upper(trimmed(l.value)) : "";
+        const bool begins = l.name == "BEGIN";
+        if (what == "VTIMEZONE") {
+            if (!begins && zone && !id.empty() && out.size() < 600) out[id] = some;
+            zone = begins;
+            change = false;
+            id.clear();
+            some.clear();
+        } else if (zone && (what == "STANDARD" || what == "DAYLIGHT")) {
+            if (!begins && change && c.day != kNoDay && some.size() < 1000) {
+                if (rule["FREQ"] == "YEARLY") {
+                    const Date first = dateOf(c.day);
+                    c.month = static_cast<int>(intOr(rule["BYMONTH"], 1, 12, first.month));
+                    if (const std::string& d = rule["BYDAY"]; d.size() >= 2) {
+                        c.weekday = weekdayNamed(std::string_view(d).substr(d.size() - 2));
+                        c.nth = static_cast<int>(intOr(std::string_view(d).substr(d[0] == '+', d.size() - 2 - (d[0] == '+')), -1, 5, 0));
+                        if (!c.nth) c.nth = (first.day - 1) / 7 + 1;
+                    }
+                    if (const std::string& u = rule["UNTIL"]; !u.empty()) c.until = whenFrom(u.substr(0, 8), {}).day;
+                }
+                some.push_back(c);
+            }
+            change = begins;
+            c = Change{};
+            rule.clear();
+        } else if (zone && !change && l.name == "TZID") id = trimmed(l.value);
+        else if (change && l.name == "TZOFFSETTO") c.offset = offset(l.value);
+        else if (change && l.name == "TZOFFSETFROM") c.before = offset(l.value);
+        else if (change && l.name == "DTSTART") { const When w = whenFrom(l.value, {}); c.day = w.day; c.minute = w.minute; }
+        else if (change && l.name == "RRULE") {
+            for (const std::string& part : parts(upper(l.value), ';'))
+                if (const size_t eq = part.find('='); eq != std::string::npos) rule[trimmed(part.substr(0, eq))] = trimmed(part.substr(eq + 1));
+        }
+    }
+    return out;
+}
+}  // namespace
+
 Ics readIcs(std::string_view text) {
     Ics out;
+    std::vector<Line> all = lines(text);
+    const Zones zones = zonesIn(all);
     struct Moved { std::string uid; int day; };
     std::vector<Moved> moved;                               // a day of a series that is an event of its own
     std::vector<Line> in_event;
     int alarm = 0;
     bool event = false;
-    for (Line& l : lines(text)) {
+    for (Line& l : all) {
         const std::string what = l.name == "BEGIN" || l.name == "END" ? upper(trimmed(l.value)) : "";
         if (what == "VEVENT" && l.name == "BEGIN") { event = true; alarm = 0; in_event.clear(); continue; }
         if (!event) continue;
@@ -333,16 +433,16 @@ Ics readIcs(std::string_view text) {
             else if (p.name == "DESCRIPTION") e.notes = cut(plain(p.value), kMostDescription);
             else if (p.name == "LOCATION") e.place = cut(plain(p.value), kMostPlace);
             else if (p.name == "UID") e.uid = cut(trimmed(p.value), 250);
-            else if (p.name == "DTSTART") from = whenFrom(p);
-            else if (p.name == "DTEND") to = whenFrom(p);
+            else if (p.name == "DTSTART") from = whenFrom(p, zones);
+            else if (p.name == "DTEND") to = whenFrom(p, zones);
             else if (p.name == "DURATION") length = minutesOf(trimmed(p.value));
             else if (p.name == "RRULE") { more_dates |= !rule.empty(); rule = p.value; }
             else if (p.name == "RDATE" || p.name == "EXRULE") more_dates = true;
-            else if (p.name == "RECURRENCE-ID") replaces = whenFrom(p);
+            else if (p.name == "RECURRENCE-ID") replaces = whenFrom(p, zones);
             else if (p.name == "STATUS") cancelled = upper(trimmed(p.value)) == "CANCELLED";
             else if (p.name == "EXDATE") {
                 for (const std::string& d : parts(p.value, ','))
-                    if (const When w = whenFrom(d, p.param("TZID")); w.day != kNoDay) skipped.push_back(w.day);
+                    if (const When w = whenFrom(d, p.param("TZID"), &zones); w.day != kNoDay) skipped.push_back(w.day);
             } else if (p.name == "TRIGGER" && !e.reminder) {
                 if (const auto m = minutesOf(trimmed(p.value)); m && *m < 0) e.reminder = static_cast<int>(std::min<long long>(-*m, kMostReminder));
                 else if (m && *m == 0) e.remind_at_start = true;

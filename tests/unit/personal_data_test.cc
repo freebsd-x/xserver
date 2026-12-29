@@ -221,6 +221,26 @@ TEST(Ics, OtherPeoplesFiles) {
     EXPECT_TRUE(readIcs(ics("DTSTART:20261214T090000\nSTATUS:CANCELLED\n")).events.empty());
 }
 
+// Outlook's names for the zones aren't ours: the file says what they are.
+TEST(Ics, AZoneTheFileDescribes) {
+    const Zone seoul("Asia/Seoul");
+    const std::string zone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Eastern Standard Time\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11\r\nEND:STANDARD\r\n"
+        "BEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n";
+    const auto start = [&](const char* at, const char* name = "Eastern Standard Time") {
+        const Ics r = readIcs(zone + "BEGIN:VEVENT\r\nUID:o\r\nSUMMARY:Meeting\r\nDTSTART;TZID=\"" + name + "\":" + at + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        return r.events.size() == 1 ? dayText(r.events[0].day) + " " + std::to_string(r.events[0].start / 60) : std::string("none");
+    };
+    EXPECT_EQ(start("20261214T200000"), "2026-12-15 10");
+    EXPECT_EQ(start("20270115T200000"), "2027-01-16 10");    // (the change was the year before)
+    EXPECT_EQ(start("20260714T200000"), "2026-07-15 9");
+    EXPECT_EQ(start("20270313T200000"), "2027-03-14 10");    // the day before summer time, and the day itself
+    EXPECT_EQ(start("20270314T200000"), "2027-03-15 9");
+    EXPECT_EQ(start("20271106T200000"), "2027-11-07 9");
+    EXPECT_EQ(start("20271107T200000"), "2027-11-08 10");
+    EXPECT_EQ(start("20261214T200000", "Nobody's Time"), "2026-12-14 20");
+}
+
 TEST(Ics, OneTimeOfASeriesMoved) {
     const Ics r = readIcs("BEGIN:VEVENT\nUID:s\nSUMMARY:Class\nDTSTART:20261201T090000\nRRULE:FREQ=WEEKLY\nEXDATE:20261208T090000\nEND:VEVENT\n"
                           "BEGIN:VEVENT\nUID:s\nSUMMARY:Class, later\nRECURRENCE-ID:20261215T090000\nDTSTART:20261215T140000\nEND:VEVENT\n"
