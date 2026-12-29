@@ -867,7 +867,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     const UniqueFd file = DnDOpenDropped(dnd);
                     DnDSendToClient(g_surface_clients[dnd.current_target],
                         shared::DnDOpcode::Drop,
-                        rx, ry, dnd.mime_type, dnd.data, file.get());
+                        rx, ry, dnd.mime_type, dnd.data.c_str(), file.get());
                     std::cout << "[DnD] Drop on surface " << dnd.current_target
                               << " data=" << dnd.data << "\n";
                     // A window dropped on is the one in use now, as if clicked: a password it

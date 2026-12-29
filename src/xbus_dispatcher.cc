@@ -441,6 +441,9 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
 // ─── DnD state ───────────────────────────────────────────────────────────────
 
 static DnDDragState g_dnd;
+// Something long about to be dragged, as its parts come: whose, and what so far.
+static std::weak_ptr<IpcSocket> g_dnd_parts_of;
+static std::string g_dnd_parts;
 
 DnDDragState& GetDnDState() noexcept { return g_dnd; }
 void          ClearDnDState() noexcept { g_dnd = {}; }
@@ -456,6 +459,14 @@ void DnDSendToClient(std::shared_ptr<IpcSocket> client,
     msg.magic_ = shared::XBUS_MAGIC;
     std::strncpy(msg.service_name_, "com.freebsdx.DnD",
                  sizeof(msg.service_name_) - 1);
+    if (data && std::strlen(data) >= sizeof(shared::DnDEvent::data_)) {
+        msg.opcode_ = static_cast<uint32_t>(shared::DnDOpcode::Part);
+        shared::eachPart(data, [&](const shared::DnDPart& p) {
+            std::memcpy(msg.payload_, &p, sizeof(p));
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+        });
+        data = nullptr;
+    }
     msg.opcode_ = static_cast<uint32_t>(opcode);
 
     shared::DnDEvent ev{};
@@ -473,8 +484,7 @@ UniqueFd DnDOpenDropped(const DnDDragState& drag) noexcept {
     if (!drag.from_files || std::strncmp(drag.mime_type, "text/uri-list", sizeof(drag.mime_type)) != 0) return {};
     try {
         // Files shows the home folder and /tmp; nothing outside them, links included.
-        const std::string named(drag.data, strnlen(drag.data, sizeof(drag.data)));
-        const std::string path = pathpolicy::resolveWithin(named, {std::getenv("HOME"), "/tmp"});
+        const std::string path = pathpolicy::resolveWithin(drag.data, {std::getenv("HOME"), "/tmp"});
         if (path.empty()) return {};
         std::string error;
         UniqueFd fd = FileChooserService::openPicked(path.c_str(), /*save=*/false, error);
@@ -1438,7 +1448,14 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DnD") == 0) {
-        if (msg->opcode_ == static_cast<uint32_t>(shared::DnDOpcode::StartDrag)) {
+        if (msg->opcode_ == static_cast<uint32_t>(shared::DnDOpcode::Part)) {
+            shared::DnDPart part{};
+            std::memcpy(&part, msg->payload_, sizeof(part));
+            if (g_dnd_parts_of.lock() != client) g_dnd_parts.clear();
+            g_dnd_parts_of = client;
+            shared::joinPart(g_dnd_parts, part);
+        }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::DnDOpcode::StartDrag)) {
             shared::DnDStartRequest req{};
             std::memcpy(&req, msg->payload_, sizeof(req));
             g_dnd.active         = true;
@@ -1447,7 +1464,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             g_dnd.from_files     = peer::isOneOf(client->fd(), {"files"});
             g_dnd.current_target = UINT32_MAX;
             std::memcpy(g_dnd.mime_type, req.mime_type_, sizeof(g_dnd.mime_type));
-            std::memcpy(g_dnd.data,      req.data_,      sizeof(g_dnd.data));
+            g_dnd.data.assign(req.data_, strnlen(req.data_, sizeof(req.data_)));
+            if (g_dnd.data.empty() && g_dnd_parts_of.lock() == client) g_dnd.data = g_dnd_parts;
+            g_dnd_parts.clear();
             std::cout << "[DnD] Drag started by surface " << req.surface_id_
                       << "  mime=" << req.mime_type_ << "\n";
         }

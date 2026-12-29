@@ -42,7 +42,7 @@ struct DnDDragState {
     uint32_t source_surface{0};
     std::shared_ptr<IpcSocket> source_client;
     char     mime_type[64]{};
-    char     data[184]{};
+    std::string data;
     uint32_t current_target{UINT32_MAX};  // surface currently under cursor
     bool     from_files{false};           // Files is where it started (by its executable)
 };
