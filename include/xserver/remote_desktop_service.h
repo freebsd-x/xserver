@@ -58,11 +58,13 @@ private:
         bool                 whole = true;    // ... all of it, not only what changed
         bool                 cursor = false;  // it draws the pointer itself, in the shape it's sent
         uint64_t             cursor_sent = ~uint64_t{0};   // the shape and size it has
+        uint32_t             w = 0, h = 0;    // the screen's size, as it was told
+        bool                 resizes = false; // it can be told another (DesktopSize)
         bool                 clip_extended = false;   // it knows the Extended Clipboard (UTF-8)
         uint64_t             clip_seen = 0;   // ClipboardService::changes() when it was last told
         std::string          clip_own;        // what it copied itself: not sent back to it
     };
-    static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept;
+    static bool sendFrameUpdate(int fd, Visitor& v) noexcept;
 
     // The screen's picture. Only the event loop may take one (the GPU's queue is its own); a
     // visitor's thread asks, and tick() takes it.

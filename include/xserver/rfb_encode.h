@@ -16,7 +16,7 @@
 namespace fbx::xserver::rfb {
 
 // Encodings (RFC 6143, 7.7) and the one pseudo-encoding asked about.
-constexpr int32_t kRaw = 0, kZrle = 16, kCursor = -239;
+constexpr int32_t kRaw = 0, kZrle = 16, kCursor = -239, kDesktopSize = -223;
 constexpr int32_t kExtendedClipboard = static_cast<int32_t>(0xc0a1e5ceu);
 
 // A viewer's pixels (7.4): ours are 32 bits, little-endian, red at 16, green at 8, blue at 0.

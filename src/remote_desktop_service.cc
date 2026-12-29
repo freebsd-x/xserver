@@ -25,6 +25,7 @@
 #include <deque>
 #include <mutex>
 #include <algorithm>
+#include <cstdio>
 #include <sys/time.h>
 #include <poll.h>
 #include <set>
@@ -61,6 +62,21 @@ static std::mutex    g_clients_mutex;
 static std::set<int> g_clients;
 
 // 5900, on every address. A headless test's: its own port, to this computer alone.
+// A headless test's screen of another size: the file FBX_TEST_VNC_SIZE names, once it's
+// there, holds "width height", and that much of the picture is the screen. (A headless
+// desktop's own size never changes.)
+static void testSize(uint32_t& w, uint32_t& h) noexcept {
+    const char* given = HeadlessService::isHeadless() ? std::getenv("FBX_TEST_VNC_SIZE") : nullptr;
+    FILE* f = given ? std::fopen(given, "r") : nullptr;
+    if (!f) return;
+    unsigned tw = 0, th = 0;
+    if (std::fscanf(f, "%u %u", &tw, &th) == 2 && tw != 0 && th != 0) {
+        w = std::min(w, tw);
+        h = std::min(h, th);
+    }
+    std::fclose(f);
+}
+
 static uint16_t testPort() noexcept {
     const char* given = HeadlessService::isHeadless() ? std::getenv("FBX_TEST_VNC_PORT") : nullptr;
     return given ? static_cast<uint16_t>(std::atoi(given)) : uint16_t{0};
@@ -439,6 +455,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
     if (const auto first = askPicture()) {
         w = first->info.width_;
         h = first->info.height_;
+        testSize(w, h);
     }
     if (w == 0 || h == 0 || w > 0xffff || h > 0xffff) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
@@ -475,6 +492,8 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
     // 5. Message loop. A picture that was asked for and has nothing new in it yet waits here,
     // looked at again every 50 ms, and what the visitor types and points at is read meanwhile.
     Visitor v;
+    v.w = w;
+    v.h = h;
     v.clip_seen = ClipboardService::changes();   // (what was copied before it came isn't sent it unasked)
     // A cut-text message to the viewer: the protocol's own, or (flags) the Extended Clipboard's.
     const auto cut = [fd](std::string_view text) {
@@ -517,7 +536,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
         }
         if (!running_.load()) break;   // (turned off meanwhile: this one isn't done)
         if (ready == 0) {
-            if (v.wanted && !sendFrameUpdate(fd, w, h, v)) goto done;
+            if (v.wanted && !sendFrameUpdate(fd, v)) goto done;
             continue;
         }
         ssize_t r = ::read(fd, &type, 1);
@@ -548,6 +567,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             if (count != 0 && !read_all(fd, list.data(), list.size())) goto done;
             v.zrle = false;
             v.cursor = false;
+            v.resizes = false;
             v.clip_extended = false;
             v.cursor_sent = ~uint64_t{0};
             for (size_t i = 0; i < count; ++i) {
@@ -555,6 +575,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
                                                          static_cast<uint32_t>(list[i * 4 + 2]) << 8 | list[i * 4 + 3]);
                 if (coding == rfb::kZrle) v.zrle = true;
                 if (coding == rfb::kCursor) v.cursor = true;
+                if (coding == rfb::kDesktopSize) v.resizes = true;
                 if (coding == rfb::kExtendedClipboard) v.clip_extended = true;
             }
             // What we take of the Extended Clipboard, said each time it's listed: text, and
@@ -572,7 +593,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             if (!read_all(fd, fbur, 9)) goto done;
             if (fbur[0] == 0) v.whole = true;        // not incremental: all of it, changed or not
             v.wanted = true;
-            if (!sendFrameUpdate(fd, w, h, v)) goto done;
+            if (!sendFrameUpdate(fd, v)) goto done;
             break;
         }
         case 4: { // KeyEvent
@@ -676,7 +697,7 @@ std::string RemoteDesktopService::currentPassword() noexcept {
 
 // The picture `v` asked for, if there is one to send: all of it, or what changed since the
 // last it was sent. Nothing new: nothing is sent and it stays wanted. False: the visitor's gone.
-bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept {
+bool RemoteDesktopService::sendFrameUpdate(int fd, Visitor& v) noexcept {
     const auto shot = askPicture();
     void* at = MAP_FAILED;
     size_t bytes = 0;
@@ -685,9 +706,32 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visit
         at = ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, shot->fd.get(), 0);
     }
     if (at == MAP_FAILED) return true;                  // (none in time: looked for again)
-    // Another resolution since it was told: as much as there's room for.
-    w = std::min(w, shot->info.width_);
-    h = std::min(h, shot->info.height_);
+    // Another resolution since it was told (another monitor plugged in). A viewer that can
+    // be told is, in an update of that alone, and asks for the picture again; another gets
+    // as much of the screen as there's room for in the size it has.
+    uint32_t w = shot->info.width_, h = shot->info.height_;
+    testSize(w, h);
+    if (w != v.w || h != v.h) {
+        if (v.resizes && w <= 0xffff && h <= 0xffff) {
+            ::munmap(at, bytes);
+            uint8_t told[16] = {0, 0, 0, 1};
+            write_be16(told + 8, static_cast<uint16_t>(w));
+            write_be16(told + 10, static_cast<uint16_t>(h));
+            const auto coding = static_cast<uint32_t>(rfb::kDesktopSize);
+            told[12] = static_cast<uint8_t>(coding >> 24);
+            told[13] = static_cast<uint8_t>(coding >> 16);
+            told[14] = static_cast<uint8_t>(coding >> 8);
+            told[15] = static_cast<uint8_t>(coding);
+            v.w = w;
+            v.h = h;
+            v.last.clear();
+            v.whole = true;        // (all of it next, whatever it asks for)
+            v.wanted = false;
+            return write_all(fd, told, sizeof(told));
+        }
+        w = std::min(w, v.w);
+        h = std::min(h, v.h);
+    }
     bool sent = true;
     try {
         // Our own copy, a row right after another: the next is compared with it.
