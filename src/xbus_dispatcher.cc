@@ -606,6 +606,8 @@ bool SendToShell(const shared::XBusMessage& to_shell);
 // Where a window snapped by the shell goes (#38): the compositor's (compositor_snap.cc),
 // so the services can be built without it (tests, fuzzing).
 void (*g_snap_placed)(const shared::SnapPlace&) = nullptr;
+// The second taskbar's Start button: the compositor's (compositor_input.cc) opens Start.
+void (*g_open_start)() = nullptr;
 static void tellShell(shared::ShellOpcode op, const void* with, size_t size) {
     shared::XBusMessage msg{};
     std::strncpy(msg.service_name_, "com.freebsdx.Shell", sizeof(msg.service_name_) - 1);
@@ -1375,6 +1377,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::memset(response.payload_, 0, sizeof(response.payload_));
             std::memcpy(response.payload_, &there, sizeof(there));
             (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::OpenStart) && client->isTrusted()) {
+            if (g_open_start) g_open_start();
         }
         // A shell just started: it has no list yet, and no pictures up.
         else if (trusted && msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::WindowRows)) {

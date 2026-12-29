@@ -121,6 +121,7 @@ using namespace fbx::xserver;
 using namespace fbx::xwayland;
 using namespace fbx;
 namespace fbx::xserver { bool SendToShell(const shared::XBusMessage&); }   // xbus_dispatcher.cc
+namespace fbx::xserver { extern void (*g_open_start)(); }                         // xbus_dispatcher.cc
 using namespace fbx::xserver::compositor;
 
 namespace fbx::xserver::compositor {
@@ -1330,5 +1331,16 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         }
     }
 }
+
+// The second taskbar's Start button (ShellOpcode::OpenStart): as the Super key, to the shell.
+static void openStart() {
+    std::cout << "[xserver] Start, from the second screen's taskbar\n";
+    if (!g_surface_clients.contains(999u)) return;
+    shared::InputMessage m{};
+    m.type_ = InputEventType::LauncherToggle;
+    (void)g_surface_clients[999u]->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+    focusShell();   // (typed letters search in Start)
+}
+[[maybe_unused]] const bool g_start_hooked = (fbx::xserver::g_open_start = &openStart, true);
 
 }  // namespace fbx::xserver::compositor

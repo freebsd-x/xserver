@@ -134,9 +134,11 @@ static void tellSecondBar() {
     if (client == g_surface_clients.end() || !client->second) { told_w = 0.0f; return; }
     const auto bar = window_stack.secondBar();
     if (!bar) return;                                   // (out of sight: keeps its size)
-    if (told_w == 0.0f) { told_w = bar->w; return; }    // (made at that size)
-    if (std::abs(bar->w - told_w) < 0.5f) return;
+    // Told once at least: one started before the monitor was plugged in was made as wide
+    // as the laptop's screen, and was stretched across the monitor.
+    if (told_w != 0.0f && std::abs(bar->w - told_w) < 0.5f) return;
     told_w = bar->w;
+    std::cout << "[xserver] the second screen's taskbar: " << std::lround(bar->w) << " wide\n";
     RenderMessage cfg{};
     cfg.surface_id_ = shared::kSecondBarSurfaceId;
     cfg.status_ = RenderMessageStatus::ConfigureRequest;
