@@ -1,6 +1,7 @@
 #include "xserver/xbus_socket_path.h"
 #include "xserver/lock_service.h"
 #include "xserver/locale_service.h"
+#include "xserver/end_later.h"
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
 #include "xserver/config_service.h"
@@ -81,12 +82,7 @@ void LockService::unlock(const char* how) noexcept {
     fbx::event::info(std::string("Screen unlocked (") + how + ")");
 
     // Kill the lock screen process
-    if (lockscreen_pid_ > 0) {
-        ::kill(lockscreen_pid_, SIGTERM);
-        // Reap zombie asynchronously
-        ::waitpid(lockscreen_pid_, nullptr, WNOHANG);
-        lockscreen_pid_ = -1;
-    }
+    spawn::endLater(std::exchange(lockscreen_pid_, -1));
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         lockscreen_client_.reset();

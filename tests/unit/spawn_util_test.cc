@@ -1,6 +1,7 @@
 // The compositor's posix_spawn helper: environment overrides, output
 // redirection and a new process group reach the child.
 
+#include "xserver/end_later.h"
 #include "xserver/spawn_util.h"
 #include <gtest/gtest.h>
 
@@ -84,4 +85,23 @@ TEST(SpawnUtil, NoOtherFdReachesTheChild) {
     ::close(p[0]);
     ::close(p[1]);
     ::close(leak);
+}
+
+// Ended without a wait, and none left among the processes: one that ends when it's asked, one
+// that won't, one that had ended already.
+TEST(EndLater, SeenOff) {
+    const pid_t good = spawn::start("/bin/sh", "sh", {"-c", "sleep 30"});
+    const pid_t deaf = spawn::start("/bin/sh", "sh", {"-c", "trap '' TERM; while :; do sleep 0.05; done"});
+    const pid_t gone = spawn::start("/bin/sh", "sh", {"-c", "exit 0"});
+    ASSERT_GT(good, 0);
+    ASSERT_GT(deaf, 0);
+    ASSERT_GT(gone, 0);
+    ::usleep(300'000);   // (its trap set, and the last one's end)
+    const auto from = std::chrono::steady_clock::now();
+    for (const pid_t pid : {good, deaf, gone, pid_t{-1}}) spawn::endLater(pid, std::chrono::milliseconds(300));
+    EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(200));
+    for (const pid_t pid : {good, deaf, gone}) {
+        for (int i = 0; i < 300 && ::kill(pid, 0) == 0; ++i) ::usleep(10'000);   // (a finished one still listed counts)
+        EXPECT_NE(::kill(pid, 0), 0) << pid;
+    }
 }

@@ -58,7 +58,13 @@ void say(const std::string& text, bool even_if_off) noexcept {
     g_voice = spawn::start(engine, "espeak-ng", {"-s", std::to_string(rate), "--", line});
     if (g_voice > 0) {
         const pid_t pid = g_voice;
-        aside([pid] { ::waitpid(pid, nullptr, 0); });   // reap it
+        aside([pid] {
+            siginfo_t how{};
+            while (::waitid(P_PID, pid, &how, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+            std::lock_guard done(g_mu);      // (its number is another's once it's seen off: not to be interrupted then)
+            if (g_voice == pid) g_voice = -1;
+            ::waitpid(pid, nullptr, 0);
+        });
     }
 }
 

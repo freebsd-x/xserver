@@ -5,6 +5,7 @@
 #include "xserver/mic_input.h"
 #include "xserver/privacy_service.h"
 #include "xserver/peer_identity.h"
+#include "xserver/end_later.h"
 #include "xserver/spawn_util.h"
 
 #include <algorithm>
@@ -245,8 +246,7 @@ void Recorder::end(const std::string& why) {
 void Recorder::over(bool made) {
     AudioService::getInstance().setListener(nullptr);
     { std::lock_guard lock(socket_mutex_); socket_ = UniqueFd{}; }
-    if (pid_ > 0) { ::kill(pid_, SIGTERM); (void)::waitpid(pid_, nullptr, WNOHANG); }     // (reaped elsewhere, else)
-    pid_ = -1;
+    spawn::endLater(std::exchange(pid_, -1));
     ::munmap(slots_, static_cast<size_t>(plan_.slot_bytes) * record::kSlots);
     slots_ = nullptr;
     if (!made) {

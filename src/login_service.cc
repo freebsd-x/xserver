@@ -2,6 +2,7 @@
 #include "xserver/xbus_socket_path.h"
 #include "xserver/login_service.h"
 #include "xserver/locale_service.h"
+#include "xserver/end_later.h"
 #include "xserver/spawn_util.h"
 #include "xserver/auth_helper.h"
 #include "xserver/auth_throttle.h"
@@ -188,11 +189,7 @@ void LoginService::startSession(const char* username) noexcept {
         greeter_active_ = false;
         greeter_client_.reset();
     }
-    if (greeter_pid_ > 0) {
-        kill(greeter_pid_, SIGTERM);
-        waitpid(greeter_pid_, nullptr, WNOHANG);
-        greeter_pid_ = -1;
-    }
+    spawn::endLater(std::exchange(greeter_pid_, -1));
     // Set USER env so xshell / apps see the authenticated user
     setenv("USER", username, 1);
     if (shell_spawner_) shell_spawner_();
