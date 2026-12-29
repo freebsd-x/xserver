@@ -110,15 +110,13 @@ shared::PowerProfileLevel PowerProfileService::chosen() noexcept {
 // ── State helper ─────────────────────────────────────────────────────────────
 
 shared::PowerProfileState PowerProfileService::getState() noexcept {
-    // Refresh current freq
     int cur = 0;
     size_t len = sizeof(cur);
-    if (sysctlbyname("dev.cpu.0.freq", &cur, &len, nullptr, 0) == 0)
-        cpu_cur_mhz_ = static_cast<uint32_t>(cur);
+    if (sysctlbyname("dev.cpu.0.freq", &cur, &len, nullptr, 0) != 0) cur = 0;
 
     shared::PowerProfileState st{};
     st.profile_      = static_cast<uint32_t>(current_.load());
-    st.cpu_freq_mhz_ = cpu_cur_mhz_;
+    st.cpu_freq_mhz_ = cur > 0 ? static_cast<uint32_t>(cur) : cpu_cur_mhz_;
     st.cpu_max_mhz_  = cpu_max_mhz_;
     st.cpu_min_mhz_  = cpu_min_mhz_;
     return st;
@@ -144,11 +142,14 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     switch (static_cast<PowerProfileOpcode>(msg.opcode_)) {
 
     case PowerProfileOpcode::GetProfile: {
-        PowerProfileState st = getState();
-        std::memset(resp.payload_, 0, sizeof(resp.payload_));
-        std::memcpy(resp.payload_, &st, sizeof(st));
-        (void)client->sendSurely(
-            {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        // Off the event loop: asking how fast the processor runs now waits for its first
+        // core to be free, a tenth of a second when it's busy.
+        aside([client, resp]() mutable {
+            const PowerProfileState st = getState();
+            std::memset(resp.payload_, 0, sizeof(resp.payload_));
+            std::memcpy(resp.payload_, &st, sizeof(st));
+            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        });
         return true;
     }
 
