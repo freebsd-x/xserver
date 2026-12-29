@@ -1174,7 +1174,7 @@ int main(int argc, char** argv) {
     if (g_headless || HeadlessService::isRemoteTest()) {
         AudioService::getInstance().setSilent();
         mic::setSilent();
-        NotifSoundService::setPlayer(nullptr);
+        NotifSoundService::setSilent();
     }
     // A headless run's test microphone: recordings played to whoever records (only
     // headless: a real desktop's microphone is never files).

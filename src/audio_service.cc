@@ -138,6 +138,33 @@ void AudioService::shutdown() noexcept {
     clients_.clear();
 }
 
+void AudioService::playOnce(std::span<const int16_t> mono) noexcept try {
+    if (mono.empty() || mono.size() > kOnceRate * 10 || !init()) return;
+    auto ac = std::make_shared<AudioClient>();
+    ac->sample_rate_ = kOnceRate;
+    ac->channels_ = 2;
+    ac->bit_depth_ = 16;
+    const size_t head = sizeof(shared::AudioRingHeader), samples = mono.size() * 2;
+    ac->buffer_size_ = static_cast<uint32_t>(head + samples * sizeof(int16_t) + 8192);   // (a little silence after it: whole blocks are read)
+    void* map = ::mmap(nullptr, ac->buffer_size_, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (map == MAP_FAILED) return;
+    ac->mapped_buffer_ = map;                         // (zeroes)
+    auto* to = reinterpret_cast<int16_t*>(static_cast<uint8_t*>(map) + head);
+    for (size_t i = 0; i < mono.size(); ++i) to[i * 2] = to[i * 2 + 1] = mono[i];
+    ac->clocked_ = true;
+    ac->once_ = true;
+    ac->app_name_ = "Notifications";
+
+    std::lock_guard<std::mutex> lock(clients_mutex_);
+    if (own_stream_ && clients_.contains(own_stream_)) return;
+    if (auto r = app_routes_.find(ac->app_name_); r != app_routes_.end()) ac->route_path_ = r->second;
+    while (next_stream_ == 0 || clients_.contains(next_stream_)) ++next_stream_;
+    own_stream_ = next_stream_++;
+    clients_[own_stream_] = std::move(ac);
+    clients_changed_.notify_all();
+    std::cout << "[AudioService] Stream " << own_stream_ << " opened by Notifications\n";
+} catch (...) {}
+
 // ── Volume control ────────────────────────────────────────────────────────────
 
 void AudioService::setMasterVolume(int level) noexcept {
@@ -500,6 +527,7 @@ AudioService::AudioClient::~AudioClient() {
 void AudioService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
     std::lock_guard<std::mutex> lock(clients_mutex_);
     std::erase_if(clients_, [&](const auto& c) {
+        if (c.first == own_stream_) return false;            // (the desktop's own sound has no app)
         const auto owner = c.second->owner_.lock();
         if (owner && owner != client) return false;
         std::cout << "[AudioService] Stream " << c.first << " closed with its app.\n";

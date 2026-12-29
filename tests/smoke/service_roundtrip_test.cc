@@ -90,6 +90,7 @@
 #include "xserver/unique_fd.h"
 #include "shared/protocol.h"
 #include <gtest/gtest.h>
+#include "xserver/audio_service.h"
 #include <algorithm>
 #include <ctime>
 #include <csignal>
@@ -2645,6 +2646,23 @@ TEST_F(ServiceRoundtrip, FocusHoldsNotificationsTillItsOver) {
     ConfigService::set("focus.end_ts", "1000");
     EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
     EXPECT_EQ("0", ConfigService::get("focus.active"));
+}
+
+TEST_F(ServiceRoundtrip, ASoundOfOurOwnIsPlayedOnceAndGoes) {
+    auto& audio = AudioService::getInstance();
+    audio.setSilent();
+    const auto ours = [&] { return std::ranges::count(audio.streams(), std::string("Notifications"), &AudioService::StreamInfo::app); };
+    const std::vector<int16_t> tone(AudioService::kOnceRate / 5, 1000);     // 0.2 s
+    audio.playOnce(tone);
+    audio.playOnce(tone);                                     // (while it plays: not two)
+    EXPECT_EQ(1, ours());
+    audio.onClientDisconnect(makePipe().svc);                 // (an app that goes meanwhile doesn't end it)
+    EXPECT_EQ(1, ours());
+    for (int i = 0; i < 100 && ours(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(0, ours());                                     // it closed by itself
+    audio.playOnce({});
+    EXPECT_EQ(0, ours());
+    audio.shutdown();
 }
 
 TEST_F(ServiceRoundtrip, NotifSoundRemembersAppsAndPreviews) {

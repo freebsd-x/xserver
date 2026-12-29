@@ -1,4 +1,5 @@
 #include "xserver/aside.h"
+#include "xserver/audio_service.h"
 #include "xserver/clock_rules.h"
 #include "xserver/notif_services.h"
 #include "xserver/notif_parse.h"
@@ -70,9 +71,9 @@ uint32_t cfgU32(const char* k, uint32_t d) {
 
 std::atomic<bool> g_playing{false};
 
-// Default player: OSS /dev/dsp, 48 kHz mono s16, on a detached worker so the
-// compositor never waits on the sound device. One tone at a time — a burst of
-// notifications doesn't stack up sounds.
+// An alarm's player: OSS /dev/dsp, 48 kHz mono s16, on a detached worker so the
+// compositor never waits on the sound device. On the computer's own speakers, a
+// headset on nobody's head or not; one ring at a time.
 void ossPlay(std::vector<int16_t> pcm) {
     if (pcm.empty() || g_playing.exchange(true)) return;
     aside([pcm = std::move(pcm)] {
@@ -96,11 +97,15 @@ void ossPlay(std::vector<int16_t> pcm) {
     });
 }
 
-NotifSoundService::Player g_player = &ossPlay;
+// A notification's: with what the apps play, and where they do. (The shell had a chime of
+// its own for that: two sounds for each, and one from an app that had been made silent.)
+void mixerPlay(std::vector<int16_t> pcm) { AudioService::getInstance().playOnce(pcm); }
+
+NotifSoundService::Player g_player = &mixerPlay, g_alarm = &ossPlay;
 
 void play(uint32_t sound) {
     if (!cfgU32("sound.enabled", 1)) return;              // System Sounds off
-    auto pcm = notif::synthesize(sound, std::min(cfgU32("sound.volume_pct", 80), 100u));
+    auto pcm = notif::synthesize(sound, std::min(cfgU32("sound.volume_pct", 80), 100u), AudioService::kOnceRate);
     if (!pcm.empty() && g_player) g_player(std::move(pcm));
 }
 
@@ -162,10 +167,11 @@ void NotifScheduleService::handleMessage(const shared::XBusMessage& msg,
 // ── NotifSoundService ────────────────────────────────────────────────────────
 
 void NotifSoundService::playAlarm() noexcept try {
-    if (g_player) g_player(clockrules::ring(std::clamp(cfgU32("sound.volume_pct", 80), 40u, 100u)));
+    if (g_alarm) g_alarm(clockrules::ring(std::clamp(cfgU32("sound.volume_pct", 80), 40u, 100u)));
 } catch (...) {}
 
-void NotifSoundService::setPlayer(Player p) noexcept { g_player = p; }
+void NotifSoundService::setPlayer(Player p) noexcept { g_player = g_alarm = p; }
+void NotifSoundService::setSilent() noexcept { g_alarm = nullptr; }
 
 void NotifSoundService::noteApp(std::string_view app) noexcept {
     if (!notif::validAppName(app)) return;

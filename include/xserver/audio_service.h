@@ -66,6 +66,12 @@ public:
     void setListener(Listener l) noexcept;
     [[nodiscard]] uint32_t sampleRate() const noexcept { return dsp_sample_rate_; }
 
+    // A short sound of the desktop's own, mixed with what the apps play and heard where they
+    // are (a headset too). 16 bits, one channel, at kOnceRate. While the last one still
+    // plays, another isn't begun: many at once don't pile up.
+    static constexpr uint32_t kOnceRate = 44100;
+    void playOnce(std::span<const int16_t> mono) noexcept;
+
     // Handles incoming XBus Audio service messages.
     // The app is gone: so are its streams.
     void onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept;
@@ -110,6 +116,7 @@ private:
 
     std::unordered_map<uint32_t, std::shared_ptr<AudioClient>> clients_;
     uint32_t next_stream_{1};                                // guarded by clients_mutex_
+    uint32_t own_stream_{0};                                 // playOnce's last; the same
     std::mutex clients_mutex_;
     std::condition_variable clients_changed_;            // with it: there may be something to mix again, or an end
 

@@ -131,7 +131,10 @@ void NotificationService::sayTold() noexcept try {
         personal::put(p.title_, t.title.said());
         personal::put(p.message_, t.why.said());
         if (t.kept) post(p);
-        else tell(NotificationOpcode::Post, &p, sizeof(p));     // (a card and no more)
+        else {
+            tell(NotificationOpcode::Post, &p, sizeof(p));      // (a card and no more)
+            if (!NotifScheduleService::holdNow(t.app)) NotifSoundService::playFor(t.app);
+        }
     }
 } catch (...) {}
 
