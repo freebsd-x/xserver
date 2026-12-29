@@ -693,7 +693,7 @@ static void sendLaunchWithFile(const shared::XBusMessage& from_app, int path_fd)
     for (const auto& weak : g_active_clients) {
         auto client = weak.lock();
         if (client && (client->isTrusted() || verifiedAppId(client->fd()) == req.app_id_))
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, path_fd);
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)}, false, path_fd);
     }
 }
 
@@ -1513,7 +1513,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                 shared::XBusMessage resp = m;
                 std::memset(resp.payload_, 0, sizeof(resp.payload_));
                 std::memcpy(resp.payload_, &payload, sizeof(payload));
-                (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}, fd);
+                (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)}, false, fd);
             };
             auto take = [&](auto& req) { std::memcpy(&req, m.payload_, sizeof(req)); };
             UniqueFd fd;                     // (the kernel dups it for the app)

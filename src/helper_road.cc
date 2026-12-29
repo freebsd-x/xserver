@@ -130,7 +130,7 @@ void HelperRoad::heardLocked(const shared::XBusMessage& msg, const UniqueFd& fd)
     if (!client) return;
     shared::XBusMessage m = msg;
     m.transaction_id_ = w.txn;
-    (void)client->sendMessage(bytes(m), fd.get());
+    (void)client->sendSurely(bytes(m), false, fd.get());
 }
 
 void HelperRoad::readLocked() noexcept {

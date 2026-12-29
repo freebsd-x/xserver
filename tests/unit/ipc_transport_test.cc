@@ -256,3 +256,43 @@ TEST(IpcTransportTest, WhatsTypedWaitsForABusyWindow) {
     EXPECT_EQ(moves_after, 1);
     EXPECT_FALSE(a.hasUnsent());
 }
+
+// Answers with a file each, to a window that's too busy to read: they all come, each with its own.
+TEST(IpcTransportTest, FilesWaitForABusyWindowToo) {
+    int sv[2]; ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv));
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    fcntl(sv[1], F_SETFL, O_NONBLOCK);
+    IpcSocket a{UniqueFd(sv[0])}, rx{UniqueFd(sv[1])};
+    const int before = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(before, 0);
+    close(before);
+    constexpr uint32_t kCount = 400;   // (the kernel holds about 190)
+    for (uint32_t i = 0; i < kCount; ++i) {
+        int p[2]; ASSERT_EQ(0, pipe2(p, O_CLOEXEC));
+        ASSERT_EQ(ssize_t{4}, write(p[1], &i, 4));
+        close(p[1]);
+        XBusMessage m{};
+        m.transaction_id_ = i;
+        EXPECT_TRUE(a.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, false, i % 2 ? p[0] : -1)) << i;
+        close(p[0]);
+    }
+    ASSERT_TRUE(a.hasUnsent());
+    uint32_t next = 0;
+    for (int idle = 0; idle < 2;) {
+        const auto got = rx.receiveMessage();
+        if (!got) { ++idle; (void)a.flushUnsent(); continue; }
+        idle = 0;
+        ASSERT_EQ(got->first.size(), sizeof(XBusMessage));
+        XBusMessage m;
+        std::memcpy(&m, got->first.data(), sizeof(m));
+        EXPECT_EQ(m.transaction_id_, next);
+        ASSERT_EQ(got->second.isValid(), next % 2 == 1) << next;
+        uint32_t said = 0;
+        if (next % 2) { EXPECT_EQ(ssize_t{4}, read(got->second.get(), &said, 4)); EXPECT_EQ(said, next); }
+        ++next;
+    }
+    EXPECT_EQ(next, kCount);
+    const int after = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    EXPECT_EQ(after, before) << "descriptors left open";
+    close(after);
+}

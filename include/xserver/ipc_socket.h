@@ -32,7 +32,8 @@ public:
     // and goes in its turn, before anything else, as the peer reads (flushUnsent). `latest`: a
     // move to a place, which takes the place of one waiting just before it. False if it's
     // dropped after all: the peer's gone, or has read nothing for very long.
-    bool sendSurely(std::span<const uint8_t> data, bool latest = false) const noexcept;
+    // `fd_to_send` goes with it: a copy of it is kept meanwhile (for 256 messages at most).
+    bool sendSurely(std::span<const uint8_t> data, bool latest = false, int fd_to_send = -1) const noexcept;
 
     // Receive into a pool slot — zero heap allocation on the hot path.
     // The returned PooledSlot releases back to the pool when it goes out of scope.
@@ -85,7 +86,7 @@ private:
     struct Parts {
         std::mutex send_mu;                    // (threads send on one socket: messages mustn't mix)
         std::vector<uint8_t> unsent;           // the rest of a message the kernel took part of
-        struct Waiting { std::vector<uint8_t> data; bool latest; };
+        struct Waiting { std::vector<uint8_t> data; bool latest; UniqueFd fd; };
         std::deque<Waiting> waiting;           // whole ones, after that rest (sendSurely)
         std::atomic<bool> has_unsent{false};   // (either)
         std::mutex recv_mu;

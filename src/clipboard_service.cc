@@ -168,7 +168,7 @@ bool ClipboardService::ProcessMessage(std::shared_ptr<IpcSocket> client, const s
     }
 
     std::span<const uint8_t> resp_span(reinterpret_cast<const uint8_t*>(&response), sizeof(response));
-    (void)client->sendMessage(resp_span, reply_fd ? reply_fd.get() : -1);
+    (void)client->sendSurely(resp_span, false, reply_fd ? reply_fd.get() : -1);
     return true;
 }
 

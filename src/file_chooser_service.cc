@@ -48,7 +48,7 @@ static void sendResponse(IpcSocket& to, uint32_t tid, const shared::FileChooserR
     std::strncpy(reply.service_name_, "com.freebsdx.FileChooser", sizeof(reply.service_name_) - 1);
     reply.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Response);
     std::memcpy(reply.payload_, &resp, sizeof(resp));
-    (void)to.sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)}, fd);
+    (void)to.sendSurely({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)}, false, fd);
 }
 
 void FileChooserService::requestOpen(

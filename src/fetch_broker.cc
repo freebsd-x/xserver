@@ -161,7 +161,7 @@ void replyTo(const std::shared_ptr<IpcSocket>& c, uint32_t txn, const shared::Fe
     std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
     m.opcode_ = static_cast<uint32_t>(shared::FetchOpcode::Get);
     std::memcpy(m.payload_, &r, sizeof(r));
-    (void)c->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
+    (void)c->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, false, fd);
 }
 
 void fail(const std::shared_ptr<IpcSocket>& c, uint32_t txn, shared::FetchStatus st) {
@@ -203,7 +203,7 @@ void replyConnect(const std::shared_ptr<IpcSocket>& c, uint32_t txn, shared::Fet
     std::strncpy(m.service_name_, kName, sizeof(m.service_name_) - 1);
     m.opcode_ = static_cast<uint32_t>(shared::FetchOpcode::Connect);
     std::memcpy(m.payload_, &r, sizeof(r));
-    (void)c->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
+    (void)c->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, false, fd);
 }
 
 // Tests talk to a server on an unprivileged port. Headless sessions only, so it

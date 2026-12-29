@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stddef.h>
 #include <algorithm>
+#include <fcntl.h>
 #include <atomic>
 #include <cstdlib>
 
@@ -74,43 +75,36 @@ bool IpcSocket::connect() noexcept {
     return true;
 }
 
+// One message, as much of it as the kernel takes; and a descriptor with it (-1: none).
+static ssize_t sendOne(int socket, std::span<const uint8_t> data, int fd_to_send, int flags) noexcept {
+    struct msghdr msg{};
+    struct iovec iov{const_cast<uint8_t*>(data.data()), data.size()};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } u{};
+    if (fd_to_send >= 0) {
+        msg.msg_control = u.buf;
+        msg.msg_controllen = sizeof(u.buf);
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(cmsg), &fd_to_send, sizeof(int));
+    }
+    return ::sendmsg(socket, &msg, flags);
+}
+
 std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint8_t> data, int fd_to_send) const noexcept {
     if (!fd_.isValid()) {
         return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
     }
 
-    struct msghdr msg;
-    std::memset(&msg, 0, sizeof(msg));
-    struct iovec iov[1];
-    
-    char dummy = '*';
-    if (data.empty()) {
-        iov[0].iov_base = &dummy;
-        iov[0].iov_len = 1;
-    } else {
-        iov[0].iov_base = const_cast<uint8_t*>(data.data()); 
-        iov[0].iov_len = data.size();
-    }
-
-    msg.msg_iov = iov;
-    msg.msg_iovlen = 1;
-
-    union {
-        char buf[CMSG_SPACE(sizeof(int))];
-        struct cmsghdr align;
-    } u;
-
-    if (fd_to_send >= 0) {
-        msg.msg_control = u.buf;
-        msg.msg_controllen = sizeof(u.buf);
-
-        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
-        cmsg->cmsg_level = SOL_SOCKET;
-        cmsg->cmsg_type = SCM_RIGHTS;
-        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-
-        std::memcpy(CMSG_DATA(cmsg), &fd_to_send, sizeof(int));
-    }
+    // (Nothing is sent as one byte.)
+    static constexpr uint8_t kNothing = '*';
+    if (data.empty()) data = {&kNothing, 1};
 
     std::lock_guard lock(parts_->send_mu);
     if (!flushLocked()) return std::unexpected(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -121,17 +115,15 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
     // the transport silently degrades to a byte stream (the very coalescing this
     // socket type was chosen to avoid). With MSG_EOR each message is its own
     // record and recvmsg returns exactly one per call.
-    ssize_t sent = sendmsg(fd_.get(), &msg, MSG_EOR);
+    const ssize_t sent = sendOne(fd_.get(), data, fd_to_send, MSG_EOR);
 
     if (sent < 0) {
         return std::unexpected(std::error_code(errno, std::generic_category()));
     }
     // Only its first part: the rest goes before anything else, or the next message would
     // be joined to it. (A descriptor went with the first part.)
-    const size_t whole = iov[0].iov_len;
-    if (static_cast<size_t>(sent) < whole) {
-        const auto* from = static_cast<const uint8_t*>(iov[0].iov_base);
-        parts_->unsent.assign(from + sent, from + whole);
+    if (static_cast<size_t>(sent) < data.size()) {
+        parts_->unsent.assign(data.begin() + sent, data.end());
         parts_->has_unsent.store(true, std::memory_order_relaxed);
         (void)flushLocked();
     }
@@ -144,7 +136,7 @@ bool IpcSocket::flushLocked() const noexcept {
     while (!p.unsent.empty() || !p.waiting.empty()) {
         const bool rest = !p.unsent.empty();
         const std::vector<uint8_t>& next = rest ? p.unsent : p.waiting.front().data;
-        const ssize_t n = ::send(fd_.get(), next.data(), next.size(), MSG_EOR | MSG_DONTWAIT | MSG_NOSIGNAL);
+        const ssize_t n = sendOne(fd_.get(), next, rest ? -1 : p.waiting.front().fd.get(), MSG_EOR | MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) return false;
@@ -163,10 +155,10 @@ bool IpcSocket::flushLocked() const noexcept {
     return true;
 }
 
-bool IpcSocket::sendSurely(std::span<const uint8_t> data, bool latest) const noexcept {
-    constexpr size_t kMost = 4096;
+bool IpcSocket::sendSurely(std::span<const uint8_t> data, bool latest, int fd_to_send) const noexcept {
+    constexpr size_t kMost = 4096, kMostFds = 256;
     if (data.empty()) return false;
-    const auto sent = sendMessage(data);
+    const auto sent = sendMessage(data, fd_to_send);
     if (sent) return true;
     const int why = sent.error().value();
     if (why != EAGAIN && why != EWOULDBLOCK && why != ENOBUFS) return false;
@@ -177,7 +169,13 @@ bool IpcSocket::sendSurely(std::span<const uint8_t> data, bool latest) const noe
         return true;
     }
     if (waiting.size() >= kMost) return false;
-    waiting.push_back({{data.begin(), data.end()}, latest});
+    UniqueFd kept;
+    if (fd_to_send >= 0) {
+        if (std::ranges::count_if(waiting, [](const auto& w) { return w.fd.isValid(); }) >= static_cast<ptrdiff_t>(kMostFds)) return false;
+        kept.reset(::fcntl(fd_to_send, F_DUPFD_CLOEXEC, 0));
+        if (!kept.isValid()) return false;   // (none to be had)
+    }
+    waiting.push_back({{data.begin(), data.end()}, latest, std::move(kept)});
     parts_->has_unsent.store(true, std::memory_order_relaxed);
     return true;
 }

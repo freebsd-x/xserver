@@ -581,7 +581,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         else r = mic::open(req, client->appId(), fd);
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &r, sizeof(r));
-        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)}, fd ? fd.get() : -1);
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)}, false, fd ? fd.get() : -1);
         break;
     }
 

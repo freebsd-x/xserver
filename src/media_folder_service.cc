@@ -123,7 +123,7 @@ void answer(IpcSocket& to, shared::MediaFolderOpcode op, uint32_t tid, shared::M
     std::memcpy(r.folder_, words.data(), std::min(words.size(), sizeof(r.folder_) - 1));
     shared::XBusMessage m = message(op, tid);
     std::memcpy(m.payload_, &r, sizeof(r));
-    (void)to.sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, fd);
+    (void)to.sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, false, fd);
 }
 
 std::string check(const std::string& path, std::string& error) {
