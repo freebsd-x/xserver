@@ -222,7 +222,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return !is(SeatOpcode::AssignOutput) || from({"settings"});
     if (svc == "com.freebsdx.Disk")
         return is(DiskOpcode::ListDisks) || is(DiskOpcode::ListPartitions) || is(DiskOpcode::ListZpools) ||
-               is(DiskOpcode::GetIoStats) || from({"diskmanager"});
+               is(DiskOpcode::GetIoStats) || from({"diskmanager"}) ||
+               ((is(DiskOpcode::Format) || is(DiskOpcode::Unmount)) && from({"files"}));   // (Format…, on a stick)
     if (svc == "com.freebsdx.Process")      // what everyone runs, and ending it
         return from({"taskmanager"});
     if (svc == "com.freebsdx.Terminal")     // a session runs arbitrary commands

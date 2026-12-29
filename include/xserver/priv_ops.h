@@ -53,7 +53,7 @@ inline constexpr const char* kVpnImport        = "vpn.import";         // arg = 
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
 inline constexpr const char* kVpnDown          = "vpn.down";           // arg = a name; none: all that vpn.up started
 inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = "1": of the caller's home folder's dataset
-inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: 1, and its XTFS volume's name in kNamesFolder; 0: none
+inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: what it's formatted as, and (1) its XTFS volume's name in kNamesFolder; 0: none
 inline constexpr const char* kDiskPassword     = "disk.password";      // arg = current + "\n" + new: the encrypted system disk's; none: is it encrypted?
 inline constexpr const char* kPrinterAdd       = "printer.add";        // arg = printerops::write()'s lines: a printer on the network, to print to
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.

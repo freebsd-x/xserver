@@ -2,6 +2,7 @@
 // somebody's disk.
 #include "xserver/disk_password.h"
 #include "xserver/disk_ops.h"
+#include "shared/file_systems.h"
 #include <gtest/gtest.h>
 
 using namespace fbx::xserver::diskops;
@@ -164,6 +165,55 @@ TEST(DiskOps, AStrangersVolumeName) {
     std::string korean;
     for (int i = 0; i < 25; ++i) korean += "가";
     EXPECT_EQ(volumeName(korean).size(), 63u);        // (21 of them, none in half)
+}
+
+TEST(DiskOps, WhatItsFormattedAs) {
+    const std::string zeros(4096, '\0');
+    const auto with = [&](std::initializer_list<std::pair<size_t, uint32_t>> words, size_t n) {
+        std::string b = zeros;
+        for (const auto& [at, v] : words) for (size_t i = 0; i < n; ++i) b[at + i] = static_cast<char>(v >> 8 * i);
+        return b;
+    };
+    const auto fat = [&](uint32_t table, uint32_t sectors, uint32_t cluster, uint32_t entries) {
+        std::string b = with({{11, 512}, {14, 1}, {17, entries}, {22, table}, {32, sectors & 0xFFFF}, {34, sectors >> 16}}, 2);
+        b[13] = static_cast<char>(cluster);
+        b[16] = 2;
+        return b;
+    };
+    EXPECT_EQ(formattedAs("msdosfs", fat(0, 30000000, 32, 0), false), "fat32");
+    EXPECT_EQ(formattedAs("msdosfs", fat(9, 2880, 1, 224), false), "fat12");         // a diskette's
+    EXPECT_EQ(formattedAs("msdosfs", fat(200, 204800, 4, 512), false), "fat16");
+    EXPECT_EQ(formattedAs("msdosfs", zeros, false), "msdosfs");                      // (not to be told further)
+    EXPECT_EQ(formattedAs("msdosfs", "", false), "msdosfs");
+    const auto ext = [&](uint32_t may, uint32_t must, uint32_t to_write) {
+        return with({{1024 + 56, 0xEF53}, {1024 + 92, may}, {1024 + 96, must}, {1024 + 100, to_write}}, 4);
+    };
+    EXPECT_EQ(formattedAs("ext2fs", ext(0x38, 0x2, 0x3), false), "ext2");
+    EXPECT_EQ(formattedAs("ext2fs", ext(0x3c, 0x2, 0x3), false), "ext3");
+    EXPECT_EQ(formattedAs("ext2fs", ext(0x3c, 0x2c2, 0x46b), false), "ext4");
+    EXPECT_EQ(formattedAs("ext2fs", ext(0x38, 0x2, 0x8), false), "ext4");            // (no journal, and too new for ext2)
+    EXPECT_EQ(formattedAs("ext2fs", zeros, false), "ext2fs");
+    for (const char* t : {"exfat", "ntfs", "ufs", "cd9660"}) EXPECT_EQ(formattedAs(t, zeros, false), t);
+    EXPECT_EQ(formattedAs("msdosfs", fat(0, 30000000, 32, 0), true), "fat32");       // (formatted since: what's first counts)
+    EXPECT_EQ(formattedAs("", zeros, true), "xtfs");
+    EXPECT_EQ(formattedAs("", zeros, false), "none");
+    auto something = zeros;
+    something[4000] = 1;
+    EXPECT_EQ(formattedAs("", something, false), "");
+    EXPECT_EQ(formattedAs("", "", false), "");                                       // (it couldn't be read)
+    EXPECT_EQ(formattedAs("a/../b", zeros, false), "");
+    EXPECT_EQ(typeKey("fat32\n"), "fat32");
+    EXPECT_EQ(typeKey("freebsd-ufs"), "freebsd-ufs");
+    for (const char* t : {"", "../x", "a b", "FAT", "sixteen-letters-"}) EXPECT_EQ(typeKey(t), "") << t;
+}
+
+TEST(DiskOps, TheWordForIt) {
+    using fbx::shared::fileSystemWord;
+    EXPECT_EQ(fileSystemWord("fat32"), "FAT32");
+    EXPECT_EQ(fileSystemWord("xtfs"), "XTFS");
+    EXPECT_EQ(fileSystemWord("none"), "Not formatted");
+    EXPECT_EQ(fileSystemWord("ms-basic-data"), "Not known");                         // (what Windows sets aside may be any of three)
+    EXPECT_EQ(fileSystemWord(""), "Not known");
 }
 
 TEST(DiskOps, FormatArguments) {

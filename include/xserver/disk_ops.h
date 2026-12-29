@@ -212,8 +212,54 @@ inline std::string xtfsName(std::string_view first, std::string_view second) {
     return volumeName(name.substr(0, name.find('\0')));
 }
 
-// Where disk.name leaves a partition's name, for anyone to read: root's folder.
+// Where disk.name leaves a partition's name, for anyone to read: root's folder. Beside it, as
+// "<partition>.type", what it's formatted as (file_systems.h).
 inline constexpr const char* kNamesFolder = "/var/run/freebsdx-names";
+inline constexpr const char* kTypeEnding = ".type";
+
+// What it's formatted as, told apart further than fstyp(8) does. `fstyp`: its word, "" where it knows
+// none; `head`: the first 4096 bytes; `xtfs`: there is an XTFS volume. "" when it can't be said.
+inline std::string formattedAs(std::string_view fstyp, std::string_view head, bool xtfs) {
+    const auto number = [&](size_t at, size_t n) {
+        uint32_t v = 0;
+        for (size_t i = n; i-- > 0;) v = v << 8 | (at + i < head.size() ? static_cast<unsigned char>(head[at + i]) : 0u);
+        return v;
+    };
+    if (fstyp == "msdosfs") {
+        // By how many clusters it has, as its own specification has it.
+        const uint32_t sector = number(11, 2), cluster = number(13, 1), entries = number(17, 2);
+        const uint32_t table = number(22, 2);
+        if (head.size() < 512 || sector == 0 || cluster == 0) return "msdosfs";
+        if (table == 0) return "fat32";
+        const uint64_t all = number(19, 2) ? number(19, 2) : number(32, 4);
+        const uint64_t before = number(14, 2) + uint64_t{number(16, 1)} * table + (uint64_t{entries} * 32 + sector - 1) / sector;
+        return all <= before ? "msdosfs" : (all - before) / cluster < 4085 ? "fat12" : "fat16";
+    }
+    if (fstyp == "ext2fs") {
+        // Its superblock is at 1024: a journal makes it ext3, and any of what came later ext4.
+        if (head.size() < 2048 || number(1024 + 56, 2) != 0xEF53) return "ext2fs";
+        const uint32_t may = number(1024 + 92, 4), must = number(1024 + 96, 4), to_write = number(1024 + 100, 4);
+        if ((must & ~0x1Fu) != 0 || (to_write & ~0x7u) != 0) return "ext4";
+        return may & 0x4u ? "ext3" : "ext2";
+    }
+    if (!fstyp.empty()) {
+        const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+        for (const char c : fstyp) if (!letter(c)) return {};
+        return fstyp.size() < 16 ? std::string(fstyp) : std::string{};
+    }
+    if (xtfs) return "xtfs";
+    if (head.size() < 4096) return {};
+    for (const char c : head) if (c != 0) return {};             // (something, that nobody here knows)
+    return "none";
+}
+
+// The key in a "<partition>.type" file, if it is one.
+inline std::string typeKey(std::string_view s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.remove_suffix(1);
+    if (s.size() >= 16) return {};
+    for (const char c : s) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return {};
+    return std::string(s);
+}
 
 // The cluster size to ask newfs_msdos for, in bytes; 0: its own choice. FAT32 has 65,525 clusters or
 // more, and those it picks (32 KB, or 16 up to 1 GB) are too few on a stick of about 2 GB or less,

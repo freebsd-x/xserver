@@ -23,6 +23,7 @@ struct Volume {
     bool        card = false;
     uint32_t    media = 0;                // a phone (2) or camera (3): usb_media.h; its dev is "usb1.8"
     std::string address;                  // and its USB address, "1.8"
+    std::string type;                     // what it's formatted as (shared/file_systems.h); empty: not known
     bool operator==(const Volume&) const = default;
 };
 

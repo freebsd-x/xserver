@@ -660,32 +660,52 @@ bool isXtfs(const std::string& node) {
 
 constexpr const char* kNewfsXtfs = "/usr/local/sbin/newfs_xtfs";
 
-// disk.name: what an XTFS volume is called. GEOM knows other file systems' names and not
-// this one's, and only root reads a disk. Nothing on it is changed.
+std::string typeOf(const std::string& node) {
+    std::string type = captureFixed("/usr/sbin/fstyp", {"fstyp", node.c_str()});
+    while (!type.empty() && (type.back() == '\n' || type.back() == ' ')) type.pop_back();
+    return type;
+}
+
+// disk.name: what a partition is formatted as, and what an XTFS volume is called. GEOM knows
+// other file systems' names and not this one's, and only root reads a disk. Nothing on it is
+// changed.
 void forgetName(const std::string& dev) {
-    ::unlink((std::string(fbx::xserver::diskops::kNamesFolder) + "/" + dev).c_str());
+    const std::string at = std::string(fbx::xserver::diskops::kNamesFolder) + "/" + dev;
+    ::unlink(at.c_str());
+    ::unlink((at + fbx::xserver::diskops::kTypeEnding).c_str());
+}
+// A line left there for anyone to read.
+int32_t leaveWord(const std::string& name, const std::string& text) {
+    using fbx::xserver::diskops::kNamesFolder;
+    if (::mkdir(kNamesFolder, 0755) != 0 && errno != EEXIST) return -errno;
+    const std::string at = std::string(kNamesFolder) + "/" + name, fresh = at + ".new";   // (/var/run is root's, and so is this)
+    const int out = ::open(fresh.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (out < 0) return -errno;
+    const bool ok = ::write(out, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fchmod(out, 0644) == 0;
+    ::close(out);
+    if (!ok || ::rename(fresh.c_str(), at.c_str()) != 0) { ::unlink(fresh.c_str()); return -EIO; }
+    return 0;
 }
 int32_t readName(const std::string& dev) {
     using namespace fbx::xserver::diskops;
     forgetName(dev);                             // (another stick's, there before)
-    const int fd = ::open(("/dev/" + dev).c_str(), O_RDONLY | O_CLOEXEC);
+    const std::string node = "/dev/" + dev;
+    const int fd = ::open(node.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
-    std::string super[2];
+    std::string head(4096, '\0'), super[2];
+    if (::pread(fd, head.data(), 4096, 0) != 4096) head.clear();
     for (size_t i = 0; i < 2; ++i) {
         super[i].resize(4096);
         if (::pread(fd, super[i].data(), 4096, static_cast<off_t>(kXtfsAt[i])) != 4096) super[i].clear();
     }
     ::close(fd);
-    const std::string name = xtfsName(super[0], super[1]);
+    const std::string type = formattedAs(typeOf(node), head, xtfsSuper(super[0]) || xtfsSuper(super[1]));
+    if (!type.empty())
+        if (const int32_t r = leaveWord(dev + kTypeEnding, type); r != 0) return r;
+    const std::string name = type == "xtfs" ? xtfsName(super[0], super[1]) : std::string{};
     if (name.empty()) return 0;
-    if (::mkdir(kNamesFolder, 0755) != 0 && errno != EEXIST) return -errno;
-    const std::string at = std::string(kNamesFolder) + "/" + dev, fresh = at + ".new";   // (/var/run is root's, and so is this)
-    const int out = ::open(fresh.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (out < 0) return -errno;
-    const bool ok = ::write(out, name.data(), name.size()) == static_cast<ssize_t>(name.size()) && ::fchmod(out, 0644) == 0;
-    ::close(out);
-    if (!ok || ::rename(fresh.c_str(), at.c_str()) != 0) { ::unlink(fresh.c_str()); return -EIO; }
-    return 1;
+    const int32_t r = leaveWord(dev, name);
+    return r == 0 ? 1 : r;
 }
 int32_t nameDisk(const std::string& dev, uid_t caller_uid) {
     DiskNow now;
@@ -708,8 +728,7 @@ int32_t mountDisk(const std::string& dev, uid_t caller_uid) {
     if (const int32_t r = mayUse(now, dev, caller_uid); r != 0) return r;
 
     const std::string node = "/dev/" + dev;
-    std::string type = captureFixed("/usr/sbin/fstyp", {"fstyp", node.c_str()});
-    while (!type.empty() && (type.back() == '\n' || type.back() == ' ')) type.pop_back();
+    std::string type = typeOf(node);
     if (type.empty() && isXtfs(node)) type = "xtfs";
     if (type != "xtfs" && type != "msdosfs" && type != "ufs" && type != "cd9660" && type != "ext2fs") return -EFTYPE;
 
@@ -810,7 +829,7 @@ int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
     argv.push_back(node.c_str());
     forgetName(f.dev);
     if (runFixed(program, argv) != 0) return -EIO;
-    if (f.fs == "xtfs") (void)readName(f.dev);
+    (void)readName(f.dev);
     return 0;
 }
 

@@ -13,6 +13,8 @@
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
 #include "xserver/async_shell.h"
+#include "xserver/headless_service.h"
+#include "shared/personal_data.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
@@ -20,6 +22,7 @@ using fbx::xserver::BroadcastXBusMessage;
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -139,6 +142,16 @@ static std::string nameOn(const std::string& dev) {
     return name;
 }
 
+// What it's formatted as, where root left that (disk.name); "" where nobody looked.
+static std::string typeOn(const std::string& dev) {
+    const char* test = xserver::HeadlessService::isHeadless() ? std::getenv("FBX_TEST_STICKS") : nullptr;   // (sticks_service.cc)
+    std::ifstream f(test && *test ? std::string(test) + "/type-" + dev
+                                  : std::string(xserver::diskops::kNamesFolder) + "/" + dev + xserver::diskops::kTypeEnding);
+    std::string type;
+    std::getline(f, type);
+    return xserver::diskops::typeKey(type);
+}
+
 // The room taken on it, and its name.
 static void describe(PartitionInfo& pi) {
     std::string name = nameOn(pi.name_);
@@ -213,7 +226,10 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
             std::strncpy(pi.mount_point_, it->second.c_str(),
                          sizeof(pi.mount_point_) - 1);
         }
-        if (kinds[name] == "xtfs") std::strncpy(pi.fs_type_, "xtfs", sizeof(pi.fs_type_));   // (the table can't say it)
+        // (The table says what it was set aside for; what's on it may be something else.)
+        std::string is = typeOn(name);
+        if (is.empty() && type != "efi") is = kinds[name];
+        if (!is.empty()) shared::personal::put(pi.fs_type_, is);
         describe(pi);
         parts.push_back(pi);
     }
@@ -228,8 +244,9 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
             if (const auto it = mounts.find(disk); it != mounts.end()) {
                 pi.is_mounted_ = 1;
                 std::strncpy(pi.mount_point_, it->second.c_str(), sizeof(pi.mount_point_) - 1);
-                std::strncpy(pi.fs_type_, kinds[disk].c_str(), sizeof(pi.fs_type_) - 1);
             }
+            const std::string is = typeOn(disk);
+            shared::personal::put(pi.fs_type_, is.empty() ? kinds[disk] : is);
             describe(pi);
             parts.push_back(pi);
         }
