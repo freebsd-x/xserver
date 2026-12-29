@@ -37,6 +37,7 @@
 #include "xserver/screens_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/dnd_service.h"
+#include "xserver/proxy_service.h"
 #include "xserver/focus_mode_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
@@ -813,6 +814,8 @@ int main(int argc, char** argv) {
         std::memcpy(m.payload_, &leave, sizeof(leave));
         return g_surface_clients.contains(999u) && SendToShell(m);   // (other trusted ones hear it too)
     });
+
+    ProxyService::init();                                     // (before anything that's started gets its environment)
 
     // The Browser going on to another site in a new process: its window where the old
     // one was, the same size (told, so it lays out for it), and the one in front.

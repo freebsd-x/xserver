@@ -1393,6 +1393,9 @@ int main() {
     shared::Logger::init("xfetch");
     xserver::installCrashHandler("xfetch");
     std::signal(SIGPIPE, SIG_IGN);
+    // Not through a proxy: one is mostly in the home network, where nothing may be asked
+    // (openPublicSocket), and one that was used would reach that network for a page.
+    for (const char* n : {"http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}) ::unsetenv(n);
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     if (const char* home = std::getenv("HOME"); home && *home) {

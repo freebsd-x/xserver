@@ -252,6 +252,29 @@ TEST_F(ServiceRoundtrip, ProxySetThenGet) {
         EXPECT_EQ(got.https_port_, 8443);
         EXPECT_STREQ(got.no_proxy_, "localhost,10.0.0.0/8");
     }
+    const auto env = [](const char* n) { const char* v = getenv(n); return std::string(v ? v : ""); };
+    EXPECT_EQ(env("no_proxy"), "localhost,10.0.0.0/8");
+    // After a restart too: it was shown in Settings, and nothing used it.
+    for (const char* n : {"http_proxy", "https_proxy", "no_proxy"}) unsetenv(n);
+    ProxyService::init();
+    EXPECT_EQ(env("http_proxy"), "http://proxy.test:8080");
+    EXPECT_EQ(env("https_proxy"), "http://proxy.test:8443");
+    EXPECT_EQ(env("no_proxy"), "localhost,10.0.0.0/8");
+    const auto change = [&](uint32_t tid) {
+        auto p = makePipe();
+        ProxyService::handleMessage(makeReq("com.freebsdx.Proxy", static_cast<uint32_t>(ProxyOpcode::SetConfig), tid, &set, sizeof(set)), p.svc);
+        recvReply(p.peer, "com.freebsdx.Proxy", static_cast<uint32_t>(ProxyOpcode::SetConfig), tid);
+    };
+    std::memset(set.no_proxy_, 0, sizeof(set.no_proxy_));
+    change(0x22220003);
+    EXPECT_EQ(env("no_proxy"), "") << "the list before stayed";
+    set.mode_ = 0;
+    change(0x22220004);
+    EXPECT_EQ(env("http_proxy"), "");
+    setenv("http_proxy", "http://own.test:1", 1);              // Off at the start: the login's own stays
+    ProxyService::init();
+    EXPECT_EQ(env("http_proxy"), "http://own.test:1");
+    unsetenv("http_proxy");
 }
 
 // ── WakeOnLan: AddTarget → ListTargets round-trip ─────────────────────────────

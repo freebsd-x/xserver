@@ -12,6 +12,8 @@ namespace fbx::xserver {
 //   into the compositor env so apps it launches inherit the setting.
 class ProxyService {
 public:
+    // The proxy chosen before is used from the start (before anything is started).
+    static void init() noexcept;
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
 };

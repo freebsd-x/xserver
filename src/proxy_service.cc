@@ -2,6 +2,7 @@
 #include "shared/app_data.h"
 #include "xserver/proxy_service.h"
 #include "xserver/net_config.h"
+#include "xserver/replace_file.h"
 #include "shared/logger.h"
 
 #include <cstdlib>
@@ -16,8 +17,6 @@ void BroadcastXBusMessage(const shared::XBusMessage&);
 
 namespace {
 std::string statePath() {
-    const char* home = std::getenv("HOME");
-    (void)home;
     return fbx::shared::appdata::desktop("proxy");
 }
 
@@ -38,7 +37,8 @@ void applyEnv(const shared::ProxyConfig& p) {
         std::string surl = "http://" + wireString(p.http_host_) + ":" +
                            std::to_string(p.https_port_ ? p.https_port_ : p.http_port_);
         setenv("https_proxy", surl.c_str(), 1);
-        if (p.no_proxy_[0]) setenv("no_proxy", p.no_proxy_, 1);
+        if (p.no_proxy_[0]) setenv("no_proxy", wireString(p.no_proxy_).c_str(), 1);
+        else unsetenv("no_proxy");                              // (the list before this one)
     } else {
         unsetenv("http_proxy"); unsetenv("https_proxy"); unsetenv("no_proxy");
     }
@@ -55,6 +55,11 @@ void reply(IpcSocket* client, uint32_t tid, shared::ProxyOpcode op,
 }
 }  // namespace
 
+void ProxyService::init() noexcept {
+    // (Off: a proxy the user's own login set up stays.)
+    if (const auto p = load(); p.mode_ == 2) applyEnv(p);
+}
+
 void ProxyService::handleMessage(const shared::XBusMessage& msg,
                                  std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::ProxyOpcode;
@@ -70,8 +75,8 @@ void ProxyService::handleMessage(const shared::XBusMessage& msg,
         cfg.http_host_[sizeof(cfg.http_host_) - 1] = '\0';
         cfg.no_proxy_[sizeof(cfg.no_proxy_) - 1]   = '\0';
 
-        if (std::ofstream f(statePath()); f.is_open())
-            f << netcfg::serializeProxy(cfg);
+        if (!replaceFile(statePath(), netcfg::serializeProxy(cfg)))
+            LOG_WARN("ProxyService: the proxy couldn't be saved");
         applyEnv(cfg);
         LOG_INFO("ProxyService: mode set to {}", cfg.mode_);
 
