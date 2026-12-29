@@ -1870,4 +1870,48 @@ TEST_F(WindowStackTest, ThePointerGoesOnToTheMonitorButNotWhileLocked) {
     EXPECT_EQ(std::make_pair(1600.0f, 1300.0f), stack_.keepPointer(1600, 1300));
 }
 
+TEST_F(WindowStackTest, TheSecondTaskbarIsAlongTheMonitorsBottom) {
+    constexpr uint32_t kBar = WindowStack::kSecondBarId;
+    OutputInfo a{}, b{};
+    stack_.setOutputLayout({a});
+    EXPECT_FALSE(stack_.secondBar()) << "one screen, one taskbar";
+    stack_.addShellWindow(kBar, VK_NULL_HANDLE, 1920.0f, kDockHeight);
+    const auto bar = [&]() -> const Window& {
+        for (const auto& w : stack_.getWindows()) if (w.surface_id_ == kBar) return w;
+        static Window none{};
+        return none;
+    };
+    EXPECT_LT(bar().position_.x_, -10000.0f) << "out of sight";
+    EXPECT_FALSE(stack_.onSecondBar({100.0f, 1050.0f}));
+
+    b.phys_width_ = 2560; b.phys_height_ = 1440;
+    b.x_offset_ = 1920.0f;
+    stack_.setOutputLayout({a, b});
+    ASSERT_TRUE(stack_.secondBar());
+    EXPECT_FLOAT_EQ(1920.0f, bar().position_.x_);
+    EXPECT_FLOAT_EQ(1440.0f - kDockHeight, bar().position_.y_);
+    EXPECT_FLOAT_EQ(2560.0f, bar().size_.width_);
+    EXPECT_FLOAT_EQ(kDockHeight, bar().size_.height_);
+    EXPECT_FLOAT_EQ(1.0f, bar().opacity_);
+    EXPECT_TRUE(stack_.onSecondBar({1930.0f, 1430.0f}));
+    EXPECT_FALSE(stack_.onSecondBar({1930.0f, 1300.0f})) << "above it: the monitor's windows";
+    EXPECT_FALSE(stack_.onSecondBar({100.0f, 1050.0f})) << "the first screen's own taskbar";
+
+    // Arranged to the left: it goes along with the monitor.
+    b.x_offset_ = -2560.0f;
+    stack_.setOutputLayout({a, b});
+    EXPECT_FLOAT_EQ(stack_.outputLeft(1), bar().position_.x_);
+    EXPECT_TRUE(stack_.onSecondBar({stack_.outputLeft(1) + 5.0f, 1430.0f}));
+
+    // Rescaling the first screen leaves its size alone.
+    for (const auto& told : stack_.rescaled()) EXPECT_NE(kBar, told.surface_id);
+    EXPECT_FLOAT_EQ(2560.0f, bar().size_.width_);
+
+    // Unplugged: out of sight again; it isn't a window in the window list.
+    stack_.setOutputLayout({a});
+    EXPECT_FALSE(stack_.secondBar());
+    EXPECT_LT(bar().position_.x_, -10000.0f);
+    for (const Window* w : stack_.allWindows()) EXPECT_NE(kBar, w->surface_id_);
+}
+
 }  // namespace fbx::xserver::testing

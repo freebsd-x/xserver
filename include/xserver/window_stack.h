@@ -319,6 +319,38 @@ public:
         followOutputs(before);
         sendAway();
         updateLayout();
+        placeSecondBar();
+    }
+
+    // The taskbar on the second screen (shared::kSecondBarSurfaceId): along output 1's
+    // bottom, as the shell's is along output 0's. None with one screen (or the same on both).
+    static constexpr uint32_t kSecondBarId = 996;
+    struct BarPlace { float x, y, w, h; };
+    [[nodiscard]] std::optional<BarPlace> secondBar() const noexcept {
+        if (outputs_.size() < 2) return std::nullopt;
+        const OutputInfo& o = outputs_[1];
+        return BarPlace{o.x_offset_, o.height_ - kDockHeight, o.width_, kDockHeight};
+    }
+    [[nodiscard]] bool onSecondBar(xkit::Offset p) const noexcept {
+        const auto b = secondBar();
+        return b && p.x_ >= b->x && p.x_ < b->x + b->w && p.y_ >= b->y && p.y_ < b->y + b->h;
+    }
+    // Puts it there, or out of sight while there's no second screen.
+    void placeSecondBar() noexcept {
+        const auto at = secondBar();
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != kSecondBarId || !w.is_shell_) continue;
+                if (at) {
+                    w.position_ = w.target_position_ = {at->x, at->y};
+                    w.size_ = w.target_size_ = {at->w, at->h};
+                    w.opacity_ = w.target_opacity_ = 1.0f;
+                } else {
+                    w.position_ = w.target_position_ = {-100000.0f, -100000.0f};
+                    w.opacity_ = w.target_opacity_ = 0.0f;
+                }
+                w.restore_rect_ = {w.position_, w.size_};
+            }
     }
 
     // How large an output is, or the first where there's none of that number.
@@ -728,6 +760,7 @@ public:
             });
         }
         updateLayout();
+        if (surface_id == kSecondBarId) placeSecondBar();
     }
 
     // Add a layer-shell surface (zwlr_layer_shell_v1). Appears in all workspaces.
@@ -1152,6 +1185,7 @@ public:
         for (auto& ws : workspaces_)
             for (auto& w : ws.windows_) {
                 if (!w.scales_ || w.is_subsurface_ || w.layer_ >= 0) continue;
+                if (w.is_shell_ && w.surface_id_ == kSecondBarId) continue;   // (secondBarTold: its own size)
                 const xkit::Size screen = screenOf(w.output_idx_);         // (the one it's on)
                 const float left = w.output_idx_ < outputs_.size() ? outputs_[w.output_idx_].x_offset_ : 0.0f;
                 if (w.is_shell_) {

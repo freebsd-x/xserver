@@ -385,9 +385,16 @@ void acceptClient(CompositorContext& c) {
                         if (r->surface_id_ == 999u) g_shell_is_new = true;
                         if (r->surface_id_ != shared::kDesktopSurfaceId) c_sock->setTrusted(true);   // (the desktop's icons aren't)
                         win_w = full_w; win_h = full_h;
+                        // The second screen's taskbar: that screen's width, the taskbar's height
+                        // (with no second screen, as if there were one like the first).
+                        if (r->surface_id_ == shared::kSecondBarSurfaceId) {
+                            const auto bar = window_stack.secondBar();
+                            win_w = bar ? static_cast<uint32_t>(bar->w) : full_w;
+                            win_h = static_cast<uint32_t>(kDockHeight);
+                        }
                         // (Logical, as every window's size is: the physical one was 2× too big
                         // at 200%.)
-                        window_stack.addShellWindow(r->surface_id_, VK_NULL_HANDLE, static_cast<float>(full_w), static_cast<float>(full_h));
+                        window_stack.addShellWindow(r->surface_id_, VK_NULL_HANDLE, static_cast<float>(win_w), static_cast<float>(win_h));
                     } else {
                         std::cout << "[xserver] App Surface CREATED (ID: " << r->surface_id_ << ")\n";
                         // Apps open as a centered window, not fullscreen, so the

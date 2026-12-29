@@ -638,6 +638,7 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
         r.window_ = r.surface_id_ = w->surface_id_;       // (each has the one surface, so far)
         r.minimized_ = w->is_minimized_ ? 1u : 0u;
         r.desk_ = w->desk_;
+        r.screen_ = static_cast<uint8_t>(std::min<uint32_t>(w->output_idx_, 255));
         const bool geom = w->geom_w_ > 0 && w->geom_h_ > 0;
         const auto side = [](float v) { return static_cast<uint16_t>(std::clamp(v, 1.0f, 65535.0f)); };
         r.w_ = side(geom ? static_cast<float>(w->geom_w_) : w->target_size_.width_);

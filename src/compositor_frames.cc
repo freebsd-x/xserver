@@ -126,6 +126,28 @@ using namespace fbx::xserver::compositor;
 
 namespace fbx::xserver::compositor {
 
+// The second screen's taskbar is told its width when that screen's changes (another
+// monitor, another mode, arranged): it lays itself out again, as the shell does.
+static void tellSecondBar() {
+    static float told_w = 0.0f;
+    const auto client = g_surface_clients.find(shared::kSecondBarSurfaceId);
+    if (client == g_surface_clients.end() || !client->second) { told_w = 0.0f; return; }
+    const auto bar = window_stack.secondBar();
+    if (!bar) return;                                   // (out of sight: keeps its size)
+    if (told_w == 0.0f) { told_w = bar->w; return; }    // (made at that size)
+    if (std::abs(bar->w - told_w) < 0.5f) return;
+    told_w = bar->w;
+    RenderMessage cfg{};
+    cfg.surface_id_ = shared::kSecondBarSurfaceId;
+    cfg.status_ = RenderMessageStatus::ConfigureRequest;
+    cfg.width_ = static_cast<uint32_t>(std::lround(bar->w));
+    cfg.height_ = static_cast<uint32_t>(kDockHeight);
+    cfg.geom_x_ = static_cast<int32_t>(shared::kScales);
+    cfg.damage_x_ = window_stack.getOutputScale(0);     // (windows are drawn at output 0's)
+    (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+    g_scene_dirty = true;
+}
+
 // Show what the compositor drew, on each output.
 void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
     [[maybe_unused]] auto& comp = c.comp;
@@ -421,6 +443,7 @@ void renderTick(CompositorContext& c) {
             }
         }
     }
+    tellSecondBar();
     static int idle_skip = 0;
     // Locked or unlocked since the last frame: drawn now, not at the next safety redraw
     // (the desktop stayed up for half a second).

@@ -787,9 +787,15 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             // A click on one of the shell's popups goes to the shell,
             // even over an app window (no window chrome, no raise).
             const bool on_shell_popup = pointerTarget(mpos) == std::optional<uint32_t>(999u);
+            // (Or on the second screen's taskbar: the press is its own, and no window's.)
+            const bool on_second_bar = pointerTarget(mpos) == std::optional<uint32_t>(shared::kSecondBarSurfaceId);
             // (Or on one of the desktop's, lifted over the windows: #39.)
-            const bool on_popup = on_shell_popup || (window_stack.lifted(mpos) &&
+            const bool on_popup = on_shell_popup || on_second_bar || (window_stack.lifted(mpos) &&
                                                      pointerTarget(mpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId));
+            if (on_second_bar) {
+                if (focused_surface != shared::kSecondBarSurfaceId && focused_surface != 999u) g_focus_before_grab = focused_surface;
+                focused_surface = shared::kSecondBarSurfaceId;
+            }
             if (on_shell_popup) focusShell();
             else snapPressedElsewhere();                // (snap layouts and snap assist go, #38)
             if (pointerTarget(mpos) != std::optional<uint32_t>(shared::kDesktopSurfaceId)) dropDesktopLifts();
@@ -833,7 +839,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 } else if (!on_shell_popup && pointerTarget(mpos) == std::optional<uint32_t>(shared::kDesktopSurfaceId)) {
                     focused_surface = shared::kDesktopSurfaceId;   // the desktop's icons (#39)
                     if (!on_popup) SendDesktopPressed();           // (the on-screen keyboard goes)
-                } else if (!on_shell_popup && g_surface_clients.contains(999u)) {
+                } else if (!on_shell_popup && !on_second_bar && g_surface_clients.contains(999u)) {
                     focusShell();   // the desktop or the taskbar, with no window there: the press is the shell's
                     SendDesktopPressed();
                 }

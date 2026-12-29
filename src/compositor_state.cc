@@ -587,6 +587,9 @@ uint32_t g_hover_surface = 999;
 // bare desktop).
 std::optional<uint32_t> pointerTarget(fbx::xkit::Offset p) {
     if (shellregion::contains(p.x_, p.y_) && g_surface_clients.contains(999u)) return 999u;
+    // The second screen's taskbar, as the first one is over the windows.
+    if (!window_stack.cover() && window_stack.onSecondBar(p) && g_surface_clients.contains(shared::kSecondBarSurfaceId))
+        return shared::kSecondBarSurfaceId;
     // The taskbar is over the windows that reach under it, except over a full-screen one in use.
     const auto& outs = window_stack.outputLayout();
     if (!window_stack.cover() && !outs.empty() && p.x_ >= 0.0f && p.x_ < outs[0].width_ && p.y_ >= outs[0].height_ - kDockHeight &&
