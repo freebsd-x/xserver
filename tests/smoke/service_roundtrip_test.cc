@@ -1284,6 +1284,20 @@ TEST_F(ServiceRoundtrip, MicMuteDrivesApplyHook) {
     MicMuteService::init(nullptr);        // clear the static hook
 }
 
+// The microphone's own level: left alone unless it was muted here.
+TEST(MicMute, GivesBackTheLevelItHad) {
+    using micmute::next;
+    EXPECT_EQ(next(false, 45, 0).write, -1) << "each start set it to 80";
+    const auto off = next(true, 45, 0);
+    EXPECT_EQ(off.write, 0);
+    EXPECT_EQ(off.keep, 45);
+    const auto still = next(true, 0, 45);          // muted, and the desktop started again
+    EXPECT_EQ(still.write, -1);
+    EXPECT_EQ(still.keep, 0) << "the level kept is not lost";
+    EXPECT_EQ(next(false, 0, 45).write, 45);
+    EXPECT_EQ(next(false, 0, 0).write, 80) << "at 0, and nobody knows better";
+}
+
 // ── WakeLock::isActive reflects state + timed expiry (drives idle-inhibit) ─────
 
 TEST_F(ServiceRoundtrip, WakeLockIsActiveAndExpiry) {

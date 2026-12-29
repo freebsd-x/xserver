@@ -28,18 +28,22 @@ void sendState(IpcSocket* c, uint32_t tid, shared::MicMuteOpcode op, uint32_t mu
 
 void MicMuteService::applyToMixer(bool muted) noexcept {
 #ifdef FBX_HAVE_OSS
-    static int saved_level = 80;   // level to restore on unmute
     int fd = ::open("/dev/mixer", O_RDWR | O_CLOEXEC);
     if (fd < 0) { LOG_WARN("MicMuteService: /dev/mixer unavailable"); return; }
-    if (muted) {
-        int cur = 0;
-        if (::ioctl(fd, SOUND_MIXER_READ_MIC, &cur) == 0 && (cur & 0xff) > 0)
-            saved_level = cur & 0xff;
-        int zero = 0;
-        ::ioctl(fd, SOUND_MIXER_WRITE_MIC, &zero);
-    } else {
-        int lvl = saved_level | (saved_level << 8);
-        ::ioctl(fd, SOUND_MIXER_WRITE_MIC, &lvl);
+    int now = 0;
+    if (::ioctl(fd, SOUND_MIXER_READ_MIC, &now) == 0) {
+        // (Kept in a file: muted before a restart, turned on again after it.)
+        uint32_t kept[1] = {0};
+        toggle::loadInts("micmute-level", kept, 1);
+        const micmute::Step step = micmute::next(muted, now & 0xff, static_cast<int>(kept[0]));
+        if (step.keep > 0) {
+            kept[0] = static_cast<uint32_t>(step.keep);
+            toggle::saveInts("micmute-level", kept, 1);
+        }
+        if (step.write >= 0) {
+            int both = step.write | (step.write << 8);
+            (void)::ioctl(fd, SOUND_MIXER_WRITE_MIC, &both);
+        }
     }
     ::close(fd);
     LOG_INFO("MicMuteService: mic {}", muted ? "muted" : "unmuted");

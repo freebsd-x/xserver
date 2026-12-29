@@ -1237,8 +1237,11 @@ int main(int argc, char** argv) {
         lid_shut = closed;
         follow_lid();
     });
-    // Mic mute gates the input at the OSS mixer.
-    MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); mic::setMuted(muted); });
+    // Mic mute gates the input at the OSS mixer. (Not a test's: that's the machine's own.)
+    MicMuteService::init([](bool muted) {
+        if (!g_headless && !HeadlessService::isRemoteTest()) MicMuteService::applyToMixer(muted);
+        mic::setMuted(muted);
+    });
     bluetoothaudio::onVoiceButton([] { g_assistant_asked = true; g_redraw_asked = true; });   // (wakes the loop's next frame)
     NotifScheduleService::setExtraHold([] { return GameModeService::isOn(); });
     // Logout: tear down the desktop process group (xshell + its apps) but keep

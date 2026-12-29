@@ -7,6 +7,18 @@
 
 namespace fbx::xserver {
 
+namespace micmute {
+// What to do with the microphone's level (0 to 100): `write` it (-1: leave it alone) and `keep`
+// it for turning it on again (0: nothing to keep). One that isn't muted is left as it is: 80 was
+// written at each start of the desktop, over whatever it had been set to.
+struct Step { int write = -1; int keep = 0; };
+constexpr Step next(bool muted, int now, int kept) noexcept {
+    if (muted) return {now > 0 ? 0 : -1, now > 0 ? now : 0};
+    if (now > 0) return {};
+    return {kept > 0 && kept <= 100 ? kept : 80, 0};
+}
+}  // namespace micmute
+
 // com.freebsdx.MicMute — mic mute. Persisted + broadcast, and actually gated at
 // the OSS mixer via the apply hook registered in init().
 class MicMuteService {
