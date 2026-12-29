@@ -114,7 +114,8 @@ void VulkanCompositor::destroyOutputTarget(PerOutputTarget& ot) noexcept {
 VulkanCompositor::~VulkanCompositor() noexcept {
     if (device_) {
         vkDeviceWaitIdle(device_);
-        endGrabs();
+        endGrabs(kForRecording);
+        endGrabs(kForScreenshot);
         frame_waiter_.reset();
         if (frame_fence_) vkDestroyFence(device_, frame_fence_, nullptr);
 
@@ -1689,13 +1690,14 @@ void VulkanCompositor::copyOut(VkCommandBuffer cmd, PerOutputTarget& ot, Part pa
     if (shown) handOver(cmd, ot, buf_idx, true);
 }
 
-bool VulkanCompositor::startGrab(size_t output_idx, Part part) noexcept {
+bool VulkanCompositor::startGrab(size_t output_idx, Part part, GrabFor by) noexcept {
+    Grab& grab_ = grabs_[by];
     if (grab_.busy || output_idx >= output_targets_.size()) return false;
     auto& ot = output_targets_[output_idx];
     if (part.w == 0 || part.h == 0 || part.x + part.w > ot.width || part.y + part.h > ot.height) return false;
     const VkDeviceSize need = static_cast<VkDeviceSize>(part.w) * part.h * 4;
     if (need > grab_.size) {
-        endGrabs();
+        endGrabs(by);
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
         if (vkCreateBuffer(device_, &bci, nullptr, &grab_.buffer) != VK_SUCCESS) return false;
         VkMemoryRequirements mr{};
@@ -1712,7 +1714,7 @@ bool VulkanCompositor::startGrab(size_t output_idx, Part part) noexcept {
         if (type == UINT32_MAX || vkAllocateMemory(device_, &mai, nullptr, &grab_.memory) != VK_SUCCESS ||
             vkBindBufferMemory(device_, grab_.buffer, grab_.memory, 0) != VK_SUCCESS ||
             vkMapMemory(device_, grab_.memory, 0, VK_WHOLE_SIZE, 0, &grab_.mapped) != VK_SUCCESS ||
-            vkCreateFence(device_, &fci, nullptr, &grab_.fence) != VK_SUCCESS) { endGrabs(); return false; }
+            vkCreateFence(device_, &fci, nullptr, &grab_.fence) != VK_SUCCESS) { endGrabs(by); return false; }
         grab_.coherent = (mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
         grab_.size = need;
     }
@@ -1738,7 +1740,8 @@ bool VulkanCompositor::startGrab(size_t output_idx, Part part) noexcept {
     return true;
 }
 
-std::optional<VulkanCompositor::Grabbed> VulkanCompositor::takeGrab() noexcept {
+std::optional<VulkanCompositor::Grabbed> VulkanCompositor::takeGrab(GrabFor by) noexcept {
+    Grab& grab_ = grabs_[by];
     if (!grab_.busy || vkGetFenceStatus(device_, grab_.fence) != VK_SUCCESS) return std::nullopt;
     vkFreeCommandBuffers(device_, command_pool_, 1, &grab_.cmd);
     grab_.cmd = VK_NULL_HANDLE;
@@ -1750,7 +1753,8 @@ std::optional<VulkanCompositor::Grabbed> VulkanCompositor::takeGrab() noexcept {
     return Grabbed{static_cast<const uint8_t*>(grab_.mapped), grab_.w, grab_.h};
 }
 
-void VulkanCompositor::endGrabs() noexcept {
+void VulkanCompositor::endGrabs(GrabFor by) noexcept {
+    Grab& grab_ = grabs_[by];
     if (grab_.busy) (void)vkWaitForFences(device_, 1, &grab_.fence, VK_TRUE, 1'000'000'000ull);
     if (grab_.cmd) vkFreeCommandBuffers(device_, command_pool_, 1, &grab_.cmd);
     if (grab_.fence) vkDestroyFence(device_, grab_.fence, nullptr);

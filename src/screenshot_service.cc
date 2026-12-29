@@ -125,14 +125,10 @@ void ScreenshotService::showBar(uint32_t part) noexcept {
 
 void ScreenshotService::captureFullScreen() noexcept { take(CaptureWhat{}); }
 
-void ScreenshotService::take(const CaptureWhat& what) noexcept {
-    if (!comp_ || !stack_ || secret()) return tellTaken({});
-    const size_t out = outputOf(what, *stack_);
-    auto frame = std::make_shared<Frame>(*comp_, out);
-    const auto part = frame->pixels ? partOf(what, *stack_, frame->info.width_, frame->info.height_, stack_->getOutputScale(out)) : std::nullopt;
-    if (!part) return tellTaken({});
-    aside([frame, p = *part] {                       // (a large one takes half a second)
-        const std::string png = pngOf(frame->pixels + static_cast<size_t>(p.y) * frame->info.stride_ + static_cast<size_t>(p.x) * 4, p.w, p.h, frame->info.stride_);
+// Saves what was taken (a part of a frame: XRGB8888, `stride` a row), off the event loop.
+static void save(std::shared_ptr<const std::vector<uint8_t>> pixels, uint32_t w, uint32_t h, size_t stride) {
+    aside([pixels, w, h, stride] {                    // (a large one takes half a second)
+        const std::string png = pngOf(pixels->data(), w, h, stride);
         std::string path;
         const UniqueFd fd = png.empty() ? UniqueFd{} : newCapture("Pictures/Screenshots", "screenshot", ".png", path);
         if (!fd || !writeAll(fd.get(), png)) {
@@ -145,6 +141,29 @@ void ScreenshotService::take(const CaptureWhat& what) noexcept {
         CapturesService::added();
         tellTaken(path);
     });
+}
+
+// The GPU copies it while the desktop goes on, and tick() picks it up: waiting for it here
+// (captureToShm waits for everything drawn) held the desktop still for 0.2-0.4 s.
+void ScreenshotService::take(const CaptureWhat& what) noexcept {
+    if (!comp_ || !stack_ || secret()) return tellTaken({});
+    const size_t out = outputOf(what, *stack_);
+    if (out >= comp_->outputCount()) return tellTaken({});
+    const auto part = partOf(what, *stack_, comp_->outputWidth(out), comp_->outputHeight(out), stack_->getOutputScale(out));
+    if (!part) return tellTaken({});
+    if (!taking_ && comp_->startGrab(out, *part, VulkanCompositor::kForScreenshot)) {
+        taking_ = true;
+        return;
+    }
+    // (One on its way already, or the GPU couldn't: as before, waiting for it.)
+    const Frame frame(*comp_, out);
+    if (!frame.pixels) return tellTaken({});
+    const size_t stride = frame.info.stride_;
+    auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(part->h) * part->w * 4);
+    for (uint32_t y = 0; y < part->h; ++y)
+        std::memcpy(pixels->data() + static_cast<size_t>(y) * part->w * 4,
+                    frame.pixels + static_cast<size_t>(part->y + y) * stride + static_cast<size_t>(part->x) * 4, static_cast<size_t>(part->w) * 4);
+    save(std::move(pixels), part->w, part->h, static_cast<size_t>(part->w) * 4);
 }
 
 bool ScreenshotService::captureTo(uint32_t output_idx, const char* path) noexcept {
@@ -162,6 +181,15 @@ void ScreenshotService::tick(const DrmDevice* drm, float cursor_x, float cursor_
         if (const Window* w = stack_ ? stack_->appWindow(focused_) : nullptr) focus_.note(focused_, w->born_);
     }
     if (recorder_ && comp_ && stack_) recorder_->tick(*comp_, *stack_, drm, cursor_x, cursor_y, drawn, is_secret);
+    // A screenshot the GPU has copied by now (take()).
+    if (taking_ && comp_) {
+        if (const auto got = comp_->takeGrab(VulkanCompositor::kForScreenshot)) {
+            taking_ = false;
+            const auto* p = got->pixels;
+            save(std::make_shared<const std::vector<uint8_t>>(p, p + static_cast<size_t>(got->w) * got->h * 4), got->w, got->h, static_cast<size_t>(got->w) * 4);
+            comp_->endGrabs(VulkanCompositor::kForScreenshot);   // (a few MB: not kept between screenshots)
+        }
+    }
 }
 
 // ── The Assistant's look at one window (assistant_look.h) ──────────────────────

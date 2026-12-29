@@ -47,6 +47,7 @@ private:
     VulkanCompositor*  comp_{nullptr};
     const WindowStack* stack_{nullptr};
     std::unique_ptr<Recorder> recorder_;
+    bool taking_ = false;                               // a screenshot the GPU is copying (take)
     look::Focus focus_;                     // the windows that had the keyboard (assistant_look.h)
     std::shared_ptr<std::pair<std::mutex, look::Pace>> pace_ = std::make_shared<std::pair<std::mutex, look::Pace>>();
     uint32_t    focused_ = 0;

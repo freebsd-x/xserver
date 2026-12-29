@@ -272,15 +272,17 @@ public:
         captureToShm(size_t output_idx = 0) noexcept;
 
     // A part of an output's last frame, copied by the GPU while it goes on: started, and
-    // looked for later. One at a time; for recording, where captureToShm's wait for
-    // everything drawn would be felt. On the thread that draws.
+    // looked for later. One at a time for each of its users (GrabFor): recording, and
+    // screenshots, where captureToShm's wait for everything drawn would be felt (the
+    // desktop stood still for 0.2-0.4 s a screenshot). On the thread that draws.
     struct Part { uint32_t x, y, w, h; };
     struct Grabbed { const uint8_t* pixels; uint32_t w, h; };          // XRGB8888, w * 4 a row
-    bool startGrab(size_t output_idx, Part part) noexcept;
-    [[nodiscard]] bool grabbing() const noexcept { return grab_.busy; }
+    enum GrabFor : size_t { kForRecording = 0, kForScreenshot = 1, kGrabbers = 2 };
+    bool startGrab(size_t output_idx, Part part, GrabFor by = kForRecording) noexcept;
+    [[nodiscard]] bool grabbing(GrabFor by = kForRecording) const noexcept { return grabs_[by].busy; }
     // Once: the pixels are good until the next one is started.
-    [[nodiscard]] std::optional<Grabbed> takeGrab() noexcept;
-    void endGrabs() noexcept;
+    [[nodiscard]] std::optional<Grabbed> takeGrab(GrabFor by = kForRecording) noexcept;
+    void endGrabs(GrabFor by = kForRecording) noexcept;
 
     [[nodiscard]] VkDevice getDevice() const noexcept { return device_; }
     [[nodiscard]] VkQueue getGraphicsQueue() const noexcept { return graphics_queue_; }
@@ -332,7 +334,7 @@ private:
         VkCommandBuffer cmd{VK_NULL_HANDLE};
         uint32_t        w = 0, h = 0;
         bool            busy = false, coherent = true;
-    } grab_;
+    } grabs_[kGrabbers];
     // Copies a part of the output's last frame into `to`; the image is left as it was.
     void copyOut(VkCommandBuffer cmd, PerOutputTarget& ot, Part part, VkBuffer to) noexcept;
     // A direct target's image to the display (away) or back to the GPU.
