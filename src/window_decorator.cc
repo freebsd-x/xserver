@@ -84,7 +84,7 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
 
     // (Minimizing, it's drawn till it has faded into its taskbar button.)
     if (window.is_shell_ || window.is_fullscreen_ || (window.is_minimized_ && window.opacity_ < 0.02f) || window.is_subsurface_ ||
-        window.layer_ >= 0)
+        window.layer_ >= 0 || window.own_frame_)
         return {};
     fade_ = std::clamp(window.opacity_, 0.0f, 1.0f);   // (the frame fades with what's in it)
     struct Back { float& f; ~Back() { f = 1.0f; } } back{fade_};   // (nothing else drawn faded)

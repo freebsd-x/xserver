@@ -334,9 +334,11 @@ void acceptClient(CompositorContext& c) {
                     window_stack.setToplevelParent(r->surface_id_, parent_id);
                     std::cout << "[xserver] Toplevel parent set: " << r->surface_id_
                               << " → parent " << parent_id << "\n";
+                } else if (r->status_ == RenderMessageStatus::WindowAsked) {
+                    if (g_surface_clients.contains(r->surface_id_)) windowAsked(r->surface_id_, static_cast<shared::WindowAsk>(r->stride_));
                 } else if (r->status_ == RenderMessageStatus::ResizeBegin) {
                     uint32_t edges = r->stride_;
-                    window_stack.startResize(r->surface_id_, {cursor_x, cursor_y}, edges);
+                    windowAskedToResize(r->surface_id_, edges);
                 } else if (r->status_ == RenderMessageStatus::SurfaceCreated || r->status_ == RenderMessageStatus::ShellSurfaceCreated) {
                     // Surface id 0 is never legitimate: the shell is 999 and apps
                     // use a nonzero (pid-derived) id. A zero id here means a stray
@@ -397,6 +399,7 @@ void acceptClient(CompositorContext& c) {
                             holdForHandoff(r->surface_id_);
                         const bool resizes = r->stride_ == shared::kResizes;
                         if (resizes) window_stack.setResizes(r->surface_id_);
+                        if (r->stride_ == shared::kAsksSizes) window_stack.setAsks(r->surface_id_);
                         // Where the app's last window was, and that size.
                         const std::string app = AppSettingsService::appOf(c_sock);
                         std::optional<place::Place> last;

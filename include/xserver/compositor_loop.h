@@ -44,6 +44,9 @@ struct CompositorContext {
 void handleInput(CompositorContext& c, shared::InputMessage& msg);
 void closeWindow(uint32_t id);      // as its title bar's buttons
 void minimizeWindow(uint32_t id);
+// What an outside program asks of its own window (protocol.h's WindowAsk).
+void windowAsked(uint32_t id, shared::WindowAsk what) noexcept;
+void windowAskedToResize(uint32_t id, uint32_t edges) noexcept;
 // Another workspace in view (0 the first), with this window if it isn't 0.
 void goToWorkspace(uint32_t workspace, uint32_t with);
 void endSwitcher();                 // Alt+Tab, without going anywhere

@@ -359,6 +359,7 @@ void renderTick(CompositorContext& c) {
         cfg.status_ = RenderMessageStatus::ConfigureRequest;
         cfg.width_ = told.width;
         cfg.height_ = told.height;
+        cfg.stride_ = told.is;
         (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
     }
     {   // FBX_MOTION_SLOW=N (headless only): N times slower, so a picture can be taken mid-way.

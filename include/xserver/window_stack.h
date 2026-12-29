@@ -168,6 +168,14 @@ struct Window {
     bool     resizes_{false};
     uint32_t told_w_{0}, told_h_{0};
     std::chrono::steady_clock::time_point told_at_{};
+    // Its client takes the size it draws, but can be asked for one (protocol.h's
+    // kAsksSizes: the Wayland bridge's): of its content, still to be told; and how it was
+    // last told it is (kIsMaximized…).
+    bool     asks_{false};
+    std::optional<xkit::Size> ask_;
+    uint32_t told_is_{0};
+    // Its client draws its whole frame (title bar, edges, shadow): we draw none.
+    bool     own_frame_{false};
 
     // How tall the title bar is that its client draws itself, at the top of its content.
     // 0: we draw one, above the content.
@@ -181,13 +189,28 @@ struct Window {
 
     // What of its frame is above its content, and how tall its title bar is either way.
     [[nodiscard]] float barAbove() const noexcept {
-        return is_shell_ || is_subsurface_ || layer_ >= 0 || own_bar_ > 0.0f ? 0.0f : kTitleBarHeight;
+        return is_shell_ || is_subsurface_ || layer_ >= 0 || own_bar_ > 0.0f || own_frame_ ? 0.0f : kTitleBarHeight;
+    }
+    // The size of what's in its frame: without the shadow its client may draw around it.
+    [[nodiscard]] xkit::Size content() const noexcept {
+        return geom_w_ > 0 && geom_h_ > 0 ? xkit::Size{static_cast<float>(geom_w_), static_cast<float>(geom_h_)} : size_;
+    }
+    // Its content is to be this big: at once, or once its client has drawn it so.
+    void sizeTo(xkit::Size s) noexcept {
+        if (asks_) ask_ = s;
+        else target_size_ = s;
+    }
+    // …and is, or is on its way to be.
+    [[nodiscard]] xkit::Size sizeWanted() const noexcept { return !asks_ ? target_size_ : ask_ ? *ask_ : geom_w_ > 0 ? content() : target_size_; }
+    [[nodiscard]] uint32_t is() const noexcept {
+        return (is_maximized_ ? shared::kIsMaximized : 0) | (is_fullscreen_ ? shared::kIsFullscreen : 0) |
+               (is_resizing_ ? shared::kIsResizing : 0);
     }
     [[nodiscard]] float barHeight() const noexcept { return own_bar_ > 0.0f ? own_bar_ : barAbove(); }
     // Sends it to where its frame, title bar included, is this rectangle.
     void placeFrame(float x, float y, float width, float height) noexcept {
         target_position_ = {x, y + barAbove()};
-        target_size_     = {width, std::max(1.0f, height - barAbove())};
+        sizeTo({width, std::max(1.0f, height - barAbove())});
     }
 };
 
@@ -565,6 +588,10 @@ public:
         return {0.0f, 0.0f};
     }
 
+    [[nodiscard]] bool isResizing() const noexcept {
+        const auto& ws = workspaces_[active_workspace_];
+        return std::any_of(ws.windows_.begin(), ws.windows_.end(), [](const Window& w) { return w.is_resizing_; });
+    }
     // True while a window is being moved via a title-bar drag. Used to suppress
     // hover cursor changes (e.g. resize-edge feedback) during an active move.
     [[nodiscard]] bool isDragging() const noexcept {
@@ -577,10 +604,10 @@ public:
     bool setFullscreen(uint32_t surface_id, bool on) noexcept {
         for (auto& w : workspaces_[active_workspace_].windows_) {
             if (w.surface_id_ != surface_id) continue;
-            if (!isAppWindow(w) || !w.resizes_ || w.is_minimized_) return false;
+            if (!isAppWindow(w) || !(w.resizes_ || w.asks_) || w.is_minimized_) return false;
             if (w.is_fullscreen_ == on) return true;
             if (!on) { leaveFullscreen(w); return true; }
-            w.windowed_ = {w.target_position_, w.target_size_};
+            w.windowed_ = {w.target_position_, w.sizeWanted()};
             w.is_fullscreen_ = true;
             w.is_dragging_ = w.is_resizing_ = false;
             cover(w);
@@ -736,8 +763,8 @@ public:
 
             float wx = w.position_.x_;
             float wy = w.position_.y_;
-            float ww = w.size_.width_;
-            float wh = w.size_.height_;
+            float ww = w.content().width_;
+            float wh = w.content().height_;
 
             bool in_x = (mouse_pos.x_ >= wx - kRH &&
                          mouse_pos.x_ <= wx + ww + kRH);
@@ -774,7 +801,7 @@ public:
                 w.resize_edges_         = edges;
                 w.resize_cursor_start_  = cursor;
                 w.resize_pos_start_     = w.position_;
-                w.resize_size_start_    = w.size_;
+                w.resize_size_start_    = w.content();
                 findPartners(ws, w);
                 return;
             }
@@ -853,8 +880,12 @@ public:
             } else if (w.resize_edges_ & 8) {   // right edge
                 new_w = std::max(w.resize_size_start_.width_ + dx, min_w);
             }
+            float new_y = w.resize_pos_start_.y_;
             if (w.resize_edges_ & 2) {          // bottom edge
                 new_h = std::max(w.resize_size_start_.height_ + dy, min_h);
+            } else if (w.resize_edges_ & 1) {   // top edge (only of a frame its client draws)
+                new_h = std::max(w.resize_size_start_.height_ - dy, min_h);
+                new_y = w.resize_pos_start_.y_ + w.resize_size_start_.height_ - new_h;
             }
             if (!partners_.empty()) {           // those snapped with it go along (#38)
                 float d_r = (new_x + new_w) - (w.resize_pos_start_.x_ + w.resize_size_start_.width_);
@@ -866,8 +897,8 @@ public:
                 if (w.resize_edges_ & 2) new_h = w.resize_size_start_.height_ + d_b;
             }
 
-            w.target_position_ = {new_x, w.resize_pos_start_.y_};
-            w.target_size_     = {new_w, new_h};
+            w.target_position_ = {new_x, new_y};
+            w.sizeTo({new_w, new_h});
 
             return std::pair{w.surface_id_, xkit::Size{new_w, new_h}};
         }
@@ -1079,7 +1110,7 @@ public:
                 if (w.surface_id_ == surface_id && w.areas_next_.size() < 8) w.areas_next_.push_back(a);
     }
 
-    struct Told { uint32_t surface_id, width, height; };
+    struct Told { uint32_t surface_id, width, height, is{0}; };   // (is: what stride_ says)
 
     // A frame's length in logical pixels.
     [[nodiscard]] static uint32_t frameLogical(uint32_t px, float scale) noexcept {
@@ -1117,6 +1148,7 @@ public:
                     w.restore_rect_ = {{0, 0}, {screen_w_, screen_h_}};
                 }
                 else if (w.is_fullscreen_) cover(w);
+                else if (w.asks_ && w.is_maximized_) fill(w);
                 else if (w.resizes_ && !w.is_minimized_) {
                     // It keeps its logical size, as far as the screen's new one has room
                     // for it (below the title bar), and stays on the screen.
@@ -1129,7 +1161,8 @@ public:
                 // An outside program's (the Wayland bridge's) takes the size it draws, so it's
                 // asked for one that fits: of its content, without the shadow it may draw.
                 xkit::Size wanted = w.target_size_;
-                if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {   // (a full-screen one resizes)
+                if (w.ask_) wanted = *std::exchange(w.ask_, std::nullopt);
+                else if (!w.is_shell_ && !w.resizes_ && !w.is_minimized_) {   // (a full-screen one resizes)
                     constexpr float kTitleBar = 28.0f;
                     if (w.geom_w_ > 0) wanted = {static_cast<float>(w.geom_w_), static_cast<float>(w.geom_h_)};
                     wanted = {std::min(wanted.width_, screen.width_), std::min(wanted.height_, std::max(200.0f, screen.height_ - kTitleBar))};
@@ -1139,8 +1172,8 @@ public:
                 if (seen(w.surface_id_)) continue;
                 const uint32_t width = toldSize(w.is_shell_ ? screen_w_ : wanted.width_);
                 const uint32_t height = toldSize(w.is_shell_ ? screen_h_ : wanted.height_);
-                if (w.resizes_) { w.told_w_ = width; w.told_h_ = height; w.told_at_ = std::chrono::steady_clock::now(); }
-                out.push_back({w.surface_id_, width, height});
+                if (w.resizes_ || w.asks_) { w.told_w_ = width; w.told_h_ = height; w.told_at_ = std::chrono::steady_clock::now(); }
+                out.push_back({w.surface_id_, width, height, tellIs(w)});
             }
         return out;
     }
@@ -1153,6 +1186,41 @@ public:
                 w.resizes_ = true;
                 w.told_w_ = toldSize(w.target_size_.width_);
                 w.told_h_ = toldSize(w.target_size_.height_);
+            }
+    }
+
+    // This window's client can be asked for a size (protocol.h's kAsksSizes).
+    void setAsks(uint32_t surface_id) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id && !w.is_subsurface_ && !w.is_shell_) w.asks_ = true;
+    }
+    // Its client draws its frame itself, or leaves it to us. The frame's top stays.
+    void setOwnFrame(uint32_t surface_id, bool own) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.surface_id_ != surface_id || !w.asks_ || w.own_frame_ == own) continue;
+                const float before = w.barAbove();
+                w.own_frame_ = own;
+                const float by = w.barAbove() - before;
+                w.restore_rect_.position_.y_ += by;
+                w.windowed_.position_.y_ += by;
+                if (w.is_fullscreen_) continue;
+                w.position_.y_ += by;
+                w.target_position_.y_ += by;
+                if (w.is_maximized_ || w.is_snapped_) {   // it fills what it filled
+                    const xkit::Size s = w.sizeWanted();
+                    w.sizeTo({s.width_, s.height_ - by});
+                }
+            }
+    }
+    // Maximized or not: as its client asks. (Not one that covers the screen: it's put back
+    // as it was before that.)
+    void setMaximized(uint32_t surface_id, bool on) noexcept {
+        for (const auto& w : workspaces_[active_workspace_].windows_)
+            if (w.surface_id_ == surface_id && !w.is_fullscreen_ && !w.is_minimized_ && w.is_maximized_ != on) {
+                maximizeWindow(surface_id);
+                return;
             }
     }
 
@@ -1228,10 +1296,11 @@ public:
         return std::nullopt;
     }
 
+    // (Told its size in the frame loop: takeSizesToTell.)
     [[nodiscard]] bool resizes(uint32_t surface_id) const noexcept {
         for (const auto& ws : workspaces_)
             for (const auto& w : ws.windows_)
-                if (w.surface_id_ == surface_id) return w.resizes_;
+                if (w.surface_id_ == surface_id) return w.resizes_ || w.asks_;
         return false;
     }
 
@@ -1243,6 +1312,19 @@ public:
         std::vector<Told> out;
         for (auto& ws : workspaces_)
             for (auto& w : ws.windows_) {
+                if (w.asks_) {
+                    if (!w.ask_ && w.told_is_ == w.is()) continue;
+                    const xkit::Size drawn = w.geom_w_ > 0 ? w.content() : w.target_size_, s = w.sizeWanted();
+                    // (Being dragged larger: the next once it has drawn the last.)
+                    if (w.is_resizing_ && (toldSize(drawn.width_) != w.told_w_ || toldSize(drawn.height_) != w.told_h_) &&
+                        now - w.told_at_ < kPatience) continue;
+                    w.ask_.reset();
+                    w.told_w_ = toldSize(s.width_);
+                    w.told_h_ = toldSize(s.height_);
+                    w.told_at_ = now;
+                    out.push_back({w.surface_id_, w.told_w_, w.told_h_, tellIs(w)});
+                    continue;
+                }
                 if (!w.resizes_) continue;
                 const uint32_t width = toldSize(w.target_size_.width_), height = toldSize(w.target_size_.height_);
                 if (width == w.told_w_ && height == w.told_h_) continue;
@@ -1289,7 +1371,7 @@ public:
                 w.is_dragging_  = true;
                 w.drag_offset_  = {mouse_pos.x_ - w.position_.x_, mouse_pos.y_ - w.position_.y_};
                 w.drag_from_    = mouse_pos;
-                w.drag_rect_    = {w.target_position_, w.target_size_};
+                w.drag_rect_    = {w.target_position_, w.sizeWanted()};
                 landing_ = snap::To::Nowhere;
                 drag_far_ = false;
                 return;
@@ -1313,8 +1395,8 @@ public:
                 // its title bar.
                 if (!drag_far_) return;
                 if (w.restore_rect_.size_.width_ > 0.0f) {
-                    w.drag_offset_.x_ *= w.restore_rect_.size_.width_ / std::max(1.0f, w.target_size_.width_);
-                    w.target_size_ = w.restore_rect_.size_;
+                    w.drag_offset_.x_ *= w.restore_rect_.size_.width_ / std::max(1.0f, w.sizeWanted().width_);
+                    w.sizeTo(w.restore_rect_.size_);
                 }
                 w.is_maximized_ = w.is_snapped_ = false;
                 w.drag_rect_ = {w.restore_rect_.position_, w.restore_rect_.size_};
@@ -1324,7 +1406,7 @@ public:
                 mouse_pos.y_ - w.drag_offset_.y_
             };
             // Detect output migration: when the window centre crosses an output boundary.
-            float cx = w.target_position_.x_ + w.size_.width_  * 0.5f;
+            float cx = w.target_position_.x_ + w.content().width_  * 0.5f;
             uint32_t new_oi = outputForX(cx);
             if (new_oi != w.output_idx_) {
                 std::cout << "[wm] Window " << w.surface_id_
@@ -1389,8 +1471,9 @@ public:
             if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
             if (has_modal && !w.is_modal_) continue;
             if (w.is_fullscreen_) return std::nullopt;   // (no title bar, and over all below it)
+            if (w.own_frame_) continue;                  // (its client moves it: WindowAsk::Move)
             if (mouse_pos.x_ >= w.position_.x_ &&
-                mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&
+                mouse_pos.x_ <= w.position_.x_ + w.content().width_ &&
                 mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
                 mouse_pos.y_ <= w.position_.y_ - w.barAbove() + w.barHeight()) {
                 // (A control of its own in the bar: its content, there.)
@@ -1414,9 +1497,9 @@ public:
             if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
             if (has_modal && !w.is_modal_) continue;
             if (mouse_pos.x_ >= w.position_.x_ &&
-                mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&
+                mouse_pos.x_ <= w.position_.x_ + w.content().width_ &&
                 mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
-                mouse_pos.y_ <= w.position_.y_ + w.size_.height_) {
+                mouse_pos.y_ <= w.position_.y_ + w.content().height_) {
                 return w.surface_id_;
             }
         }
@@ -1508,20 +1591,13 @@ public:
                 w.snap_group_ = 0;
                 if (w.is_maximized_) {
                     w.target_position_ = w.restore_rect_.position_;
-                    w.target_size_     = w.restore_rect_.size_;
+                    w.sizeTo(w.restore_rect_.size_);
                     w.is_maximized_    = false;
                     w.is_snapped_      = false;
                 } else {
-                    if (!w.is_snapped_) w.restore_rect_ = {w.position_, w.size_};
+                    if (!w.is_snapped_) w.restore_rect_ = {w.position_, w.content()};
                     w.is_snapped_ = false;
-                    // Maximize within the window's assigned output.
-                    float x_off = 0.0f, out_w = screen_w_, out_h = screen_h_;
-                    if (w.output_idx_ < outputs_.size()) {
-                        x_off = outputs_[w.output_idx_].x_offset_;
-                        out_w = outputs_[w.output_idx_].width_;
-                        out_h = outputs_[w.output_idx_].height_;
-                    }
-                    w.placeFrame(x_off, 0.0f, out_w, usableHeight(out_h));
+                    fill(w);
                     w.is_maximized_    = true;
                 }
             }
@@ -1547,7 +1623,7 @@ public:
             if (w.surface_id_ != surface_id || w.is_shell_ || w.layer_ >= 0) continue;
             if (w.is_fullscreen_) { leaveFullscreen(w); return; }
             if (!w.is_maximized_ && !w.is_snapped_)
-                w.restore_rect_ = {w.position_, w.size_};
+                w.restore_rect_ = {w.position_, w.content()};
             const snap::Frame f = snapFrame(to, w.output_idx_);
             w.placeFrame(f.x, f.y, f.w, f.h);
             w.is_maximized_ = to == snap::To::Whole;
@@ -1750,7 +1826,7 @@ public:
             if (w.is_fullscreen_) { leaveFullscreen(w); return; }
             if (w.restore_rect_.size_.width_ > 0.0f) {
                 w.target_position_ = w.restore_rect_.position_;
-                w.target_size_     = w.restore_rect_.size_;
+                w.sizeTo(w.restore_rect_.size_);
             }
             w.is_maximized_ = false;
             w.is_snapped_   = false;
@@ -2059,12 +2135,28 @@ private:
             height = outputs_[w.output_idx_].height_;
         }
         w.target_position_ = {x, 0.0f};
-        w.target_size_ = {width, height};
+        w.sizeTo({width, height});
+    }
+    // Maximized: all of its output, but for the taskbar.
+    void fill(Window& w) noexcept {
+        float x = 0.0f, width = screen_w_, height = screen_h_;
+        if (w.output_idx_ < outputs_.size()) {
+            x = outputs_[w.output_idx_].x_offset_;
+            width = outputs_[w.output_idx_].width_;
+            height = outputs_[w.output_idx_].height_;
+        }
+        w.placeFrame(x, 0.0f, width, usableHeight(height));
+    }
+    // How it is, for its client, which is being told.
+    static uint32_t tellIs(Window& w) noexcept {
+        if (!w.asks_) return 0;
+        w.told_is_ = w.is();
+        return shared::kWindowIs | w.told_is_;
     }
     static void leaveFullscreen(Window& w) noexcept {
         w.is_fullscreen_ = false;
         w.target_position_ = w.windowed_.position_;
-        w.target_size_ = w.windowed_.size_;
+        w.sizeTo(w.windowed_.size_);
     }
     // How tall the frame of a window that fills its output is: down to the shell's dock.
     [[nodiscard]] static float usableHeight(float out_h) noexcept {
@@ -2189,7 +2281,7 @@ private:
             return;
         }
         on_place_(w.app_, w.is_maximized_ ? placeOf(w, w.restore_rect_.position_, w.restore_rect_.size_)
-                                          : placeOf(w, w.target_position_, w.target_size_));
+                                          : placeOf(w, w.target_position_, w.sizeWanted()));
     }
     std::function<void(const std::string&, const place::Place&)> on_place_;
 

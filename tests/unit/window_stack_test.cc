@@ -1227,6 +1227,102 @@ TEST(WindowStackFullscreen, RestoringOrSnappingEndsItAndItsPlaceIsKept) {
     EXPECT_EQ((fbx::xserver::place::Place{200, 150, 700, 500}), told);
 }
 
+// An outside program's window (the Wayland bridge's): it takes the size it draws, and is
+// asked for another. Chromium's full screen did nothing.
+namespace {
+using Told = fbx::xserver::WindowStack::Told;
+std::optional<Told> asked(fbx::xserver::WindowStack& ws) {
+    const auto all = ws.takeSizesToTell(std::chrono::steady_clock::now());
+    return all.empty() ? std::nullopt : std::optional<Told>{all.front()};
+}
+// It draws at this size, with a shadow this wide around it.
+void draws(fbx::xserver::WindowStack& ws, uint32_t id, int w, int h, int shadow = 0) {
+    ws.updateSurface(id, VK_NULL_HANDLE, w + 2 * shadow, h + 2 * shadow);
+    ws.setWindowGeometry(id, shadow, shadow, w, h);
+}
+}  // namespace
+
+TEST(WindowStackOutside, IsAskedToCoverTheScreenAndToGoBack) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.setAsks(1);
+    draws(ws, 1, 700, 500, 12);
+    const auto at = only(ws, 1).target_position_;
+    EXPECT_FALSE(asked(ws));                                  // (nothing to ask yet)
+    ASSERT_TRUE(ws.setFullscreen(1, true));
+    auto t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(1920u, t->width);
+    EXPECT_EQ(1080u, t->height);
+    EXPECT_EQ(fbx::shared::kWindowIs | fbx::shared::kIsFullscreen, t->is);
+    EXPECT_FALSE(asked(ws));                                  // once
+    EXPECT_FLOAT_EQ(724, only(ws, 1).target_size_.width_);    // not stretched meanwhile
+    draws(ws, 1, 1920, 1080);
+    EXPECT_FLOAT_EQ(1920, only(ws, 1).target_size_.width_);
+    EXPECT_FLOAT_EQ(0, only(ws, 1).target_position_.y_);
+    ASSERT_TRUE(ws.setFullscreen(1, false));
+    t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(700u, t->width);                                // without its shadow
+    EXPECT_EQ(500u, t->height);
+    EXPECT_EQ(fbx::shared::kWindowIs, t->is);
+    EXPECT_FLOAT_EQ(at.x_, only(ws, 1).target_position_.x_);
+    EXPECT_FLOAT_EQ(at.y_, only(ws, 1).target_position_.y_);
+}
+
+TEST(WindowStackOutside, IsMaximizedOnceAndComesBack) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.setAsks(1);
+    draws(ws, 1, 700, 500, 12);
+    ws.setMaximized(1, false);                                // (it isn't)
+    EXPECT_FALSE(asked(ws));
+    ws.setMaximized(1, true);
+    ws.setMaximized(1, true);
+    auto t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(1920u, t->width);
+    EXPECT_EQ(fbx::shared::kWindowIs | fbx::shared::kIsMaximized, t->is);
+    const uint32_t under_our_bar = t->height;
+    draws(ws, 1, 1920, static_cast<int>(under_our_bar));
+    ws.setOwnFrame(1, true);                                  // it draws the title bar now: that much taller
+    t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(under_our_bar + static_cast<uint32_t>(fbx::xserver::kTitleBarHeight), t->height);
+    EXPECT_FLOAT_EQ(0, only(ws, 1).target_position_.y_);
+    ws.setMaximized(1, false);
+    t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(700u, t->width);
+    EXPECT_EQ(fbx::shared::kWindowIs, t->is);
+}
+
+TEST(WindowStackOutside, WithItsOwnFrameHasNoTitleBarOfOurs) {
+    fbx::xserver::WindowStack ws;
+    ws.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    ws.setAsks(1);
+    const auto top = only(ws, 1).target_position_.y_ - only(ws, 1).barAbove();
+    ws.setOwnFrame(1, true);
+    draws(ws, 1, 700, 500, 12);
+    const auto& w = only(ws, 1);
+    EXPECT_FLOAT_EQ(top, w.target_position_.y_);              // its top where ours was
+    const float x = w.position_.x_, y = w.position_.y_;
+    for (float in : {0.0f, 5.0f, 20.0f}) {
+        EXPECT_FALSE(ws.hitTest({x + 300, y + in})) << in;
+        EXPECT_EQ(1u, ws.bodyHitTest({x + 300, y + in}).value_or(0)) << in;
+    }
+    EXPECT_FALSE(ws.bodyHitTest({x + 710, y + 100}));         // its shadow isn't it
+    EXPECT_TRUE(ws.resizeHitTest({x + 701, y + 100}));        // its edge is
+    // Its top edge, dragged by the program: the bottom stays.
+    ws.startResize(1, {x + 300, y}, 1);
+    (void)ws.updateResize({x + 300, y + 50});
+    const auto t = asked(ws);
+    ASSERT_TRUE(t);
+    EXPECT_EQ(450u, t->height);
+    EXPECT_EQ(fbx::shared::kWindowIs | fbx::shared::kIsResizing, t->is);
+    EXPECT_FLOAT_EQ(y + 50, only(ws, 1).target_position_.y_);
+}
+
 TEST(WindowStackMinimize, ComesBackWhenRaisedAndGoesToTheEndOfTheList) {
     fbx::xserver::WindowStack ws;
     for (uint32_t id : {1u, 2u, 3u}) ws.addWindow(id, VK_NULL_HANDLE, 800, 600);

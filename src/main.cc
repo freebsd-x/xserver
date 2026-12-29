@@ -905,6 +905,7 @@ int main(int argc, char** argv) {
             cfg.status_ = RenderMessageStatus::ConfigureRequest;
             cfg.width_ = told.width;
             cfg.height_ = told.height;
+            cfg.stride_ = told.is;
             cfg.geom_x_ = static_cast<int32_t>(shared::kScales);
             cfg.damage_x_ = scale;
             (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});

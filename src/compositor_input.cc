@@ -450,6 +450,44 @@ void minimizeWindow(uint32_t id) {
     g_scene_dirty = true;
 }
 
+static void sendInput(const IpcSocket& to, const shared::InputMessage& m) noexcept;
+static uint32_t g_pointer_over = 0;   // the window that hears where the pointer is
+// The bridge has many windows on one connection, so it has to be told which one the
+// pointer is over. Apps have the one and need no telling.
+static void tellPointerOver(uint32_t client_of, uint32_t surface) noexcept {
+    const auto it = g_surface_clients.find(client_of);
+    if (it == g_surface_clients.end() || !it->second || !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) return;
+    shared::InputMessage over{};
+    over.type_ = InputEventType::PointerSurface;
+    over.value_a_ = static_cast<int32_t>(surface);
+    sendInput(*it->second, over);
+}
+
+// A program moves or sizes its window by the title bar or the edge it draws: from here on
+// the pointer is ours, till the button's let go (and the program is told it left). Only
+// while the button is down: nothing would end it.
+static bool takePointerFor(uint32_t id) noexcept {
+    if (!g_pointer_button_down || focused_surface != id || window_stack.isDragging() || window_stack.isResizing() ||
+        window_stack.isFullscreen(id)) return false;
+    tellPointerOver(g_pointer_over, 0);
+    g_pointer_over = 0;
+    return true;
+}
+void windowAskedToResize(uint32_t id, uint32_t edges) noexcept {
+    if (takePointerFor(id)) window_stack.startResize(id, {cursor_x, cursor_y}, edges);
+}
+void windowAsked(uint32_t id, shared::WindowAsk what) noexcept {
+    switch (what) {
+        case shared::WindowAsk::Maximize:   window_stack.setMaximized(id, true);  break;
+        case shared::WindowAsk::Unmaximize: window_stack.setMaximized(id, false); break;
+        case shared::WindowAsk::Minimize:   minimizeWindow(id);                   break;
+        case shared::WindowAsk::Move:       if (takePointerFor(id)) window_stack.startDrag(id, {cursor_x, cursor_y}); break;
+        case shared::WindowAsk::OwnFrame:   window_stack.setOwnFrame(id, true);   break;
+        case shared::WindowAsk::OurFrame:   window_stack.setOwnFrame(id, false);  break;
+    }
+    g_scene_dirty = true;
+}
+
 static WindowSwitcher g_switcher;
 static SwipeGesture g_swipe;
 static std::array<DesktopShown, WindowStack::kDesks> g_desktops_shown;   // (each workspace its own)
@@ -1101,31 +1139,21 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         uint32_t target = g_pointer_button_down
             ? focused_surface
             : pointerTarget({cursor_x, cursor_y}).value_or(999u);
-        // The bridge has many windows on one connection, so it has to be told
-        // which one the pointer is over. Apps have the one and need no telling.
-        static uint32_t pointer_over = 0;
-        if (target != pointer_over) {
-            auto tell = [](uint32_t client_of, uint32_t surface) {
-                auto it = g_surface_clients.find(client_of);
-                if (it == g_surface_clients.end() || !it->second ||
-                    !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) return;
-                shared::InputMessage over{};
-                over.type_ = InputEventType::PointerSurface;
-                over.value_a_ = static_cast<int32_t>(surface);
-                sendInput(*it->second, over);
-            };
-            tell(pointer_over, 0);
-            tell(target, target);
+        // (Moved or sized by a frame its program draws: takePointerFor.)
+        if (g_pointer_over == 0 && (window_stack.isDragging() || window_stack.isResizing())) return;
+        if (target != g_pointer_over) {
+            tellPointerOver(g_pointer_over, 0);
+            tellPointerOver(target, target);
             // The window it left is told it's gone (a move to -1,-1): what it shows while
             // pointed at goes, a button's hover as well. (The bridge was told above.)
-            if (const auto it = g_surface_clients.find(pointer_over);
+            if (const auto it = g_surface_clients.find(g_pointer_over);
                 it != g_surface_clients.end() && it->second && !peer::isOneOf(it->second->fd(), {"xwayland-bridge"})) {
                 shared::InputMessage gone{};
                 gone.type_ = InputEventType::MouseMove;
                 gone.value_a_ = gone.value_b_ = -1;
                 sendInput(*it->second, gone);
             }
-            pointer_over = target;
+            g_pointer_over = target;
         }
         if (g_surface_clients.contains(target)) {
             shared::InputMessage local = msg;
