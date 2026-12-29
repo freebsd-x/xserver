@@ -30,7 +30,21 @@ uint64_t              g_monitor = 0;
 std::optional<Choice> g_back;        // the choice before, while the new one isn't kept
 Clock::time_point     g_until;
 
-std::string key(const char* what) { return std::format("display.{}.{:016x}", what, g_monitor); }
+// The mode being tried (its words), and what it goes back to unless kept.
+std::optional<std::string> g_mode_try;
+std::string                g_mode_was;
+Clock::time_point          g_mode_until;
+
+std::string key(const char* what, uint64_t monitor = g_monitor) { return std::format("display.{}.{:016x}", what, monitor); }
+
+// As it's saved: "3840x2160@30"; "" for the one it prefers.
+std::string words(const shared::ScreenMode& m) { return m.w_ ? std::format("{}x{}@{}", m.w_, m.h_, m.hz_) : std::string{}; }
+std::optional<shared::ScreenMode> mode(const std::string& s) {
+    unsigned w = 0, h = 0, hz = 0;
+    if (std::sscanf(s.c_str(), "%ux%u@%u", &w, &h, &hz) != 3 || !w || !h || !hz || w > 0xffff || h > 0xffff || hz > 1000) return std::nullopt;
+    return shared::ScreenMode{static_cast<uint16_t>(w), static_cast<uint16_t>(h), static_cast<uint16_t>(hz)};
+}
+std::string modeNow() { return g_mode_try ? *g_mode_try : ConfigService::get(key("mode"), ""); }
 
 bool     offered(uint32_t p) { return p == 100 || p == 125 || p == 150 || p == 200 || p == 300; }
 uint32_t savedScale(bool of_monitor) {
@@ -79,6 +93,11 @@ shared::ScreensState ScreensService::state() noexcept {
         st.laptop_w_ = l.w; st.laptop_h_ = l.h; st.monitor_w_ = m.w; st.monitor_h_ = m.h;
     }
     if (g_monitor) {
+        if (g_hw.mode) st.monitor_mode_ = g_hw.mode();
+        if (g_mode_try) {
+            st.mode_keep_ = 1;
+            st.mode_back_ = mode(g_mode_was).value_or(shared::ScreenMode{});
+        }
         st.can_same_ = canSame();
         std::snprintf(st.name_, sizeof(st.name_), "%s", g_hw.name ? g_hw.name().c_str() : "");
     }
@@ -99,6 +118,7 @@ void ScreensService::changed() noexcept {
     if (there != g_monitor) {        // another one, or none: its own choice, and nothing left to keep
         g_monitor = there;
         g_back.reset();
+        g_mode_try.reset();
         g_now = savedChoice();
     }
     if (!apply(g_now)) LOG_WARN("ScreensService: the screens didn't take {}", screens::words(g_now));
@@ -135,12 +155,38 @@ bool ScreensService::setScale(bool of_monitor, uint32_t pct) noexcept {
     return true;
 }
 
+std::optional<shared::ScreenMode> ScreensService::modeFor(uint64_t monitor_key) noexcept {
+    if (!monitor_key) return std::nullopt;
+    return mode(monitor_key == g_monitor && g_mode_try ? *g_mode_try : ConfigService::get(key("mode", monitor_key), ""));
+}
+
+bool ScreensService::setMode(shared::ScreenMode m) noexcept {
+    if (!g_monitor || !g_hw.relight) return false;
+    if (m.w_ && !(g_hw.modes && std::ranges::contains(g_hw.modes(), m))) return false;
+    const std::string now = words(m), was = g_mode_try ? g_mode_was : ConfigService::get(key("mode"), "");
+    if (now == modeNow()) return true;
+    g_mode_try = now;
+    g_mode_was = was;
+    g_mode_until = Clock::now() + std::chrono::seconds(shared::kScreensKeepSecs);
+    if (now == was) g_mode_try.reset();                  // (back to the one that was kept)
+    g_hw.relight();
+    LOG_INFO("ScreensService: the monitor at {}{}", now.empty() ? "the mode it prefers" : now, g_mode_try ? ", if it's kept" : "");
+    tell();
+    return true;
+}
+
 bool ScreensService::mainIsMonitor() noexcept {
     const auto how = screens::use(g_now, g_monitor != 0, lidShut());
     return g_monitor != 0 && (how.monitor_first || !how.laptop);
 }
 
 void ScreensService::poll(Clock::time_point now) noexcept {
+    if (g_mode_try && now >= g_mode_until) {
+        LOG_INFO("ScreensService: the monitor's mode not kept, back to {}", g_mode_was.empty() ? "the one it prefers" : g_mode_was);
+        g_mode_try.reset();
+        if (g_hw.relight) g_hw.relight();
+        tell();
+    }
     if (!g_back || now < g_until) return;
     if (!apply(*g_back)) {                               // (a text console has the screens, say: later, then)
         g_until = now + std::chrono::seconds(3);
@@ -162,11 +208,31 @@ void ScreensService::handleMessage(const shared::XBusMessage& msg, std::shared_p
         break;
     }
     case O::Keep:
-        if (!g_back) break;                              // (too late, or nothing to keep)
-        g_back.reset();
-        ConfigService::set(key("screens"), screens::words(g_now));
-        tell();
+        if (g_mode_try) {
+            ConfigService::set(key("mode"), *g_mode_try);
+            g_mode_try.reset();
+        }
+        if (g_back) {
+            g_back.reset();
+            ConfigService::set(key("screens"), screens::words(g_now));
+        }
+        tell();                                          // (too late, or nothing to keep: as it is)
         break;
+    case O::GetModes: {
+        shared::ScreenModes all{};
+        if (g_monitor && g_hw.modes)
+            for (const auto& m : g_hw.modes())
+                if (all.count_ < std::size(all.modes_)) all.modes_[all.count_++] = m;
+        if (g_monitor && g_hw.preferred) all.preferred_ = g_hw.preferred();
+        if (client) reply(msg, client, kName, msg.opcode_, &all);
+        return;
+    }
+    case O::SetMode: {
+        shared::ScreenModeRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        (void)setMode(req.mode_);
+        break;
+    }
     case O::SetScale: {
         shared::ScreenScaleRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));

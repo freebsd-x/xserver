@@ -33,4 +33,19 @@ struct Mode { uint32_t width = 0, height = 0, hz = 0; bool interlaced = false; }
     return -1;
 }
 
+// Every size and rate it offers (as `offered` has them at each size): the largest first,
+// and at one size the fastest first.
+[[nodiscard]] inline std::vector<Mode> sizes(const std::vector<Mode>& modes) {
+    std::vector<Mode> all;
+    for (const auto& m : modes) {
+        if (m.interlaced || !m.hz || std::ranges::any_of(all, [&](const Mode& a) { return a.width == m.width && a.height == m.height; })) continue;
+        for (uint32_t hz : offered(modes, m.width, m.height)) all.push_back({m.width, m.height, hz});
+    }
+    std::ranges::stable_sort(all, [](const Mode& a, const Mode& b) {
+        const uint64_t pa = uint64_t{a.width} * a.height, pb = uint64_t{b.width} * b.height;
+        return pa != pb ? pa > pb : a.width != b.width ? a.width > b.width : a.hz > b.hz;
+    });
+    return all;
+}
+
 }  // namespace fbx::xserver::refresh

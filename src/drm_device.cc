@@ -246,7 +246,10 @@ std::expected<void, std::error_code> DrmDevice::discoverResources() noexcept {
         if (!is_own(c) && !the_monitor_.connector) {
             const auto edid = edidOf(fd_.get(), c);
             the_monitor_ = {.connector = c.id_, .key = keyOf(c, edid), .name = edidName(edid)};
-            if (conn->count_modes > 0) { the_monitor_.width = conn->modes[0].hdisplay; the_monitor_.height = conn->modes[0].vdisplay; }
+            if (conn->count_modes > 0) {
+                const int at = std::max(0, chosenMode(*conn));      // (as it would be lit)
+                the_monitor_.width = conn->modes[at].hdisplay; the_monitor_.height = conn->modes[at].vdisplay;
+            }
         }
         drmModeFreeConnector(conn);
     }
@@ -433,9 +436,41 @@ int DrmDevice::startMode(const drmModeConnector& conn) const noexcept {
         if (!rates.empty())
             return std::max(0, refresh::find(modes, panel_size_.first, panel_size_.second, std::ranges::contains(rates, 60u) ? 60u : rates.back()));
     }
+    if (const int at = chosenMode(conn); at >= 0) return at;
     const auto chosen = chosen_hz_.find(conn.connector_id);
     if (chosen == chosen_hz_.end() || conn.count_modes == 0) return 0;
     return std::max(0, refresh::find(modesOf(conn), conn.modes[0].hdisplay, conn.modes[0].vdisplay, chosen->second));
+}
+
+// The monitor's, with one chosen for it (Settings > Display) that it still offers.
+int DrmDevice::chosenMode(const drmModeConnector& conn) const noexcept {
+    if (!chooser_ || !the_monitor_.connector || conn.connector_id != the_monitor_.connector) return -1;
+    const auto m = chooser_(the_monitor_.key);
+    return m ? refresh::find(modesOf(conn), m->width, m->height, m->hz) : -1;
+}
+
+std::vector<refresh::Mode> DrmDevice::monitorModes() const noexcept {
+    if (!the_monitor_.connector) return {};
+    drmModeConnector* conn = drmModeGetConnectorCurrent(fd_.get(), the_monitor_.connector);
+    if (!conn) return {};
+    auto all = refresh::sizes(modesOf(*conn));
+    drmModeFreeConnector(conn);
+    return all;
+}
+
+refresh::Mode DrmDevice::monitorPreferred() const noexcept {
+    if (!the_monitor_.connector) return {};
+    drmModeConnector* conn = drmModeGetConnectorCurrent(fd_.get(), the_monitor_.connector);
+    if (!conn) return {};
+    refresh::Mode m{};
+    for (int i = 0; i < conn->count_modes; ++i)
+        if (conn->modes[i].type & DRM_MODE_TYPE_PREFERRED || (i == conn->count_modes - 1 && !m.width)) {
+            const auto& p = (conn->modes[i].type & DRM_MODE_TYPE_PREFERRED) ? conn->modes[i] : conn->modes[0];
+            m = {p.hdisplay, p.vdisplay, p.vrefresh};
+            break;
+        }
+    drmModeFreeConnector(conn);
+    return m;
 }
 
 ConnectorInfo DrmDevice::getNativeResolution(uint32_t connector_id) noexcept {

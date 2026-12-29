@@ -1,4 +1,5 @@
 #pragma once
+#include "xserver/refresh_rates.h"
 
 #include "xserver/scene_damage.h"
 #include "xserver/screens.h"
@@ -94,10 +95,17 @@ public:
     [[nodiscard]] const Monitor& monitor() const noexcept { return the_monitor_; }
     [[nodiscard]] std::pair<uint32_t, uint32_t> panelSize() const noexcept { return panel_size_; }
     [[nodiscard]] bool isMonitor(size_t output_idx) const noexcept { return output_idx < outputs_.size() && outputs_[output_idx].connector_id == the_monitor_.connector; }
+    // The sizes and rates the monitor offers, largest first (refresh::sizes), and the one
+    // chosen for a monitor (by its key), if any, used whenever it's lit from now on.
+    [[nodiscard]] std::vector<refresh::Mode> monitorModes() const noexcept;
+    [[nodiscard]] refresh::Mode monitorPreferred() const noexcept;     // (all 0: none)
+    void setModeChooser(std::function<std::optional<refresh::Mode>(uint64_t monitor_key)> f) noexcept { chooser_ = std::move(f); }
 
     ConnectorInfo getNativeResolution(uint32_t connector_id) noexcept;
     [[nodiscard]] int startMode(const drmModeConnector& conn) const noexcept;   // its index in conn.modes
     std::map<uint32_t, uint32_t> chosen_hz_;             // connector → the rate chosen for it
+    std::function<std::optional<refresh::Mode>(uint64_t)> chooser_;
+    [[nodiscard]] int chosenMode(const drmModeConnector& conn) const noexcept;   // -1: none
 
     [[nodiscard]] drmModeAtomicReqPtr allocateAtomicReq() const noexcept;
     [[nodiscard]] bool commitAtomic(drmModeAtomicReqPtr req, uint32_t flags, void* user_data) noexcept;

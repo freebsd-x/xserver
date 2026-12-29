@@ -524,9 +524,13 @@ static screens::Use g_screens;   // how the laptop's screen and a monitor are us
 static bool g_screens_stale = false;   // a monitor came or went since they were arranged
 
 // Headless, a laptop's screen, and a monitor and a lid that are only told of: in the file
-// FBX_TEST_SCREENS names, "monitor 2560x1440 NAME" and "lid shut", read again as it changes.
+// FBX_TEST_SCREENS names, "monitor 2560x1440 NAME", "modes 3840x2160@30 2560x1440@60 ..."
+// (what it offers besides) and "lid shut", read again as it changes.
 static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w, uint32_t h) {
-    struct Fake { uint32_t w{0}, h{0}; std::string name; bool lid{false}; bool operator==(const Fake&) const = default; };
+    struct Fake {
+        uint32_t w{0}, h{0}; std::string name; bool lid{false}; std::vector<fbx::shared::ScreenMode> modes;
+        bool operator==(const Fake&) const = default;
+    };
     static Fake fake;
     static screens::Use how;
     static VulkanCompositor* const c = &comp;
@@ -542,8 +546,21 @@ static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w
             words >> what >> size;
             if (what == "lid") f.lid = size == "shut";
             if (what == "monitor" && std::sscanf(size.c_str(), "%ux%u", &f.w, &f.h) == 2) words >> f.name;
+            for (std::string m = size; what == "modes" && !m.empty(); m.clear(), words >> m) {
+                unsigned mw = 0, mh = 0, hz = 0;
+                if (std::sscanf(m.c_str(), "%ux%u@%u", &mw, &mh, &hz) == 3)
+                    f.modes.push_back({static_cast<uint16_t>(mw), static_cast<uint16_t>(mh), static_cast<uint16_t>(hz)});
+            }
         }
+        if (f.w) f.modes.insert(f.modes.begin(), {static_cast<uint16_t>(f.w), static_cast<uint16_t>(f.h), 60});
         return f;
+    };
+    static const auto key = [] { return std::hash<std::string>{}(fake.name) | 1; };
+    // Its size: at the mode chosen for it, or the one it prefers (its "monitor" line's).
+    static const auto shown = []() -> std::pair<uint32_t, uint32_t> {
+        const auto m = ScreensService::modeFor(key());
+        if (m && std::ranges::contains(fake.modes, *m)) return {m->w_, m->h_};
+        return {fake.w, fake.h};
     };
     static const auto at = [](bool of_monitor) -> std::optional<size_t> {
         if (of_monitor ? !(fake.w && how.monitor) : !how.laptop) return std::nullopt;
@@ -555,7 +572,7 @@ static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w
         .name = [] { return fake.name; },
         .size = [](bool of_monitor) -> ScreensService::Size {
             if (!of_monitor || how.same) return {own_w, own_h};
-            return {fake.w, fake.h};
+            return {shown().first, shown().second};
         },
         .can_same = [] { return fake.w >= own_w && fake.h >= own_h; },
         .lid_shut = [] { return fake.lid; },
@@ -570,7 +587,7 @@ static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w
                 oi.monitor_ = key;
                 layout.push_back(oi);
             };
-            const auto monitor = [&] { if (fake.w && use.monitor) screen(use.same ? own_w : fake.w, use.same ? own_h : fake.h, std::hash<std::string>{}(fake.name) | 1); };
+            const auto monitor = [&] { if (fake.w && use.monitor) screen(use.same ? own_w : shown().first, use.same ? own_h : shown().second, key()); };
             if (use.monitor_first) monitor();
             if (use.laptop) screen(own_w, own_h, 2);
             if (!use.monitor_first) monitor();
@@ -585,6 +602,15 @@ static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w
             const auto on = at(of_monitor);
             if (on && *on < window_stack.outputLayout().size()) DisplayService::applyOutputScale(&window_stack, *on, scale);
         },
+        .modes = [] { return fake.modes; },
+        .preferred = []() -> fbx::shared::ScreenMode { return fake.modes.empty() ? fbx::shared::ScreenMode{} : fake.modes.front(); },
+        .mode = []() -> fbx::shared::ScreenMode {
+            if (!fake.w || !how.monitor) return {};
+            const auto m = ScreensService::modeFor(key());
+            if (m && std::ranges::contains(fake.modes, *m)) return *m;
+            return {static_cast<uint16_t>(fake.w), static_cast<uint16_t>(fake.h), 60};
+        },
+        .relight = [] { ScreensService::changed(); },
     });
     if (path.empty()) return;
     (void)loop.addTimer(77, 200, [] {
@@ -1005,6 +1031,12 @@ int main(int argc, char** argv) {
             auto drm_res = DrmDevice::create(*seat);
             if (drm_res) {
                 drm = std::move(drm_res.value());
+                // The monitor at the mode chosen for it (Settings > Display), from the first lighting.
+                drm->setModeChooser([](uint64_t key) -> std::optional<refresh::Mode> {
+                    const auto m = ScreensService::modeFor(key);
+                    if (!m) return std::nullopt;
+                    return refresh::Mode{m->w_, m->h_, m->hz_};
+                });
                 (void)drm->discoverResources();
                 handed_pointer = drm->handedPointer();
                 // Use primary output's native resolution for the primary screen dimensions
@@ -1668,6 +1700,27 @@ int main(int argc, char** argv) {
             .scale = [](bool of_monitor, float scale) {
                 const auto at = known(of_monitor);
                 if (at && *at < window_stack.outputLayout().size()) DisplayService::applyOutputScale(&window_stack, *at, scale);
+            },
+            .modes = [drm_ptr] {
+                std::vector<fbx::shared::ScreenMode> all;
+                for (const auto& m : drm_ptr->monitorModes())
+                    all.push_back({static_cast<uint16_t>(m.width), static_cast<uint16_t>(m.height), static_cast<uint16_t>(m.hz)});
+                return all;
+            },
+            .preferred = [drm_ptr] {
+                const auto p = drm_ptr->monitorPreferred();
+                return fbx::shared::ScreenMode{static_cast<uint16_t>(p.width), static_cast<uint16_t>(p.height), static_cast<uint16_t>(p.hz)};
+            },
+            .mode = [drm_ptr]() -> fbx::shared::ScreenMode {
+                for (const auto& out : drm_ptr->outputs())
+                    if (out.connector_id == drm_ptr->monitor().connector && out.active)
+                        return {static_cast<uint16_t>(out.mode.width_), static_cast<uint16_t>(out.mode.height_), static_cast<uint16_t>(out.mode.refresh_rate_)};
+                return {};
+            },
+            .relight = [] {
+                g_screens_stale = true;                  // (lit again whatever's chosen)
+                arrange_outputs();
+                g_screens_stale = false;
             },
         });
         auto mon_res = UdevMonitor::create(udev_ctx, "drm", []() noexcept {

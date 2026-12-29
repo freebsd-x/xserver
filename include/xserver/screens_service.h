@@ -10,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
+#include <optional>
 
 namespace fbx::xserver {
 
@@ -27,6 +29,12 @@ public:
         std::function<bool()>                        lid_shut;
         std::function<bool(const screens::Use&)>     use;        // whether the screens took it
         std::function<void(bool of_monitor, float)>  scale;      // (a screen that's off: nothing)
+        // The monitor's modes (largest first) and the one it prefers; what it shows now (all
+        // 0: not lit); and lit again, as modeFor() says now.
+        std::function<std::vector<shared::ScreenMode>()> modes;
+        std::function<shared::ScreenMode()>              preferred;
+        std::function<shared::ScreenMode()>              mode;
+        std::function<void()>                            relight;
     };
     static void init(Hooks hooks) noexcept;
     // A monitor came or went, or the lid moved: the screens as they're to be now, and told to all.
@@ -39,6 +47,11 @@ public:
     // A screen's scale, saved: false for one that isn't offered. mainIsMonitor: which is output 0.
     static bool setScale(bool of_monitor, uint32_t pct) noexcept;
     [[nodiscard]] static bool mainIsMonitor() noexcept;
+    // The mode a monitor is to be lit at (by its key): one being tried, else the one kept for
+    // it, else none (the one it prefers). Asked before init too, at the first lighting.
+    [[nodiscard]] static std::optional<shared::ScreenMode> modeFor(uint64_t monitor_key) noexcept;
+    // Tried at once, and back after kScreensKeepSecs unless kept. All 0: the one it prefers.
+    static bool setMode(shared::ScreenMode mode) noexcept;
 
     static void handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept;
 };

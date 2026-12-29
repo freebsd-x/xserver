@@ -304,6 +304,38 @@ TEST_F(TwoMonitors, WhereThePointerWasLeftIsRead) {
     EXPECT_EQ(198, at->y);
 }
 
+// A mode chosen for the monitor (Settings > Display) is the one it's lit at, from then on.
+TEST_F(TwoMonitors, TheMonitorAtTheModeChosenForIt) {
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    const auto modes = drm->monitorModes();
+    ASSERT_GE(modes.size(), 2u);
+    for (size_t i = 1; i < modes.size(); ++i) {
+        const auto a = uint64_t{modes[i - 1].width} * modes[i - 1].height, b = uint64_t{modes[i].width} * modes[i].height;
+        EXPECT_TRUE(a > b || (a == b && modes[i - 1].hz > modes[i].hz)) << "largest first, fastest first";
+    }
+    const auto pref = drm->monitorPreferred();
+    EXPECT_EQ(1920u, pref.width);
+    // Another one than it prefers, chosen for this monitor (by its key) only.
+    const auto other = *std::ranges::find_if(modes, [&](const auto& m) { return m.width != pref.width || m.hz != pref.hz; });
+    const uint64_t key = drm->monitor().key;
+    drm->setModeChooser([&](uint64_t k) -> std::optional<refresh::Mode> { return k == key ? std::optional{other} : std::nullopt; });
+    ASSERT_TRUE(drm->rescan());
+    ASSERT_TRUE(drm->forceEnableDisplay());
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_EQ(other.width, drm->outputs()[1].mode.width_);
+    EXPECT_EQ(other.height, drm->outputs()[1].mode.height_);
+    EXPECT_EQ(other.hz, drm->outputs()[1].mode.refresh_rate_);
+    EXPECT_EQ(other.width, drm->monitor().width) << "the size Settings shows";
+    EXPECT_TRUE(show(1, 0x444444));
+    // One it doesn't offer: the one it prefers.
+    drm->setModeChooser([](uint64_t) -> std::optional<refresh::Mode> { return refresh::Mode{7680, 4320, 60}; });
+    ASSERT_TRUE(drm->rescan());
+    ASSERT_TRUE(drm->forceEnableDisplay());
+    EXPECT_EQ(pref.width, drm->outputs()[1].mode.width_);
+    EXPECT_EQ(pref.hz, drm->outputs()[1].mode.refresh_rate_);
+}
+
 TEST(Lid, OnlyTheLaptopsScreenIsDarkWithAMonitor) {
     static_assert(lid::wanted(false, false).panel && !lid::wanted(false, false).closed);
     static_assert(lid::wanted(true, false).panel && lid::wanted(true, false).closed);

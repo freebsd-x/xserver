@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include "xserver/refresh_rates.h"
 
+#include <tuple>
+
 using namespace fbx::xserver::refresh;
 using Rates = std::vector<uint32_t>;
 
@@ -22,4 +24,16 @@ TEST(RefreshRates, TheExactModeBeforeOneNearIt) {
     EXPECT_EQ(find(modes, 1, 1, 144), 2);
     EXPECT_EQ(find(modes, 1, 1, 75), -1);      // another size's
     EXPECT_EQ(find(modes, 1, 1, 100), -1);     // interlaced
+}
+
+// The sizes a TV offers to choose from: the largest first, each at its rates, fastest first.
+TEST(RefreshRates, EverySizeLargestFirst) {
+    const std::vector<Mode> modes{{1920, 1080, 60}, {2560, 1440, 60}, {1920, 1080, 50}, {3840, 2160, 24}, {3840, 2160, 30},
+                                  {4096, 2160, 30}, {1920, 1080, 120}, {1920, 1080, 30, true}, {3840, 2160, 29}, {640, 480, 0}};
+    const auto all = sizes(modes);
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> got;
+    for (const auto& m : all) got.emplace_back(m.width, m.height, m.hz);
+    const decltype(got) want{{4096, 2160, 30}, {3840, 2160, 30}, {3840, 2160, 24}, {2560, 1440, 60},
+                             {1920, 1080, 120}, {1920, 1080, 60}, {1920, 1080, 50}};
+    EXPECT_EQ(got, want);
 }
