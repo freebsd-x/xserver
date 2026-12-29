@@ -3,8 +3,10 @@
 // Pure tiling-layout geometry — no dependencies, no side effects, so it is
 // unit-testable in isolation and reused by WindowStack::applyTiling.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace fbx::xserver::layout {
@@ -89,6 +91,25 @@ inline std::vector<TileRect> masterStack(std::size_t n,
         out.push_back({stack_x, oy + srh * static_cast<float>(i), stack_w, srh});
 
     return out;
+}
+
+// ── The pointer, on the screens ────────────────────────────────────────────
+
+// One screen, side by side with the others: where it begins, how wide and tall it is.
+struct ScreenSpan { float x, w, h; };
+
+// The point (x, y) moved onto the screens, as the pointer is kept: inside them across, and
+// no lower than the bottom of the one it's over. (Held to the first screen's size, it
+// could never reach a monitor beside it, nor the lower part of a taller one.)
+inline std::pair<float, float> keepOnScreens(const std::vector<ScreenSpan>& screens, float x, float y) noexcept {
+    if (screens.empty()) return {std::max(0.0f, x), std::max(0.0f, y)};
+    float left = screens[0].x, right = screens[0].x + screens[0].w;
+    for (const auto& s : screens) { left = std::min(left, s.x); right = std::max(right, s.x + s.w); }
+    x = std::clamp(x, left, std::max(left, right - 1.0f));
+    const ScreenSpan* over = &screens[0];
+    for (const auto& s : screens)
+        if (x >= s.x && x < s.x + s.w) { over = &s; break; }
+    return {x, std::clamp(y, 0.0f, std::max(0.0f, over->h - 1.0f))};
 }
 
 }  // namespace fbx::xserver::layout

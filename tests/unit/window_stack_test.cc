@@ -1633,6 +1633,8 @@ TEST(FlipWait, OnePulledOutIsForgotten) {
     EXPECT_FALSE(w.any());
 }
 
+namespace fbx::xserver::testing {
+
 TEST_F(WindowStackTest, ThePointerGoesOnToTheMonitorButNotWhileLocked) {
     OutputInfo a{}, b{};
     b.phys_width_ = 2560; b.phys_height_ = 1440;
@@ -1642,3 +1644,5 @@ TEST_F(WindowStackTest, ThePointerGoesOnToTheMonitorButNotWhileLocked) {
     stack_.setOutputScale(0, 1.25f);   // the laptop's 1536 wide: the monitor begins there
     EXPECT_EQ(std::make_pair(1600.0f, 1300.0f), stack_.keepPointer(1600, 1300));
 }
+
+}  // namespace fbx::xserver::testing

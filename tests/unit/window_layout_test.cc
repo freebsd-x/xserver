@@ -154,3 +154,20 @@ TEST(DirectionalFocusTest, PrefersAlignedOverCloser) {
     };
     EXPECT_EQ(pickDirectional(w, 1, Dir::Right), 3u);
 }
+
+// ── The pointer, on the screens ───────────────────────────────────────────────
+
+TEST(KeepOnScreens, ItReachesTheMonitorBesideAndTheBottomOfATallerOne) {
+    using fbx::xserver::layout::keepOnScreens;
+    const std::vector<fbx::xserver::layout::ScreenSpan> two{{0, 1920, 1080}, {1920, 2560, 1440}};
+    EXPECT_EQ(std::make_pair(3000.0f, 1300.0f), keepOnScreens(two, 3000, 1300));
+    EXPECT_EQ(std::make_pair(4479.0f, 1439.0f), keepOnScreens(two, 9000, 9000)) << "its far edge";
+    EXPECT_EQ(std::make_pair(1000.0f, 1079.0f), keepOnScreens(two, 1000, 1300)) << "back over the shorter one";
+    EXPECT_EQ(std::make_pair(0.0f, 0.0f), keepOnScreens(two, -50, -50));
+}
+
+TEST(KeepOnScreens, OneScreenOrNone) {
+    using fbx::xserver::layout::keepOnScreens;
+    EXPECT_EQ(std::make_pair(1919.0f, 1079.0f), keepOnScreens({{0, 1920, 1080}}, 2500, 1200));
+    EXPECT_EQ(std::make_pair(5.0f, 0.0f), keepOnScreens({}, 5, -3));
+}

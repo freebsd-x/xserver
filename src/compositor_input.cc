@@ -582,10 +582,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // plane the compositor owns, not the client's to move).
     if (msg.type_ == InputEventType::MouseMove &&
         (LoginService::isGreeterActive() || LockService::isLocked())) {
-        cursor_x = std::clamp(cursor_x + static_cast<float>(msg.value_a_),
-                              0.0f, static_cast<float>(screen_w));
-        cursor_y = std::clamp(cursor_y + static_cast<float>(msg.value_b_),
-                              0.0f, static_cast<float>(screen_h));
+        std::tie(cursor_x, cursor_y) = window_stack.keepPointer(cursor_x + static_cast<float>(msg.value_a_),
+                                                                cursor_y + static_cast<float>(msg.value_b_), true);
         g_pointer_modifiers = msg.modifiers_;
         processPointerMotion(c);
     }
@@ -651,10 +649,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
 
     // --- Mouse Move ---
     if (msg.type_ == InputEventType::MouseMove) {
-        cursor_x += static_cast<float>(msg.value_a_);
-        cursor_y += static_cast<float>(msg.value_b_);
-        cursor_x = std::clamp(cursor_x, 0.0f, static_cast<float>(screen_w));
-        cursor_y = std::clamp(cursor_y, 0.0f, static_cast<float>(screen_h));
+        std::tie(cursor_x, cursor_y) = window_stack.keepPointer(cursor_x + static_cast<float>(msg.value_a_),
+                                                                cursor_y + static_cast<float>(msg.value_b_));
         window_stack.updateDrag({cursor_x, cursor_y});
 
         // Active-resize drive + hover-cursor arbitration + hardware
