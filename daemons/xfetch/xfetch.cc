@@ -13,6 +13,7 @@
 #include "site_storage.h"
 
 #include "shared/aside.h"
+#include "shared/idn.h"
 #include "shared/logger.h"
 #include "shared/app_data.h"
 #include "shared/protocol.h"
@@ -163,7 +164,7 @@ size_t onData(char* p, size_t sz, size_t n, void* ud) {
 
 // Options for one transfer (its body accumulates in *sink).
 void setOptions(CURL* c, const std::string& url, Sink* sink) {
-    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_URL, shared::idn::urlToAscii(url).c_str());   // (한국.kr → xn--3e0b707e.kr: our own, not libidn2)
     curl_easy_setopt(c, CURLOPT_USERAGENT, kUserAgent);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onData);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, sink);
@@ -215,7 +216,7 @@ X509* issuerAt(const std::string& url) {
     if (bytes == "\x01") {
         bytes.clear();
         if (CURL* c = curl_easy_init()) {
-            curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+            curl_easy_setopt(c, CURLOPT_URL, shared::idn::urlToAscii(url).c_str());   // (한국.kr → xn--3e0b707e.kr: our own, not libidn2)
             curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
             curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
@@ -930,7 +931,7 @@ void webSocketSession(xserver::UniqueFd stream, uint32_t language) {
     if (!protocols.empty()) headers = curl_slist_append(headers, ("Sec-WebSocket-Protocol: " + protocols).c_str());
     headers = curl_slist_append(headers, shared::webLanguageAt(language).header);
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> header_list(headers, curl_slist_free_all);
-    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_URL, shared::idn::urlToAscii(url).c_str());   // (한국.kr → xn--3e0b707e.kr: our own, not libidn2)
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "ws,wss");
     curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 2L);   // the handshake, then frames by curl_ws_send/recv
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);

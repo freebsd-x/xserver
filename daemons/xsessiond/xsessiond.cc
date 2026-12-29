@@ -1024,30 +1024,45 @@ int32_t writeOwn(const std::string& path, const std::string& text) {
     return err;
 }
 
-// A printer on the network, for everyone at this computer. The print system is turned on if
-// it isn't, now and at each start: without it nothing prints. Beside the loop: the printer is
-// asked what it can do, and may have to wake up first.
+// A printer on the network, for everyone at this computer: a line in the printers file, which
+// everyone may read and only root writes. Whether it prints without a driver, the desktop asked
+// it before it asked for this (xprint state).
 int32_t addPrinter(const std::string& arg) {
-    const auto a = fbx::xserver::printerops::read(arg);
+    namespace po = fbx::xserver::printerops;
+    const auto a = po::read(arg);
     if (!a) return -EINVAL;
-    if (::access("/usr/local/sbin/lpadmin", X_OK) != 0) return -ENOENT;
-    // (In English, whatever the system speaks: its answer is read.)
-    const auto running = [] { return captureFixed("/usr/bin/env", {"env", "LC_ALL=C", "/usr/local/bin/lpstat", "-r"}).find("is running") != std::string::npos; };
-    if (runFixed("/usr/sbin/service", {"service", "cupsd", "enabled"}) != 0 &&
-        runFixed("/usr/sbin/service", {"service", "cupsd", "enable"}) != 0) return -EIO;
-    if (!running()) {
-        (void)runFixed("/usr/sbin/service", {"service", "cupsd", "start"});
-        for (int i = 0; i < 50 && !running(); ++i) ::usleep(200000);
-        if (!running()) return -EIO;
+    const std::string path = po::kPrintersFile;
+    const std::string dir = path.substr(0, path.rfind('/'));
+    if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return -errno;
+    int32_t err = 0;
+    const std::string text = readOwn(path, 1 << 20, err);
+    if (err && err != -ENOENT) return err;
+    const auto now = po::readList(text);
+    if (std::any_of(now.begin(), now.end(), [&](const po::Add& p) { return p.name == a->name; })) return -EEXIST;
+    if (now.size() >= po::kMostPrinters) return -ENOSPC;
+    std::string out;                                  // (only what reads right is kept)
+    for (const auto& p : now) out += po::listLine(p);
+    out += po::listLine(*a);
+    if (const int32_t e = writeOwn(path, out)) return e;
+    return ::chmod(path.c_str(), 0644) == 0 ? 0 : -errno;
+}
+
+// One taken away: its line left out of the printers file.
+int32_t removePrinter(const std::string& name) {
+    namespace po = fbx::xserver::printerops;
+    if (!po::queueName(name)) return -EINVAL;
+    int32_t err = 0;
+    const std::string text = readOwn(po::kPrintersFile, 1 << 20, err);
+    if (err) return err;
+    std::string out;
+    bool found = false;
+    for (const auto& p : po::readList(text)) {
+        if (p.name == name) found = true;
+        else out += po::listLine(p);
     }
-    // One that's there stays as it is: lpadmin would change it.
-    if (!captureFixed("/usr/local/bin/lpstat", {"lpstat", "-v", a->name.c_str()}).empty()) return -EEXIST;
-    if (runFixed("/usr/local/sbin/lpadmin", {"lpadmin", "-p", a->name.c_str(), "-E", "-v", a->uri.c_str(), "-m", "everywhere",
-                                             "-D", a->shown.c_str(), "-L", a->place.c_str()}) != 0) {
-        (void)runFixed("/usr/local/sbin/lpadmin", {"lpadmin", "-x", a->name.c_str()});   // (nothing half added)
-        return -EHOSTUNREACH;
-    }
-    return 0;
+    if (!found) return -ENOENT;
+    if (const int32_t e = writeOwn(po::kPrintersFile, out)) return e;
+    return ::chmod(po::kPrintersFile, 0644) == 0 ? 0 : -errno;
 }
 
 int32_t importVpn(const std::string& arg) {
@@ -2731,6 +2746,10 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             }
             if (verb == kPrinterAdd) {
                 runBeside(fd, hdr.serial, [&] { return addPrinter(arg); });
+                break;
+            }
+            if (verb == kPrinterRemove) {
+                runBeside(fd, hdr.serial, [&] { return removePrinter(arg); });
                 break;
             }
             if (verb == kDiskPassword) {          // (a second or more for each try, by design)

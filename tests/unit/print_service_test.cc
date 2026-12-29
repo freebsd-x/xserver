@@ -1,4 +1,4 @@
-// com.freebsdx.Print over a socket, with stand-ins for lp and lpstat: an app can't print
+// com.freebsdx.Print over a socket, with a stand-in for xprint and a printers file of its own: an app can't print
 // unless the window was answered with Print, and then one document.
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
@@ -37,6 +37,8 @@ std::map<std::string, std::string> g_config;
 std::vector<std::pair<std::string, std::string>> g_root;      // what the root service was asked
 std::vector<int> g_root_says;                                  // and its answers
 }  // namespace
+
+namespace fbx::xserver::compositor { bool g_headless = false; }
 
 namespace fbx::xserver {
 int runPrivilegedOp(std::string_view verb, std::string_view arg) noexcept {
@@ -119,11 +121,13 @@ struct PrintServiceTest : testing::Test {
         g_shown.clear(); g_notes.clear(); g_config.clear(); g_no_shell = false;
         char t[] = "/tmp/print-test-XXXXXX";
         dir = ::mkdtemp(t);
-        tool("lpstat", "case \"$1\" in -r) echo 'scheduler is running';; -d) echo 'system default destination: Desk';;\n"
-                       "-p) printf 'printer Desk is idle.  enabled since x\\n\\tDescription: The desk one\\n\\tLocation: Room 1\\nprinter Hall disabled since x -\\n';; esac");
-        tool("lp", "for f; do :; done; printf '%s\\n' \"$@\" > " + dir.string() + "/args; cp \"$f\" " + dir.string() + "/doc; echo 'request id is Desk-42 (1 file(s))'");
-        if (!old_path_) old_path_ = ::getenv("PATH");
-        ::setenv("PATH", (dir.string() + ":" + old_path_).c_str(), 1);
+        // Hall doesn't answer; Desk takes what it's given, as job 42, and has done it when asked.
+        xprint("echo 'job 42'");
+        std::ofstream(dir / "printers") << "Desk\tipp://192.168.0.9:631/ipp/print\tThe desk one\tRoom 1\n"
+                                           "Hall\tipp://192.168.0.10:631/hall\tHall\t\n"
+                                           "bad name\tipp://192.168.0.11:631/x\tleft out\t\n";
+        PrintService::useProgram((dir / "xprint").string());
+        PrintService::useList((dir / "printers").string());
         // Its own temporary folder: whether the document's copy is gone is checked
         // there (in /tmp, other tests' and the desktop's prints showed up).
         fs::create_directory(dir / "tmp");
@@ -133,6 +137,13 @@ struct PrintServiceTest : testing::Test {
     void tool(const char* name, const std::string& body) {
         std::ofstream(dir / name) << "#!/bin/sh\n" << body << "\n";
         fs::permissions(dir / name, fs::perms::owner_all);
+    }
+    // The stand-in: `printing` is what it does with "print" once it has written down how it was run.
+    void xprint(const std::string& printing, const std::string& state = "echo 'state 3'") {
+        tool("xprint", "case \"$1\" in\n"
+                       "state) case \"$2\" in *hall*) echo 'failed no route to host'; exit 2;; esac; " + state + ";;\n"
+                       "print) printf '%s\\n' \"$@\" > " + dir.string() + "/args; cp \"$3\" " + dir.string() + "/doc; " + printing + ";;\n"
+                       "job) echo 'state 9';;\nesac");
     }
     PrintAnswer yes(const char* printer) {
         PrintAnswer a{};
@@ -158,7 +169,6 @@ struct PrintServiceTest : testing::Test {
         }
         return false;
     }
-    static inline char* old_path_ = nullptr;
 };
 
 TEST_F(PrintServiceTest, PrintsWhatWasAnswered) {
@@ -180,14 +190,15 @@ TEST_F(PrintServiceTest, PrintsWhatWasAnswered) {
     PrintResponse r{};
     ASSERT_TRUE(app.read(r));
     EXPECT_EQ(r.success_, 1u);
-    ASSERT_TRUE(noted("Printing | “memo; rm -rf.txt” on Desk"));
+    ASSERT_TRUE(noted("Printing | “memo; rm -rf.txt” on The desk one"));
     EXPECT_EQ(slurp("doc"), "%PDF-1.5 the document");
     const std::string args = slurp("args");
-    for (const char* want : {"-d\nDesk\n", "-n\n3\n", "-t\nmemo; rm -rf.txt\n", "media=A3\n", "sides=two-sided-long-edge\n", "print-color-mode=monochrome\n"})
+    EXPECT_TRUE(args.starts_with("print\nipp://192.168.0.9:631/ipp/print\n")) << args;
+    for (const char* want : {"\n--copies\n3\n", "\n--title\nmemo; rm -rf.txt\n", "\n--paper\n3\n", "\n--sides\ntwo-sided-long-edge\n", "\n--mono\n"})
         EXPECT_NE(args.find(want), std::string::npos) << want << args;
-    // (the app made just those pages; one argument a line, and the document's file
-    // name, random, can hold "-P" too)
-    EXPECT_EQ(("\n" + args).find("\n-P\n"), std::string::npos) << args;
+    // (the app didn't make its own pages: all of them, as they are)
+    EXPECT_EQ(args.find("\n--pages\n"), std::string::npos) << args;
+    EXPECT_EQ(args.find("\n--fit\n"), std::string::npos) << args;
     for (const auto& f : fs::directory_iterator(dir / "tmp")) EXPECT_FALSE(f.path().filename().string().starts_with("fbx-print-")) << f.path();
     // The same ticket again, and one made up.
     app.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-again"));
@@ -283,10 +294,21 @@ TEST_F(PrintServiceTest, SaysWhatWentWrong) {
     EXPECT_TRUE(noted("didn't arrive"));
     ::close(p[1]);
     EXPECT_EQ(slurp("args"), "");
-    tool("lp", "printf '%s\\n' \"$@\" > " + dir.string() + "/args; echo 'lp: The printer or class does not exist.' >&2; exit 1");
+    xprint("echo 'failed media-empty: put paper in'; exit 1");
     send("%PDF-1.5");
-    EXPECT_TRUE(noted("Couldn't print “memo.txt” | The printer or class does not exist."));
-    EXPECT_NE(slurp("args").find("-P\n2-2\n"), std::string::npos) << slurp("args");
+    EXPECT_TRUE(noted("Couldn't print “memo.txt” | media-empty: put paper in"));
+    EXPECT_NE(slurp("args").find("\n--pages\n2-2\n"), std::string::npos) << slurp("args");
+    EXPECT_NE(slurp("args").find("\n--fit\n"), std::string::npos) << slurp("args");
+    xprint("exit 3");
+    send("%PDF-1.5");
+    EXPECT_TRUE(noted("The desk one can't print without a driver"));
+    xprint("exit 2");
+    send("%PDF-1.5");
+    EXPECT_TRUE(noted("The desk one can't be reached"));
+    // A printer that's no longer in the file.
+    std::ofstream(dir / "printers") << "Hall\tipp://192.168.0.10:631/hall\tHall\t\n";
+    send("%PDF-1.5");
+    EXPECT_TRUE(noted("Desk isn't one of this computer's printers any more"));
 }
 
 TEST_F(PrintServiceTest, Printers) {
@@ -302,11 +324,15 @@ TEST_F(PrintServiceTest, Printers) {
     EXPECT_STREQ(pl.printer_.name_, "Hall"); EXPECT_EQ(pl.printer_.state_, 2u); EXPECT_EQ(pl.printer_.is_default_, 0u);
     app.send(Op::ListPrinters, uint32_t{2});
     ASSERT_TRUE(app.read(pl));
-    EXPECT_EQ(pl.count_, 0u); EXPECT_EQ(pl.total_, 2u);
-    tool("lpstat", "echo 'scheduler is not running'");
+    EXPECT_EQ(pl.count_, 0u); EXPECT_EQ(pl.total_, 2u);           // ("bad name" isn't one)
+    xprint("true", "echo 'state 4'");
     app.send(Op::ListPrinters, uint32_t{0});
     ASSERT_TRUE(app.read(pl));
-    EXPECT_EQ(pl.running_, 0u); EXPECT_EQ(pl.total_, 0u);
+    EXPECT_EQ(pl.printer_.state_, 1u);                             // printing
+    fs::remove(dir / "printers");
+    app.send(Op::ListPrinters, uint32_t{0});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(pl.running_, 1u); EXPECT_EQ(pl.total_, 0u);
 }
 
 // Only one that was found can be added, by its number; its queue gets a name that's free.
@@ -366,7 +392,14 @@ TEST_F(PrintServiceTest, AddsOnlyWhatWasFound) {
     EXPECT_STREQ("Desk", found.name_);
     EXPECT_STREQ("Room 2", found.place_);
 
-    g_root_says = {-EEXIST, 0};                                // (as if the names weren't all known)
+    // One that needs a driver (or doesn't answer) isn't added: the root service isn't asked.
+    xprint("true", "echo 'takes nothing'; exit 3");
+    c.send(Op::Add, found.id_);
+    ASSERT_TRUE(c.read(r));
+    EXPECT_EQ(-EHOSTUNREACH, r.result_);
+    EXPECT_TRUE(g_root.empty());
+    xprint("true");
+    g_root_says = {-EEXIST, 0};                                // (as if another took the name meanwhile)
     c.send(Op::Add, found.id_);
     ASSERT_TRUE(c.read(r));
     EXPECT_EQ(0, r.result_);
@@ -376,10 +409,124 @@ TEST_F(PrintServiceTest, AddsOnlyWhatWasFound) {
     EXPECT_EQ("Desk_2\nipp://127.0.0.1:631/ipp/print\nDesk\nRoom 2", g_root[1].second);
 }
 
-TEST(PrintServiceText, JobIds) {
-    EXPECT_EQ(PrintService::jobId("request id is HP_Laser-Jet-42 (1 file(s))\n"), 42u);
-    for (const char* s : {"", "request id is ", "request id is HP (1)", "request id is HP-4x (1)", "request id is HP-99999999999 (1)", "lp-3"})
-        EXPECT_EQ(PrintService::jobId(s), 0u) << s;
+TEST(PrintServiceText, WhatXprintSaid) {
+    EXPECT_EQ(PrintService::said("waiting busy\njob 42\n", "job"), "42");
+    EXPECT_EQ(PrintService::said("failed the printer said no\n", "failed"), "the printer said no");
+    for (const char* s : {"", "job", "jobs 4\n", "the job 4\n"}) EXPECT_EQ(PrintService::said(s, "job"), "") << s;
+}
+
+// The printers file: what's wrong in a line leaves that line out, not the others.
+TEST(PrintServiceText, PrintersFile) {
+    using printerops::readList;
+    const auto list = readList("A\tipp://192.168.0.9:631/ipp/print\tOffice\t2nd floor\n"
+                               "B\tipp://192.168.0.9:631/ipp/print\tno place\n"                 // three fields
+                               "C\tfile:///etc/passwd\tx\t\n"
+                               "D\tipp://127.0.0.1:631/ipp/print\tthis computer\t\n"
+                               "A\tipp://192.168.0.7:631/ipp/print\ttwice\t\n"
+                               "E\tipps://10.0.0.3:443/ipp/print\tE\t\n");
+    ASSERT_EQ(list.size(), 2u);
+    EXPECT_EQ(list[0].shown, "Office");
+    EXPECT_EQ(list[0].place, "2nd floor");
+    EXPECT_EQ(list[1].name, "E");
+    EXPECT_EQ(readList("D\tipp://127.0.0.1:631/ipp/print\tthis computer\t\n", true).size(), 1u);   // (the tests')
+    const printerops::Add a{"Q", "ipp://192.168.0.2:631/ipp/print", "Shown", "Place"};
+    EXPECT_EQ(readList(printerops::listLine(a)).at(0).uri, a.uri);
 }
 
 }  // namespace
+
+TEST(PrintServiceText, WhatsWrongAtAPrinter) {
+    using printerops::problemOf;
+    using P = PrinterProblem;
+    const auto is = [](std::vector<std::string> r, P p) { EXPECT_EQ(problemOf(r), static_cast<uint32_t>(p)) << (r.empty() ? "" : r[0]); };
+    is({}, P::None);
+    is({"none"}, P::None);
+    is({"media-empty-error"}, P::NoPaper);
+    is({"media-empty-warning"}, P::None);                  // (one tray of several)
+    is({"media-needed"}, P::NoPaper);
+    is({"toner-low-warning"}, P::LowInk);
+    is({"marker-supply-empty-error"}, P::NoInk);
+    is({"cover-open-error", "media-empty-error"}, P::Open);
+    is({"media-empty-error", "media-jam-error", "toner-low-report"}, P::Jam);
+    is({"toner-low-report"}, P::None);
+    is({"connecting-to-device"}, P::None);                 // (not said to be an error)
+    is({"made-up-thing-error"}, P::Attention);
+    is({"offline-report", "offline"}, P::Away);
+    is({"toner-low-warning", "made-up-thing-error"}, P::Attention);
+}
+
+// Settings removes one that's there, by its name; one that isn't, the root service isn't asked about.
+TEST_F(PrintServiceTest, RemovesOne) {
+    g_root.clear();
+    Client c;
+    AddedPrinter r{};
+    PrinterName n{};
+    std::strncpy(n.name_, "Nowhere", sizeof(n.name_) - 1);
+    c.send(Op::Remove, n);
+    ASSERT_TRUE(c.read(r));
+    EXPECT_EQ(-ENOENT, r.result_);
+    EXPECT_TRUE(g_root.empty());
+    std::strncpy(n.name_, "Hall", sizeof(n.name_) - 1);
+    c.send(Op::Remove, n);
+    ASSERT_TRUE(c.read(r));
+    EXPECT_EQ(0, r.result_);
+    ASSERT_EQ(1u, g_root.size());
+    EXPECT_EQ("printer.remove", g_root[0].first);
+    EXPECT_EQ("Hall", g_root[0].second);
+}
+
+// By its address: asked first, and added with what it says of itself.
+TEST_F(PrintServiceTest, AddsByAddress) {
+    g_root.clear();
+    Client c;
+    AddedPrinter r{};
+    const auto add = [&](const char* address) {
+        PrinterAddress a{};
+        std::strncpy(a.address_, address, sizeof(a.address_) - 1);
+        c.send(Op::AddAddress, a);
+        EXPECT_TRUE(c.read(r));
+    };
+    add("not an address");
+    EXPECT_EQ(-EINVAL, r.result_);
+    add("192.168.0.9; rm -rf /");
+    EXPECT_EQ(-EINVAL, r.result_);
+    add("192.168.0.9");                                     // Desk's: there already
+    EXPECT_EQ(-EEXIST, r.result_);
+    EXPECT_STREQ("The desk one", r.name_);
+    xprint("true", "echo 'takes nothing'; exit 3");
+    add("192.168.0.20");
+    EXPECT_EQ(-EHOSTUNREACH, r.result_);
+    EXPECT_TRUE(g_root.empty());
+    xprint("true", "printf 'state 3\\nname Big Laser\\nplace Hall 2\\n'");
+    add(" 192.168.0.20:8631 ");
+    EXPECT_EQ(0, r.result_);
+    EXPECT_STREQ("Big Laser", r.name_);
+    ASSERT_EQ(1u, g_root.size());
+    EXPECT_EQ("printer.add", g_root[0].first);
+    EXPECT_EQ("Big_Laser\nipp://192.168.0.20:8631/ipp/print\nBig Laser\nHall 2", g_root[0].second);
+}
+
+// The list says what's wrong; a job held up by it is said once, in a notification.
+TEST_F(PrintServiceTest, SaysWhatsWrongAtThePrinter) {
+    xprint("echo 'job 42'", "printf 'state 5\\nreasons media-empty-error,toner-low-warning\\n'");
+    Client app;
+    PrinterListPage pl{};
+    app.send(Op::ListPrinters, uint32_t{0});
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(static_cast<uint32_t>(PrinterProblem::NoPaper), pl.problem_);
+    app.send(Op::ListPrinters, uint32_t{1});                 // Hall: not there
+    ASSERT_TRUE(app.read(pl));
+    EXPECT_EQ(static_cast<uint32_t>(PrinterProblem::Away), pl.problem_);
+    // The job: held by a jam the first time it's asked about, done the next.
+    const std::string d = dir.string();
+    tool("xprint", "case \"$1\" in\nstate) echo 'state 3';;\nprint) echo 'job 42';;\n"
+                   "job) if [ -f " + d + "/cleared ]; then echo 'state 9'; else touch " + d + "/cleared; printf 'state 5\\nprinter-reasons media-jam-error\\n'; fi;;\nesac");
+    app.ask("report.pdf", true);
+    shell.send(Op::Answer, yes("Desk"));
+    PrintChoice c{};
+    ASSERT_TRUE(app.read(c));
+    app.send(Op::Submit, PrintSubmit{c.ticket_}, memory("%PDF-1.5"));
+    PrintResponse r{};
+    ASSERT_TRUE(app.read(r));
+    EXPECT_TRUE(noted("Paper is stuck in The desk one | “report.pdf” prints once it's cleared", 200));
+}

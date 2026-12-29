@@ -2423,9 +2423,6 @@ TEST_F(ServiceRoundtrip, RemoteLoginGetStateFraming) {
     if (!st.enabled_) EXPECT_EQ(st.sessions_, 0u);
 }
 
-// cupsd isn't necessarily running: the list must still frame (empty is fine)
-// and a bogus cancel must be acked, not hang.
-
 TEST_F(ServiceRoundtrip, InputDeviceListAndPerDeviceSpeed) {
     using fbx::xserver::inputdev::DeviceInfo;
     std::vector<DeviceInfo> devs{
