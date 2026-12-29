@@ -58,13 +58,17 @@ struct TestSeat : ISeatManager {
     std::expected<void, std::error_code> dispatch(int) noexcept override { return {}; }
 };
 
-// 1920x1080 at 60 Hz.
+// 1920x1080 at 60 Hz, and 640x480: the simulated laptop's size.
 std::vector<uint8_t> monitor() {
     std::vector<uint8_t> e(128);
     const uint8_t head[] = {0, 255, 255, 255, 255, 255, 255, 0, 0x04, 0x72};
     const uint8_t mode[] = {0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58, 0x2c, 0x45, 0, 0x0f, 0x28, 0x21, 0, 0, 0x1e};
     std::memcpy(e.data(), head, sizeof(head));
     std::memcpy(&e[54], mode, sizeof(mode));
+    const uint8_t small[] = {0xd8, 0x09, 0x80, 0xa0, 0x20, 0xe0, 0x2d, 0x10, 0x10, 0x60, 0xa2, 0, 0x0f, 0x28, 0x21, 0, 0, 0x18};
+    const uint8_t name[] = {0, 0, 0, 0xfc, 0, 'T', 'e', 's', 't', ' ', 'T', 'V', 0x0a, ' ', ' ', ' ', ' ', ' '};
+    std::memcpy(&e[72], small, sizeof(small));
+    std::memcpy(&e[90], name, sizeof(name));
     uint8_t sum = 0;
     for (uint8_t b : e) sum = static_cast<uint8_t>(sum + b);
     e[127] = static_cast<uint8_t>(-sum);
@@ -230,4 +234,93 @@ TEST(Lid, OnlyTheLaptopsScreenIsDarkWithAMonitor) {
 }
 
 }  // namespace
+}  // namespace fbx::xserver
+
+// ── As chosen in Settings (screens.h) ──────────────────────────────────────
+
+namespace fbx::xserver {
+
+class Arranged : public TwoMonitors {
+protected:
+    void SetUp() override {
+        TwoMonitors::SetUp();
+        sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+        start();
+    }
+    void use(const char* chosen, bool lid = false) {
+        drm->use(fbx::xserver::screens::use(fbx::xserver::screens::parse(chosen), drm->hasMonitor(), lid));
+        ASSERT_TRUE(drm->rescan());
+        ASSERT_TRUE(drm->forceEnableDisplay());
+    }
+};
+
+TEST_F(Arranged, TheMonitorIsKnown) {
+    EXPECT_NE(0u, drm->monitor().key);
+    EXPECT_EQ(drm->monitorKey(1), drm->monitor().key);
+    EXPECT_FALSE(drm->isMonitor(0));
+    EXPECT_TRUE(drm->isMonitor(1));
+    EXPECT_EQ("Test TV", drm->monitor().name);
+    EXPECT_EQ(640u, drm->panelSize().first);
+    EXPECT_EQ(1920u, drm->monitor().width);
+}
+
+TEST_F(Arranged, TheMonitorAsTheMainOne) {
+    use("both main");
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_TRUE(drm->isMonitor(0));
+    EXPECT_TRUE(show(0, 0x111111));
+    EXPECT_TRUE(show(1, 0x222222));
+    EXPECT_EQ(0x111111u, sim_two_pixel(5, 5));
+    EXPECT_EQ(0x222222u, sim_pixel(5, 5));
+    use("both");
+    EXPECT_FALSE(drm->isMonitor(0));
+    EXPECT_TRUE(show(0, 0x333333));
+    EXPECT_TRUE(show(1, 0x444444));
+    EXPECT_EQ(0x333333u, sim_pixel(5, 5));
+    EXPECT_EQ(0x444444u, sim_two_pixel(5, 5));
+}
+
+TEST_F(Arranged, OneScreenOnlyAndBothAgain) {
+    for (int i = 0; i < 2; ++i) {
+        use("laptop");
+        ASSERT_EQ(1u, drm->outputs().size());
+        EXPECT_FALSE(drm->isMonitor(0));
+        EXPECT_TRUE(drm->hasMonitor()) << "it's still plugged in";
+        EXPECT_NE(0u, drm->monitor().key);
+        EXPECT_FALSE(sim_two_lit()) << "off";
+        EXPECT_TRUE(show(0, 0x555555));
+        use("monitor");
+        ASSERT_EQ(1u, drm->outputs().size());
+        EXPECT_TRUE(drm->isMonitor(0));
+        EXPECT_TRUE(sim_two_lit());
+        EXPECT_TRUE(show(0, 0x666666));
+        EXPECT_EQ(0x666666u, sim_two_pixel(5, 5));
+        xdrm_test_advance(1'000'000'000);
+        EXPECT_EQ(0u, sim_light()) << "the laptop's screen is dark";
+        use("both");
+        ASSERT_EQ(2u, drm->outputs().size());
+        EXPECT_TRUE(show(0, 0x777777));
+        EXPECT_TRUE(show(1, 0x888888));
+        xdrm_test_advance(1'000'000'000);
+        EXPECT_GT(sim_light(), 0u);
+        EXPECT_EQ(0x888888u, sim_two_pixel(5, 5));
+    }
+}
+
+TEST_F(Arranged, TheSameOnBothIsAsLargeAsTheLaptops) {
+    ASSERT_TRUE(drm->monitor().has_panels_size);
+    use("same");
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_EQ(drm->outputs()[0].mode.width_, drm->outputs()[1].mode.width_);
+    EXPECT_EQ(drm->outputs()[0].mode.height_, drm->outputs()[1].mode.height_);
+    EXPECT_EQ(drm->outputs()[1].mode.width_, 640u);
+    EXPECT_TRUE(show(0, 0x999999));
+    EXPECT_TRUE(show(1, 0x999999));
+    EXPECT_EQ(0x999999u, sim_two_pixel(639, 479));
+    use("both");
+    EXPECT_EQ(drm->outputs()[1].mode.width_, 1920u) << "its own again";
+    EXPECT_TRUE(show(1, 0xaaaaaa));
+    EXPECT_EQ(0xaaaaaau, sim_two_pixel(1919, 1079));
+}
+
 }  // namespace fbx::xserver

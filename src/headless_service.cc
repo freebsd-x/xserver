@@ -90,7 +90,9 @@ bool HeadlessService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             return true;
         }
 
-        auto res = comp_->captureToShm(0);
+        uint32_t output = 0;                             // (the second screen's: 1)
+        std::memcpy(&output, msg.payload_, sizeof(output));
+        auto res = comp_->captureToShm(output < comp_->outputCount() ? output : 0);
         if (res.has_value()) {
             auto [shm_fd, frame_info] = std::move(res.value());
             std::memcpy(resp.payload_, &frame_info, sizeof(frame_info));

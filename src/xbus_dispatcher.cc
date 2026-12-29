@@ -110,6 +110,7 @@
 #include "xserver/privacy_service.h"
 #include "xserver/focus_mode_service.h"
 #include "xserver/refresh_rate_service.h"
+#include "xserver/screens_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/proxy_service.h"
@@ -1813,6 +1814,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.RefreshRate") == 0) {
         RefreshRateService::handleMessage(*msg, client);
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Screens") == 0) {
+        ScreensService::handleMessage(*msg, client);
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Gesture") == 0) {

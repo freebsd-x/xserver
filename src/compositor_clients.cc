@@ -27,7 +27,6 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
-#include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xserver/scene_damage.h"
+#include "xserver/screens.h"
 #include "xserver/unique_fd.h"
 #include <map>
 #include <optional>
@@ -86,9 +87,16 @@ public:
     // next rescan() on. Without a monitor it's used all the same.
     void usePanel(bool use) noexcept { use_panel_ = use; }
     [[nodiscard]] bool usesPanel() const noexcept { return use_panel_; }
+    // How the two are used, from the next rescan() on. There's always one lit.
+    void use(const screens::Use& how) noexcept { use_panel_ = how.laptop; use_ = how; }
+    // The monitor that's plugged in, used or not, as of the last scan.
+    struct Monitor { uint32_t connector{0}; uint64_t key{0}; std::string name; uint32_t width{0}, height{0}; bool has_panels_size{false}; };
+    [[nodiscard]] const Monitor& monitor() const noexcept { return the_monitor_; }
+    [[nodiscard]] std::pair<uint32_t, uint32_t> panelSize() const noexcept { return panel_size_; }
+    [[nodiscard]] bool isMonitor(size_t output_idx) const noexcept { return output_idx < outputs_.size() && outputs_[output_idx].connector_id == the_monitor_.connector; }
 
     ConnectorInfo getNativeResolution(uint32_t connector_id) noexcept;
-    [[nodiscard]] int startMode(const drmModeConnector& conn) const noexcept;
+    [[nodiscard]] int startMode(const drmModeConnector& conn) const noexcept;   // its index in conn.modes
     std::map<uint32_t, uint32_t> chosen_hz_;             // connector → the rate chosen for it
 
     [[nodiscard]] drmModeAtomicReqPtr allocateAtomicReq() const noexcept;
@@ -267,6 +275,9 @@ private:
     int device_id_{-1};
     bool monitor_{false};
     bool use_panel_{true};
+    screens::Use use_{};
+    Monitor the_monitor_{};
+    std::pair<uint32_t, uint32_t> panel_size_{0, 0};
     CursorPlane cursor_{};
     std::map<uint32_t, std::pair<int32_t, int32_t>> cursor_at_;   // where it points, by CRTC
 

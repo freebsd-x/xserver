@@ -25,7 +25,6 @@
 #include "xserver/scrolldir_service.h"
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
-#include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"
@@ -312,9 +311,10 @@ void processPointerMotion(CompositorContext& c) noexcept {
     if (comp) comp->updateCursorPosition(cursor_x, cursor_y);
     if (drm_ptr) {
         const auto& layout = window_stack.outputLayout();
-        for (size_t i = 0; i < layout.size(); ++i) {
-            float sc = layout[i].scale_;
-            int32_t lx = static_cast<int32_t>((cursor_x - layout[i].x_offset_) * sc);
+        for (size_t i = 0; i < drm_ptr->outputs().size() && !layout.empty(); ++i) {
+            const auto& at = layout[i < layout.size() ? i : 0];      // (the same on both: there too)
+            float sc = at.scale_;
+            int32_t lx = static_cast<int32_t>((cursor_x - at.x_offset_) * sc);
             int32_t ly = static_cast<int32_t>(cursor_y * sc);
             drm_ptr->moveCursor(i, lx, ly);
         }

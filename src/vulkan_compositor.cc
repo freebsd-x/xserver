@@ -993,27 +993,29 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     if (output_idx >= output_targets_.size())
         return std::unexpected(VulkanError::ImportFailed);
     auto& ot = output_targets_[output_idx];
+    // Lit, but none of the desktop's screens: it shows what the first one does.
+    const size_t shows = output_idx < ws.outputLayout().size() ? output_idx : 0;
     // (What changed is forgotten after each frame: looked at even if none is drawn.)
     if (software_ && output_idx == 0 && !checking_damage_) lookAtShell(ws);
     // Use per-output filtered + coordinate-adjusted window list
-    auto windows = ws.getWindowsForOutput(output_idx);
+    auto windows = ws.getWindowsForOutput(shows);
     if (software_) {
         // At whole pixels, also while they glide: copied then, not filtered (which a CPU
         // takes twice as long for, and which blurs them).
-        const float to_px = ws.getOutputScale(output_idx);
+        const float to_px = ws.getOutputScale(shows);
         for (Window& w : windows) {
             w.position_.x_ = std::round(w.position_.x_ * to_px) / to_px;
             w.position_.y_ = std::round(w.position_.y_ * to_px) / to_px;
         }
     }
     auto landing = ws.landing();
-    if (landing && landing->output_idx_ == output_idx && output_idx < ws.outputLayout().size()) landing->frame_.x -= ws.outputLayout()[output_idx].x_offset_;
+    if (landing && landing->output_idx_ == shows && shows < ws.outputLayout().size()) landing->frame_.x -= ws.outputLayout()[shows].x_offset_;
     else landing.reset();
     const PixelRect whole{0, 0, static_cast<int32_t>(ot.width), static_cast<int32_t>(ot.height)};
     std::vector<PixelRect> rects{whole};
     if (!checking_damage_) {
-        findDamage(ot, output_idx, windows, ws.getOutputScale(output_idx), ws.scene_offset_,
-                   landing ? outlineRect(*landing, ws.getOutputScale(output_idx)) : PixelRect{});
+        findDamage(ot, shows, windows, ws.getOutputScale(shows), ws.scene_offset_,
+                   landing ? outlineRect(*landing, ws.getOutputScale(shows)) : PixelRect{});
         rects = ot.damage.rects();
         if (rects.empty()) return {};   // the last frame is still right
         if (!software_) {
@@ -1029,7 +1031,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
         }
     }
     const bool partial = rects.size() != 1 || rects[0] != whole;
-    if (software_ && !checking_damage_) lookAtMoved(windows, rects, ws.getOutputScale(output_idx));
+    if (software_ && !checking_damage_) lookAtMoved(windows, rects, ws.getOutputScale(shows));
     makeTitleGlyphs(windows);
 
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,0,command_pool_,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
@@ -1070,7 +1072,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport vp{0, 0, (float)ot.width, (float)ot.height, 0, 1};
-    if (output_idx == 0 && magnify_ > 1.0f) {
+    if (shows == 0 && magnify_ > 1.0f) {
         // Drawn `zoom` times larger with the point under the pointer fixed:
         // screen = (p - cursor) * zoom + cursor. What the pointer is over is
         // then what it's over in the scene, so clicks land where they look.
@@ -1085,7 +1087,7 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
     // Passing (physical / scale) as the NDC normalizer makes the shader compute
     //   ndc = (logical_coord * scale / physical_dim) * 2 - 1
     // which correctly maps logical coordinates to physical pixel positions.
-    float scale = ws.getOutputScale(output_idx);
+    float scale = ws.getOutputScale(shows);
     float logical_w = static_cast<float>(ot.width)  / scale;
     float logical_h = static_cast<float>(ot.height) / scale;
     if (decorator_) decorator_->setScreenSize(logical_w, logical_h);
@@ -1612,7 +1614,7 @@ void VulkanCompositor::checkDamage(PerOutputTarget& ot, size_t output_idx, const
         std::cout << "[damage] drawn:";
         for (const PixelRect& r : ot.damage.rects()) std::cout << " " << r.x0 << "," << r.y0 << " - " << r.x1 << "," << r.y1;
         std::cout << "; windows:";
-        for (const Window& w : ws.getWindowsForOutput(output_idx))
+        for (const Window& w : ws.getWindowsForOutput(output_idx < ws.outputLayout().size() ? output_idx : 0))
             std::cout << " " << w.surface_id_ << (w.damage_full_ ? " (new)" : w.damage_size_.width_ > 0 ? " (changed)" : "");
         std::cout << "\n[damage] first wrong: " << std::hex << first[0] << " not " << first[1] << std::dec << "\n";
     }

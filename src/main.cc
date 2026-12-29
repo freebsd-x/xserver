@@ -32,8 +32,8 @@
 #include "xserver/touchpad_service.h"
 #include "xserver/pointer_service.h"
 #include "xserver/a11y_settings_service.h"
-#include "xserver/display_scale_service.h"
 #include "xserver/refresh_rate_service.h"
+#include "xserver/screens_service.h"
 #include "xserver/color_filter_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
@@ -508,6 +508,83 @@ static void switchUserTick() {
 // a scratch device it may open), so switching user can be tried without a screen.
 static std::unique_ptr<XsessiondDeviceManager> g_test_seat;
 static std::vector<SeatDevice> g_test_seat_devices;
+
+static screens::Use g_screens;   // how the laptop's screen and a monitor are used now
+
+// Headless, a laptop's screen, and a monitor and a lid that are only told of: in the file
+// FBX_TEST_SCREENS names, "monitor 2560x1440 NAME" and "lid shut", read again as it changes.
+static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w, uint32_t h) {
+    struct Fake { uint32_t w{0}, h{0}; std::string name; bool lid{false}; bool operator==(const Fake&) const = default; };
+    static Fake fake;
+    static screens::Use how;
+    static VulkanCompositor* const c = &comp;
+    static const uint32_t own_w = w, own_h = h;
+    const char* file = std::getenv("FBX_TEST_SCREENS");
+    static const std::string path = file ? file : "";
+    static const auto look = [] {
+        Fake f;
+        std::ifstream in(path);
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            std::string what, size;
+            words >> what >> size;
+            if (what == "lid") f.lid = size == "shut";
+            if (what == "monitor" && std::sscanf(size.c_str(), "%ux%u", &f.w, &f.h) == 2) words >> f.name;
+        }
+        return f;
+    };
+    static const auto at = [](bool of_monitor) -> std::optional<size_t> {
+        if (of_monitor ? !(fake.w && how.monitor) : !how.laptop) return std::nullopt;
+        return (how.laptop && fake.w && how.monitor && of_monitor != how.monitor_first) ? 1 : 0;
+    };
+    if (!path.empty()) fake = look();
+    ScreensService::init({
+        .monitor = [] { return fake.w ? std::hash<std::string>{}(fake.name) | 1 : uint64_t{0}; },
+        .name = [] { return fake.name; },
+        .size = [](bool of_monitor) -> ScreensService::Size {
+            if (!of_monitor || how.same) return {own_w, own_h};
+            return {fake.w, fake.h};
+        },
+        .can_same = [] { return fake.w >= own_w && fake.h >= own_h; },
+        .lid_shut = [] { return fake.lid; },
+        .use = [](const screens::Use& use) {
+            how = use;
+            std::vector<OutputInfo> layout;
+            const auto screen = [&](uint32_t pw, uint32_t ph, uint64_t key) {
+                (void)c->createTarget(layout.size(), pw, ph);
+                OutputInfo oi{};
+                oi.phys_width_ = oi.width_ = static_cast<float>(pw);
+                oi.phys_height_ = oi.height_ = static_cast<float>(ph);
+                oi.monitor_ = key;
+                layout.push_back(oi);
+            };
+            const auto monitor = [&] { if (fake.w && use.monitor) screen(use.same ? own_w : fake.w, use.same ? own_h : fake.h, std::hash<std::string>{}(fake.name) | 1); };
+            if (use.monitor_first) monitor();
+            if (use.laptop) screen(own_w, own_h, 2);
+            if (!use.monitor_first) monitor();
+            c->trimOutputs(layout.size());
+            c->damageAll();
+            if (use.same && layout.size() > 1) layout.resize(1);
+            window_stack.setSecondLeft(use.second_left);
+            window_stack.setOutputLayout(layout);
+            DisplayService::setOutputs(window_stack.outputLayout());
+            DisplayService::BroadcastOutputChanged();
+            g_redraw_asked = true;
+            return true;
+        },
+        .scale = [](bool of_monitor, float scale) {
+            const auto on = at(of_monitor);
+            if (on && *on < window_stack.outputLayout().size()) DisplayService::applyOutputScale(&window_stack, *on, scale);
+        },
+    });
+    if (path.empty()) return;
+    (void)loop.addTimer(77, 200, [] {
+        const Fake now = look();
+        if (now == fake) return;
+        fake = now;
+        ScreensService::changed();
+    });
+}
 
 int main(int argc, char** argv) {
     // Unbuffer stdout so shutdown/teardown progress is written to a redirected
@@ -1065,15 +1142,15 @@ int main(int argc, char** argv) {
     });
     // (Not a headless run's: the machine's lid isn't its screen.)
     // With a monitor there the desktop goes on on it, and only the laptop's screen is dark.
-    static bool lid_shut = false;
+    static bool lid_shut = false, lid_followed = false;
     static std::function<void()> arrange_outputs;   // (set once there are outputs: below)
     static DrmDevice* const lid_drm = drm.get();
     static const auto follow_lid = [] {
         const lid::Wanted want = lid::wanted(lid_shut, lid_drm && lid_drm->hasMonitor());
-        if (lid_drm && arrange_outputs && lid_drm->usesPanel() != want.panel) {
-            fbx::event::info(want.panel ? "The laptop's own screen is used again" : "Lid closed, with a monitor: the desktop goes on on that");
-            lid_drm->usePanel(want.panel);
-            arrange_outputs();
+        if (lid_drm && arrange_outputs && lid_drm->hasMonitor() && lid_shut != lid_followed) {
+            fbx::event::info(lid_shut ? "Lid closed, with a monitor: the desktop goes on on that" : "Lid opened, with a monitor");
+            lid_followed = lid_shut;
+            ScreensService::changed();
         }
         if (want.closed == IdleService::lidClosed()) return;
         IdleService::setLid(want.closed);
@@ -1358,11 +1435,6 @@ int main(int argc, char** argv) {
 
             window_stack.setOutputLayout(layout);
             DisplayService::setOutputs(layout);
-            // Now that outputs exist, apply the persisted UI scale to the primary
-            // output (recomputes logical dims + notifies clients), live on change.
-            DisplayScaleService::init([](uint32_t pct) {
-                DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(pct) / 100.0f);
-            });
         }
 
 
@@ -1413,9 +1485,7 @@ int main(int argc, char** argv) {
                                    static_cast<float>(screen_h));
         window_stack.setOutputLayout({oi});
         DisplayService::setOutputs({oi});
-        DisplayScaleService::init([](uint32_t pct) {   // the saved one, as on a real screen
-            DisplayService::applyOutputScale(&window_stack, 0, static_cast<float>(pct) / 100.0f);
-        });
+        startTestScreens(*comp, *loop, screen_w, screen_h);
         // (FBX_TEST_REFRESH="60 144": a screen with these rates, for the tests; at the first of them.)
         if (const char* test = std::getenv("FBX_TEST_REFRESH")) {
             static std::vector<uint32_t> rates;
@@ -1517,6 +1587,9 @@ int main(int argc, char** argv) {
                         window_stack.setHdrCapable(i, hdr_capable);
                     }
 
+                    // (The same on both: one screen to the desktop, shown twice.)
+                    if (g_screens.same && layout.size() > 1) layout.resize(1);
+                    window_stack.setSecondLeft(g_screens.second_left);
                     window_stack.setOutputLayout(layout);
                     DisplayService::setOutputs(window_stack.outputLayout());
                     DisplayService::BroadcastOutputChanged();
@@ -1529,9 +1602,38 @@ int main(int argc, char** argv) {
                 std::cout << "[xserver] Rescan complete: "
                           << new_outputs.size() << " output(s) active.\n" << std::flush;
         };
+        static const auto known = [drm_ptr](bool of_monitor) -> std::optional<size_t> {
+            // (A computer without a screen of its own: the first of its monitors stands for it.)
+            if (!drm_ptr->panelSize().first) return of_monitor || drm_ptr->outputs().empty() ? std::nullopt : std::optional<size_t>{0};
+            for (size_t i = 0; i < drm_ptr->outputs().size(); ++i)
+                if (drm_ptr->isMonitor(i) == of_monitor) return i;
+            return std::nullopt;
+        };
+        ScreensService::init({
+            .monitor = [drm_ptr] { return drm_ptr->panelSize().first ? drm_ptr->monitor().key : 0; },  // (a computer without a screen of its own: nothing to choose)
+            .name = [drm_ptr] { return drm_ptr->monitor().name; },
+            .size = [drm_ptr](bool of_monitor) -> ScreensService::Size {
+                if (const auto at = known(of_monitor)) return {drm_ptr->outputs()[*at].mode.width_, drm_ptr->outputs()[*at].mode.height_};
+                if (of_monitor) return {drm_ptr->monitor().width, drm_ptr->monitor().height};
+                return {drm_ptr->panelSize().first, drm_ptr->panelSize().second};
+            },
+            .can_same = [drm_ptr] { return drm_ptr->monitor().has_panels_size; },
+            .lid_shut = [] { return lid_shut; },
+            .use = [drm_ptr](const screens::Use& how) {
+                g_screens = how;
+                drm_ptr->use(how);
+                arrange_outputs();
+                return !drm_ptr->outputs().empty();
+            },
+            .scale = [](bool of_monitor, float scale) {
+                const auto at = known(of_monitor);
+                if (at && *at < window_stack.outputLayout().size()) DisplayService::applyOutputScale(&window_stack, *at, scale);
+            },
+        });
         auto mon_res = UdevMonitor::create(udev_ctx, "drm", []() noexcept {
             const bool had = lid_drm->hasMonitor();
-            arrange_outputs();
+            (void)lid_drm->rescan();                     // (which monitor it is, before how it's used)
+            ScreensService::changed();
             if (lid_drm->hasMonitor() != had) fbx::event::info(had ? "A monitor was pulled out" : "A monitor was plugged in");
             follow_lid();
             (void)IdleService::noteInput("a monitor");   // (the displays are on again now, whatever they were)
@@ -1659,6 +1761,7 @@ int main(int argc, char** argv) {
         tend_shell();
         ClockService::tick();
         RefreshRateService::poll();     // one nobody kept goes back
+        ScreensService::poll();
         DataHelper::tick();
         PrintService::poll();           // how printing went
         NotificationService::sayTold(); // what couldn't be done

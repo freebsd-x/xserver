@@ -76,12 +76,12 @@
 #include "xserver/proc_enum.h"
 #include "xserver/nightlight_service.h"
 #include "xserver/touchpad_service.h"
-#include "xserver/display_scale_service.h"
 #include "xserver/system_sounds_service.h"
 #include "xserver/privacy_service.h"
 #include "xserver/camera_service.h"
 #include "xserver/focus_mode_service.h"
 #include "xserver/refresh_rate_service.h"
+#include "xserver/screens_service.h"
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/config_service.h"
@@ -1740,20 +1740,106 @@ TEST_F(ServiceRoundtrip, TouchpadAppliesThroughHook) {
     TouchpadService::init(nullptr);   // detach: the lambda captures a local by ref
 }
 
-TEST_F(ServiceRoundtrip, DisplayScaleIsSavedWhenItsOneOfThoseOffered) {
-    int applied = 0;
-    const auto start = [&] { DisplayScaleService::init([&](uint32_t pct) { applied = static_cast<int>(pct); }); };
-    start();
-    EXPECT_EQ(applied, 100);
-    EXPECT_TRUE(DisplayScaleService::set(200));
-    EXPECT_EQ(applied, 200);
-    EXPECT_FALSE(DisplayScaleService::set(137));
-    EXPECT_EQ(applied, 200);
-    applied = 0;
-    start();                                           // (the next start)
-    EXPECT_EQ(applied, 200);
-    ConfigService::set("display.scale_pct", "");
-    DisplayScaleService::init(nullptr);
+// A laptop, and a monitor that comes and goes.
+struct MadeUpScreens {
+    uint64_t monitor{0};
+    bool lid{false}, same{true}, refuse{false};
+    screens::Use use{};
+    int laptop_pct{0}, monitor_pct{0};
+    MadeUpScreens() {
+        ScreensService::init({
+            .monitor = [this] { return monitor; },
+            .name = [] { return std::string("LG TV"); },
+            .size = [](bool of_monitor) { return of_monitor ? ScreensService::Size{2560, 1440} : ScreensService::Size{1920, 1080}; },
+            .can_same = [this] { return same; },
+            .lid_shut = [this] { return lid; },
+            .use = [this](const screens::Use& how) { if (refuse) return false; use = how; return true; },
+            .scale = [this](bool of_monitor, float s) { (of_monitor ? monitor_pct : laptop_pct) = static_cast<int>(s * 100.0f + 0.5f); },
+        });
+    }
+    void plug(uint64_t key) { monitor = key; ScreensService::changed(); }
+    ~MadeUpScreens() {
+        for (const char* key : {"display.scale_pct", "display.scale.0000000000000007", "display.screens.0000000000000007",
+                                "display.scale.0000000000000008", "display.screens.0000000000000008"}) ConfigService::set(key, "");
+        monitor = 0;
+        ScreensService::init({});
+    }
+};
+
+TEST_F(ServiceRoundtrip, EachScreensScaleIsSavedWhenItsOneOfThoseOffered) {
+    MadeUpScreens hw;
+    EXPECT_EQ(hw.laptop_pct, 100);
+    EXPECT_TRUE(ScreensService::setScale(false, 200));
+    EXPECT_FALSE(ScreensService::setScale(false, 137));
+    EXPECT_FALSE(ScreensService::setScale(true, 150)) << "there's no monitor";
+    EXPECT_EQ(hw.laptop_pct, 200);
+    hw.plug(7);
+    EXPECT_EQ(hw.monitor_pct, 100);
+    EXPECT_TRUE(ScreensService::setScale(true, 150));
+    hw.plug(8);
+    EXPECT_EQ(hw.monitor_pct, 100) << "another monitor";
+    hw.plug(7);
+    EXPECT_EQ(hw.monitor_pct, 150);
+    hw.laptop_pct = 0;
+    ScreensService::changed();
+    EXPECT_EQ(hw.laptop_pct, 200);
+}
+
+TEST_F(ServiceRoundtrip, AScreenTurnedOffIsOnAgainUnlessItsKept) {
+    using namespace std::chrono_literals;
+    MadeUpScreens hw;
+    EXPECT_FALSE(ScreensService::set({screens::Show::Monitor})) << "without one";
+    hw.plug(7);
+    EXPECT_TRUE(ScreensService::set({screens::Show::Both, true, true}));   // (nothing goes dark: no question)
+    EXPECT_EQ(0u, ScreensService::state().keep_);
+    EXPECT_TRUE(hw.use.monitor_first);
+    EXPECT_TRUE(ScreensService::mainIsMonitor());
+
+    EXPECT_TRUE(ScreensService::set({screens::Show::Monitor, true, true}));
+    EXPECT_EQ(1u, ScreensService::state().keep_);
+    EXPECT_FALSE(hw.use.laptop);
+    EXPECT_TRUE(ScreensService::set({screens::Show::Same, true, true}));   // another one, tried after it
+    ScreensService::poll(std::chrono::steady_clock::now() + 5s);
+    EXPECT_TRUE(hw.use.same) << "there's still time";
+    ScreensService::poll(std::chrono::steady_clock::now() + 16s);
+    EXPECT_TRUE(hw.use.monitor_first && hw.use.laptop && !hw.use.same) << "back to the one that was kept";
+    EXPECT_EQ(0u, ScreensService::state().keep_);
+
+    EXPECT_TRUE(ScreensService::set({screens::Show::Laptop}));
+    auto p = makePipe();
+    const uint32_t none = 0;
+    XBusMessage keep = makeReq("com.freebsdx.Screens", static_cast<uint32_t>(ScreensOpcode::Keep), 0x5400a001, &none, sizeof(none));
+    ScreensService::handleMessage(keep, p.svc);
+    ScreensService::poll(std::chrono::steady_clock::now() + 60s);
+    EXPECT_FALSE(hw.use.monitor);
+    hw.plug(8);
+    EXPECT_TRUE(hw.use.monitor) << "a new one is used";
+    hw.plug(7);
+    EXPECT_FALSE(hw.use.monitor) << "this one's choice was kept";
+    hw.plug(0);
+    EXPECT_TRUE(hw.use.laptop);
+}
+
+TEST_F(ServiceRoundtrip, ScreensThatRefuseOrGoWhileItsAsked) {
+    using namespace std::chrono_literals;
+    MadeUpScreens hw;
+    hw.plug(7);
+    hw.refuse = true;
+    EXPECT_FALSE(ScreensService::set({screens::Show::Laptop}));
+    EXPECT_EQ(0u, ScreensService::state().show_);
+    hw.refuse = false;
+    hw.same = false;
+    EXPECT_FALSE(ScreensService::set({screens::Show::Same}));
+    EXPECT_TRUE(ScreensService::set({screens::Show::Monitor}));
+    hw.plug(0);                                        // pulled out before it was kept
+    EXPECT_TRUE(hw.use.laptop);
+    hw.plug(7);
+    EXPECT_TRUE(hw.use.laptop) << "it never was";
+    hw.lid = true;
+    ScreensService::changed();
+    EXPECT_FALSE(hw.use.laptop);
+    EXPECT_EQ(1u, ScreensService::state().lid_shut_);
+    EXPECT_TRUE(ScreensService::mainIsMonitor());
 }
 
 TEST_F(ServiceRoundtrip, SystemSoundsSetThenGet) {

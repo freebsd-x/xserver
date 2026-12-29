@@ -2,6 +2,7 @@
 #include "xserver/refresh_rates.h"
 #include <poll.h>
 #include "xserver/console_screen.h"
+#include "xserver/edid_name.h"
 #include "xserver/cursor_glyphs.h"
 #include "xserver/seat_manager.h"
 #include <iostream>
@@ -189,6 +190,33 @@ uint32_t DrmDevice::getPropertyId(const DrmObject& obj, const std::string& prop_
     return 0;
 }
 
+static std::vector<uint8_t> edidOf(int fd, const DrmObject& connector) {
+    const auto edid = connector.props_.find("EDID");
+    if (edid == connector.props_.end() || edid->second.value_ == 0) return {};
+    drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(fd, static_cast<uint32_t>(edid->second.value_));
+    if (!blob) return {};
+    const auto* data = static_cast<const uint8_t*>(blob->data);
+    std::vector<uint8_t> bytes(data, data + blob->length);
+    drmModeFreePropertyBlob(blob);
+    return bytes;
+}
+static uint64_t keyOf(const DrmObject& connector, const std::vector<uint8_t>& edid) {
+    if (edid.empty()) return uint64_t{1} << 63 | connector.id_;
+    uint64_t key = 14695981039346656037ull;                  // FNV-1a
+    for (const uint8_t b : edid) key = (key ^ b) * 1099511628211ull;
+    return key ? key : 1;
+}
+
+// The connector's modes, as refresh_rates.h takes them.
+static std::vector<refresh::Mode> modesOf(const drmModeConnector& conn) {
+    std::vector<refresh::Mode> v;
+    for (int i = 0; i < conn.count_modes; ++i) {
+        const auto& m = conn.modes[i];
+        v.push_back({m.hdisplay, m.vdisplay, m.vrefresh, (m.flags & DRM_MODE_FLAG_INTERLACE) != 0});
+    }
+    return v;
+}
+
 std::expected<void, std::error_code> DrmDevice::discoverResources() noexcept {
     drmModeRes* res = drmModeGetResources(fd_.get());
     if (!res) return std::unexpected(std::error_code(errno, std::generic_category()));
@@ -208,8 +236,27 @@ std::expected<void, std::error_code> DrmDevice::discoverResources() noexcept {
             drmModeFreeConnector(conn);
         }
     }
-    if (!use_panel_ && monitor_)
-        std::erase_if(connectors_, [&](const DrmObject& c) { return std::ranges::find(own, c.id_) != own.end(); });
+    const auto is_own = [&](const DrmObject& c) { return std::ranges::find(own, c.id_) != own.end(); };
+    the_monitor_ = {};
+    panel_size_ = {0, 0};
+    for (const DrmObject& c : connectors_) {
+        drmModeConnector* conn = drmModeGetConnector(fd_.get(), c.id_);
+        if (!conn) continue;
+        if (is_own(c) && conn->count_modes > 0) panel_size_ = {conn->modes[0].hdisplay, conn->modes[0].vdisplay};
+        if (!is_own(c) && !the_monitor_.connector) {
+            const auto edid = edidOf(fd_.get(), c);
+            the_monitor_ = {.connector = c.id_, .key = keyOf(c, edid), .name = edidName(edid)};
+            if (conn->count_modes > 0) { the_monitor_.width = conn->modes[0].hdisplay; the_monitor_.height = conn->modes[0].vdisplay; }
+        }
+        drmModeFreeConnector(conn);
+    }
+    if (the_monitor_.connector)
+        if (drmModeConnector* conn = drmModeGetConnectorCurrent(fd_.get(), the_monitor_.connector)) {
+            the_monitor_.has_panels_size = !refresh::offered(modesOf(*conn), panel_size_.first, panel_size_.second).empty();
+            drmModeFreeConnector(conn);
+        }
+    if (!use_panel_ && monitor_) std::erase_if(connectors_, is_own);
+    else if (!use_.monitor && !own.empty()) std::erase_if(connectors_, [&](const DrmObject& c) { return !is_own(c); });
     for (int i = 0; i < res->count_crtcs; ++i) {
         DrmObject obj; obj.id_ = res->crtcs[i]; obj.type_ = DRM_MODE_OBJECT_CRTC;
         fetchObjectProperties(obj); crtcs_.push_back(std::move(obj));
@@ -229,6 +276,9 @@ std::expected<void, std::error_code> DrmDevice::discoverResources() noexcept {
     }
     std::cout << "[xserver] Hardware Probed: " << connectors_.size() << " Monitors, " << crtcs_.size() << " CRTCs, " << planes_.size() << " Primary Planes.\n";
     buildOutputAssignments(res);
+    // (After each has its CRTC: which one that is doesn't change with the order.)
+    if (use_.monitor_first)
+        std::ranges::stable_partition(outputs_, [&](const Output& o) { return o.connector_id == the_monitor_.connector; });
     drmModeFreeResources(res);
     return {};
 }
@@ -359,7 +409,7 @@ std::expected<void, std::error_code> DrmDevice::rescan() noexcept {
         drmModeConnector* conn = drmModeGetConnectorCurrent(fd_.get(), was.connector_id);
         const bool there = conn && conn->connection == DRM_MODE_CONNECTED;
         if (conn) drmModeFreeConnector(conn);
-        if (there && leaveDark(was)) continue;
+        if (there && was.connector_id != the_monitor_.connector && leaveDark(was)) continue;
         if (drmModeSetCrtc(fd_.get(), was.crtc_id, 0, 0, 0, nullptr, 0, nullptr) != 0)
             std::cerr << "[drm] CRTC " << was.crtc_id << " not turned off: " << std::strerror(errno) << "\n";
     }
@@ -374,18 +424,15 @@ std::expected<void, std::error_code> DrmDevice::rescan() noexcept {
     return found;
 }
 
-// The connector's modes, as refresh_rates.h takes them.
-static std::vector<refresh::Mode> modesOf(const drmModeConnector& conn) {
-    std::vector<refresh::Mode> v;
-    for (int i = 0; i < conn.count_modes; ++i) {
-        const auto& m = conn.modes[i];
-        v.push_back({m.hdisplay, m.vdisplay, m.vrefresh, (m.flags & DRM_MODE_FLAG_INTERLACE) != 0});
-    }
-    return v;
-}
-
-// The preferred mode; at the rate chosen for this connector, if its screen has that.
+// The preferred mode; at the rate chosen for this connector, if its screen has that. A
+// monitor that shows what the laptop's screen does is as large as that one.
 int DrmDevice::startMode(const drmModeConnector& conn) const noexcept {
+    if (use_.same && use_panel_ && conn.connector_id == the_monitor_.connector) {
+        const auto modes = modesOf(conn);
+        const auto rates = refresh::offered(modes, panel_size_.first, panel_size_.second);
+        if (!rates.empty())
+            return std::max(0, refresh::find(modes, panel_size_.first, panel_size_.second, std::ranges::contains(rates, 60u) ? 60u : rates.back()));
+    }
     const auto chosen = chosen_hz_.find(conn.connector_id);
     if (chosen == chosen_hz_.end() || conn.count_modes == 0) return 0;
     return std::max(0, refresh::find(modesOf(conn), conn.modes[0].hdisplay, conn.modes[0].vdisplay, chosen->second));
@@ -397,7 +444,8 @@ ConnectorInfo DrmDevice::getNativeResolution(uint32_t connector_id) noexcept {
     if (!conn) return info;
     if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0) {
         info.connected_ = true;
-        info.width_ = conn->modes[0].hdisplay; info.height_ = conn->modes[0].vdisplay; info.refresh_rate_ = conn->modes[startMode(*conn)].vrefresh;
+        const auto& mode = conn->modes[startMode(*conn)];
+        info.width_ = mode.hdisplay; info.height_ = mode.vdisplay; info.refresh_rate_ = mode.vrefresh;
         std::cout << "[xserver] Monitor Detected: " << info.width_ << "x" << info.height_ << "@" << info.refresh_rate_ << "Hz\n";
     }
     drmModeFreeConnector(conn);
@@ -914,18 +962,9 @@ void DrmDevice::showCursor(size_t output_idx) noexcept {
 
 uint64_t DrmDevice::monitorKey(size_t output_idx) const noexcept {
     if (output_idx >= outputs_.size()) return 1;
-    const uint32_t id = outputs_[output_idx].connector_id;
-    uint64_t key = 0;
-    for (const DrmObject& c : connectors_) {
-        const auto edid = c.id_ == id ? c.props_.find("EDID") : c.props_.end();
-        if (edid == c.props_.end() || edid->second.value_ == 0) continue;
-        drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(fd_.get(), static_cast<uint32_t>(edid->second.value_));
-        if (!blob) continue;
-        key = 14695981039346656037ull;                       // FNV-1a
-        for (uint32_t i = 0; i < blob->length; ++i) key = (key ^ static_cast<const uint8_t*>(blob->data)[i]) * 1099511628211ull;
-        drmModeFreePropertyBlob(blob);
-    }
-    return key ? key : (uint64_t{1} << 63 | id);
+    for (const DrmObject& c : connectors_)
+        if (c.id_ == outputs_[output_idx].connector_id) return keyOf(c, edidOf(fd_.get(), c));
+    return 1;
 }
 
 bool DrmDevice::isVrrCapable(size_t output_idx) const noexcept {

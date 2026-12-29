@@ -34,7 +34,7 @@ inline constexpr std::string_view kShellOnly[] = {
         "MonoAudio", "MountedVolumes", "NetConns",
         "OptStorage", "PkgUpdates", "Pointer", "Privacy",
         "Proxy", "ReduceMotion", "RefreshRate", "SavedWifi",
-        "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
+        "Screens", "Screenshot", "ScrollDir", "Security", "Sessions", "Smart",
         "SysLog", "SystemSounds",
         "Thermal", "Touchpad", "Tray",
         "Usb", "UsbDevice", "VirtualKeyboard",
@@ -66,7 +66,7 @@ inline constexpr std::string_view kForSettings[] = {
         "AdBlock", "AppTimeLimit", "AudioEq", "Backup", "BatteryHealth", "BootEnv", "ColorFilter", "ColorProfile", "CrashReporter", "CronJobs",
         "DnsConfig", "Energy", "EnvVars", "FileSync", "Firewall", "FocusMode", "GameController", "Gesture", "InputDevice", "Jails", "KeyboardBacklight",
         "KernelModules", "Keychain", "LocationServices", "MonoAudio", "NTP", "NetConns", "NetworkShare", "NotifSchedule", "NotifSound", "OptStorage",
-        "PkgUpdates", "Proxy", "RefreshRate", "RemoteLogin", "SavedWifi", "Security", "SecurityKey", "Services", "Sessions", "Smart", "SshKeys",
+        "PkgUpdates", "Proxy", "RefreshRate", "RemoteLogin", "SavedWifi", "Screens", "Security", "SecurityKey", "Services", "Sessions", "Smart", "SshKeys",
         "SysLog", "SystemSounds", "TextReplacement", "Thermal", "Totp", "UsbDevice", "WakeOnLan",
 };
 
