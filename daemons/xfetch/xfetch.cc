@@ -9,6 +9,7 @@
 // visits as their servers allow (web_cache.h).
 #include "xserver/told_url.h"
 #include "web_cache.h"
+#include "site_database.h"
 #include "site_storage.h"
 
 #include "shared/aside.h"
@@ -38,6 +39,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +72,8 @@ std::mutex                          g_send_mu;
 fs::path                            g_cache_dir;
 xfetch::WebCache                    g_kept;        // the pages' files
 xfetch::SiteStorage                 g_site_storage;   // localStorage
+xfetch::SiteDatabases               g_site_databases;   // IndexedDB: used with this held
+std::mutex                          g_site_databases_mu;
 
 // Requests queue here for the network thread, which runs every transfer in
 // ONE curl multi handle: requests to a host share its connection (HTTP/2
@@ -96,6 +100,7 @@ struct Job {
     bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
     bool doc_storage = false;    // localStorage (web, cookies): `body` is "R" or "W<changes>"
+    bool doc_database = false;   // IndexedDB (web, cookies): `body` is the request (databaseThread's, not the network's)
     bool clear_cookies = false;  // every cookie forgotten (the compositor's, for the Browser's settings)
     bool clear_kept = false;     // the pages' files kept, all removed (the same)
     // A page's file (web): the site whose page it's for (the compositor's word), and it may
@@ -378,6 +383,33 @@ void finish(const Job& job, shared::FetchReply r, const std::string& body,
                  std::chrono::duration_cast<ms>(started - job.queued).count(),
                  std::chrono::duration_cast<ms>(end - started).count(),
                  job.doc_cookie ? " (cookie)" : r.from_cache_ ? " (cache)" : "");   // (cookie: the page's document.cookie, no request)
+    }
+}
+
+// Pages' databases, on a thread of their own: a large one read or written holds up no
+// page's files.
+std::mutex              g_database_jobs_mu;
+std::condition_variable g_database_wake;
+std::deque<Job>         g_database_jobs;
+void databaseThread() {
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lk(g_database_jobs_mu);
+            g_database_wake.wait(lk, [] { return !g_database_jobs.empty(); });
+            job = std::move(g_database_jobs.front());
+            g_database_jobs.pop_front();
+        }
+        const auto started = std::chrono::steady_clock::now();
+        std::optional<std::string> answer;
+        {
+            std::lock_guard<std::mutex> lk(g_site_databases_mu);
+            answer = g_site_databases.ask(job.url, job.body);
+        }
+        shared::FetchReply r{};
+        r.status_ = static_cast<int32_t>(answer ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+        r.http_status_ = answer ? 200 : 0;
+        finish(job, r, answer ? job.url + "\ntext/plain\n" + *answer : std::string{}, started);
     }
 }
 
@@ -1069,7 +1101,11 @@ void networkLoop() {
                     LOG_INFO("cookies cleared");
                 }
                 // What sites' scripts keep signs people in just as cookies do: it goes too.
-                const bool storage = g_site_storage.clear();
+                bool storage = g_site_storage.clear();
+                {
+                    std::lock_guard<std::mutex> lk(g_site_databases_mu);
+                    storage = g_site_databases.clear() && storage;
+                }
                 LOG_INFO("sites' storage {}", storage ? "cleared" : "not all cleared");
                 r.status_ = static_cast<int32_t>(g_cookie_jar && storage ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
                 r.http_status_ = 200;
@@ -1358,6 +1394,7 @@ int main() {
         fbx::shared::appdata::moveOld(fbx::shared::appdata::kDesktop);   // (cookies.txt was one up)
         g_cookie_file = fbx::shared::appdata::desktop("cookies.txt");
         if (!g_site_storage.open(fbx::shared::appdata::desktop("site-storage"))) LOG_WARN("no folder for what sites keep: it's gone when the page is");
+        if (!g_site_databases.open(fbx::shared::appdata::desktop("site-databases"))) LOG_WARN("no folder for sites' databases");
     }
 
     const char* path = std::getenv("XBUS_SOCKET");
@@ -1376,6 +1413,7 @@ int main() {
         (void)g_sock->sendMessage({reinterpret_cast<const uint8_t*>(&reg), sizeof(reg)});
     }
     fbx::aside(networkLoop);
+    fbx::aside(databaseThread);
     LOG_INFO("serving com.freebsdx.Fetch (cache: {})", g_cache_dir.empty() ? "none" : g_cache_dir.string());
 
     // Every connection also gets the compositor's broadcasts; only relayed Gets matter.
@@ -1419,19 +1457,20 @@ int main() {
             job.download = std::make_shared<xserver::UniqueFd>(std::move(res->second));
             job.navigate = false;
         } else if ((req.flags_ & (shared::kFetchDocCookie | shared::kFetchDocStorage)) && job.cookies) {
-            // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie, or changes>".
+            // The compositor's own checked copy: "<page url>\nR", "<page url>\nW<cookie, or changes>" or "<page url>\nI<request>".
             const bool storage = (req.flags_ & shared::kFetchDocStorage) != 0;
             struct stat st{};
             const int fd = res->second.get();
-            if (fd < 0 || ::fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > xserver::fetch_policy::kWebMaxUrl + (storage ? xserver::fetch_policy::kWebMaxStorage : 8192))
+            if (fd < 0 || ::fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > xserver::fetch_policy::kWebMaxUrl + (storage ? xserver::fetch_policy::kWebMaxDatabase : 8192))
                 continue;
             std::string request(static_cast<size_t>(st.st_size), '\0');
             if (::pread(fd, request.data(), request.size(), 0) != st.st_size) continue;
             const size_t eol = request.find('\n');
             if (eol == std::string::npos || eol + 1 >= request.size()) continue;
             url = request.substr(0, eol);
-            (storage ? job.doc_storage : job.doc_cookie) = true;
-            job.body = request.substr(eol + 1);
+            job.doc_database = storage && request[eol + 1] == 'I';
+            (job.doc_database ? job.doc_database : storage ? job.doc_storage : job.doc_cookie) = true;
+            job.body = request.substr(eol + (job.doc_database ? 2 : 1));
         } else if ((req.flags_ & shared::kFetchScript) && job.web) {
             // The compositor's own checked copy: "<method>\n<url>\n<headers>\n\n<body>".
             struct stat st{};
@@ -1481,6 +1520,13 @@ int main() {
                 continue;
             url.resize(static_cast<size_t>(st.st_size));
             if (::pread(url_fd, url.data(), url.size(), 0) != st.st_size) continue;
+        }
+        if (job.doc_database) {
+            job.url = std::move(url);
+            std::lock_guard<std::mutex> lk(g_database_jobs_mu);
+            g_database_jobs.push_back(std::move(job));
+            g_database_wake.notify_one();
+            continue;
         }
         {
             std::lock_guard<std::mutex> lk(g_jobs_mu);

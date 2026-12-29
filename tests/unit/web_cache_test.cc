@@ -1,6 +1,7 @@
 // Unit tests for xfetch's web_cache: which of a page's files are kept between visits, for
 // how long, and the folder they're in.
 #include "../../daemons/xfetch/web_cache.h"
+#include "../../daemons/xfetch/site_database.h"
 #include "../../daemons/xfetch/site_storage.h"
 
 #include <gtest/gtest.h>
@@ -386,4 +387,98 @@ TEST(SiteStorage, TheLongestUnusedGoFirst) {
     EXPECT_EQ(s.read("https://a/"), "");
     EXPECT_NE(s.read("https://b/"), "");
     EXPECT_NE(s.read("https://c/"), "");
+}
+
+// IndexedDB's records on disk (site_database.h), asked as xweb's script_idb.h does.
+namespace {
+std::string num(uint32_t v) {
+    std::string o;
+    for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF);
+    return o;
+}
+std::string part(std::string_view v) { return num(static_cast<uint32_t>(v.size())) + std::string(v); }
+std::string put(std::string_view space, std::string_view key, std::string_view value) { return "S" + part(space) + part(key) + part(value); }
+std::string range(std::string_view lo, std::string_view hi, char flags = 0, uint32_t limit = 0) { return "R" + part("s") + part(lo) + part(hi) + flags + num(limit); }
+std::string records(bool more, std::vector<std::pair<std::string_view, std::string_view>> all) {
+    std::string o(1, static_cast<char>(more));
+    o += num(static_cast<uint32_t>(all.size()));
+    for (const auto& [k, v] : all) o += part(k) + part(v);
+    return o;
+}
+std::string count(std::string_view space) { return "N" + part(space) + part("") + part(""); }
+}  // namespace
+
+TEST(SiteDatabases, RecordsInOrderByAddressForTheNextRun) {
+    Folder f;
+    const std::string page = "https://example.com/a", other = "https://example.org/";
+    using namespace std::string_view_literals;
+    {
+        SiteDatabases d;
+        ASSERT_TRUE(d.open(f.path, 0));
+        EXPECT_EQ(d.ask(page, count("s")), num(0));
+        EXPECT_EQ(f.files(), 0u);   // (only asked: nothing's made)
+        EXPECT_EQ(d.ask(page, "W" + num(4) + put("s", "\xFF", "last") + put("s", "a\0"sv, "two") + put("s", "a", "") + put("t", "a", "elsewhere")), "");
+        EXPECT_EQ(d.ask(page, range("", "")), records(false, {{"a", ""}, {"a\0"sv, "two"}, {"\xFF", "last"}}));
+        EXPECT_EQ(d.ask(page, range("a", "\xFF", 1, 1)), records(true, {{"a\0"sv, "two"}}));
+        EXPECT_EQ(d.ask(page, range("a\0"sv, "", 2)), records(false, {{"a\0"sv, ""}, {"\xFF", ""}}));
+        EXPECT_EQ(d.ask(other, count("s")), num(0));
+        struct stat st{};
+        ASSERT_EQ(::stat((f.path / "https~example.com").c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0600);
+    }
+    SiteDatabases d;
+    ASSERT_TRUE(d.open(f.path, 0));
+    EXPECT_EQ(d.ask(page, "M" + part("s") + num(2) + part("a\0"sv) + part("b")), "\1" + part("two") + std::string(1, '\0'));
+    EXPECT_EQ(d.ask(page, "W" + num(2) + "D" + part("s") + part("a") + "X" + part("t")), "");
+    EXPECT_EQ(d.ask(page, count("s")), num(2));
+    EXPECT_EQ(d.ask(page, count("t")), num(0));
+    EXPECT_TRUE(d.clear());
+    EXPECT_EQ(f.files(), 0u);
+    EXPECT_EQ(d.ask(page, count("s")), num(0));
+}
+
+TEST(SiteDatabases, ATurnAndARecordWithIt) {
+    Folder f;
+    const std::string page = "https://example.com/", other = "https://example.org/";
+    const auto turn = [](std::string_view token, char mode) { return "L" + part(token) + part("d") + mode + num(1) + part("s") + part("m") + part("d"); };
+    SiteDatabases d;
+    ASSERT_TRUE(d.open(f.path, 0));
+    EXPECT_EQ(d.ask(page, turn("a", 1)), "\1" + std::string(1, '\0'));
+    EXPECT_EQ(f.files(), 0u);
+    EXPECT_EQ(d.ask(page, turn("b", 1)), std::string(1, '\0'));
+    EXPECT_NE(d.ask(other, turn("b", 1)), std::string(1, '\0'));   // (another address: nothing to do with it)
+    EXPECT_EQ(d.ask(page, "W" + num(1) + put("m", "d", "said")), "");
+    EXPECT_EQ(d.ask(page, "U" + part("a")), "");
+    EXPECT_EQ(d.ask(page, turn("b", 1)), "\1\1" + part("said"));
+    EXPECT_FALSE(d.ask(page, turn("c", 3)));
+}
+
+TEST(SiteDatabases, AllOfAChangeOrNone) {
+    Folder f;
+    const std::string page = "https://example.com/";
+    {
+        SiteDatabases d;
+        ASSERT_TRUE(d.open(f.path, 0));
+        EXPECT_TRUE(d.ask(page, "W" + num(1) + put("s", "k", "v")));
+        EXPECT_FALSE(d.ask(page, "W" + num(2) + put("s", "new", "v") + "S" + part("s")));
+        EXPECT_FALSE(d.ask(page, "W" + num(1) + put("s", "new", "v") + "more"));
+        EXPECT_FALSE(d.ask(page, "W" + num(1) + "Z" + part("s")));
+        EXPECT_FALSE(d.ask(page, "?"));
+        EXPECT_FALSE(d.ask("file:///etc/passwd", count("s")));
+        EXPECT_EQ(d.ask(page, count("s")), num(1));
+    }
+    {
+        SiteDatabases full;   // (a disk that must keep more free than there is)
+        ASSERT_TRUE(full.open(f.path, UINT64_MAX / 2));
+        EXPECT_FALSE(full.ask(page, "W" + num(1) + put("s", "new", "v")));
+        EXPECT_EQ(full.ask(page, count("s")), num(1));
+    }
+    // A damaged file: as if there were none. Another's file through a link: never.
+    std::ofstream(f.path / "https~example.com", std::ios::trunc) << std::string(9000, 'x');
+    fs::create_symlink("/dev/null", f.path / "https~example.org");
+    SiteDatabases d;
+    ASSERT_TRUE(d.open(f.path, 0));
+    EXPECT_EQ(d.ask(page, count("s")), num(0));
+    EXPECT_TRUE(d.ask(page, "W" + num(1) + put("s", "k", "v")));
+    EXPECT_FALSE(d.ask("https://example.org/", "W" + num(1) + put("s", "k", "v")));
 }

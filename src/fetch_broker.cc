@@ -1209,12 +1209,13 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (!web || post || doc_cookie || (req.flags_ & shared::kFetchNavigate)) req.flags_ &= ~shared::kFetchKeep;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {
-            // "<page url>\nR" or "<page url>\nW<cookie, or changes>": the page's address checked like
+            // "<page url>\nR", "<page url>\nW<cookie, or changes>" or "<page url>\nI<request>" (IndexedDB): the page's address checked like
             // any other, and below, that it's this process's site; xfetch checks the rest.
             std::string request;
-            const size_t eol = readLongUrl(fd.get(), request, fetch_policy::kWebMaxUrl + (doc_storage ? fetch_policy::kWebMaxStorage : 8192)) ? request.find('\n') : std::string::npos;
+            const size_t eol = readLongUrl(fd.get(), request, fetch_policy::kWebMaxUrl + (doc_storage ? fetch_policy::kWebMaxDatabase : 8192)) ? request.find('\n') : std::string::npos;
             const bool ok = eol != std::string::npos && eol < fetch_policy::kWebMaxUrl && eol + 1 < request.size() &&
-                            (request[eol + 1] == 'R' || request[eol + 1] == 'W');
+                            (request[eol + 1] == 'R' || request[eol + 1] == 'W' || (doc_storage && request[eol + 1] == 'I')) &&
+                            (!doc_storage || request[eol + 1] == 'I' || request.size() <= fetch_policy::kWebMaxUrl + fetch_policy::kWebMaxStorage);
             if (!ok || !(url_copy = textFd(request))) {
                 fail(client, msg.transaction_id_, shared::FetchStatus::BadRequest);
                 return;
