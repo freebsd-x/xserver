@@ -1,5 +1,6 @@
 // Manifests, evdev controllers, backup jobs, and the EQ's frequency response.
 
+#include "xserver/bundle_install.h"
 #include "xserver/desktop_parse.h"
 #include "xserver/audio_eq.h"
 #include <cmath>
@@ -215,6 +216,10 @@ TEST(SecurityKeys, RecognisedByVendor) {
 // ── Hotspot capability / Syncthing ───────────────────────────────────────────
 
 #include "xserver/extras_parse.h"
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
 
 TEST(Extras, SyncthingConfigAndStatus) {
     constexpr std::string_view kXml =
@@ -246,4 +251,100 @@ TEST(Extras, SyncthingConfigAndStatus) {
     EXPECT_TRUE(extras::safeFolderId("abcd-1234"));
     EXPECT_FALSE(extras::safeFolderId("a/../b"));
     EXPECT_FALSE(extras::safeFolderId("x;rm"));
+}
+
+// ── Installing a bundle ─────────────────────────────────────────────────────
+
+namespace {
+
+struct Install : ::testing::Test {
+    std::filesystem::path home, apps, from;
+    void SetUp() override {
+        char dir[] = "/tmp/bundle-XXXXXX";
+        ASSERT_NE(::mkdtemp(dir), nullptr);
+        home = dir;
+        apps = home / "apps";
+        from = home / "new" / "Paint.xapp";
+        bundle(from, "org.example.paint", "two");
+    }
+    void TearDown() override {
+        ASSERT_TRUE(home.string().starts_with("/tmp/bundle-"));
+        for (const auto& e : std::filesystem::recursive_directory_iterator(home))
+            if (e.is_regular_file() && !e.is_symlink()) std::filesystem::permissions(e.path(), std::filesystem::perms::owner_all);
+        std::filesystem::remove_all(home);
+    }
+    static void put(const std::filesystem::path& at, const std::string& text) {
+        std::filesystem::create_directories(at.parent_path());
+        std::ofstream(at) << text;
+    }
+    static std::string text(const std::filesystem::path& at) {
+        std::stringstream s;
+        s << std::ifstream(at).rdbuf();
+        return s.str();
+    }
+    static void bundle(const std::filesystem::path& at, const std::string& id, const std::string& version) {
+        put(at / "manifest.json", id);
+        put(at / "bin/paint", version);
+    }
+    std::string install() {
+        return fbx::xserver::installBundle(from, apps, "org.example.paint",
+                                           [](const std::filesystem::path& p) { return text(p / "manifest.json"); });
+    }
+    [[nodiscard]] size_t inApps() const {
+        return static_cast<size_t>(std::distance(std::filesystem::directory_iterator(apps), std::filesystem::directory_iterator()));
+    }
+};
+
+}  // namespace
+
+TEST_F(Install, NewAndThenAgain) {
+    EXPECT_EQ(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "two");
+    put(apps / "Paint.xapp/old-file", "of the last version");
+    put(from / "bin/paint", "three");
+    EXPECT_EQ(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "three");
+    EXPECT_FALSE(std::filesystem::exists(apps / "Paint.xapp/old-file"));
+    EXPECT_EQ(inApps(), 1u) << "nothing of it is left beside it";
+}
+
+TEST_F(Install, WhatWasThereStaysIfTheNewOneCannotBeCopied) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root reads it all";
+    bundle(apps / "Paint.xapp", "org.example.paint", "one");
+    std::filesystem::permissions(from / "bin/paint", std::filesystem::perms::none);
+    EXPECT_TRUE(install().starts_with("Copy failed")) << install();
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "one");
+    EXPECT_EQ(inApps(), 1u);
+}
+
+TEST_F(Install, NoLinksOutOfIt) {
+    put(home / "secret", "a private key");
+    std::filesystem::create_symlink(home / "secret", from / "readme.txt");
+    EXPECT_NE(install(), "");
+    EXPECT_FALSE(std::filesystem::exists(apps / "Paint.xapp"));
+}
+
+TEST_F(Install, NotOverAnotherApp) {
+    bundle(apps / "Paint.xapp", "com.other.paint", "theirs");
+    EXPECT_NE(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "theirs");
+}
+
+TEST_F(Install, NotOverItsSourceNorItself) {
+    bundle(apps / "Paint.xapp", "org.example.paint", "one");
+    put(apps / "Paint.xapp/.git/HEAD", "x");
+    EXPECT_NE(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "one");
+    from = apps / "Paint.xapp";
+    std::filesystem::remove_all(from / ".git");
+    EXPECT_EQ(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "one") << "installed from where it is: it was deleted first, and then wasn't there to copy";
+}
+
+TEST_F(Install, BrokenOffTheLastTime) {
+    bundle(apps / ".Paint.xapp.old", "org.example.paint", "one");
+    put(apps / ".Paint.xapp.new/bin/half", "");
+    EXPECT_EQ(install(), "");
+    EXPECT_EQ(text(apps / "Paint.xapp/bin/paint"), "two");
+    EXPECT_EQ(inApps(), 1u);
 }

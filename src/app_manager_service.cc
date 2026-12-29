@@ -8,6 +8,7 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/data_helper.h"
 #include "xserver/app_settings.h"
+#include "xserver/bundle_install.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
@@ -153,6 +154,8 @@ static BundleMeta readManifest(const fs::path& bundle_dir) noexcept {
     m.valid      = !m.name.empty() && !m.identifier.empty();
     return m;
 }
+
+static std::string idIn(const fs::path& bundle_dir) { return readManifest(bundle_dir).identifier; }
 
 static shared::AppInfo makeAppInfo(const fs::path& bundle_dir,
                                    const BundleMeta& m) noexcept {
@@ -410,18 +413,12 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
             broadcastProgress(identifier, 50, 0, "Installing " + meta.name + "…");
 
-            fs::path dest = fs::path(apps_dir_) / bundle_in_tmp.filename();
-            try {
-                fs::create_directories(apps_dir_);   // the user's folder may be new
-                if (fs::exists(dest)) fs::remove_all(dest);
-                fs::copy(bundle_in_tmp, dest, fs::copy_options::recursive);
-            } catch (const std::exception& ex) {
-                broadcastProgress(identifier, 0, 2,
-                    std::string("Copy failed: ") + ex.what());
-                fs::remove_all(tmp_dir);
+            const std::string why = installBundle(bundle_in_tmp, apps_dir_, identifier, idIn);
+            fsn::removeAll(tmp_dir);
+            if (!why.empty()) {
+                broadcastProgress(identifier, 0, 2, why);
                 break;
             }
-            fsn::removeAll(tmp_dir);
 
             // Register MIME types
             broadcastProgress(identifier, 85, 0, "Registering file associations…");
@@ -443,14 +440,8 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             identifier = meta.identifier;
             broadcastProgress(identifier, 30, 0, "Installing " + meta.name + "…");
 
-            fs::path dest = fs::path(apps_dir_) / fs::path(src_path).filename();
-            try {
-                fs::create_directories(apps_dir_);   // the user's folder may be new
-                if (fs::exists(dest)) fs::remove_all(dest);
-                fs::copy(src_path, dest, fs::copy_options::recursive);
-            } catch (const std::exception& ex) {
-                broadcastProgress(identifier, 0, 2,
-                    std::string("Copy failed: ") + ex.what());
+            if (const std::string why = installBundle(src_path, apps_dir_, identifier, idIn); !why.empty()) {
+                broadcastProgress(identifier, 0, 2, why);
                 break;
             }
 
