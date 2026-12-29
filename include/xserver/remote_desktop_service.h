@@ -23,6 +23,9 @@ class VulkanCompositor; // forward
 class RemoteDesktopService {
 public:
     static void setCompositor(VulkanCompositor* comp) noexcept;
+    // At the desktop's start: the password as it was left, and on again if it was on (so a
+    // computer that restarts can be reached again, at its sign-in screen).
+    static void restore() noexcept;
 
     // XBus message handler
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client,

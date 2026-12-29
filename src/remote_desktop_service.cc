@@ -31,6 +31,8 @@
 #include <mutex>
 #include <algorithm>
 #include <cstdio>
+#include <fcntl.h>
+#include <fstream>
 #include <sys/time.h>
 #include <poll.h>
 #include <set>
@@ -786,6 +788,56 @@ static std::atomic<bool>& encryptedOnly() noexcept {
 }
 static std::string g_tls_fingerprint;   // (written once, in tlsContext(), before it first returns)
 
+// The password, kept for the next start in a file its owner alone reads. As it is, and not
+// a sum of it: the sign-in's answer is worked out from the password itself (VNC Auth), so
+// the desktop has to have it. Empty: there's none, and no file.
+static void keepPassword(const std::string& password) noexcept {
+    try {
+        const std::string path = fbx::shared::appdata::desktop("remote-desktop-password"), tmp = path + ".new";
+        (void)::unlink(tmp.c_str());
+        if (password.empty()) {
+            (void)::unlink(path.c_str());
+            return;
+        }
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) return;
+        const bool written = ::write(fd, password.data(), password.size()) == static_cast<ssize_t>(password.size());
+        ::close(fd);
+        if (!written || ::rename(tmp.c_str(), path.c_str()) != 0) (void)::unlink(tmp.c_str());
+    } catch (...) {}
+}
+
+// Whether it was left on.
+static void keepOn(bool on) noexcept {
+    const uint32_t kept[1] = {on ? 1u : 0u};
+    try { toggle::saveInts("remote-desktop-on", kept, 1); } catch (...) {}
+}
+
+void RemoteDesktopService::restore() noexcept {
+    try {
+        std::string kept;
+        {
+            std::ifstream f(fbx::shared::appdata::desktop("remote-desktop-password"), std::ios::binary);
+            char buf[129]{};
+            f.read(buf, 128);
+            kept.assign(buf, static_cast<size_t>(f.gcount()));
+            OPENSSL_cleanse(buf, sizeof(buf));
+        }
+        if (kept.empty()) return;
+        {
+            std::lock_guard<std::mutex> lk(password_mutex_);
+            password_ = kept;
+        }
+        OPENSSL_cleanse(kept.data(), kept.size());
+        uint32_t on[1] = {0};
+        toggle::loadInts("remote-desktop-on", on, 1);
+        if (on[0] != 0) {
+            std::cout << "[RemoteDesktop] On again, as it was left\n";
+            startServer();
+        }
+    } catch (...) {}
+}
+
 shared::RemoteDesktopStatus RemoteDesktopService::status() noexcept {
     shared::RemoteDesktopStatus st{};
     st.running_        = running_.load() ? 1u : 0u;
@@ -1024,6 +1076,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::cerr << "[RemoteDesktop] Not starting: set a password first\n";
         else
             startServer();
+        keepOn(running_.load());
         // Ack: send current status
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
@@ -1033,6 +1086,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
     case Op::Disable: {
         stopServer();
+        keepOn(false);
         const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendMessage(
@@ -1048,10 +1102,12 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::lock_guard<std::mutex> lk(password_mutex_);
             password_ = std::string(req.password_, strnlen(req.password_, sizeof(req.password_)));
             cleared = password_.empty();
+            keepPassword(password_);
         }
         OPENSSL_cleanse(req.password_, sizeof(req.password_));
         std::cout << "[RemoteDesktop] Password " << (cleared ? "cleared" : "set") << "\n";
         if (cleared && running_.load()) stopServer();   // no password → no server
+        if (cleared) keepOn(false);
         // Ack
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});

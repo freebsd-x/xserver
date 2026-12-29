@@ -1429,6 +1429,9 @@ int main(int argc, char** argv) {
         HeadlessService::setCursorShapeQuery([]() { return g_cursor_shape; });
     }
     SticksService::init();   // (once it's known whether this is a headless desktop)
+    // (And this: a headless test's is on its own port, on this computer alone. Started before
+    // that was known, a test's desktop listened at 5900 on the network.)
+    RemoteDesktopService::restore();
 
     // DRM hot-plug monitor: listens for connector add/remove events via udev.
     struct udev* udev_ctx = udev_new();
