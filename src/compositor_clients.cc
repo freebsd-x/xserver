@@ -188,6 +188,7 @@ void acceptClient(CompositorContext& c) {
                     g_layer_surface_ids.erase(id);
                 }
                 for (const uint32_t id : to_remove) windowLeft(id);
+                AccessibilityService::OnClientDisconnected(c_sock);
                 if (std::ranges::find(to_remove, 999u) != to_remove.end()) {
                     // The shell: its popups are gone, and the keys go back to the window.
                     shellregion::set({});
@@ -618,7 +619,10 @@ void acceptClient(CompositorContext& c) {
                         g_layer_surface_ids.erase(id);
                     }
                     if (std::ranges::find(gone, focused_surface) != gone.end() && g_surface_clients.contains(parent)) focused_surface = parent;
-                    for (const uint32_t id : gone) windowLeft(id);
+                    for (const uint32_t id : gone) {
+                        windowLeft(id);
+                        AccessibilityService::surfaceGone(id);
+                    }
                     RebuildAndBroadcastWindowList(&window_stack);
                 }
             }

@@ -1240,6 +1240,39 @@ TEST_F(ServiceRoundtrip, AccessibilityRejectsOversizedTree) {
     SUCCEED();
 }
 
+// A window's tree is its own app's to say, and goes with the window or the app.
+TEST_F(ServiceRoundtrip, AccessibilityTreesGoWithTheirWindows) {
+    auto app = makePipe(), other = makePipe();
+    const auto say = [](Pipe& from, uint32_t surface, uint32_t nodes) {
+        AccessibilityTreePage page{};
+        page.surface_id_ = surface;
+        page.total_nodes_ = nodes;
+        page.node_count_ = nodes;
+        AccessibilityService::ProcessMessage(from.svc, makeReq("com.freebsdx.Accessibility", static_cast<uint32_t>(AccessibilityOpcode::UpdateTree), 0xEEEE0003, &page, sizeof(page)));
+    };
+    const auto nodes = [&](uint32_t surface) {
+        AccessibilityService::ProcessMessage(app.svc, makeReq("com.freebsdx.Accessibility", static_cast<uint32_t>(AccessibilityOpcode::QueryTree), 0, &surface, sizeof(surface)));
+        const XBusMessage r = recvReply(app.peer, "com.freebsdx.Accessibility", static_cast<uint32_t>(AccessibilityOpcode::UpdateTree), 0);
+        AccessibilityTreePage page{};
+        std::memcpy(&page, r.payload_, sizeof(page));
+        return page.total_nodes_;
+    };
+    const size_t before = AccessibilityService::trees();
+    say(app, 501, 2);
+    say(app, 502, 1);
+    say(other, 503, 1);
+    EXPECT_EQ(AccessibilityService::trees(), before + 3);
+    say(other, 501, 3);
+    EXPECT_EQ(nodes(501), 2u) << "another app's word was taken";
+    say(app, 501, 3);
+    EXPECT_EQ(nodes(501), 3u);
+    AccessibilityService::surfaceGone(502);
+    EXPECT_EQ(AccessibilityService::trees(), before + 2);
+    AccessibilityService::OnClientDisconnected(app.svc);
+    AccessibilityService::OnClientDisconnected(other.svc);
+    EXPECT_EQ(AccessibilityService::trees(), 0u) << "and those whose app is gone";
+}
+
 // ── ScrollDir drives its apply hook (init + SetNatural) ───────────────────────
 // The libinput leg isn't testable headless, but the service→hook contract is:
 // init() applies the persisted value once, and SetNatural() invokes it live.

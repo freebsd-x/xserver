@@ -2,6 +2,7 @@
 #include "xserver/speech.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/ipc_socket.h"
+#include "shared/personal_data.h"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -11,8 +12,7 @@ namespace fbx::xserver {
 // ── Static storage ────────────────────────────────────────────────────────────
 
 std::vector<std::weak_ptr<IpcSocket>> AccessibilityService::subscribers_;
-std::unordered_map<uint32_t, std::vector<shared::AccessibilityTreeNode>>
-    AccessibilityService::surface_trees_;
+std::unordered_map<uint32_t, AccessibilityService::Tree> AccessibilityService::surface_trees_;
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
@@ -35,7 +35,7 @@ void AccessibilityService::sendStoredTree(const std::shared_ptr<IpcSocket>& clie
     auto it = surface_trees_.find(surface_id);
     if (it == surface_trees_.end()) return;
 
-    const auto& nodes = it->second;
+    const auto& nodes = it->second.nodes;
     uint32_t total = static_cast<uint32_t>(nodes.size());
     uint32_t pages = (total + 2) / 3; // ceil(total/3)
 
@@ -116,7 +116,17 @@ void AccessibilityService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (page.total_nodes_ > kMaxTreeNodes) return;
         uint32_t node_count = page.node_count_ > 3 ? 3 : page.node_count_;
 
-        auto& nodes = surface_trees_[page.surface_id_];
+        auto at = surface_trees_.find(page.surface_id_);
+        if (at == surface_trees_.end()) {
+            const auto its = std::count_if(surface_trees_.begin(), surface_trees_.end(), [&](const auto& t) { return t.second.owner.lock() == client; });
+            if (static_cast<size_t>(its) >= kMostTrees) return;
+            at = surface_trees_.try_emplace(page.surface_id_).first;
+            at->second.owner = client;
+        } else if (const auto owner = at->second.owner.lock(); owner != client) {
+            if (owner) return;                     // (another app's window)
+            at->second = {client, {}};
+        }
+        auto& nodes = at->second.nodes;
         // First page of a new tree — resize and reset.
         if (page.page_index_ == 0) {
             nodes.resize(page.total_nodes_);
@@ -168,6 +178,7 @@ void AccessibilityService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
 void AccessibilityService::OnClientDisconnected(
         const std::shared_ptr<IpcSocket>& client) noexcept {
+    std::erase_if(surface_trees_, [&](const auto& t) { const auto owner = t.second.owner.lock(); return !owner || owner == client; });
     subscribers_.erase(
         std::remove_if(subscribers_.begin(), subscribers_.end(),
             [&](const std::weak_ptr<IpcSocket>& wp) {
@@ -180,9 +191,7 @@ void AccessibilityService::BroadcastAnnounce(uint32_t surface_id,
                                              const std::string& text) noexcept {
     shared::AccessibilityAnnounce ann{};
     ann.surface_id_ = surface_id;
-    std::size_t len = std::min(text.size(), sizeof(ann.text_) - 1);
-    std::memcpy(ann.text_, text.data(), len);
-    ann.text_[len] = '\0';
+    shared::personal::put(ann.text_, text);
 
     shared::XBusMessage msg{};
     std::strncpy(msg.service_name_, "com.freebsdx.Accessibility",

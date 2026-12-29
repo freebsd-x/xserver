@@ -27,9 +27,11 @@ public:
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
 
-    // Called by the compositor when a surface loses its connection, so its tree
-    // and any subscriber entry can be cleaned up.
+    // An app has gone: its windows' trees, and its place among the subscribers.
     static void OnClientDisconnected(const std::shared_ptr<IpcSocket>& client) noexcept;
+    // A window has closed.
+    static void surfaceGone(uint32_t surface_id) noexcept { surface_trees_.erase(surface_id); }
+    static size_t trees() noexcept { return surface_trees_.size(); }
 
     // Compositor-generated announcement (e.g. focus moved to a new surface).
     static void BroadcastAnnounce(uint32_t surface_id,
@@ -43,9 +45,14 @@ private:
     // Connected screen reader clients waiting for broadcasts.
     static std::vector<std::weak_ptr<IpcSocket>> subscribers_;
 
-    // Latest semantic tree pages per surface (key = surface_id).
-    static std::unordered_map<uint32_t,
-               std::vector<shared::AccessibilityTreeNode>> surface_trees_;
+    // Latest semantic tree pages per surface (key = surface_id), and whose it is: no other app
+    // may say what's in it.
+    struct Tree {
+        std::weak_ptr<IpcSocket> owner;
+        std::vector<shared::AccessibilityTreeNode> nodes;
+    };
+    static constexpr size_t kMostTrees = 256;      // one app's
+    static std::unordered_map<uint32_t, Tree> surface_trees_;
 };
 
 } // namespace fbx::xserver
