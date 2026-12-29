@@ -68,6 +68,7 @@ private:
     };
     static bool sendFrameUpdate(int fd, Visitor& v) noexcept;
     static ssl_ctx_st* tlsContext() noexcept;
+    static shared::RemoteDesktopStatus status() noexcept;
 
     // The screen's picture. Only the event loop may take one (the GPU's queue is its own); a
     // visitor's thread asks, and tick() takes it.

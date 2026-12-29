@@ -4,6 +4,7 @@
 #include "xserver/remote_desktop_service.h"
 #include "xserver/rfb_encode.h"
 #include "xserver/rfb_tls.h"
+#include "xserver/toggle_store.h"
 #include "shared/app_data.h"
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -80,6 +81,8 @@ static void testSize(uint32_t& w, uint32_t& h) noexcept {
     }
     std::fclose(f);
 }
+
+static std::atomic<bool>& encryptedOnly() noexcept;
 
 static uint16_t testPort() noexcept {
     const char* given = HeadlessService::isHeadless() ? std::getenv("FBX_TEST_VNC_PORT") : nullptr;
@@ -460,12 +463,25 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
     } else {
         // The password is asked for either way (VNC Auth); a viewer that can, has the
         // connection encrypted first (VeNCrypt), and that's offered first.
+        // With "Require encryption" on, that's the one way in.
         SSL_CTX* const tls = tlsContext();
-        const uint8_t sec[3] = {static_cast<uint8_t>(tls ? 2 : 1), tls ? rfb::kVeNCrypt : uint8_t{2}, 2};
-        if (!write_all(fd, sec, tls ? 3 : 2)) { ::close(fd); --client_count_; broadcastStatus(); return; }
+        const bool only = encryptedOnly().load();
+        if (only && !tls) {
+            static constexpr char kWhy[] = "Remote desktop requires encryption, and has no certificate";
+            const uint8_t none[5] = {0, 0, 0, 0, static_cast<uint8_t>(sizeof(kWhy) - 1)};
+            write_all(fd, none, 5);
+            write_all(fd, kWhy, sizeof(kWhy) - 1);
+            ::close(fd); --client_count_; broadcastStatus(); return;
+        }
+        const uint8_t sec[3] = {static_cast<uint8_t>(tls && !only ? 2 : 1), tls ? rfb::kVeNCrypt : uint8_t{2}, 2};
+        if (!write_all(fd, sec, sec[0] + 1u)) { ::close(fd); --client_count_; broadcastStatus(); return; }
 
         uint8_t picked = 0;
         if (!read_all(fd, &picked, 1)) { ::close(fd); --client_count_; broadcastStatus(); return; }
+        if (only && picked != rfb::kVeNCrypt) {
+            std::cerr << "[RemoteDesktop] A viewer that doesn't encrypt was refused\n";
+            ::close(fd); --client_count_; broadcastStatus(); return;
+        }
         if (picked == rfb::kVeNCrypt && tls) {
             // Its version (0.2, the one there is), the one way of it we speak (X509Vnc),
             // a byte that says go on, and then both sides are in TLS.
@@ -756,7 +772,30 @@ bool RemoteDesktopService::doVncAuth(int fd, const std::string& password) noexce
     return vnc::verify(password, challenge, response);
 }
 
-// The certificate, read or made the first time a visitor comes. Null: there's none, and
+// Whether a viewer that doesn't encrypt is refused: kept across restarts.
+static std::atomic<bool>& encryptedOnly() noexcept {
+    static std::atomic<bool> only = [] {
+        uint32_t kept[1] = {0};
+        try { toggle::loadInts("remote-desktop-encrypted", kept, 1); } catch (...) {}
+        return kept[0] != 0;
+    }();
+    return only;
+}
+static std::string g_tls_fingerprint;   // (written once, in tlsContext(), before it first returns)
+
+shared::RemoteDesktopStatus RemoteDesktopService::status() noexcept {
+    shared::RemoteDesktopStatus st{};
+    st.running_        = running_.load() ? 1u : 0u;
+    st.port_           = kPort;
+    st.client_count_   = st.running_ ? client_count_.load() : 0u;
+    st.password_set_   = currentPassword().empty() ? 0u : 1u;
+    st.encrypted_only_ = encryptedOnly().load() ? 1u : 0u;
+    // (The certificate is made when Remote Desktop is first on: none is, for one who never uses it.)
+    if (st.running_ && tlsContext()) std::strncpy(st.fingerprint_, g_tls_fingerprint.c_str(), sizeof(st.fingerprint_) - 1);
+    return st;
+}
+
+// The certificate, read or made the first time a visitor comes or Settings asks. Null: there's none, and
 // sign-in is unencrypted as it was.
 ssl_ctx_st* RemoteDesktopService::tlsContext() noexcept {
     static std::once_flag once;
@@ -765,6 +804,7 @@ ssl_ctx_st* RemoteDesktopService::tlsContext() noexcept {
         std::call_once(once, [] {
             std::string fingerprint;
             ctx = rfb::serverContext(fbx::shared::appdata::desktop("remote-desktop.pem"), fingerprint);
+            if (ctx) g_tls_fingerprint = fingerprint;
             if (ctx) std::cout << "[RemoteDesktop] Encrypted sign-in, certificate SHA-256 " << fingerprint << "\n" << std::flush;
             else std::cerr << "[RemoteDesktop] No certificate could be made: sign-in is unencrypted\n";
         });
@@ -961,11 +1001,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
     switch (static_cast<Op>(msg.opcode_)) {
     case Op::GetStatus: {
-        shared::RemoteDesktopStatus st{};
-        st.running_      = running_.load() ? 1u : 0u;
-        st.port_         = kPort;
-        st.client_count_ = client_count_.load();
-        st.password_set_ = currentPassword().empty() ? 0u : 1u;
+        const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
@@ -978,11 +1014,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         else
             startServer();
         // Ack: send current status
-        shared::RemoteDesktopStatus st{};
-        st.running_      = running_.load() ? 1u : 0u;
-        st.port_         = kPort;
-        st.client_count_ = client_count_.load();
-        st.password_set_ = currentPassword().empty() ? 0u : 1u;
+        const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
@@ -990,11 +1022,7 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     }
     case Op::Disable: {
         stopServer();
-        shared::RemoteDesktopStatus st{};
-        st.running_      = 0;
-        st.port_         = kPort;
-        st.client_count_ = 0;
-        st.password_set_ = currentPassword().empty() ? 0u : 1u;
+        const shared::RemoteDesktopStatus st = status();
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendMessage(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
@@ -1018,6 +1046,25 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
     }
+    case Op::SetEncrypted: {
+        uint32_t on = 0;
+        std::memcpy(&on, msg.payload_, sizeof(on));
+        const bool was = encryptedOnly().exchange(on != 0);
+        const uint32_t kept[1] = {on != 0 ? 1u : 0u};
+        try { toggle::saveInts("remote-desktop-encrypted", kept, 1); } catch (...) {}
+        std::cout << "[RemoteDesktop] Encryption " << (on ? "required" : "not required") << "\n";
+        // Turned on: those connected now may not be encrypted, so all are put out and
+        // come again (as when it's turned off and on).
+        if (on && !was && running_.load()) {
+            stopServer();
+            startServer();
+        }
+        const shared::RemoteDesktopStatus st = status();
+        std::memcpy(response.payload_, &st, sizeof(st));
+        (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        broadcastStatus();
+        break;
+    }
     default:
         return false;
     }
@@ -1034,11 +1081,7 @@ void RemoteDesktopService::broadcastStatus() noexcept {
                  sizeof(msg.service_name_) - 1);
     msg.opcode_ = static_cast<uint32_t>(shared::RemoteDesktopOpcode::StatusChanged);
 
-    shared::RemoteDesktopStatus st{};
-    st.running_      = running_.load() ? 1u : 0u;
-    st.port_         = kPort;
-    st.client_count_ = client_count_.load();
-    st.password_set_ = currentPassword().empty() ? 0u : 1u;
+    const shared::RemoteDesktopStatus st = status();
     std::memcpy(msg.payload_, &st, sizeof(st));
 
     BroadcastXBusMessage(msg);
