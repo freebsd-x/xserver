@@ -133,4 +133,11 @@ void DrawVResize(uint32_t* pixels, uint32_t stride, uint32_t size,
 void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
                float scale, int32_t& hot_x, int32_t& hot_y) noexcept;
 
+// The cursor of a shape's number (the cursor-shape protocol's: 1 the arrow, 9 the I-beam,
+// 35 none ...), at `scale`, by the ones above. The screen's own pointer and the one a
+// Remote Desktop viewer is sent are both drawn by this. The caller must have already
+// cleared `pixels`.
+void DrawCursorShape(uint32_t shape, float scale, uint32_t* pixels, uint32_t stride, uint32_t size,
+                     int32_t& hot_x, int32_t& hot_y) noexcept;
+
 } // namespace fbx::xserver

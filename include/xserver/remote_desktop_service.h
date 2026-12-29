@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include <functional>
 #include "xserver/ipc_socket.h"
 #include "xserver/rfb_encode.h"
 #include "xserver/unique_fd.h"
@@ -35,6 +37,9 @@ public:
 
     // At each frame, on the event loop: the picture visitors wait for, if any does.
     static void tick() noexcept;
+    // The pointer's shape now and how large it's drawn, asked in tick(): a viewer that
+    // draws the pointer itself is sent it.
+    static void setCursorQuery(std::function<std::pair<uint32_t, float>()> query) noexcept;
 
 private:
     static void startServer() noexcept;
@@ -51,6 +56,8 @@ private:
         std::vector<uint8_t> last;            // the picture sent last, a row right after another
         bool                 wanted = false;  // it asked for a picture and hasn't had it
         bool                 whole = true;    // ... all of it, not only what changed
+        bool                 cursor = false;  // it draws the pointer itself, in the shape it's sent
+        uint64_t             cursor_sent = ~uint64_t{0};   // the shape and size it has
     };
     static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept;
 
@@ -77,6 +84,8 @@ private:
     static std::mutex                       inject_mutex_;
     static std::deque<shared::InputMessage> inject_queue_;
 
+    static std::function<std::pair<uint32_t, float>()> cursor_query_;   // the desktop's thread only
+    static std::atomic<uint64_t>    cursor_now_;             // the shape, and its size in thousandths above it
     static std::mutex               picture_mutex_;          // for these four
     static std::condition_variable  picture_taken_;
     static uint64_t                 pictures_asked_, pictures_taken_;

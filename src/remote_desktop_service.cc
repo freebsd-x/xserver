@@ -3,6 +3,7 @@
 #include "xserver/headless_service.h"
 #include "xserver/remote_desktop_service.h"
 #include "xserver/rfb_encode.h"
+#include "xserver/cursor_glyphs.h"
 #include "xserver/vnc_auth.h"
 #include "xserver/vulkan_compositor.h"
 #include "shared/protocol.h"
@@ -218,7 +219,18 @@ std::vector<shared::InputMessage> RemoteDesktopService::drainInjectedInput() noe
     return out;
 }
 
+std::function<std::pair<uint32_t, float>()> RemoteDesktopService::cursor_query_;
+std::atomic<uint64_t> RemoteDesktopService::cursor_now_{1 | uint64_t{1000} << 32};
+
+void RemoteDesktopService::setCursorQuery(std::function<std::pair<uint32_t, float>()> query) noexcept {
+    cursor_query_ = std::move(query);
+}
+
 void RemoteDesktopService::tick() noexcept {
+    if (cursor_query_ && client_count_.load() != 0) {
+        const auto [shape, scale] = cursor_query_();
+        cursor_now_.store(shape | static_cast<uint64_t>(std::clamp(scale, 0.5f, 2.0f) * 1000.0f) << 32);
+    }
     std::unique_lock<std::mutex> lock(picture_mutex_);
     if (pictures_taken_ == pictures_asked_) return;
     const uint64_t upto = pictures_asked_;
@@ -491,6 +503,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
                 goto done;
             }
             v.format = *asked;
+            v.cursor_sent = ~uint64_t{0};            // (the pointer again, in these pixels)
             break;
         }
         case 2: { // SetEncodings: what it can unpack, the one it likes best first
@@ -500,10 +513,13 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             std::vector<uint8_t> list(count * 4);
             if (count != 0 && !read_all(fd, list.data(), list.size())) goto done;
             v.zrle = false;
+            v.cursor = false;
+            v.cursor_sent = ~uint64_t{0};
             for (size_t i = 0; i < count; ++i) {
                 const auto coding = static_cast<int32_t>(static_cast<uint32_t>(list[i * 4]) << 24 | static_cast<uint32_t>(list[i * 4 + 1]) << 16 |
                                                          static_cast<uint32_t>(list[i * 4 + 2]) << 8 | list[i * 4 + 3]);
                 if (coding == rfb::kZrle) v.zrle = true;
+                if (coding == rfb::kCursor) v.cursor = true;
             }
             break;
         }
@@ -621,9 +637,32 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visit
         std::vector<rfb::Rect> rects;
         if (v.whole || v.last.size() != now.size()) rects.push_back({0, 0, static_cast<uint16_t>(w), static_cast<uint16_t>(h)});
         else rects = rfb::changed(now.data(), v.last.data(), w, h, w * 4);
-        if (rects.empty()) return true;
+        // The pointer's shape, when it's another than the viewer has: a rectangle of its own.
+        const uint64_t pointer = cursor_now_.load();
+        const bool shape_new = v.cursor && pointer != v.cursor_sent;
+        if (rects.empty() && !shape_new) return true;
 
-        std::vector<uint8_t> out = {0, 0, static_cast<uint8_t>(rects.size() >> 8), static_cast<uint8_t>(rects.size())};
+        const size_t count = rects.size() + (shape_new ? 1 : 0);
+        std::vector<uint8_t> out = {0, 0, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count)};
+        if (shape_new) {
+            constexpr uint32_t kSide = 64;
+            std::vector<uint32_t> drawn(kSide * kSide, 0);
+            int32_t hot_x = 0, hot_y = 0;
+            DrawCursorShape(static_cast<uint32_t>(pointer), static_cast<float>(pointer >> 32) / 1000.0f, drawn.data(), kSide, kSide, hot_x, hot_y);
+            uint8_t head[12]{};
+            write_be16(head, static_cast<uint16_t>(std::clamp(hot_x, 0, 63)));   // (where it points, in it)
+            write_be16(head + 2, static_cast<uint16_t>(std::clamp(hot_y, 0, 63)));
+            write_be16(head + 4, kSide);
+            write_be16(head + 6, kSide);
+            const auto coding = static_cast<uint32_t>(rfb::kCursor);
+            head[8] = static_cast<uint8_t>(coding >> 24);
+            head[9] = static_cast<uint8_t>(coding >> 16);
+            head[10] = static_cast<uint8_t>(coding >> 8);
+            head[11] = static_cast<uint8_t>(coding);
+            out.insert(out.end(), head, head + sizeof(head));
+            rfb::cursor(v.format, drawn.data(), kSide, kSide, kSide, out);
+            v.cursor_sent = pointer;
+        }
         for (const rfb::Rect& r : rects) {
             uint8_t head[12]{};
             write_be16(head, r.x);

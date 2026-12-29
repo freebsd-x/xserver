@@ -14,7 +14,7 @@
 namespace fbx::xserver::rfb {
 
 // Encodings (RFC 6143, 7.7) and the one pseudo-encoding asked about.
-constexpr int32_t kRaw = 0, kZrle = 16;
+constexpr int32_t kRaw = 0, kZrle = 16, kCursor = -239;
 
 // A viewer's pixels (7.4): ours are 32 bits, little-endian, red at 16, green at 8, blue at 0.
 struct PixelFormat {
@@ -52,6 +52,11 @@ struct Rect {
 
 // Appends `r` of the picture, Raw (7.7.1): each pixel in `format`.
 void raw(const PixelFormat& format, const uint8_t* picture, uint32_t stride, Rect r, std::vector<uint8_t>& out);
+
+// Appends a pointer's shape as the Cursor pseudo-encoding has it (7.8.1): its pixels in
+// `format`, then a bit for each (a row begins a byte) that is set where the pointer is.
+// `argb`: `w` by `h` with alpha, `stride` pixels a row; half see-through and more counts as there.
+void cursor(const PixelFormat& format, const uint32_t* argb, uint32_t stride, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
 
 // ZRLE (7.7.6). One for a connection: its packed data is one zlib stream from start to end.
 class Zrle {

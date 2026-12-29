@@ -141,6 +141,27 @@ void raw(const PixelFormat& format, const uint8_t* picture, uint32_t stride, Rec
     }
 }
 
+void cursor(const PixelFormat& format, const uint32_t* argb, uint32_t stride, uint32_t w, uint32_t h, std::vector<uint8_t>& out) {
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            // (Its colours are dimmed by its alpha at the edges: as they'd be without, for
+            // a viewer that shows a pixel wholly or not at all.)
+            const uint32_t p = argb[static_cast<size_t>(y) * stride + x], alpha = p >> 24;
+            const auto full = [alpha](uint32_t c) { return alpha == 0 ? 0u : std::min(255u, c * 255 / alpha); };
+            format.put(full((p >> 16) & 0xff) << 16 | full((p >> 8) & 0xff) << 8 | full(p & 0xff), out);
+        }
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t byte = 0;
+        for (uint32_t x = 0; x < w; ++x) {
+            if (argb[static_cast<size_t>(y) * stride + x] >> 24 >= 128) byte = static_cast<uint8_t>(byte | 0x80u >> (x % 8));
+            if (x % 8 == 7 || x == w - 1) {
+                out.push_back(byte);
+                byte = 0;
+            }
+        }
+    }
+}
+
 struct Zrle::Stream {
     z_stream z{};
     bool     ready = false;

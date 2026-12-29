@@ -234,6 +234,25 @@ TEST(RfbEncode, ZrleMakesAPlainScreenSmall) {
     expectSame(PixelFormat{}, p, {0, 0, 1920, 1080}, viewer.unpack(PixelFormat{}, {0, 0, 1920, 1080}, out));
 }
 
+TEST(RfbEncode, APointerIsItsPixelsAndWhereItIs) {
+    // Ten by three, in a buffer of twelve a row: see-through, half there, and all there.
+    std::vector<uint32_t> argb(12 * 3, 0);
+    argb[0] = 0xffffffff;                          // white
+    argb[1] = 0x80800000;                          // red, dimmed by its alpha: full red, and there
+    argb[2] = 0x7f7f7f7f;                          // under half: not there
+    argb[9] = 0xff000000;                          // black, the last of the row
+    argb[12 * 2 + 8] = 0xff0000ff;                 // blue, the first of a second byte
+    argb[10] = 0xffffffff;                         // (past the ten: not the pointer's)
+    const PixelFormat f = *PixelFormat::parse(kRgb565);
+    std::vector<uint8_t> out;
+    cursor(f, argb.data(), 12, 10, 3, out);
+    ASSERT_EQ(out.size(), 10u * 3 * 2 + 2 * 3);
+    EXPECT_EQ(valueOf(f, &out[0], 2), 0xffffu);
+    EXPECT_EQ(valueOf(f, &out[2], 2), 0xf800u);
+    EXPECT_EQ(valueOf(f, &out[(2 * 10 + 8) * 2], 2), 0x001fu);
+    EXPECT_EQ(std::vector<uint8_t>(out.begin() + 60, out.end()), (std::vector<uint8_t>{0xc0, 0x40, 0x00, 0x00, 0x00, 0x80}));
+}
+
 TEST(RfbEncode, OnlyWhatChangedIsFound) {
     const Picture before = mixed(300, 200, 4, 3);
     Picture now = before;

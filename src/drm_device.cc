@@ -1049,88 +1049,8 @@ void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
     uint32_t stride = cursor_.pitch / sizeof(uint32_t);
     std::memset(pixels, 0, kCursorSize * cursor_.pitch);
 
-    // Block glyphs draw on a 20x20 logical grid scaled up by `sc`; the arrow
-    // renders anti-aliased at the raw float `scale`. All glyphs live in
-    // cursor_glyphs.cc — this is purely a dispatch table.
-    int sc = static_cast<int>(std::round(scale));
-    if (sc < 1) sc = 1;
-
     int32_t hot_x = 0, hot_y = 0;
-
-    switch (shape) {
-    case 9: // text — vertical I-beam
-        DrawText(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 10: // vertical_text — horizontal I-beam
-        DrawVerticalText(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 8: // crosshair
-        DrawCrosshair(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 5: // progress (arrow + busy hourglass)
-        DrawProgress(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 6: // wait (hourglass)
-        DrawWait(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 2: // context_menu
-        DrawContextMenu(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 3: // help
-        DrawHelp(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 7: // cell (thick plus)
-        DrawCell(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 32: // all_scroll (four-way scroll)
-        DrawAllScroll(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 11: // alias (link)
-        DrawAlias(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 12: // copy
-        DrawCopy(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 13: // move (four-way fleur)
-        DrawMove(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 14: // no_drop
-        DrawNoDrop(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 15: // not_allowed
-        DrawNotAllowed(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 16: // grab (open hand)
-        DrawGrab(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 17: // grabbing (closed fist)
-        DrawGrabbing(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 33: // zoom_in (magnifier with +)
-        DrawZoom(pixels, stride, kCursorSize, sc, /*zoom_in=*/true, hot_x, hot_y);
-        break;
-    case 34: // zoom_out (magnifier with -)
-        DrawZoom(pixels, stride, kCursorSize, sc, /*zoom_in=*/false, hot_x, hot_y);
-        break;
-    case 20: case 24: case 28: // ne_resize, sw_resize, nesw_resize
-    case 21: case 23: case 29: { // nw_resize, se_resize, nwse_resize — diagonal
-        // NE↔SW for the ne/sw/nesw group, NW↔SE for the nw/se/nwse group.
-        bool ne_sw = (shape == 20 || shape == 24 || shape == 28);
-        DrawDiagonalResize(pixels, stride, kCursorSize, sc, ne_sw, hot_x, hot_y);
-        break;
-    }
-    case 18: case 25: case 26: case 30: // H-resize (←→): e/w/ew/col_resize
-        DrawHResize(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 19: case 22: case 27: case 31: // V-resize (↑↓): n/s/ns/row_resize
-        DrawVResize(pixels, stride, kCursorSize, sc, hot_x, hot_y);
-        break;
-    case 35: // none (nothing drawn)
-        break;
-    default: // arrow — anti-aliased, floating-point scale
-        DrawArrow(pixels, stride, kCursorSize, scale, hot_x, hot_y);
-        break;
-    }
+    DrawCursorShape(shape, scale, pixels, stride, kCursorSize, hot_x, hot_y);
 
     cursor_.hot_x = hot_x;
     cursor_.hot_y = hot_y;
