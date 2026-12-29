@@ -1,5 +1,6 @@
 #include "xserver/audio_service.h"
 #include "xserver/config_service.h"
+#include "xserver/desktop_services.h"
 #include "xserver/bluetooth_audio.h"
 #include "xserver/mic_input.h"
 #include "xserver/audio_sinks.h"
@@ -522,7 +523,9 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ac->bit_depth_    = req.bit_depth_;
         ac->buffer_size_  = req.buffer_size_;
         ac->shm_fd_       = std::move(fd_opt);
-        ac->app_name_     = client->appId().empty() ? "Unknown" : client->appId();
+        // (Few say who they are, and Settings listed the rest as "Unknown", each of them.)
+        ac->app_name_     = client->isTrusted() ? "FreeBSD-X" : programName(client->fd());
+        if (ac->app_name_.empty()) ac->app_name_ = client->appId().empty() ? "Unknown" : client->appId();
 
         // As big as it says, or reading it would fault (SIGBUS past the end of the
         // memory): the client's word isn't taken for it.

@@ -48,6 +48,9 @@ inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
 // Finds that out for all the system's apps, off the event loop, as the desktop starts: the first
 // window of each waited for it, and everything with it (0.7 s with the disk busy, 2026-12-29).
 void learnAppNames() noexcept;
+// What to call the program on `fd` in a list: the app's name (in English: the list translates
+// it), or for one that isn't an app its file's. "" if it can't be told.
+[[nodiscard]] std::string programName(int fd) noexcept;
 
 // com.freebsdx.Backup — archive jobs from ~/.config/freebsdx/backups
 // ("name<TAB>source<TAB>destination"; default: the home folder → ~/Backups).

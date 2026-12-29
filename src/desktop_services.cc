@@ -189,12 +189,17 @@ std::vector<InstalledApp> installedApps() noexcept {
 // app's manifest: once for each. (An app from outside is looked for each time.)
 static std::mutex g_own_apps_mutex;
 static std::map<std::string, std::string> g_own_apps;   // program → identifier
+static std::map<std::string, std::string> g_own_names;  // identifier → name
 
 void learnAppNames() noexcept {
     const auto apps = installedApps();
     const std::string& dir = peer::ownDirectory();
     for (const auto& a : apps) {
         if (!a.system) continue;
+        {
+            std::lock_guard lk(g_own_apps_mutex);
+            g_own_names.emplace(a.id, a.name);
+        }
         for (const std::string& path : {dir.empty() ? std::string() : dir + a.base, dir.empty() ? std::string() : dir + a.base + "_app", "/usr/local/bin/" + a.base}) {
             char real[PATH_MAX];
             if (path.empty() || !::realpath(path.c_str(), real)) continue;
@@ -230,6 +235,18 @@ std::string verifiedAppId(int fd) noexcept {
         no_app[exe] = now;
     }
     return {};
+}
+
+std::string programName(int fd) noexcept {
+    if (const std::string id = verifiedAppId(fd); !id.empty()) {
+        {
+            std::lock_guard lk(g_own_apps_mutex);
+            if (const auto it = g_own_names.find(id); it != g_own_names.end()) return it->second;
+        }
+        for (const auto& a : installedApps()) if (a.id == id) return a.name;
+    }
+    const std::string exe = peer::executable(fd);
+    return exe.substr(exe.rfind('/') + 1);                       // (npos + 1 = 0)
 }
 
 void setUserAppsDir(std::function<std::string()> apps_dir) noexcept {
