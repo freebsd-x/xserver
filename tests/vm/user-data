@@ -11,7 +11,7 @@ mkdir -p /usr/local/sbin /usr/local/bin /boot/modules
 cp /t/newfs_xtfs /t/fsck_xtfs /usr/local/sbin/; cp /t/xsessiond /t/privop /usr/local/bin/; chmod +x /usr/local/sbin/*_xtfs /usr/local/bin/*
 cp /t/xtfs.ko /boot/modules/ && kldxref /boot/modules
 pw useradd person -m -G wheel,video; pw useradd other -m
-(sleep 500; step "WRONG stuck"; ps -axww -o pid,state,wchan,command | tail -20; tail -20 /tmp/daemon.log; step end; sync; poweroff) &
+(sleep 700; step "WRONG stuck"; ps -axww -o pid,state,wchan,command | tail -20; tail -20 /tmp/daemon.log; step end; sync; poweroff) &
 # (It answers the compositor only: here, the program that asks.)
 XSESSIOND_COMPOSITOR=/usr/local/bin/privop XSESSIOND_FAKE_VT=/tmp/vt.log /usr/local/bin/xsessiond > /tmp/daemon.log 2>&1 &
 sleep 2
@@ -73,6 +73,48 @@ is "UFS over it"                             0 disk.format $D:ufs:data
 is "open"                                    0 disk.mount $D
 ok "as ufs, whatever XTFS left"              [ "$(kind $D)" = ufs ]
 is "close"                                   0 disk.unmount $D
+
+# A whole drive (disk.erase): what partitions it has go, and one that fills it takes their place.
+word() { cat "/var/run/freebsdx-names/$1.type" 2>/dev/null; }
+table() { gpart show $D | awk 'NR == 1 {print $5}'; }
+parts() { gpart show $D | awk 'NR > 1 && $3 ~ /^[0-9]+$/' | wc -l | tr -d ' '; }
+fills() { [ "$(( $(diskinfo /dev/$1 | cut -f3) / 1048576 ))" -ge "$(( $(diskinfo /dev/$D | cut -f3) / 1048576 - 4 ))" ]; }
+gpart destroy -F $D > /dev/null 2>&1; gpart create -s gpt $D > /dev/null
+gpart add -t ms-basic-data -s 500m $D > /dev/null; gpart add -t freebsd-ufs -s 1g $D > /dev/null; gpart add -t freebsd-swap $D > /dev/null
+newfs -L old /dev/${D}p2 > /dev/null
+is "one of its three opened"                 0 disk.mount ${D}p2
+is "the drive isn't erased then (EBUSY)"     -16 disk.erase $D:xtfs:Whole
+ok "its partitions are there still"          [ "$(parts)" = 3 ]
+is "closed"                                  0 disk.unmount ${D}p2
+is "a partition isn't a drive (ENODEV)"      -19 disk.erase ${D}p2:xtfs:Whole
+is "no such kind"                            -22 disk.erase $D:exfat:
+is "the drive as FAT32"                      0 disk.erase $D:fat32:WHOLE
+ok "an old-style table, one partition"       sh -c "[ '$(table)' = MBR ] && [ '$(parts)' = 1 ] && gpart show $D | grep -q fat32lba"
+ok "that fills it"                           fills ${D}s1
+ok "read as FAT32"                           [ "$(ask disk.name ${D}s1; word ${D}s1)" = "0
+fat32" ]
+is "open it"                                 0 disk.mount ${D}s1
+ok "written on"                              person "cp /etc/services /media/${D}s1/ && cmp /etc/services /media/${D}s1/services"
+is "close it"                                0 disk.unmount ${D}s1
+ok "it's well"                               fsck_msdosfs -n /dev/${D}s1
+is "the drive as XTFS"                       0 disk.erase $D:xtfs:Whole
+ok "a new-style table, XTFS's own type"      sh -c "[ '$(table)' = GPT ] && [ '$(parts)' = 1 ] && gpart show -r $D | grep -q f355a792-b5bb-4611-9349-884e4cbbdacb"
+ok "whole at both ends"                      sh -c "! gpart show $D | grep -q CORRUPT"
+ok "that fills it"                           fills ${D}p1
+ok "fsck, and read as XTFS"                  sh -c "fsck_xtfs /dev/${D}p1 && [ '$(word ${D}p1)' = xtfs ]"
+is "open it"                                 0 disk.mount ${D}p1
+ok "the person's, and empty"                 person "[ -z \"\$(ls -A /media/${D}p1)\" ] && echo 안녕 > '/media/${D}p1/한글.txt'"
+is "close it"                                0 disk.unmount ${D}p1
+is "the drive as UFS, over that"             0 disk.erase $D:ufs:whole
+ok "one partition"                           [ "$(parts)" = 1 ]
+is "open it"                                 0 disk.mount ${D}s1
+ok "as ufs, and the person's"                sh -c "[ '$(kind ${D}s1)' = ufs ] && su -m person -c 'touch /media/${D}s1/mine'"
+is "close it"                                0 disk.unmount ${D}s1
+gpart destroy -F $D > /dev/null; dd if=/dev/zero of=/dev/$D bs=1m count=10 2>/dev/null
+is "a drive with no table at all"            0 disk.erase $D:xtfs:
+geli onetime -d ${D}p1 2>/dev/null && { got=$(ask disk.erase $D:fat32:); case $got in -1|-16) step "ok    not one with an encrypted volume open ($got)";; *) step "WRONG one with an encrypted volume open: $got";; esac; geli detach ${D}p1 2>/dev/null; }
+got=$(ask disk.erase vtbd0:xtfs:); case $got in -1|-16) step "ok    not this computer's own drive ($got)";; *) step "WRONG this computer's own drive: $got";; esac
+gpart destroy -F $D > /dev/null 2>&1
 
 dd if=/dev/zero of=/dev/$D bs=1m count=10 2>/dev/null; gpart create -s gpt $D > /dev/null; gpart add -t ms-basic-data -a 1m $D > /dev/null
 sysctl -n kern.geom.conftxt | grep -A5 $D; geom part list $D | grep -E 'Name|Mode'
