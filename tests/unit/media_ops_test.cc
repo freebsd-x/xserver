@@ -2,6 +2,7 @@
 // MTP. XMTP says where xmtp is.
 #include "xserver/media_ops.h"
 
+#include <unistd.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -79,6 +80,9 @@ TEST_F(Phones, WhatsReplacedIsntLostWhenTheNewOneCantGoThere) {
 }
 
 TEST_F(Phones, WhatCantBeKeptIsntReplaced) {
+    // (root writes to a folder whatever its permissions say: as CI's VM runs, nothing here
+    // "can't be kept".)
+    if (::geteuid() == 0) GTEST_SKIP();
     write(on_disk + "/memo.txt", "the old one");
     write(home + "/in/memo.txt", "new");
     fs::permissions(home, fs::perms::owner_read | fs::perms::owner_exec);
