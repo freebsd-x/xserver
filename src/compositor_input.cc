@@ -226,6 +226,16 @@ uint32_t pointerHeldBy() noexcept {
     return g_pointer_held_by;
 }
 
+static void cancelDrag() noexcept {
+    const auto drag = GetDnDState();
+    ClearDnDState();
+    if (const auto on = g_surface_clients.find(drag.current_target); on != g_surface_clients.end()) {
+        DnDSendToClient(on->second, shared::DnDOpcode::DragLeave, 0.0f, 0.0f, drag.mime_type);
+        tellPointerOver(drag.current_target, 0);
+    }
+    DnDSendToClient(drag.source_client, shared::DnDOpcode::DragEnd, 0.0f, 0.0f, drag.mime_type);
+}
+
 void processPointerMotion(CompositorContext& c) noexcept {
     [[maybe_unused]] auto& comp = c.comp;
     [[maybe_unused]] auto& drm_ptr = c.drm_ptr;
@@ -724,6 +734,20 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 }
                 sendInput(*ls_client, lm);
             }
+            return;   // next event
+        }
+    }
+
+    // Esc ends what's being dragged, and it stays where it was. So does no button being down:
+    // an app that was slow to notice the drag began it when the button was up already, and the
+    // next click would have dropped it there.
+    if (GetDnDState().active &&
+        ((msg.type_ == InputEventType::KeyPress && msg.value_a_ == 1 /* KEY_ESC */ && msg.value_b_ != 0) ||
+         (msg.type_ == InputEventType::MouseMove && !g_pointer_button_down) ||
+         (msg.type_ == InputEventType::MouseButton && msg.value_a_ == 272 /* BTN_LEFT */ && msg.value_b_ != 0))) {
+        cancelDrag();
+        if (msg.type_ == InputEventType::KeyPress) {
+            processPointerMotion(c);          // (the pointer's own shape again)
             return;   // next event
         }
     }
