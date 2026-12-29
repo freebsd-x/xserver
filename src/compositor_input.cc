@@ -1169,8 +1169,12 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         char* argv[] = {arg0, nullptr};
         pid_t pid = -1;
         const std::string term = peer::ownDirectory() + "terminal";
-        if (posix_spawn(&pid, term.c_str(), nullptr, nullptr, argv, envp.data()) != 0)
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // (nothing of the compositor's: its sound device, …)
+        if (posix_spawn(&pid, term.c_str(), &fa, nullptr, argv, envp.data()) != 0)
             std::cerr << "[xserver] Super+Enter: can't start the terminal\n";
+        posix_spawn_file_actions_destroy(&fa);
     }
 
     // --- Super+Q: close the focused app window (reliable keyboard

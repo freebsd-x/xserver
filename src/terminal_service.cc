@@ -178,7 +178,14 @@ uint32_t TerminalService::doCreate(const std::string& name,
         return 0;
     }
     if (pid == 0) {
-        // Child: exec the user's preferred shell
+        // Child: exec the user's preferred shell. Nothing of the desktop's goes with it (its
+        // sound device did: held by whatever was started in a terminal, for as long as that ran),
+        // nor what it does with signals: a pipe nobody reads any more ends a program, as anywhere.
+        ::closefrom(3);
+        ::signal(SIGPIPE, SIG_DFL);
+        sigset_t none;
+        ::sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
         ::setenv("TERM", "xterm-256color", 1);
         ::setenv("COLORTERM", "truecolor", 1);   // (the terminal draws 24-bit colour)
         // A program opening a browser (Claude Code's sign-in, xdg-open) opens this

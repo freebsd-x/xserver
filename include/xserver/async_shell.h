@@ -46,7 +46,12 @@ inline int spawnArgvStatus(const std::vector<std::string>& args) noexcept {
     for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
     pid_t pid = -1;
-    if (::posix_spawn(&pid, argv[0], nullptr, nullptr, argv.data(), environ) != 0) return -1;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // (nothing of the compositor's goes with it)
+    const int rc = ::posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) return -1;
     int status = 0;
     if (::waitpid(pid, &status, 0) < 0) return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -82,6 +87,7 @@ inline std::string spawnArgvCapture(std::vector<std::string> args, const ArgvRun
     posix_spawn_file_actions_adddup2(&fa, out_pf[1], STDOUT_FILENO);
     if (opt.merge_stderr) posix_spawn_file_actions_adddup2(&fa, out_pf[1], STDERR_FILENO);
     else                  posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
     pid_t pid = -1;
     int rc = ::posix_spawnp(&pid, argv[0], &fa, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&fa);

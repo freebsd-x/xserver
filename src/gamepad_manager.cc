@@ -38,7 +38,7 @@ int GamepadManager::scan() noexcept {
         if (std::strncmp(de->d_name, "event", 5) != 0) continue;
 
         std::string path = std::string("/dev/input/") + de->d_name;
-        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
 
         // Check for EV_ABS capability

@@ -46,7 +46,7 @@ void saveTargets(const std::vector<std::pair<std::string, std::string>>& t) {
 // Broadcast the 102-byte magic packet to 255.255.255.255:9. Returns true on send.
 bool sendMagic(const uint8_t mac[6]) {
     auto pkt = wol::buildMagicPacket(mac);
-    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
     int on = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));

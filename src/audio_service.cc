@@ -45,7 +45,7 @@ int AudioService::readMixerVolume() noexcept {
     // Muted, the mixer reads 0: the level to come back to is the one kept.
     if (silent_ || muted_.load()) return master_vol_.load();
     int before = master_vol_.load();
-    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDONLY);
+    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return before;
     int vol = 0;
     ::ioctl(fd, SOUND_MIXER_READ_VOLUME, &vol);
@@ -57,7 +57,7 @@ int AudioService::readMixerVolume() noexcept {
 
 void AudioService::writeMixerVolume(int level) noexcept {
     if (silent_) return;
-    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDWR);
+    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) return;
     int vol = (level << 8) | level; // both channels
     ::ioctl(fd, SOUND_MIXER_WRITE_VOLUME, &vol);
@@ -79,7 +79,7 @@ bool AudioService::init() noexcept {
         std::lock_guard<std::mutex> lock(clients_mutex_);
         sink = default_sink_path_;
     }
-    dsp_fd_ = ::open(silent_ ? "/dev/null" : sink.c_str(), O_WRONLY | O_NONBLOCK);
+    dsp_fd_ = ::open(silent_ ? "/dev/null" : sink.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (dsp_fd_ < 0) {
         // Asked again with every request (the taskbar's, each second), as a USB sound
         // card may come; said once, not each time.

@@ -29,7 +29,7 @@ void sendState(IpcSocket* c, uint32_t tid, shared::MicMuteOpcode op, uint32_t mu
 void MicMuteService::applyToMixer(bool muted) noexcept {
 #ifdef FBX_HAVE_OSS
     static int saved_level = 80;   // level to restore on unmute
-    int fd = ::open("/dev/mixer", O_RDWR);
+    int fd = ::open("/dev/mixer", O_RDWR | O_CLOEXEC);
     if (fd < 0) { LOG_WARN("MicMuteService: /dev/mixer unavailable"); return; }
     if (muted) {
         int cur = 0;

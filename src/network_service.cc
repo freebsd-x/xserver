@@ -47,7 +47,7 @@ static std::string findActiveInterface(const std::string& but) noexcept {
     static const char* candidates[] = {
         "wlan0", "wlan1", "em0", "igb0", "bge0", "re0", nullptr
     };
-    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return {};
     std::string result;
     for (int i = 0; candidates[i]; ++i) {
@@ -64,7 +64,7 @@ static std::string findActiveInterface(const std::string& but) noexcept {
 }
 
 static std::string findWlanInterface() noexcept {
-    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return {};
     for (int i = 0; i < 4; ++i) {
         std::string name = "wlan" + std::to_string(i);
@@ -95,7 +95,7 @@ static std::mutex g_power_mutex;
 
 static bool wlanIsUp(const std::string& wlan) noexcept {
     if (g_test_wpa) return !g_test_down;
-    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return true;
     struct ifreq ifr{};
     std::strncpy(ifr.ifr_name, wlan.c_str(), IFNAMSIZ - 1);
@@ -187,7 +187,7 @@ shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
 
     // IP address from ioctl
     std::string iface = g_test_wpa ? std::string{} : findActiveInterface(off_net ? wlan : std::string{});
-    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd >= 0 && !iface.empty()) {
         struct ifreq ifr{};
         std::strncpy(ifr.ifr_name, iface.c_str(), IFNAMSIZ - 1);

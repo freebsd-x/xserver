@@ -166,7 +166,7 @@ std::vector<std::string> CameraService::enumerateDevices() noexcept {
     if (standIn()) return {"/dev/video0"};
     for (int i = 0; i < 8; ++i) {
         std::string path = std::format("/dev/video{}", i);
-        int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         // Verify it's a V4L2 capture device
         struct v4l2_capability cap{};
@@ -193,7 +193,7 @@ shared::CameraDevicePage CameraService::listDevices(uint32_t page) noexcept {
         std::strncpy(pg.path_, path.c_str(), sizeof(pg.path_) - 1);
 
         // Query device name via V4L2
-        int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct v4l2_capability cap{};
             if (::ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0) {

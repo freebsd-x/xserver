@@ -100,7 +100,7 @@ std::string devicePath() {
 // The port is read as-is (no baud change) so a correctly-configured tty is not
 // disturbed; garbage from a mismatched baud simply fails to parse.
 void readerLoop(std::string dev) {
-    int fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    int fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) return;
     std::string acc;
     char buf[512];
