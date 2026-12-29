@@ -1151,6 +1151,8 @@ int main(int argc, char** argv) {
     });
     // Saved EQ → the audio mixer (com.freebsdx.AudioEq).
     AudioEqService::init([](const eq::Gains& g) { AudioService::getInstance().setEq(g); });
+    // A TV plugged in or pulled out: its sound's name in the lists (Quick Settings, Settings).
+    ScreensService::onMonitor([] { AudioService::getInstance().outputsRenamed(); });
     // Restore the saved auto-lock policy (com.freebsdx.ScreenLock).
     ScreenLockService::init();
     // Per-device pointer speed (com.freebsdx.InputDevice) + hot-plug re-list.

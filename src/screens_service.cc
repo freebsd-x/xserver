@@ -35,6 +35,8 @@ std::optional<std::string> g_mode_try;
 std::string                g_mode_was;
 Clock::time_point          g_mode_until;
 
+std::function<void()> g_on_monitor;   // (onMonitor)
+
 std::string key(const char* what, uint64_t monitor = g_monitor) { return std::format("display.{}.{:016x}", what, monitor); }
 
 // As it's saved: "3840x2160@30"; "" for the one it prefers.
@@ -115,7 +117,8 @@ void ScreensService::init(Hooks hooks) noexcept {
 
 void ScreensService::changed() noexcept {
     const uint64_t there = g_hw.monitor ? g_hw.monitor() : 0;
-    if (there != g_monitor) {        // another one, or none: its own choice, and nothing left to keep
+    const bool another = there != g_monitor;
+    if (another) {        // another one, or none: its own choice, and nothing left to keep
         g_monitor = there;
         g_back.reset();
         g_mode_try.reset();
@@ -123,6 +126,7 @@ void ScreensService::changed() noexcept {
     }
     if (!apply(g_now)) LOG_WARN("ScreensService: the screens didn't take {}", screens::words(g_now));
     tell();
+    if (another && g_on_monitor) g_on_monitor();
 }
 
 bool ScreensService::set(Choice c) noexcept {
@@ -174,6 +178,8 @@ bool ScreensService::setMode(shared::ScreenMode m) noexcept {
     tell();
     return true;
 }
+
+void ScreensService::onMonitor(std::function<void()> told) noexcept { g_on_monitor = std::move(told); }
 
 std::string ScreensService::monitorName() noexcept {
     if (!g_monitor || !g_hw.name) return {};

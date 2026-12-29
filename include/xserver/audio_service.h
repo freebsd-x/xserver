@@ -20,6 +20,8 @@ namespace fbx::xserver {
 class AudioService {
 public:
     static AudioService& getInstance() noexcept;
+    // An output's name may be another now (a TV plugged in): whoever lists them, again.
+    void outputsRenamed() noexcept { broadcastVolumeChanged(); }
 
     bool init() noexcept;
     void shutdown() noexcept;

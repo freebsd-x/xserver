@@ -49,6 +49,8 @@ public:
     [[nodiscard]] static bool mainIsMonitor() noexcept;
     // The monitor plugged in, as it calls itself ("LG TV SSCR2"); empty if none, or nameless.
     [[nodiscard]] static std::string monitorName() noexcept;
+    // Told when a monitor comes, goes, or is another one (after init, which tells nothing).
+    static void onMonitor(std::function<void()> told) noexcept;
     // The mode a monitor is to be lit at (by its key): one being tried, else the one kept for
     // it, else none (the one it prefers). Asked before init too, at the first lighting.
     [[nodiscard]] static std::optional<shared::ScreenMode> modeFor(uint64_t monitor_key) noexcept;
