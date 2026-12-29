@@ -161,7 +161,9 @@ void AudioService::broadcastVolumeChanged() noexcept {
     shared::AudioVolumeState vs{};
     vs.volume_ = static_cast<uint32_t>(master_vol_.load());
     vs.muted_  = muted_.load() ? 1u : 0u;
-    std::strncpy(vs.sink_path_, default_sink_path_.c_str(), sizeof(vs.sink_path_) - 1);
+    // (Under its lock: this is told from the mixer's worker and the microphone's thread too.)
+    const std::string sink = defaultSinkPath();
+    std::strncpy(vs.sink_path_, sink.c_str(), sizeof(vs.sink_path_) - 1);
     std::memcpy(bcast.payload_, &vs, sizeof(vs));
     BroadcastXBusMessage(bcast);
     // Headphones that set their own volume are told it (muted: silent here, theirs kept).
@@ -641,18 +643,12 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         for (const auto& d : enumDevices(false)) known = known || path == d.path_;
         if (!known) {
             std::cout << "[AudioService] Default sink " << path << " refused: no such output\n";
-        } else {
-            {
-                // The mix thread reads it per block, so the switch takes effect
-                // on the next one (it used to keep writing to the old device).
-                std::lock_guard<std::mutex> lock(clients_mutex_);
-                default_sink_path_ = path;
-            }
-            std::cout << "[AudioService] Default sink → " << path << "\n";
         }
         (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
-        if (known) broadcastVolumeChanged();   // (the output lists follow)
+        // The mix thread reads it per block, so the switch takes effect on the next one;
+        // the output takes the desktop's level, and the output lists follow (useSink).
+        if (known) useSink(path);
         break;
     }
 
