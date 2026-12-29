@@ -92,6 +92,8 @@
 #include "shared/protocol.h"
 #include <gtest/gtest.h>
 #include "xserver/audio_service.h"
+#include "xserver/bluetooth_audio.h"
+#include "xserver/toggle_store.h"
 #include <algorithm>
 #include <ctime>
 #include <csignal>
@@ -134,6 +136,16 @@ uint32_t fbx::xserver::NotificationService::post(fbx::shared::NotificationPayloa
 
 using namespace fbx::xserver;
 using namespace fbx::shared;
+
+// No Bluetooth headphones here.
+namespace fbx::xserver::bluetoothaudio {
+int outputFd(const std::string&) { return -1; }
+std::vector<Playing> playing() { return {}; }
+bool setsOwnVolume(const std::string&) { return false; }
+void volumeChanged(int) {}
+void voiceRecognitionOff() {}
+void stopAll() {}
+}  // namespace fbx::xserver::bluetoothaudio
 
 namespace {
 
@@ -2728,7 +2740,8 @@ TEST_F(ServiceRoundtrip, QuietGateHoldsUnderDndExceptAlarms) {
     EXPECT_TRUE(NotifScheduleService::holdNow("Cha"));
     EXPECT_TRUE(NotifScheduleService::holdNow(""));
     ConfigService::set("shell.interrupt", "");
-    writeHomeFile(home_ + "/.freebsdx-dnd", "1 1 1000\n");    // an hour long since over
+    const uint32_t over[3] = {1, 1, 1000};                    // an hour long since over
+    toggle::saveInts("dnd", over, 3);
     EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
 }
 

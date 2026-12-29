@@ -61,7 +61,7 @@ struct State {
 };
 
 
-State& state() { static State s; return s; }
+State& state() { static State& s = *new State; return s; }   // (never gone: the sound service ends after it)
 
 void tellChanged() {
     State& s = state();
