@@ -190,6 +190,18 @@ TEST(Ics, OtherPeoplesFiles) {
     EXPECT_EQ(e.start, 10 * 60);
     EXPECT_EQ(e.end, 10 * 60 + 45);
     EXPECT_EQ(days(e, D(2026, 12, 1), D(2027, 2, 1)), "12-15 12-20 12-22");
+    e = one("DTSTART;TZID=America/New_York:20261214T200000\nRRULE:FREQ=MONTHLY;COUNT=3\n");
+    EXPECT_EQ(days(e, D(2026, 12, 1), D(2027, 12, 1)), "12-15 01-15 02-15");
+    e = one("DTSTART;TZID=America/New_York:20261231T200000\nRRULE:FREQ=YEARLY;COUNT=2\n");
+    EXPECT_EQ(days(e, D(2026, 12, 1), D(2029, 1, 31)), "01-01 01-01");
+    e = one("DTSTART;TZID=America/New_York:20270131T200000\nRRULE:FREQ=YEARLY;COUNT=2\n");
+    EXPECT_EQ(days(e, D(2027, 1, 1), D(2029, 1, 31)), "02-01 02-01");
+    // (The 31st there isn't the 1st of every month here; nor is each 28th the 29th.)
+    e = one("DTSTART;TZID=America/New_York:20261231T200000\nRRULE:FREQ=MONTHLY\n", 1);
+    EXPECT_EQ(e.repeat, Repeat::Never);
+    EXPECT_EQ(e.day, D(2027, 1, 1));
+    EXPECT_EQ(one("DTSTART;TZID=America/New_York:20261228T200000\nRRULE:FREQ=MONTHLY\n", 1).repeat, Repeat::Never);
+    EXPECT_EQ(one("DTSTART;TZID=America/New_York:20270228T200000\nRRULE:FREQ=YEARLY\n", 1).repeat, Repeat::Never);
     e = one("DTSTART;TZID=America/New_York:20260714T200000\n");    // (summer time)
     EXPECT_EQ(e.start, 9 * 60);
     e = one("DTSTART;TZID=Nowhere/Else:20260714T200000\n");

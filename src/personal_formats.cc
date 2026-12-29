@@ -238,6 +238,13 @@ bool setRule(Event& e, const std::string& value, int raw_day) {
         const int r7 = (by % 7 + 7) % 7;
         x.weekdays = static_cast<uint8_t>((x.weekdays << r7 | x.weekdays >> (7 - r7)) & 127);
         if (x.nth) return false;
+        // The 31st there is the 1st here, and not every month has a 31st: only a day that's
+        // the same number of days from the 1st in each of them can be said.
+        const Date here = dateOf(e.day);
+        const bool other_month = here.month != on.month;
+        if (x.repeat == Repeat::Monthly && (other_month || on.day > 28 || here.day > 28)) return false;
+        if (x.repeat == Repeat::Yearly && ((on.month == 2 && on.day == 29) || (here.month == 2 && here.day == 29) ||
+                                           (other_month && on.month + here.month == 5))) return false;    // (February and March)
     }
     if (has("UNTIL")) {
         const When w = whenFrom(r["UNTIL"], {});
