@@ -944,19 +944,30 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, Visitor& v) noexcept {
         else rects = rfb::changed(now.data(), v.last.data(), w, h, w * 4);
         // The pointer's shape, when it's another than the viewer has: a rectangle of its own.
         const uint64_t pointer = cursor_now_.load();
-        const bool shape_new = v.cursor && pointer != v.cursor_sent;
+        constexpr uint32_t kSide = 64;
+        bool shape_new = v.cursor && pointer != v.cursor_sent;
+        std::vector<uint32_t> drawn;
+        int32_t hot_x = 0, hot_y = 0;
+        if (shape_new) {
+            drawn.assign(kSide * kSide, 0);
+            DrawCursorShape(static_cast<uint32_t>(pointer), static_cast<float>(pointer >> 32) / 1000.0f, drawn.data(), kSide, kSide, hot_x, hot_y);
+            hot_x = std::clamp(hot_x, 0, 63);
+            hot_y = std::clamp(hot_y, 0, 63);
+            std::vector<uint32_t> picture = drawn;
+            picture.push_back(static_cast<uint32_t>(hot_y * 64 + hot_x));
+            // (~0: it has none yet, or none in the pixels it wants now.)
+            shape_new = v.cursor_sent == ~uint64_t{0} || picture != v.cursor_picture;
+            v.cursor_picture = std::move(picture);
+            v.cursor_sent = pointer;
+        }
         if (rects.empty() && !shape_new) return true;
 
         const size_t count = rects.size() + (shape_new ? 1 : 0);
         std::vector<uint8_t> out = {0, 0, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count)};
         if (shape_new) {
-            constexpr uint32_t kSide = 64;
-            std::vector<uint32_t> drawn(kSide * kSide, 0);
-            int32_t hot_x = 0, hot_y = 0;
-            DrawCursorShape(static_cast<uint32_t>(pointer), static_cast<float>(pointer >> 32) / 1000.0f, drawn.data(), kSide, kSide, hot_x, hot_y);
             uint8_t head[12]{};
-            write_be16(head, static_cast<uint16_t>(std::clamp(hot_x, 0, 63)));   // (where it points, in it)
-            write_be16(head + 2, static_cast<uint16_t>(std::clamp(hot_y, 0, 63)));
+            write_be16(head, static_cast<uint16_t>(hot_x));   // (where it points, in it)
+            write_be16(head + 2, static_cast<uint16_t>(hot_y));
             write_be16(head + 4, kSide);
             write_be16(head + 6, kSide);
             const auto coding = static_cast<uint32_t>(rfb::kCursor);
@@ -966,7 +977,6 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, Visitor& v) noexcept {
             head[11] = static_cast<uint8_t>(coding);
             out.insert(out.end(), head, head + sizeof(head));
             rfb::cursor(v.format, drawn.data(), kSide, kSide, kSide, out);
-            v.cursor_sent = pointer;
         }
         for (const rfb::Rect& r : rects) {
             uint8_t head[12]{};

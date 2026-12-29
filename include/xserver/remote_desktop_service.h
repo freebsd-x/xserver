@@ -64,6 +64,7 @@ private:
         bool                 whole = true;    // ... all of it, not only what changed
         bool                 cursor = false;  // it draws the pointer itself, in the shape it's sent
         uint64_t             cursor_sent = ~uint64_t{0};   // the shape and size it has
+        std::vector<uint32_t> cursor_picture;   // ... as they look (several shapes are drawn as the arrow), and where it points
         uint32_t             w = 0, h = 0;    // the screen's size, as it was told
         uint64_t             drawn_seen = ~uint64_t{0};   // drawn_ when its last picture was asked for
         bool                 resizes = false; // it can be told another (DesktopSize)
