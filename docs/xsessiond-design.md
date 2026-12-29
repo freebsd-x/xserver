@@ -768,7 +768,10 @@ exit 75 (xsession restart) → the same user's desktop again, no greeter
   and drawn (it keeps that frame up till then). What the console had on the
   display goes along (`FBX_CONSOLE_SCREEN`), so the last to end can put it
   back. If none follows in 10 s, xsessiond puts it back itself. Crashes,
-  signals and Ctrl+Alt+Esc bring the console up as before.
+  signals and Ctrl+Alt+Esc bring the console up as before. DRM master stays
+  with the held device: xdrm puts the console's picture up 0.4 s after nobody
+  is master, so xsessiond lets go of it only as the next one opens the display
+  (then master by opening it) or has its VT back.
 - **Private homes.** Accounts makes each home 0700 (`pw useradd -M 0700`);
   pw's default, 0755, lets every person read the others' files. Homes made
   before need `chmod 700` once.

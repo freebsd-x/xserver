@@ -187,6 +187,7 @@ public:
     // output it's on and its corner's place there, from the pointer plane the display still
     // has. Read before this one moves it.
     struct HandedPointer { size_t output; int32_t x, y; };
+    static constexpr int32_t kArrowTip = 2;   // the arrow's hot spot, in from its corner (at 1x)
     [[nodiscard]] std::optional<HandedPointer> handedPointer() const noexcept;
     // Hide the cursor on a specific output (handle=0 disables the hardware plane).
     void hideCursor(size_t output_idx) noexcept;

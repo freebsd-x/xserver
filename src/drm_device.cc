@@ -48,10 +48,10 @@ DrmDevice::DrmDevice(UniqueFd fd, ISeatManager* seat_manager, int device_id) noe
 }
 
 DrmDevice::~DrmDevice() noexcept {
-    if (left_) {                     // the last frame stays: only master goes
-        (void)drmDropMaster(fd_.get());
-        return;
-    }
+    // The last frame stays, and master with it: xsessiond, holding the device, hands
+    // that to the next one as it opens the device (let go of here, the driver would
+    // go back to the console's picture in between).
+    if (left_) return;
     // Release cursor dumb buffer
     if (cursor_.mapped && cursor_.mapped != MAP_FAILED) {
         munmap(cursor_.mapped, kCursorSize * cursor_.pitch);
@@ -1176,8 +1176,14 @@ std::optional<DrmDevice::HandedPointer> DrmDevice::handedPointer() const noexcep
         }
         drmModeFreeObjectProperties(props);
         if (type != DRM_PLANE_TYPE_CURSOR || !crtc || !fb) continue;
-        for (size_t o = 0; o < outputs_.size(); ++o)
-            if (outputs_[o].crtc_id == crtc) { found = HandedPointer{o, static_cast<int32_t>(x), static_cast<int32_t>(y)}; break; }
+        // (It's on every screen, each at its own place: off the others' edges.)
+        for (size_t o = 0; o < outputs_.size(); ++o) {
+            const auto& m = outputs_[o].mode;
+            const int64_t tip_x = x + kArrowTip, tip_y = y + kArrowTip;
+            if (outputs_[o].crtc_id != crtc || tip_x < 0 || tip_y < 0 || tip_x >= m.width_ || tip_y >= m.height_) continue;
+            found = HandedPointer{o, static_cast<int32_t>(x), static_cast<int32_t>(y)};
+            break;
+        }
     }
     drmModeFreePlaneResources(res);
     return found;

@@ -1467,9 +1467,10 @@ int main(int argc, char** argv) {
             if (handed_pointer && handed_pointer->output < layout.size()) {
                 const OutputInfo& on = window_stack.outputLayout()[handed_pointer->output];
                 const float scale = on.scale_ > 0.0f ? on.scale_ : 1.0f;
-                // (The plane's corner; the arrow's tip, its hot spot, 2 pixels in from it.)
-                std::tie(cursor_x, cursor_y) = window_stack.keepPointer(on.x_offset_ + static_cast<float>(handed_pointer->x + 2) / scale,
-                                                                        static_cast<float>(handed_pointer->y + 2) / scale);
+                // (The plane's corner; the arrow's tip, its hot spot, a little in from it.)
+                constexpr int32_t tip = DrmDevice::kArrowTip;
+                std::tie(cursor_x, cursor_y) = window_stack.keepPointer(on.x_offset_ + static_cast<float>(handed_pointer->x + tip) / scale,
+                                                                        static_cast<float>(handed_pointer->y + tip) / scale);
                 std::cout << "[xserver] The pointer goes on from where it was: " << cursor_x << "," << cursor_y << "\n";
             }
         }

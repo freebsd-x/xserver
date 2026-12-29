@@ -284,6 +284,24 @@ TEST_F(TwoMonitors, AMonitorIsSwitchedOffWhenTheScreenGoesDark) {
     EXPECT_TRUE(sim_two_lit());
 }
 
+// The next desktop starts the pointer where this one left it: what the pointer
+// plane says, on the screen it's on.
+TEST_F(TwoMonitors, WhereThePointerWasLeftIsRead) {
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_FALSE(drm->handedPointer()) << "no pointer yet";
+    ASSERT_TRUE(drm->initCursor());
+    // As the desktop does: on both, the laptop's off its right edge.
+    drm->moveCursor(0, 1920 + 300, 200);
+    drm->moveCursor(1, 300, 200);
+    const auto at = drm->handedPointer();
+    ASSERT_TRUE(at);
+    EXPECT_EQ(1u, at->output);
+    EXPECT_EQ(298, at->x) << "the picture's corner, 2 pixels before the arrow's tip";
+    EXPECT_EQ(198, at->y);
+}
+
 TEST(Lid, OnlyTheLaptopsScreenIsDarkWithAMonitor) {
     static_assert(lid::wanted(false, false).panel && !lid::wanted(false, false).closed);
     static_assert(lid::wanted(true, false).panel && lid::wanted(true, false).closed);

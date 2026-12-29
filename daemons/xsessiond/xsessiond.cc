@@ -1672,17 +1672,22 @@ void dropHeld() {
     g_held_until = 0;
 }
 
-// Keep the ending compositor's display devices (master was theirs to give up;
-// if it hasn't, it is now, or the next one couldn't have it).
+// Keep the ending compositor's display devices, master and all: let go of, the
+// driver would put the console's picture up until the next one has the device.
 void keepScreen(Session& s) {
     dropHeld();
     for (auto it = s.devices.begin(); it != s.devices.end();) {
         if (s.kinds[it->first] != 'd') { ++it; continue; }
-        (void)::ioctl(it->second, kDrmDropMaster, 0);
         g_held.push_back(it->second);
         s.kinds.erase(it->first);
         it = s.devices.erase(it);
     }
+}
+
+// The next one opens the display (or has its VT back): master is its now, straight
+// from the last frame. (Opened with nobody master, a device is its opener's.)
+void handHeldOver() {
+    for (int fd : g_held) (void)::ioctl(fd, kDrmDropMaster, 0);
 }
 
 // Nobody followed: the console's own framebuffer back on the display, through
@@ -1906,6 +1911,7 @@ public:
         if (!s) return;
         for (const auto& [id, dfd] : s->devices) {
             if (s->kinds[id] != 'd') continue;
+            handHeldOver();
             if (::ioctl(dfd, kDrmSetMaster, 0) != 0 && g_fake_vt_log.empty())
                 std::perror("xsessiond: DRM_IOCTL_SET_MASTER");
             if (!g_fake_vt_log.empty()) log_dev("set-master", id);
@@ -2518,6 +2524,11 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         if (int32_t gate = g_seat.deviceAccess(fd); gate < 0) {
             send_reply(fd, hdr.serial, Reply::Device, gate);
             break;
+        }
+        if (!g_held.empty()) {
+            int err = 0;
+            const std::string rp = device_resolve(path, err);
+            if (!rp.empty() && device_kind(rp) == 'd') handHeldOver();
         }
         char kind = '?';
         int dfd = device_open(path, kind);
