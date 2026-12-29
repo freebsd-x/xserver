@@ -258,17 +258,64 @@ inline std::optional<Ask> readAsk(std::string_view text) {
 }
 
 // What a reinstalled or reset system keeps of the old one besides /home: who may sign in, what this
-// computer is called, its networks and its disk's layout. {file, it must be there}
-struct Keep { std::string_view path; bool must; };
-inline constexpr std::array<Keep, 15> kKeep{{{"/etc/master.passwd", true}, {"/etc/group", true}, {"/etc/fstab", true}, {"/etc/rc.conf", true},
-    {"/boot/loader.conf", true}, {"/etc/hostid", false}, {"/etc/localtime", false}, {"/etc/wall_cmos_clock", false}, {"/var/db/zoneinfo", false}, {"/etc/wpa_supplicant.conf", false},
-    {"/etc/resolv.conf", false}, {"/etc/sysctl.conf", false}, {"/boot/lua/local.lua", false}, {"/usr/local/etc/freebsdx", false}, {"/etc/ssh", false}}};
+// computer is called, its networks and its disk's layout. {file, it must be there, only a
+// reinstalled one does}: those a reset leaves as they were installed, which is right for this
+// computer's disk and display. A line in one of them may be what the reset is for.
+struct Keep { std::string_view path; bool must; bool settings = false; };
+inline constexpr std::array<Keep, 15> kKeep{{{"/etc/master.passwd", true}, {"/etc/group", true}, {"/etc/fstab", true, true}, {"/etc/rc.conf", true, true},
+    {"/boot/loader.conf", true, true}, {"/etc/hostid", false}, {"/etc/localtime", false}, {"/etc/wall_cmos_clock", false}, {"/var/db/zoneinfo", false}, {"/etc/wpa_supplicant.conf", false},
+    {"/etc/resolv.conf", false}, {"/etc/sysctl.conf", false, true}, {"/boot/lua/local.lua", false}, {"/usr/local/etc/freebsdx", false}, {"/etc/ssh", false}}};
+// Where a reset puts the old ones, to look something up in.
+inline constexpr std::string_view kBeforeReset = "/var/backups/before-reset";
+
+// Of an rc.conf, what a reset carries over: the computer's name and its networks, as sysrc(8)
+// takes them. Line by line, so whatever else is wrong in the file stays behind; and only plain
+// values, as the file is a script.
+inline std::vector<std::string> nameAndNetworks(std::string_view rc) {
+    const auto ours = [](std::string_view n) {
+        for (const std::string_view whole : {"hostname", "defaultrouter", "ipv6_defaultrouter", "cloned_interfaces", "background_dhclient", "static_routes"})
+            if (n == whole) return true;
+        for (const std::string_view start : {"ifconfig_", "wlans_", "create_args_", "route_"})
+            if (n.size() > start.size() && n.starts_with(start)) return true;
+        return false;
+    };
+    std::vector<std::string> out;
+    while (!rc.empty()) {
+        const size_t nl = rc.find('\n');
+        std::string_view l = rc.substr(0, nl);
+        rc = nl == std::string_view::npos ? std::string_view{} : rc.substr(nl + 1);
+        while (!l.empty() && (l.front() == ' ' || l.front() == '\t')) l.remove_prefix(1);
+        const size_t eq = l.find('=');
+        if (eq == std::string_view::npos || eq > 64 || !ours(l.substr(0, eq)) || !install::plainWord(l.substr(0, eq), "_")) continue;
+        const std::string_view name = l.substr(0, eq);
+        std::string_view v = l.substr(eq + 1), rest;
+        if (!v.empty() && (v.front() == '"' || v.front() == '\'')) {
+            const size_t end = v.find(v.front(), 1);
+            if (end == std::string_view::npos) continue;
+            rest = v.substr(end + 1);
+            v = v.substr(1, end - 1);
+        } else {
+            const size_t end = std::min(v.find_first_of(" \t\r#"), v.size());
+            rest = v.substr(end);
+            v = v.substr(0, end);
+        }
+        const size_t more = rest.find_first_not_of(" \t\r");
+        if (more != std::string_view::npos && rest[more] != '#') continue;     // (something else on the line)
+        if (v.size() > 512 || !std::ranges::all_of(v, [](unsigned char c) {
+                return std::isalnum(c) || std::string_view(" _-.:/,+%=@").find(static_cast<char>(c)) != std::string_view::npos; })) continue;
+        const std::string start = std::string(name) + "=";
+        std::erase_if(out, [&](const std::string& o) { return o.starts_with(start); });   // (the last one counts)
+        out.push_back(start + std::string(v));
+    }
+    return out;
+}
 
 namespace detail {
 // kKeep, from the system at kSystem to the one at kNew.
-inline void keep(std::vector<Step>& out, const std::string& say) {
+inline void keep(std::vector<Step>& out, const std::string& say, bool settings) {
     const std::string old(kSystem), at(kNew);
     for (const auto& k : kKeep) {
+        if (k.settings && !settings) continue;
         const std::string p(k.path);
         out.push_back(run(say, {"/bin/cp", "-Rpf", old + p, at + p.substr(0, p.rfind('/') + 1)}, !k.must));
     }
@@ -290,9 +337,10 @@ inline std::string asInstalled(std::string_view list) {
     return {};
 }
 
-// The system as it was put in, beside the one there is now, with that one's accounts and
-// settings: a copy of the snapshot, which takes no time and no room. What was added since isn't in it.
-inline std::vector<Step> reset(const std::string& env, const std::string& snapshot) {
+// The system as it was put in, beside the one there is now, with that one's accounts, name and
+// networks: a copy of the snapshot, which takes no time and no room. What was added since isn't
+// in it, nor what was changed in the system's files. `rc`: the old one's rc.conf.
+inline std::vector<Step> reset(const std::string& env, const std::string& snapshot, std::string_view rc = {}) {
     using detail::run;
     if (!goodEnv(env) || snapshot.empty() || asInstalled(snapshot) != snapshot) return {};
     const std::string at(kNew), set = kEnvs + "/" + env;
@@ -300,7 +348,14 @@ inline std::vector<Step> reset(const std::string& env, const std::string& snapsh
     std::vector<Step> out{run(say, {"/bin/mkdir", "-p", at}),
                           run(say, {"/sbin/zfs", "clone", "-o", "mountpoint=/", "-o", "canmount=noauto", snapshot, set}),
                           run(say, {"/sbin/mount", "-t", "zfs", set, at})};
-    detail::keep(out, "Keeping accounts and settings");
+    say = "Keeping accounts and networks";
+    detail::keep(out, say, false);
+    // (By the file, not with -R: that runs in the new system, which has no /dev here.)
+    for (auto& line : nameAndNetworks(rc)) out.push_back(run(say, {"/usr/sbin/sysrc", "-f", at + "/etc/rc.conf", std::move(line)}));
+    const std::string old(kSystem), before = at + std::string(kBeforeReset);
+    out.push_back(run(say, {"/bin/mkdir", "-p", "-m", "0700", before}, true));
+    for (const char* p : {"/etc/rc.conf", "/etc/rc.conf.local", "/etc/rc.conf.d", "/etc/fstab", "/etc/sysctl.conf", "/boot/loader.conf", "/boot/loader.conf.local"})
+        out.push_back(run(say, {"/bin/cp", "-Rpf", old + p, before + "/"}, true));
     out.push_back(run("Making it start", {"/sbin/bectl", "-r", kEnvs, "activate", env}));
     return out;
 }
@@ -331,7 +386,7 @@ inline std::vector<Step> reinstall(const std::string& env, const std::string& pa
                             at + "/home", at + "/tmp"}));
     out.push_back(run(say, {"/bin/chmod", "1777", at + "/tmp"}));
     out.push_back(run(say, {"/sbin/mount", "-t", "devfs", "devfs", at + "/dev"}));
-    detail::keep(out, say);                             // (accounts first: the packages add theirs to them, numbers kept)
+    detail::keep(out, say, true);                       // (accounts first: the packages add theirs to them, numbers kept)
     say = "Copying FreeBSD-X";
     out.push_back(run(say, {pkg, "--rootdir", at, "--repo-conf-dir", packages, "-o", "IGNORE_OSVERSION=yes", "update", "-f"}));
     const auto install = [&](std::vector<std::string> names, bool may_fail) {
@@ -345,7 +400,7 @@ inline std::vector<Step> reinstall(const std::string& env, const std::string& pa
     // Wi-Fi cards' firmware, each alone: a system without one of them is still whole.
     for (const char* fw : {"iwlwifi", "rtw88", "rtw89", "mt76", "ath10k"}) install({"wifi-firmware-" + std::string(fw) + "-kmod"}, true);
     say = "Keeping accounts and settings";
-    detail::keep(out, say);             // (again: a package may have put its own there)
+    detail::keep(out, say, true);       // (again: a package may have put its own there)
     say = "Making it start";
     out.push_back(run(say, {"/sbin/umount", at + "/dev"}));
     out.push_back(run(say, {"/sbin/bectl", "-r", kEnvs, "activate", env}));
@@ -353,8 +408,9 @@ inline std::vector<Step> reinstall(const std::string& env, const std::string& pa
 }
 
 // All of it, for the system that starts now (`now`); `fresh`: what a new one is called;
-// `snapshot`: the system as it was put in (asInstalled()), for a reset.
-inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const std::string& fresh, const std::string& packages, const std::string& snapshot = {}) {
+// `snapshot`: the system as it was put in (asInstalled()), and `rc`: the rc.conf now, for a reset.
+inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const std::string& fresh, const std::string& packages, const std::string& snapshot = {},
+                                  std::string_view rc = {}) {
     std::vector<Step> out = open(now, a.what == Ask::What::Password), more;
     switch (a.what) {
     case Ask::What::GoBack:    more = goBack(a.env); break;
@@ -362,7 +418,7 @@ inline std::vector<Step> stepsFor(const Ask& a, const std::string& now, const st
     case Ask::What::Check:     more = check(); break;
     case Ask::What::Password:  more = setPassword(a.login, a.hash); break;
     case Ask::What::Copy:      more = openHomes(); break;
-    case Ask::What::Reset:     more = reset(fresh, snapshot); break;
+    case Ask::What::Reset:     more = reset(fresh, snapshot, rc); break;
     case Ask::What::Erase:     break;                       // (recovery_erase.h's)
     }
     if (out.empty() || more.empty()) return {};

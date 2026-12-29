@@ -388,7 +388,15 @@ int run(Ops& ops) {
     const bool erase = ask->what == Ask::What::Erase, resets = erase || ask->what == Ask::What::Reset;
     const std::string snapshot = resets ? fresh(ops) : "";
     if (resets && snapshot.empty()) return fail("The system as it was installed isn't kept on this computer");
-    auto steps = stepsFor(*ask, env, when, kPackages, snapshot);
+    // What this computer is called and its networks: read before, as each step is known before the first.
+    std::string rc;
+    if (ask->what == Ask::What::Reset) {
+        if (g_dry.empty()) (void)ops.run(recovery::open(env, false).back().argv, {}, [](std::string_view) {});
+        rc = whole((g_dry.empty() ? std::string(kSystem) + "/etc" : g_dry) + "/rc.conf");
+        if (g_dry.empty()) (void)ops.run({"/sbin/umount", "-f", std::string(kSystem)}, {}, [](std::string_view) {});
+        if (rc.empty()) ops.log("no rc.conf to read: the name and networks are as installed");
+    }
+    auto steps = stepsFor(*ask, env, when, kPackages, snapshot, rc);
     if (erase) {
         if (!canErase(everything(ops))) return fail("There is something on the disk that Recovery doesn't know. Nothing was erased.");
         steps = recovery::open(env, false);

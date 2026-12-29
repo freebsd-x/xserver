@@ -98,6 +98,47 @@ TEST(RecoveryPlan, ResetIsACopyOfTheSnapshot) {
     EXPECT_NE(at(undo(*a, "default", "reset.1"), "destroy zroot/ROOT/reset.1"), -1);
 }
 
+// A line in one of the system's files may be why it's reset: they were copied whole into the new one.
+TEST(RecoveryPlan, ResetLeavesTheSystemsFilesAsInstalled) {
+    const std::string rc = "hostname=\"old\"\nkld_list=\"broken\"\nhostname='desk.home'  # mine\nsshd_enable=\"YES\"\n"
+                           "wlans_iwm0=\"wlan0\"\nifconfig_wlan0=\"WPA SYNCDHCP\"\n";
+    const auto p = reset("reset.1", "zroot/ROOT/default@as-installed", rc);
+    const int start = at(p, "activate");
+    ASSERT_EQ(start, int(p.size()) - 1);
+    for (const char* f : {"/etc/rc.conf", "/boot/loader.conf", "/etc/sysctl.conf", "/etc/fstab"}) {
+        int copies = 0;
+        for (const auto& s : p)
+            if (s.argv[0] == "/bin/cp" && s.argv[2] == "/tmp/fbx-system" + std::string(f)) {
+                ++copies;
+                EXPECT_EQ("/tmp/fbx-new/var/backups/before-reset/", s.argv[3]);         // (only put aside)
+                EXPECT_TRUE(s.may_fail);
+            }
+        EXPECT_EQ(1, copies) << f;
+    }
+    std::vector<std::string> set;
+    for (const auto& s : p)
+        if (s.argv[0] == "/usr/sbin/sysrc") {
+            ASSERT_EQ(4u, s.argv.size());
+            EXPECT_EQ("-f", s.argv[1]);
+            EXPECT_EQ("/tmp/fbx-new/etc/rc.conf", s.argv[2]);
+            set.push_back(s.argv[3]);
+        }
+    EXPECT_EQ((std::vector<std::string>{"hostname=desk.home", "wlans_iwm0=wlan0", "ifconfig_wlan0=WPA SYNCDHCP"}), set);
+    // A reinstalled one keeps them, as its page says.
+    const auto again = reinstall("new", "/p");
+    EXPECT_NE(-1, at(again, "fbx-system/etc/rc.conf /tmp/fbx-new/etc/"));
+    EXPECT_NE(-1, at(again, "fbx-system/etc/fstab /tmp/fbx-new/etc/"));
+}
+
+TEST(RecoveryPlan, OfAnRcConfOnlyPlainNamesAndNetworks) {
+    for (const char* no : {"hostname=\"`reboot`\"", "hostname=\"$(id)\"", "hostname=\"a", "hostname=a; reboot", "hostname=\"a\"; reboot", "ifconfig_=\"x\"",
+                           "ifconfig_a-b=\"x\"", "#hostname=\"a\"", "hostname=\"a\\\"b\"", "xsessiond_enable=\"NO\"", "hostname", "if hostname=x"})
+        EXPECT_TRUE(nameAndNetworks(no).empty()) << no;
+    EXPECT_EQ((std::vector<std::string>{"hostname="}), nameAndNetworks("hostname=\"\""));
+    EXPECT_EQ((std::vector<std::string>{"hostname=a", "ifconfig_em0=inet 10.0.0.2/24", "defaultrouter=10.0.0.1"}),
+              nameAndNetworks("  hostname=a # b\nifconfig_em0=\"inet 10.0.0.2/24\"\r\ndefaultrouter=10.0.0.1"));
+}
+
 TEST(RecoveryPlan, OpenAndClose) {
     EXPECT_NE(at(recovery::open("default", false), "-o ro"), -1);
     EXPECT_EQ(at(recovery::open("default", true), "-o ro"), -1);
