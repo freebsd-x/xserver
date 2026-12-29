@@ -137,6 +137,26 @@ static std::string runCmd(std::vector<std::string> args) noexcept {
     return g_asyncShell.get(std::move(args), 4, std::chrono::seconds(5));
 }
 
+static bool isJoined(const std::string& wlan) noexcept {
+    return wpa::request(wlan, "STATUS").find("wpa_state=COMPLETED") != std::string::npos;
+}
+
+// An adapter that hears nothing, and is on no network: off and on again. At most once in 30
+// seconds, as there may be no network here at all. False where it wasn't done.
+static bool restartDeaf(const std::string& wlan) noexcept {
+    std::lock_guard<std::mutex> lk(g_power_mutex);
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last.time_since_epoch().count() != 0 && now - last < std::chrono::seconds(30)) return false;
+    if (!wlanIsUp(wlan) || isJoined(wlan)) return false;
+    last = now;
+    LOG_WARN("Wi-Fi: {} hears nothing; starting it again", wlan);
+    g_left = true;                          // (so it's stopped first)
+    startAdapter(wlan);
+    (void)wpa::request(wlan, "RECONNECT");   // back to a saved network, if one is near
+    return wlanIsUp(wlan);
+}
+
 // ── GetStatus ─────────────────────────────────────────────────────────────────
 
 shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
@@ -227,21 +247,25 @@ void NetworkService::scanBackground() noexcept {
 
     // Trigger a fresh scan (returns immediately) over the control socket —
     // this runs on a background thread, so a blocking request is fine.
-    (void)wpa::request(wlan, "SCAN");
-
-    // Give the driver ~2s to collect results
-    ::sleep(2);
-
-    // Read results (SCAN_RESULTS, the format wpa_cli prints):
-    //   bssid / frequency / signal level / flags / ssid
-    std::string out = wpa::request(wlan, "SCAN_RESULTS");
-    if (out.find("bssid") == std::string::npos) {
-        // Fallback: ifconfig wlan scan
-        out = spawnArgvCapture({"ifconfig", wlan, "scan"}, {.timeout_sec = 10});
-        networks = wifi::ifconfigScan(out);
-    } else {
-        networks = wifi::scanResults(out);
-    }
+    const auto scan = [&](unsigned secs) {
+        (void)wpa::request(wlan, "SCAN");
+        // Give the driver some time to collect results
+        ::sleep(secs);
+        // Read results (SCAN_RESULTS, the format wpa_cli prints):
+        //   bssid / frequency / signal level / flags / ssid
+        std::string out = wpa::request(wlan, "SCAN_RESULTS");
+        if (out.find("bssid") == std::string::npos) {
+            // Fallback: ifconfig wlan scan
+            out = spawnArgvCapture({"ifconfig", wlan, "scan"}, {.timeout_sec = 10});
+            networks = wifi::ifconfigScan(out);
+        } else {
+            networks = wifi::scanResults(out);
+        }
+    };
+    scan(2);
+    // Nothing at all: the card may not have started (iwm: "iwm_init_hw failed", and then
+    // "could not initiate scan" for ever). Off and on, its driver starts it again.
+    if (networks.empty() && restartDeaf(wlan)) scan(5);
 
     size_t n;
     { std::lock_guard<std::mutex> lk(scan_mutex_); scan_cache_ = std::move(networks); n = scan_cache_.size(); }
@@ -285,6 +309,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
     if (!wifi::validNetworkId(id)) {
         std::cerr << "[NetworkService] wpa_supplicant didn't add a network (" << id << ")\n";
         svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid}, "The Wi-Fi service didn't answer. Turn Wi-Fi off and on, then try again.");
+        tellChanged();
         return;
     }
     auto cmds = wifi::joinCommands(id, ssid, pass);
@@ -293,6 +318,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         std::cerr << "[NetworkService] Not a valid WPA passphrase (8-63 printable characters)\n";
         (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
         svc::tellUser("Wi-Fi", "That password can't be right", "A Wi-Fi password has 8 to 63 characters.");
+        tellChanged();
         return;
     }
     for (const auto& c : cmds) {
@@ -300,6 +326,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
             std::cerr << "[NetworkService] wpa_supplicant refused " << c.substr(0, c.find(' ', 12)) << "\n";
             if (!known) (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
             svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid}, "The Wi-Fi service refused it. Turn Wi-Fi off and on, then try again.");
+            tellChanged();
             return;
         }
     }
@@ -375,6 +402,8 @@ void NetworkService::reconnect() noexcept {
     if (wlan.empty()) return;
     {
         std::lock_guard<std::mutex> lk(g_power_mutex);
+        // Turned on where it's on already, with no network: it may not have started right.
+        if (wlanIsUp(wlan) && !isJoined(wlan)) g_left = true;
         startAdapter(wlan);
         (void)wpa::request(wlan, "RECONNECT");
     }
@@ -402,6 +431,20 @@ bool NetworkService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         return true;
     }();
     (void)test_wpa;
+    // A card that didn't start with the computer: a saved network isn't joined then, and nobody
+    // may look at the list. Seen to once, a while after the desktop starts.
+    static const bool looked = [] {
+        if (HeadlessService::isHeadless()) return false;
+        aside([] {
+            ::sleep(20);
+            const std::string wlan = findWlanInterface();
+            if (wlan.empty() || !wlanIsUp(wlan) || isJoined(wlan) || scanning_.exchange(true)) return;
+            try { scanBackground(); } catch (...) {}
+            scanning_ = false;
+        });
+        return true;
+    }();
+    (void)looked;
 
     using namespace shared;
     XBusMessage response = msg;
