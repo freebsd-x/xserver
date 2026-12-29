@@ -860,8 +860,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     const bool welcome = !trusted && !settings && xbus_policy::welcomeMayCall(*msg) && peer::isOneOf(client->fd(), {"welcome"});
     // (And the installer's own.)
     const bool installer = !trusted && xbus_policy::installerMayCall(*msg) && peer::isOneOf(client->fd(), {"installer"});
+    const bool bridge = !trusted && xbus_policy::bridgeMayCall(*msg) && peer::isOneOf(client->fd(), {"xwayland-bridge"});
     const bool recovery = !trusted && xbus_policy::recoveryMayCall(*msg) && peer::isOneOf(client->fd(), {"recovery"});
-    if (!trusted && !settings && !welcome && !installer && !recovery && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
+    if (!trusted && !settings && !welcome && !installer && !recovery && !bridge && (!xbus_policy::appMayAddress(msg->service_name_) || !appMayCall(*msg, client->fd()))) {
         std::cerr << "[XBusDispatcher] DENIED: " << msg->service_name_ << " op " << msg->opcode_
                   << " from an app (" << (client->appId().empty() ? "unknown" : client->appId()) << ")\n";
         SecurityEventsService::record("call-deny", client->appId(), msg->service_name_, false);

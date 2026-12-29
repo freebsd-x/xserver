@@ -145,6 +145,12 @@ inline bool installerMayCall(const shared::XBusMessage& m) noexcept {
                              m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::SetLayout));
 }
 
+// The Wayland bridge: how the keyboard is set, for its programs' (asked, never changed).
+inline bool bridgeMayCall(const shared::XBusMessage& m) noexcept {
+    return shortName(m.service_name_) == "Keymap" && (m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::GetLayout) ||
+                                                      m.opcode_ == static_cast<uint32_t>(shared::KeymapOpcode::GetRepeat));
+}
+
 // Recovery's app, and no other: mending the installed system.
 inline bool recoveryMayCall(const shared::XBusMessage& m) noexcept { return shortName(m.service_name_) == "Recovery"; }
 

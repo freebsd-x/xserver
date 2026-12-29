@@ -1723,7 +1723,7 @@ int main(int argc, char** argv) {
             spawn::firstExecutable({own + "xwayland-bridge", "/usr/local/bin/xwayland-bridge"}),
             "xwayland-bridge", {},
             {.env = {{"XBUS_SOCKET", kSocketPath}, {"XDG_RUNTIME_DIR", std::getenv("XDG_RUNTIME_DIR")}},
-             .stdout_path = "/tmp/xwayland-bridge.log"});
+             .stdout_path = g_headless ? std::string(kSocketPath) + ".bridge.log" : "/tmp/xwayland-bridge.log"});   // (as xfetch's)
         if (bridge_pid < 0)
             std::cerr << "[xserver] xwayland-bridge not found: Wayland apps can't run\n";
     }
