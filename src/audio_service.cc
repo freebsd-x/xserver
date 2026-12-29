@@ -124,10 +124,6 @@ void AudioService::shutdown() noexcept {
     if (dsp_fd_ >= 0) { ::close(dsp_fd_); dsp_fd_ = -1; }
 
     std::lock_guard<std::mutex> lock(clients_mutex_);
-    for (auto& [id, client] : clients_) {
-        if (client->mapped_buffer_)
-            ::munmap(client->mapped_buffer_, client->buffer_size_);
-    }
     clients_.clear();
 }
 
@@ -378,7 +374,14 @@ void AudioService::audioThreadLoop() noexcept {
                 }
                 client->read_offset_ =
                     (client->read_offset_ + mix_frames * 2) % total_samples;
+                client->mixed_ += mix_frames * 2;
             }
+            std::erase_if(clients_, [](const auto& c) {
+                const AudioClient& a = *c.second;
+                const bool over = a.once_ && a.mixed_ >= (a.buffer_size_ - sizeof(shared::AudioRingHeader)) / sizeof(int16_t);
+                if (over) std::cout << "[AudioService] Stream " << c.first << " played, and closed.\n";
+                return over;
+            });
             if (listener_) {
                 heard_out.resize(heard.size());
                 for (size_t i = 0; i < heard.size(); ++i) heard_out[i] = static_cast<int16_t>(std::clamp(heard[i], -32768, 32767));
@@ -473,6 +476,22 @@ void AudioService::sinkGone(const std::string& path) noexcept {
     broadcastVolumeChanged();
 }
 
+AudioService::AudioClient::~AudioClient() {
+    if (mapped_buffer_) ::munmap(mapped_buffer_, buffer_size_);
+}
+
+// (They stayed till the end of the session, silent but mixed: a player that was closed with
+// its window never says CloseStream.)
+void AudioService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
+    std::lock_guard<std::mutex> lock(clients_mutex_);
+    std::erase_if(clients_, [&](const auto& c) {
+        const auto owner = c.second->owner_.lock();
+        if (owner && owner != client) return false;
+        std::cout << "[AudioService] Stream " << c.first << " closed with its app.\n";
+        return true;
+    });
+}
+
 // ── ProcessMessage ────────────────────────────────────────────────────────────
 
 bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
@@ -517,6 +536,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         ac->mapped_buffer_ = ::mmap(nullptr, req.buffer_size_, ac->clocked_ ? PROT_READ | PROT_WRITE : PROT_READ,
                                     MAP_SHARED, ac->shm_fd_.get(), 0);
         if (ac->mapped_buffer_ == MAP_FAILED) {
+            ac->mapped_buffer_ = nullptr;
             std::cerr << "[AudioService] OpenStream: mmap failed.\n";
             break;
         }
@@ -524,7 +544,12 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::lock_guard<std::mutex> lock(clients_mutex_);
         if (auto r = app_routes_.find(ac->app_name_); r != app_routes_.end())
             ac->route_path_ = r->second;
-        uint32_t stream_id = msg.transaction_id_;
+        ac->owner_ = client;
+        ac->once_ = ac->clocked_ && (req.flags_ & kAudioStreamOnce) != 0;
+        // Numbered here: by the app's own count of its messages, as it was, two apps came to the
+        // same number (each counts from 1), and the second's sound took the first's place.
+        while (next_stream_ == 0 || clients_.contains(next_stream_)) ++next_stream_;
+        const uint32_t stream_id = next_stream_++;
         clients_[stream_id] = ac;
         clients_changed_.notify_all();
         std::cout << "[AudioService] Stream " << stream_id
@@ -540,8 +565,7 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&stream_id, msg.payload_, sizeof(stream_id));
         std::lock_guard<std::mutex> lock(clients_mutex_);
         auto it = clients_.find(stream_id);
-        if (it != clients_.end()) {
-            ::munmap(it->second->mapped_buffer_, it->second->buffer_size_);
+        if (it != clients_.end() && it->second->owner_.lock() == client) {   // (its own only)
             clients_.erase(it);
             std::cout << "[AudioService] Stream " << stream_id << " closed.\n";
         }

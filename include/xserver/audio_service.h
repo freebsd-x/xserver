@@ -65,6 +65,9 @@ public:
     [[nodiscard]] uint32_t sampleRate() const noexcept { return dsp_sample_rate_; }
 
     // Handles incoming XBus Audio service messages.
+    // The app is gone: so are its streams.
+    void onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept;
+
     bool ProcessMessage(std::shared_ptr<IpcSocket> client,
                         const shared::XBusMessage& msg, UniqueFd& fd_opt) noexcept;
 
@@ -83,12 +86,19 @@ private:
                                                  std::vector<shared::AudioDeviceKind>* kinds = nullptr) noexcept;
 
     struct AudioClient {
+        AudioClient() = default;
+        AudioClient(const AudioClient&) = delete;
+        AudioClient& operator=(const AudioClient&) = delete;
+        ~AudioClient();                                      // (its memory is let go of)
         uint32_t    sample_rate_;
         uint32_t    channels_;
         uint32_t    bit_depth_;
         uint32_t    buffer_size_;
         UniqueFd    shm_fd_;
         void*       mapped_buffer_{nullptr};
+        std::weak_ptr<IpcSocket> owner_;                     // who opened it: only it closes it, and it goes with it
+        bool        once_{false};                            // kAudioStreamOnce
+        uint64_t    mixed_{0};         // samples played since it opened
         size_t      read_offset_{0};   // ring-buffer read position (samples)
         bool        clocked_{false};   // kAudioStreamClocked: a header, then the ring
         uint32_t    volume_{100};      // per-stream scalar 0-100
@@ -97,6 +107,7 @@ private:
     };
 
     std::unordered_map<uint32_t, std::shared_ptr<AudioClient>> clients_;
+    uint32_t next_stream_{1};                                // guarded by clients_mutex_
     std::mutex clients_mutex_;
     std::condition_variable clients_changed_;            // with it: there may be something to mix again, or an end
 

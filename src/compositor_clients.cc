@@ -199,6 +199,7 @@ void acceptClient(CompositorContext& c) {
                 TerminalService::OnClientDisconnect(c_sock);
                 IdleService::onClientDisconnect(c_sock);
                 FilesService::onClientDisconnect(c_sock);
+                AudioService::getInstance().onClientDisconnect(c_sock);
                 return;
             }
             // `slot` is RAII — released back to the pool at end of scope.
