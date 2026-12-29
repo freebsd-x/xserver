@@ -1,5 +1,6 @@
 #include "xserver/input_manager.h"
 #include "xserver/gesture_service.h"
+#include "xserver/in_time.h"
 #include "xserver/shortcuts.h"
 #include "shared/event_log.h"
 #include <chrono>
@@ -267,17 +268,53 @@ void InputManager::setTouchpadEnabled(bool enabled) noexcept {
     std::cout << "[xserver] Touchpad " << (enabled ? "enabled" : "disabled") << "\n";
 }
 
+// When it happened, in microseconds; 0 for what has no time.
+static uint64_t timeOf(libinput_event* e) noexcept {
+    switch (libinput_event_get_type(e)) {
+    case LIBINPUT_EVENT_KEYBOARD_KEY: return libinput_event_keyboard_get_time_usec(libinput_event_get_keyboard_event(e));
+    case LIBINPUT_EVENT_POINTER_MOTION:
+    case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE:
+    case LIBINPUT_EVENT_POINTER_BUTTON:
+    case LIBINPUT_EVENT_POINTER_AXIS:
+    case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL:
+    case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
+    case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: return libinput_event_pointer_get_time_usec(libinput_event_get_pointer_event(e));
+    case LIBINPUT_EVENT_TOUCH_DOWN:
+    case LIBINPUT_EVENT_TOUCH_UP:
+    case LIBINPUT_EVENT_TOUCH_MOTION:
+    case LIBINPUT_EVENT_TOUCH_CANCEL:
+    case LIBINPUT_EVENT_TOUCH_FRAME: return libinput_event_touch_get_time_usec(libinput_event_get_touch_event(e));
+    case LIBINPUT_EVENT_TABLET_TOOL_AXIS:
+    case LIBINPUT_EVENT_TABLET_TOOL_PROXIMITY:
+    case LIBINPUT_EVENT_TABLET_TOOL_TIP:
+    case LIBINPUT_EVENT_TABLET_TOOL_BUTTON: return libinput_event_tablet_tool_get_time_usec(libinput_event_get_tablet_tool_event(e));
+    case LIBINPUT_EVENT_GESTURE_SWIPE_BEGIN:
+    case LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE:
+    case LIBINPUT_EVENT_GESTURE_SWIPE_END:
+    case LIBINPUT_EVENT_GESTURE_PINCH_BEGIN:
+    case LIBINPUT_EVENT_GESTURE_PINCH_UPDATE:
+    case LIBINPUT_EVENT_GESTURE_PINCH_END: return libinput_event_gesture_get_time_usec(libinput_event_get_gesture_event(e));
+    default: return 0;
+    }
+}
+
 std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::dispatch() noexcept {
     if (libinput_dispatch(libinput_.get()) != 0) {
         return std::unexpected(std::make_error_code(std::errc::io_error));
     }
 
     std::vector<shared::InputMessage> messages;
-    libinput_event* event;
+    std::vector<libinput_event*> events;
+    std::vector<Happened> happened;
+    while (libinput_event* e = libinput_get_event(libinput_.get())) {
+        events.push_back(e);
+        happened.push_back({libinput_event_get_device(e), timeOf(e)});
+    }
     // For absolute motion: where the pointer will be once the messages so far are handled.
     std::optional<std::pair<float, float>> pointer;
 
-    while ((event = libinput_get_event(libinput_.get())) != nullptr) {
+    for (const size_t i : order(happened)) {
+        libinput_event* const event = events[i];
         auto type = libinput_event_get_type(event);
 
         // Super with the mouse's buttons or wheel, a touch or a gesture is no tap of Super.

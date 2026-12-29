@@ -1,6 +1,7 @@
 // Pure helpers for com.freebsdx.InputDevice.
 
 #include "xserver/input_devices.h"
+#include "xserver/in_time.h"
 #include "xserver/whole_steps.h"
 #include <gtest/gtest.h>
 
@@ -51,4 +52,18 @@ TEST(WholeSteps, NothingOfASlowMoveIsLostOrAdded) {
     for (int i = 0; i < 100; ++i) went += x.of(-0.25);
     EXPECT_EQ(went, 0);
     EXPECT_EQ(x.of(15.0), 15);      // a wheel's notch is one still
+}
+
+TEST(InTime, WhatWaitedIsHandledAsItHappened) {
+    using V = std::vector<size_t>;
+    using fbx::xserver::order;
+    const int mouse = 0, keys = 0;
+    // A click at 10 and 20, typing at 30 and 40; the keyboard was read first.
+    EXPECT_EQ(order({{&keys, 30}, {&keys, 40}, {&mouse, 10}, {&mouse, 20}}), (V{2, 3, 0, 1}));
+    EXPECT_EQ(order({{&mouse, 10}, {&keys, 10}, {&mouse, 10}}), (V{0, 1, 2}));
+    // One device's own order stays (a tap's press is given the time the finger came).
+    EXPECT_EQ(order({{&mouse, 50}, {&mouse, 20}, {&keys, 30}}), (V{2, 0, 1}));
+    // Nothing passes a device that's added.
+    EXPECT_EQ(order({{&keys, 30}, {&mouse, 0}, {&mouse, 10}}), (V{0, 1, 2}));
+    EXPECT_TRUE(order({}).empty());
 }
