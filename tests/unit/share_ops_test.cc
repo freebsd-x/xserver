@@ -135,7 +135,11 @@ TEST_F(Shares, AHelperOfAnotherDayIsRefused) {
 
 TEST_F(Shares, ItsFoldersAreListed) {
     Names got;
-    ASSERT_EQ(0, mediaops::shareFolders(share, got));
+    // (A Samba just started starts what lists its folders when it's first asked, and gives that ten
+    // seconds: on a busy disk that isn't enough, and it's there for the next one who asks.)
+    int listed = mediaops::shareFolders(share, got);
+    for (int i = 0; real && listed == ENOTCONN && i < 2; ++i) listed = mediaops::shareFolders(share, got);
+    ASSERT_EQ(0, listed);
     if (real) EXPECT_EQ((Names{"Papers"}), got);
     else {
         for (const char* name : {"music", "secret$", "한글 폴더"}) fs::create_directories(top + "/shares/" + name);
