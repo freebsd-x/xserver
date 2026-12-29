@@ -181,6 +181,11 @@ int main(int argc, char** argv) {
     { std::ofstream f(down); f << "#!/bin/sh\necho \"$@\" >> " << g_devdir << "down\n"; }
     ::chmod(down.c_str(), 0700);
     ::setenv("XSESSIOND_SHUTDOWN", down.c_str(), 1);
+    // And for service(8): slow, and says whether it was left the helper's connection (3).
+    const std::string service = g_devdir + "service.sh";
+    { std::ofstream f(service); f << "#!/bin/sh\nk=nothing\n{ true >&3; } 2>/dev/null && k=3\necho \"$@ $k\" >> " << g_devdir << "services\nsleep 1\n"; }
+    ::chmod(service.c_str(), 0700);
+    ::setenv("XSESSIOND_SERVICE", service.c_str(), 1);
     // Made-up accounts (#37): sam (this test's uid, an administrator) and nobody else.
     const std::string accts = g_devdir + "accounts", sam_home = accts + "/sam";
     ::mkdir(accts.c_str(), 0700);
@@ -307,6 +312,24 @@ int main(int argc, char** argv) {
         std::ifstream f(g_devdir + "/updates");
         std::stringstream got; got << f.rdbuf();
         check("the updater got its one word", got.str() == "check 1\ninstall 1\n");
+    }
+
+    // --- A slow service: beside the daemon, which goes on answering ------------------
+    {
+        const int64_t t0 = mono_ms();
+        const pid_t child = ::fork();
+        if (child == 0) ::_exit(runPrivilegedOp("service.start", "made_up") == 0 ? 0 : 1);
+        struct timespec ts{0, 300 * 1000 * 1000}; ::nanosleep(&ts, nullptr);
+        const int32_t caps_now = roundtrip(Opcode::Hello, Reply::Welcome, 0, nullptr);
+        check("the daemon answers while a service starts", caps_now == want_caps && mono_ms() - t0 < 900);
+        check("another slow one waits its turn (-EAGAIN)", runPrivilegedOp("service.stop", "made_up") == -EAGAIN);
+        int status = 0;
+        check("the service started", ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        check("not before it had", mono_ms() - t0 >= 1000);
+        check("and then it can be stopped", runPrivilegedOp("service.stop", "made_up") == 0);
+        std::ifstream f(g_devdir + "services");
+        std::stringstream got; got << f.rdbuf();
+        check("asked as it should be, and given no connection", got.str() == "made_up start nothing\nmade_up stop nothing\n");
     }
 
     // --- VPN configurations, disks, the power profile, snapshots --------------------

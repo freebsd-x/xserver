@@ -510,6 +510,7 @@ void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
     // are the daemon's. Signals as in any program.
     for (int s : {SIGUSR1, SIGUSR2, SIGIO, SIGTERM, SIGINT, SIGHUP}) ::signal(s, SIG_DFL);
     if (fd != 3) ::dup2(fd, 3);
+    (void)::fcntl(3, F_SETFD, FD_CLOEXEC);   // (not for what's run here: a service started would keep it)
     ::closefrom(4);
     send_reply(3, serial, Reply::PrivilegedResult, work());
     ::_exit(0);
@@ -572,6 +573,7 @@ int32_t saveWifi(std::string_view arg) {
 // power.off / power.restart: the system's own orderly way down (services stopped,
 // programs asked to end, disks written), which shutdown starts and then returns.
 std::string g_shutdown = "/sbin/shutdown";
+std::string g_service = "/usr/sbin/service";
 
 int32_t shutDown(const char* how) {
     if (updateRunning() || g_install.running() || g_recovery.running()) return -EBUSY;   // never halfway through replacing the system's files
@@ -1488,7 +1490,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         const char* path = nullptr;
         std::vector<const char*> argv;
         if (verb == kServiceStart || verb == kServiceStop) {
-            path = "/usr/sbin/service";
+            path = g_service.c_str();
             argv = { "service", arg.c_str(), verb == kServiceStart ? "start" : "stop" };
         } else if (verb == kZfsScrub) {
             path = "/sbin/zpool";
@@ -2622,7 +2624,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
             runBeside(fd, hdr.serial, [&] { return ejectUsb(arg, peer_uid); });
             break;
         }
-        {   // What may take long: a disk, a name to look up, a snapshot of a busy pool.
+        {   // What may take long: a disk, a name to look up, a snapshot of a busy pool, a service.
             using namespace fbx::xserver::privops;
             if (verb.starts_with("account.")) {   // pw, PAM, a wrong password's wait
                 runBeside(fd, hdr.serial, [&] { return accountOp(verb, arg, peer_uid); });
@@ -2653,7 +2655,8 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
-            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot) {
+            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot ||
+                verb == kServiceStart || verb == kServiceStop || verb == kBeActivate || verb == kBeDestroy || verb == kJailRemove || verb == kKmodUnload) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
                 break;
             }
@@ -2760,6 +2763,7 @@ int main() {
     if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
     if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;
+    if (const char* p = ::getenv("XSESSIOND_SERVICE"); p && p[0] == '/') g_service = p;
     if (const char* p = ::getenv("XSESSIOND_ACCOUNTS"); p && p[0] == '/') g_accounts_test = p;   // (tests: made-up accounts)   // (tests: never the real one)
     if (const char* p = ::getenv("XSESSIOND_DESKTOP"); p && std::strcmp(p, "1") == 0) g_desktop_on = true;
     if (const char* p = ::getenv("XSESSIOND_DESKTOP_TEST"); p && p[0] == '/' && !g_accounts_test.empty()) {
