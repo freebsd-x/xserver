@@ -68,6 +68,10 @@ extern int g_exit_code;
 inline constexpr int kSoftwareExitCode = 76;
 extern const char* kSocketPath;
 
+// A window was closed or put away: if the keys went to it, they go to the one in front now, or
+// with none left to the shell. (They went to the shell always, and what was typed, nowhere.)
+void windowLeft(uint32_t id) noexcept;
+
 // Frames and the display.
 extern FlipWait g_flips;
 extern bool g_dpms_off;

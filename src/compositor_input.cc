@@ -380,8 +380,7 @@ void closeWindow(uint32_t id) {
     close_msg.status_ = RenderMessageStatus::SurfaceClosed;
     (void)g_surface_clients[id]->sendSurely({reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
     window_stack.removeWindow(id);
-    if (g_focus_before_grab == id) g_focus_before_grab = 0;
-    if (focused_surface == id) focused_surface = 999;   // fall back to shell
+    windowLeft(id);
     RebuildAndBroadcastWindowList(&window_stack);       // (its taskbar button stayed)
     g_scene_dirty = true;
 }
@@ -472,9 +471,7 @@ static bool tabCloseClick(const shared::InputMessage& msg, fbx::xkit::Offset at)
 
 void minimizeWindow(uint32_t id) {
     window_stack.minimizeWindow(id);
-    if (g_focus_before_grab == id) g_focus_before_grab = 0;
-    if (focused_surface == id) focused_surface = 999;
-    if (g_focus_before_grab == id) g_focus_before_grab = 0;   // (no popup gives it back to a window that's out of sight)
+    windowLeft(id);                            // (nor does a popup give the keys back to a window that's out of sight)
     g_scene_dirty = true;
 }
 

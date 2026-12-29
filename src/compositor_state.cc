@@ -389,6 +389,15 @@ struct EndingTab {
 std::vector<EndingTab> g_ending_tabs;
 }   // namespace
 
+void windowLeft(uint32_t id) noexcept {
+    if (id == 999u || (focused_surface != id && g_focus_before_grab != id)) return;
+    const auto open = window_stack.openWindows();
+    const auto next = std::ranges::find_if(open, [id](const Window* w) { return !w->is_minimized_ && w->surface_id_ != id; });
+    const uint32_t to = next == open.end() ? 0 : (*next)->surface_id_;
+    if (g_focus_before_grab == id) g_focus_before_grab = to;
+    if (focused_surface == id) focused_surface = to ? to : 999u;
+}
+
 void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
     std::vector<uint32_t> windows;
     for (const auto& [id, sock] : g_surface_clients)
@@ -399,8 +408,7 @@ void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
         bye.status_ = RenderMessageStatus::SurfaceClosed;
         (void)tab->sendSurely({reinterpret_cast<const uint8_t*>(&bye), sizeof(bye)});
         window_stack.removeWindow(id);
-        if (g_focus_before_grab == id) g_focus_before_grab = 0;
-        if (focused_surface == id) focused_surface = 999;
+        windowLeft(id);
     }
     g_ending_tabs.push_back({tab, std::chrono::steady_clock::now() + std::chrono::seconds(2)});
     RebuildAndBroadcastWindowList(&window_stack);

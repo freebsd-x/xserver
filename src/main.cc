@@ -1103,7 +1103,7 @@ int main(int argc, char** argv) {
             (void)g_surface_clients[sid]->sendSurely(
                 {reinterpret_cast<const uint8_t*>(&close_msg), sizeof(close_msg)});
             window_stack.removeWindow(sid);
-            if (focused_surface == sid) focused_surface = 999;
+            windowLeft(sid);
         }
         LOG_INFO("AppTimeLimit: closed {} window(s) of {}", ids.size(), app_id);
         if (!ids.empty()) {
