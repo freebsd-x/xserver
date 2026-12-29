@@ -213,3 +213,46 @@ TEST(IpcTransportTest, ThreadsSendingTogetherDontMix) {
     EXPECT_EQ(bad, 0);
     EXPECT_EQ(got, taken.load());
 }
+
+// A window that reads nothing for a while: the mouse's moves fill its queue, and what's typed
+// after them still comes, in order, with the last place the mouse went to.
+TEST(IpcTransportTest, WhatsTypedWaitsForABusyWindow) {
+    using fbx::shared::InputEventType;
+    using fbx::shared::InputMessage;
+    int sv[2]; ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv));
+    fcntl(sv[0], F_SETFL, O_NONBLOCK);
+    fcntl(sv[1], F_SETFL, O_NONBLOCK);
+    IpcSocket a{UniqueFd(sv[0])}, rx{UniqueFd(sv[1])};
+    const auto put = [&](InputEventType type, int x, int y) {
+        InputMessage m{};
+        m.type_ = type, m.value_a_ = x, m.value_b_ = y;
+        return a.sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, type == InputEventType::MouseMove);
+    };
+    for (int i = 1; i <= 20000; ++i) ASSERT_TRUE(put(InputEventType::MouseMove, i, 0));
+    ASSERT_TRUE(a.hasUnsent());
+    for (int k = 1; k <= 300; ++k) ASSERT_TRUE(put(InputEventType::KeyPress, k, 1));
+    for (int i = 1; i <= 500; ++i) ASSERT_TRUE(put(InputEventType::MouseMove, 30000 + i, 0));
+    // (Anything else is refused meanwhile, not put before them.)
+    InputMessage other{};
+    EXPECT_FALSE(a.sendMessage({reinterpret_cast<const uint8_t*>(&other), sizeof(other)}));
+    std::vector<int> keys;
+    int place = 0, before_keys = 0, moves_after = 0;
+    for (int idle = 0; idle < 2;) {
+        const auto got = rx.receiveMessage();
+        if (!got) { ++idle; (void)a.flushUnsent(); continue; }
+        idle = 0;
+        ASSERT_EQ(got->first.size(), sizeof(InputMessage));
+        InputMessage m;
+        std::memcpy(&m, got->first.data(), sizeof(m));
+        if (m.type_ == InputEventType::KeyPress) { if (keys.empty()) before_keys = place; keys.push_back(m.value_a_); continue; }
+        EXPECT_GT(m.value_a_, place);
+        place = m.value_a_;
+        if (!keys.empty()) ++moves_after;
+    }
+    ASSERT_EQ(keys.size(), 300u);
+    for (int k = 0; k < 300; ++k) EXPECT_EQ(keys[k], k + 1);
+    EXPECT_EQ(before_keys, 20000);
+    EXPECT_EQ(place, 30500);
+    EXPECT_EQ(moves_after, 1);
+    EXPECT_FALSE(a.hasUnsent());
+}

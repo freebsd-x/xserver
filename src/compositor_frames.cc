@@ -515,7 +515,7 @@ void renderTick(CompositorContext& c) {
             release.value_b_ = 0;
             release.char_value_ = 0;
             const auto send = [](const std::shared_ptr<IpcSocket>& to, const shared::InputMessage& m) {
-                (void)to->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+                (void)to->sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
             };
             if (LockService::isLocked()) {
                 if (auto ls = LockService::lockscreenClient()) {

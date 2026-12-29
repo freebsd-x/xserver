@@ -8,6 +8,7 @@
 #include <vector>
 #include <cstdint>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <expected>
 #include <mutex>
@@ -26,6 +27,12 @@ public:
     // Send a payload with an optional file descriptor.
     std::expected<void, std::error_code> sendMessage(std::span<const uint8_t> data, int fd_to_send = -1) const noexcept;
 
+    // Keys, clicks and the like, which mustn't be lost: with no room for one now it waits here,
+    // and goes in its turn, before anything else, as the peer reads (flushUnsent). `latest`: a
+    // move to a place, which takes the place of one waiting just before it. False if it's
+    // dropped after all: the peer's gone, or has read nothing for very long.
+    bool sendInput(std::span<const uint8_t> data, bool latest = false) const noexcept;
+
     // Receive into a pool slot — zero heap allocation on the hot path.
     // The returned PooledSlot releases back to the pool when it goes out of scope.
     // Distinguishes EAGAIN (non-fatal) from disconnect errors via error_code.
@@ -41,6 +48,7 @@ public:
     // as soon as there's room, so the message arrives whole. Meanwhile others are refused
     // (EAGAIN), as when the buffer is full. flushUnsent(): sends what it can of that rest,
     // without waiting; true once none is left. hasUnsent(): whether some is.
+    // (And what sendInput has waiting.)
     bool flushUnsent() const noexcept;
     [[nodiscard]] bool hasUnsent() const noexcept { return parts_ && parts_->has_unsent.load(std::memory_order_relaxed); }
 
@@ -76,7 +84,9 @@ private:
     struct Parts {
         std::mutex send_mu;                    // (threads send on one socket: messages mustn't mix)
         std::vector<uint8_t> unsent;           // the rest of a message the kernel took part of
-        std::atomic<bool> has_unsent{false};
+        struct Waiting { std::vector<uint8_t> data; bool latest; };
+        std::deque<Waiting> waiting;           // whole ones, after that rest (sendInput)
+        std::atomic<bool> has_unsent{false};   // (either)
         std::mutex recv_mu;
         std::vector<uint8_t> part;             // the first part of a message whose rest hasn't come
         UniqueFd part_fd;                      // (and the descriptor that came with it)

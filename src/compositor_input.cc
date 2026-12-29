@@ -526,6 +526,12 @@ void assistantListen() {
 
 // One input event from libinput or injected (VNC, the headless harness):
 // shortcuts, focus, pointer routing, delivery to the right surface.
+// To a window that's too busy to read, too: what's typed and clicked waits for it. (A mouse's
+// moves alone fill its queue in seconds, and what came after them was lost.)
+static void sendInput(const IpcSocket& to, const shared::InputMessage& m) noexcept {
+    (void)to.sendInput({reinterpret_cast<const uint8_t*>(&m), sizeof(m)}, m.type_ == InputEventType::MouseMove);
+}
+
 void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     [[maybe_unused]] auto& comp = c.comp;
     [[maybe_unused]] auto& seat = c.seat;
@@ -600,8 +606,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 gm.value_a_ = static_cast<int32_t>(cursor_x);
                 gm.value_b_ = static_cast<int32_t>(cursor_y);
             }
-            (void)greeter->sendMessage(
-                {reinterpret_cast<const uint8_t*>(&gm), sizeof(gm)});
+            sendInput(*greeter, gm);
             return;   // next event
         }
     }
@@ -626,7 +631,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     lm.value_a_ = static_cast<int32_t>(cursor_x);
                     lm.value_b_ = static_cast<int32_t>(cursor_y);
                 }
-                (void)ls_client->sendMessage({reinterpret_cast<const uint8_t*>(&lm), sizeof(lm)});
+                sendInput(*ls_client, lm);
             }
             return;   // next event
         }
@@ -638,7 +643,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         if (msg.type_ == InputEventType::MouseMove) {
             shared::InputMessage by = msg;
             by.type_ = InputEventType::PointerMotion;
-            (void)g_surface_clients[holder]->sendMessage({reinterpret_cast<const uint8_t*>(&by), sizeof(by)});
+            sendInput(*g_surface_clients[holder], by);
             return;   // next event
         }
         if (msg.type_ == InputEventType::KeyPress && msg.value_a_ == 1 /* KEY_ESC */) holdPointer(holder, false);
@@ -1115,7 +1120,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 shared::InputMessage over{};
                 over.type_ = InputEventType::PointerSurface;
                 over.value_a_ = static_cast<int32_t>(surface);
-                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&over), sizeof(over)});
+                sendInput(*it->second, over);
             };
             tell(pointer_over, 0);
             tell(target, target);
@@ -1126,7 +1131,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 shared::InputMessage gone{};
                 gone.type_ = InputEventType::MouseMove;
                 gone.value_a_ = gone.value_b_ = -1;
-                (void)it->second->sendMessage({reinterpret_cast<const uint8_t*>(&gone), sizeof(gone)});
+                sendInput(*it->second, gone);
             }
             pointer_over = target;
         }
@@ -1135,8 +1140,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             auto o = window_stack.windowOrigin(target);
             local.value_a_ = static_cast<int32_t>(cursor_x - o.x_);
             local.value_b_ = static_cast<int32_t>(cursor_y - o.y_);
-            (void)g_surface_clients[target]->sendMessage(
-                {reinterpret_cast<const uint8_t*>(&local), sizeof(local)});
+            sendInput(*g_surface_clients[target], local);
         }
     } else if (msg.type_ == InputEventType::MouseWheel) {
         // Scroll targets the surface under the pointer, not the
@@ -1145,8 +1149,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         uint32_t target =
             pointerTarget({cursor_x, cursor_y}).value_or(999u);
         if (g_surface_clients.contains(target)) {
-            (void)g_surface_clients[target]->sendMessage(
-                {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+            sendInput(*g_surface_clients[target], msg);
         }
     } else if (msg.type_ == InputEventType::KeyPress          ||
         msg.type_ == InputEventType::TouchDown         ||
@@ -1169,7 +1172,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 keys_down.erase(held);
                 if (told != focused_surface) {
                     if (g_surface_clients.contains(told))
-                        (void)g_surface_clients[told]->sendMessage({reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
+                        sendInput(*g_surface_clients[told], msg);
                     return;
                 }
             }
@@ -1215,12 +1218,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     if (held != keys_down.end() && held->second != focused_surface && g_surface_clients.contains(held->second)) {
                         shared::InputMessage up = msg;
                         up.value_b_ = 0;
-                        (void)g_surface_clients[held->second]->sendMessage({reinterpret_cast<const uint8_t*>(&up), sizeof(up)});
+                        sendInput(*g_surface_clients[held->second], up);
                     }
                     keys_down[msg.value_a_] = focused_surface;
                 }
-                (void)focused_client->sendMessage(
-                    {reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+                sendInput(*focused_client, out);
             }
         }
     }

@@ -140,17 +140,45 @@ std::expected<void, std::error_code> IpcSocket::sendMessage(std::span<const uint
 }
 
 bool IpcSocket::flushLocked() const noexcept {
-    while (!parts_->unsent.empty()) {
-        const ssize_t n = ::send(fd_.get(), parts_->unsent.data(), parts_->unsent.size(), MSG_EOR | MSG_DONTWAIT | MSG_NOSIGNAL);
+    auto& p = *parts_;
+    while (!p.unsent.empty() || !p.waiting.empty()) {
+        const bool rest = !p.unsent.empty();
+        const std::vector<uint8_t>& next = rest ? p.unsent : p.waiting.front().data;
+        const ssize_t n = ::send(fd_.get(), next.data(), next.size(), MSG_EOR | MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) return false;
-            parts_->unsent.clear();   // (gone: what's sent next says so)
+            p.unsent.clear();   // (gone: what's sent next says so)
+            p.waiting.clear();
             break;
         }
-        parts_->unsent.erase(parts_->unsent.begin(), parts_->unsent.begin() + n);
+        if (rest) {
+            p.unsent.erase(p.unsent.begin(), p.unsent.begin() + n);
+        } else {
+            p.unsent.assign(next.begin() + n, next.end());   // (all of it, as a rule: nothing's left)
+            p.waiting.pop_front();
+        }
     }
-    parts_->has_unsent.store(false, std::memory_order_relaxed);
+    p.has_unsent.store(false, std::memory_order_relaxed);
+    return true;
+}
+
+bool IpcSocket::sendInput(std::span<const uint8_t> data, bool latest) const noexcept {
+    constexpr size_t kMost = 4096;
+    if (data.empty()) return false;
+    const auto sent = sendMessage(data);
+    if (sent) return true;
+    const int why = sent.error().value();
+    if (why != EAGAIN && why != EWOULDBLOCK && why != ENOBUFS) return false;
+    std::lock_guard lock(parts_->send_mu);
+    auto& waiting = parts_->waiting;
+    if (latest && !waiting.empty() && waiting.back().latest) {
+        waiting.back().data.assign(data.begin(), data.end());
+        return true;
+    }
+    if (waiting.size() >= kMost) return false;
+    waiting.push_back({{data.begin(), data.end()}, latest});
+    parts_->has_unsent.store(true, std::memory_order_relaxed);
     return true;
 }
 
