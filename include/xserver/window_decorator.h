@@ -42,12 +42,14 @@ public:
     // Renders the window frame (shadow, title bar, buttons at its right end, title).
     // is_focused: true when this window has keyboard focus (its frame is brighter).
     // hovered: the one of its buttons the pointer is on.
+    // stretch: how its picture is, when its bar is in it (stretchOf): the buttons are too.
     [[nodiscard]] std::expected<void, DecorationError> decorate(
         VkCommandBuffer cmd,
         const Window& window,
         VkDescriptorSet windowDescriptor,
         bool is_focused = true,
-        TitleButton hovered = TitleButton::None) noexcept;
+        TitleButton hovered = TitleButton::None,
+        Stretch stretch = {}) noexcept;
 
     // What text is drawn with: the pipeline (ui_text's shaders) and the glyphs, with a
     // descriptor set for each of the atlas's pages that's on the GPU.
@@ -90,7 +92,8 @@ private:
     // Draws the title bar's buttons, for a frame whose bar is w by bar_h at (x, by); on a
     // light bar their signs are dark.
     void drawButtons(VkCommandBuffer cmd, float x, float by, float w, float bar_h,
-                     bool maximized, bool is_focused, bool light, TitleButton hovered) noexcept;
+                     bool maximized, bool is_focused, bool light, TitleButton hovered,
+                     Stretch stretch = {}) noexcept;
 
     // Renders the window title at the left of the title bar; one too long for it ends in "…".
     // is_focused controls text colour (bright vs. dimmed).

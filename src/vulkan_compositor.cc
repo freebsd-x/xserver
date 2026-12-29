@@ -1264,7 +1264,8 @@ std::expected<void, VulkanError> VulkanCompositor::composite(
                 }
                 (void)decorator_->decorate(cmd, dw, it->second.set_,
                                             w.surface_id_ == focused_surface_id_,
-                                            w.surface_id_ == hovered_surface_id_ ? hovered_button_ : TitleButton::None);
+                                            w.surface_id_ == hovered_surface_id_ ? hovered_button_ : TitleButton::None,
+                                            w.own_bar_ > 0.0f ? stretchOf(w, scale) : Stretch{});
             }
         }
     }

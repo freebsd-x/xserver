@@ -33,6 +33,22 @@ TEST(WindowButtons, AtTheRightCloseOutermost) {
     EXPECT_EQ(buttonAt(100, 28, 10, 14), TitleButton::None);        // a narrow one can still be dragged
 }
 
+// Growing, a window's picture is stretched till its app has drawn it larger; its buttons
+// with it, or they were over the app's own beside them.
+TEST(WindowButtons, StretchedAsTheirWindowsPictureIs) {
+    Window w{};
+    w.size_ = {900, 600};
+    EXPECT_FLOAT_EQ(stretchOf(w, 1.0f).x, 1.0f);      // nothing drawn yet
+    w.frame_w_ = 900; w.frame_h_ = 600;
+    EXPECT_FLOAT_EQ(stretchOf(w, 1.0f).x, 1.0f);
+    w.frame_w_ = 1800; w.frame_h_ = 1200;
+    EXPECT_FLOAT_EQ(stretchOf(w, 2.0f).x, 1.0f);      // two pixels to a point
+    EXPECT_FLOAT_EQ(stretchOf(w, 1.0f).x, 0.5f);      // drawn for twice the size already
+    EXPECT_FLOAT_EQ(stretchOf(w, 1.0f).y, 0.5f);
+    w.frame_w_ = 1799;
+    EXPECT_FLOAT_EQ(stretchOf(w, 2.0f).x, 1.0f);      // a rounded pixel
+}
+
 TEST(WindowButtons, ShadowIsNotPartOfTheFrame) {
     Window w{};
     w.size_ = {832, 632};

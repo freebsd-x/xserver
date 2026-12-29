@@ -56,11 +56,14 @@ void WindowDecorator::drawShadow(VkCommandBuffer cmd, float x, float y, float w,
 }
 
 void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float w, float bar_h,
-                                  bool maximized, bool is_focused, bool light, TitleButton hovered) noexcept {
-    const float bw = buttonWidth(w);
+                                  bool maximized, bool is_focused, bool light, TitleButton hovered,
+                                  Stretch stretch) noexcept {
+    const float true_w = w / stretch.x;   // (as wide as its picture was drawn for)
+    const float bw = buttonWidth(true_w) * stretch.x;
+    bar_h *= stretch.y;
     const float ink = light ? 0.0f : 1.0f;
     for (TitleButton b : {TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close}) {
-        const float bx = x + buttonX(b, w);
+        const float bx = x + buttonX(b, true_w) * stretch.x;
         const bool hover = b == hovered;
         if (hover && b == TitleButton::Close) {
             // Red, with the window's round corner at its top right.
@@ -90,7 +93,8 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     const Window& window,
     VkDescriptorSet /*unused*/,
     bool is_focused,
-    TitleButton hovered) noexcept {
+    TitleButton hovered,
+    Stretch stretch) noexcept {
 
     // (Minimizing, it's drawn till it has faded into its taskbar button.)
     if (window.is_shell_ || window.is_fullscreen_ || (window.is_minimized_ && window.opacity_ < 0.02f) || window.is_subsurface_ ||
@@ -112,7 +116,7 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     drawShadow(cmd, x, by, w, win_h, corner, is_focused ? 0.42f : 0.19f);
 
     if (window.own_bar_ > 0.0f) {   // the rest of the bar is in its content
-        drawButtons(cmd, x, by, w, window.own_bar_, window.is_maximized_, is_focused, window.bar_light_, hovered);
+        drawButtons(cmd, x, by, w, window.own_bar_, window.is_maximized_, is_focused, window.bar_light_, hovered, stretch);
         return {};
     }
 
