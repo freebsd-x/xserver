@@ -860,11 +860,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
         const auto& layout = window_stack.outputLayout();
         if (layout.size() < 2) window_stack.snapWindowQuarter(focused_surface, msg.value_b_, -1);
         uint32_t cur_oi = window_stack.getWindowOutput(focused_surface);
-        uint32_t new_oi = cur_oi;
-        if (msg.value_b_ == -1 && cur_oi > 0)
-            new_oi = cur_oi - 1;
-        else if (msg.value_b_ == 1 && cur_oi + 1 < layout.size())
-            new_oi = cur_oi + 1;
+        const uint32_t new_oi = window_stack.outputBeside(cur_oi, msg.value_b_ < 0 ? -1 : 1);
 
         if (new_oi != cur_oi) {
             window_stack.moveWindowToOutput(focused_surface, new_oi);

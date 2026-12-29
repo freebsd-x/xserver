@@ -286,31 +286,54 @@ public:
         }
         const std::vector<OutputInfo> before = std::exchange(outputs_, std::move(outputs));
         // Recompute logical dims using scale
-        // (and where each begins: a scaled screen is narrower, the next one is right beside it)
-        float x = 0.0f;
         for (auto& o : outputs_) {
             o.width_  = o.phys_width_  / o.scale_;
             o.height_ = o.phys_height_ / o.scale_;
-            o.x_offset_ = x;
-            x += o.width_;
         }
-        screen_w_ = outputs_[0].width_;
-        screen_h_ = outputs_[0].height_;
-        if (outputs_.size() < before.size()) bringBack(before);
+        placeOutputs();
+        followOutputs(before);
         sendAway();
         updateLayout();
+    }
+
+    // The output this x is on.
+    [[nodiscard]] uint32_t outputForX(float x) const noexcept {
+        for (uint32_t i = 0; i < outputs_.size(); ++i) {
+            if (x >= outputs_[i].x_offset_ &&
+                x <  outputs_[i].x_offset_ + outputs_[i].width_)
+                return i;
+        }
+        // Beyond an edge: the outermost there, whichever number it has.
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < outputs_.size(); ++i) {
+            const bool lefter = outputs_[i].x_offset_ < outputs_[best].x_offset_;
+            if (x < 0.0f || x < outputs_[best].x_offset_ ? lefter : !lefter) best = i;
+        }
+        return best;
+    }
+
+    // Which side of the first screen the second is on, from the next setOutputLayout.
+    void setSecondLeft(bool left) noexcept { second_left_ = left; }
+    // The output next to this one on that side (-1 left, 1 right), or this one.
+    [[nodiscard]] uint32_t outputBeside(uint32_t idx, int side) const noexcept {
+        if (idx >= outputs_.size()) return idx;
+        uint32_t best = idx;
+        for (uint32_t i = 0; i < outputs_.size(); ++i) {
+            const float by = (outputs_[i].x_offset_ - outputs_[idx].x_offset_) * static_cast<float>(side);
+            if (by > 0.0f && (best == idx || by < (outputs_[best].x_offset_ - outputs_[idx].x_offset_) * static_cast<float>(side))) best = i;
+        }
+        return best;
     }
 
     // Set HiDPI scale for a specific output. Immediately recomputes logical dims.
     void setOutputScale(size_t idx, float scale) noexcept {
         if (idx >= outputs_.size() || scale <= 0.0f) return;
+        const std::vector<OutputInfo> before = outputs_;
         outputs_[idx].scale_  = scale;
         outputs_[idx].width_  = outputs_[idx].phys_width_  / scale;
         outputs_[idx].height_ = outputs_[idx].phys_height_ / scale;
-        // Recompute x_offsets (logical) for all outputs after the changed one
-        float x = 0.0f;
-        for (auto& o : outputs_) { o.x_offset_ = x; x += o.width_; }
-        if (!outputs_.empty()) { screen_w_ = outputs_[0].width_; screen_h_ = outputs_[0].height_; }
+        placeOutputs();
+        followOutputs(before);
         updateLayout();
     }
 
@@ -2022,30 +2045,44 @@ private:
     }
 
     // Returns the index of the output that contains global x coordinate.
-    [[nodiscard]] uint32_t outputForX(float x) const noexcept {
-        for (uint32_t i = 0; i < outputs_.size(); ++i) {
-            if (x >= outputs_[i].x_offset_ &&
-                x <  outputs_[i].x_offset_ + outputs_[i].width_)
-                return i;
-        }
-        // Clamp to last output if beyond the right edge
-        return outputs_.empty() ? 0u : static_cast<uint32_t>(outputs_.size() - 1u);
-    }
-
     // The windows of a monitor that's gone: onto the first screen, as far as they fit on it.
-    void bringBack(const std::vector<OutputInfo>& before) noexcept {
+    void bringBack(Window& w, const OutputInfo* was) noexcept {
+        const float from = was ? was->x_offset_ : 0.0f;
+        w.away_ = {};
+        if (was && was->monitor_ && !w.is_dragging_ && !w.is_resizing_) {
+            const auto rect = [from](const xkit::Offset& at, const xkit::Size& size) { return Window::Rect{{at.x_ - from, at.y_}, size}; };
+            w.away_ = {was->monitor_, rect(w.target_position_, w.target_size_), rect(w.restore_rect_.position_, w.restore_rect_.size_),
+                       rect(w.windowed_.position_, w.windowed_.size_), {}, w.is_maximized_, w.is_snapped_, w.is_fullscreen_};
+        }
+        fitFirst(w, from);
+        w.away_.put = {w.target_position_, w.target_size_};
+    }
+    // The screens side by side, the first one's left edge at 0 whichever side the second is on.
+    void placeOutputs() noexcept {
+        float x = 0.0f;
+        for (auto& o : outputs_) { o.x_offset_ = x; x += o.width_; }
+        if (second_left_ && outputs_.size() > 1) outputs_[1].x_offset_ = -outputs_[1].width_;
+        if (!outputs_.empty()) { screen_w_ = outputs_[0].width_; screen_h_ = outputs_[0].height_; }
+    }
+    // The outputs were `before`: each window goes with its screen, by which one that is and
+    // not by its number (the main one is the first), or comes back from one that's gone.
+    void followOutputs(const std::vector<OutputInfo>& before) noexcept {
         for (auto& ws : workspaces_)
             for (auto& w : ws.windows_) {
-                if (w.is_shell_ || w.is_subsurface_ || w.output_idx_ < outputs_.size()) continue;
-                const float from = w.output_idx_ < before.size() ? before[w.output_idx_].x_offset_ : 0.0f;
-                w.away_ = {};
-                if (w.output_idx_ < before.size() && before[w.output_idx_].monitor_ && !w.is_dragging_ && !w.is_resizing_) {
-                    const auto rect = [from](const xkit::Offset& at, const xkit::Size& size) { return Window::Rect{{at.x_ - from, at.y_}, size}; };
-                    w.away_ = {before[w.output_idx_].monitor_, rect(w.target_position_, w.target_size_), rect(w.restore_rect_.position_, w.restore_rect_.size_),
-                               rect(w.windowed_.position_, w.windowed_.size_), {}, w.is_maximized_, w.is_snapped_, w.is_fullscreen_};
+                if (w.is_shell_ || w.is_subsurface_) continue;
+                const OutputInfo* was = w.output_idx_ < before.size() ? &before[w.output_idx_] : nullptr;
+                size_t now = w.output_idx_;
+                if (was && was->monitor_) {
+                    const auto it = std::ranges::find(outputs_, was->monitor_, &OutputInfo::monitor_);
+                    if (it != outputs_.end()) now = static_cast<size_t>(it - outputs_.begin());
+                    else if (now >= outputs_.size() || outputs_[now].monitor_) now = outputs_.size();
                 }
-                fitFirst(w, from);
-                w.away_.put = {w.target_position_, w.target_size_};
+                if (now >= outputs_.size()) { bringBack(w, was); continue; }
+                const float by = outputs_[now].x_offset_ - (was ? was->x_offset_ : outputs_[now].x_offset_);
+                if (now == w.output_idx_ && by == 0.0f) continue;
+                w.output_idx_ = static_cast<uint32_t>(now);
+                w.damage_full_ = true;
+                for (float* x : {&w.position_.x_, &w.target_position_.x_, &w.restore_rect_.position_.x_, &w.windowed_.position_.x_}) *x += by;
             }
     }
     // Onto the first screen, from one that began at `from`.
@@ -2156,6 +2193,7 @@ private:
     float cursor_x_{960}, cursor_y_{540};
 
     std::vector<OutputInfo> outputs_;
+    bool second_left_{false};       // the second screen is to the left of the first
     std::unordered_map<uint64_t, float> monitor_scales_;   // of those that were here, by OutputInfo::monitor_
     std::unordered_map<uint32_t, uint32_t> pending_parents_; // child_id → parent_id before window is added
 };

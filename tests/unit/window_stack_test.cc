@@ -637,6 +637,54 @@ TEST_F(WindowStackTest, WindowsGoBackToAMonitorThatsBack) {
     EXPECT_FLOAT_EQ(2400.0f, find(4).target_size_.width_);
 }
 
+// The monitor made the main one is output 0 from then on, and one moved to the left begins
+// below 0: each window stays on the screen it's on.
+TEST_F(WindowStackTest, WindowsStayOnTheirScreenWhenTheScreensAreArranged) {
+    OutputInfo laptop{}, tv{};
+    laptop.monitor_ = 11; tv.monitor_ = 22;
+    tv.phys_width_ = 2560; tv.phys_height_ = 1440;
+    stack_.setOutputLayout({laptop, tv});
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addWindow(2, VK_NULL_HANDLE, 800.0f, 600.0f);
+    const auto find = [&](uint32_t id) -> Window& {
+        for (auto& w : stack_.getWindowsMutable()) if (w.surface_id_ == id) return w;
+        throw std::out_of_range("no such window");
+    };
+    find(1).target_position_ = find(1).position_ = {100.0f, 200.0f};
+    find(2).target_position_ = find(2).position_ = {1920.0f + 300.0f, 200.0f};
+    find(2).output_idx_ = 1;
+    const auto on = [&](uint32_t id, uint32_t output, float x) {
+        EXPECT_EQ(output, find(id).output_idx_) << id;
+        EXPECT_FLOAT_EQ(x, find(id).target_position_.x_) << id;
+        EXPECT_FLOAT_EQ(x, find(id).position_.x_) << id << ": it doesn't glide there";
+        EXPECT_EQ(output, stack_.outputForX(x)) << id;
+    };
+    stack_.setSecondLeft(true);                         // the monitor on the left
+    stack_.setOutputLayout({laptop, tv});
+    on(1, 0, 100.0f);
+    on(2, 1, -2560.0f + 300.0f);
+    EXPECT_EQ(1u, stack_.outputBeside(0, -1));
+    EXPECT_EQ(0u, stack_.outputBeside(0, 1));
+    EXPECT_EQ(0u, stack_.outputBeside(1, 1));
+    EXPECT_EQ(1u, stack_.outputForX(-9000.0f));
+    EXPECT_EQ(0u, stack_.outputForX(9000.0f));
+    EXPECT_EQ(std::make_pair(-2560.0f, 1439.0f), stack_.keepPointer(-9000, 9000));
+    stack_.setOutputLayout({tv, laptop});               // and the main one: the laptop is left of it
+    on(1, 1, -1920.0f + 100.0f);
+    on(2, 0, 300.0f);
+    stack_.setSecondLeft(false);
+    stack_.setOutputLayout({tv, laptop});
+    on(1, 1, 2560.0f + 100.0f);
+    on(2, 0, 300.0f);
+    EXPECT_EQ(1u, stack_.outputForX(9000.0f));
+    EXPECT_EQ(0u, stack_.outputForX(-9000.0f));
+    stack_.setOutputLayout({laptop, tv});
+    on(1, 0, 100.0f);
+    on(2, 1, 1920.0f + 300.0f);
+    stack_.setOutputScale(0, 1.5f);                     // 1280 wide now: the monitor begins there
+    on(2, 1, 1280.0f + 300.0f);
+}
+
 TEST_F(WindowStackTest, EachMonitorKeepsItsScale) {
     OutputInfo a{}, b{}, c{};
     a.monitor_ = 11; b.monitor_ = 22; c.monitor_ = 33;
