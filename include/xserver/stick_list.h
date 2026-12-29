@@ -83,6 +83,24 @@ inline std::string nameOn(std::string_view conftxt, std::string_view dev) {
     return name;
 }
 
+// How big a disk or partition is, in bytes; 0 where GEOM doesn't list it.
+inline uint64_t sizeOn(std::string_view conftxt, std::string_view dev) {
+    uint64_t bytes = 0;
+    usb::detail::forEachLine(conftxt, [&](std::string_view s) {
+        std::string_view w[4];                                     // rank, class, name, bytes
+        for (auto& x : w) {
+            const size_t end = std::min(s.find(' '), s.size());
+            x = s.substr(0, end);
+            s.remove_prefix(std::min(end + 1, s.size()));
+        }
+        if (bytes || w[2] != dev || (w[1] != "PART" && w[1] != "DISK") || w[3].empty() || w[3].size() > 19) return;
+        uint64_t n = 0;
+        for (char c : w[3]) { if (c < '0' || c > '9') return; n = n * 10 + static_cast<uint64_t>(c - '0'); }
+        bytes = n;
+    });
+    return bytes;
+}
+
 // What can be opened on each stick and card; not the system's own disks.
 inline std::vector<Volume> volumes(std::string_view conftxt, bool usb_disks) {
     struct Line { int rank = 0; std::string cls, name, type; uint64_t bytes = 0; };

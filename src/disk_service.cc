@@ -124,15 +124,19 @@ std::vector<DiskInfo> DiskService::enumerateDisks() noexcept {
     return disks;
 }
 
-// What the file system on a partition is called: GEOM knows most, and an XTFS volume's is
-// where root left it (disk.name).
-static std::string nameOn(const std::string& dev) {
+static std::string geomList() {
     size_t len = 0;
     if (::sysctlbyname("kern.geom.conftxt", nullptr, &len, nullptr, 0) != 0) return {};
     std::string conf(len + 4096, '\0');
     len = conf.size();
     if (::sysctlbyname("kern.geom.conftxt", conf.data(), &len, nullptr, 0) != 0) return {};
     conf.resize(::strnlen(conf.data(), len));
+    return conf;
+}
+// What the file system on a partition is called: GEOM knows most, and an XTFS volume's is
+// where root left it (disk.name).
+static std::string nameOn(const std::string& dev) {
+    const std::string conf = geomList();
     std::string name = xserver::sticks::nameOn(conf, dev);
     if (name.empty()) {
         std::ifstream f(std::string(xserver::diskops::kNamesFolder) + "/" + dev);
@@ -192,6 +196,7 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
         }
     }
 
+    const std::string conf = geomList();
     // gpart show -p: full provider names (bounded so it can't hang the loop)
     std::istringstream gss(xserver::runCapped({"gpart", "show", "-p", disk}));
     std::string line;
@@ -206,9 +211,9 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
         // Partition: "         40     409600  ada0p1  efi  (200M)"
         std::istringstream iss(line);
         uint64_t start_sec, size_sec;
-        std::string name, type, human;
+        std::string name, type;
         if (!(iss >> start_sec >> size_sec >> name >> type)) continue;
-        iss >> human; // "(200M)" — optional
+        if (name == "-") continue;                                // ("- free -": nothing there yet)
 
         // Skip the disk itself (no 'p' in name means it's the disk header entry)
         if (name == disk) continue;
@@ -217,7 +222,9 @@ std::vector<PartitionInfo> DiskService::listPartitions(const std::string& disk) 
         std::strncpy(pi.disk_, disk.c_str(),  sizeof(pi.disk_) - 1);
         std::strncpy(pi.name_, name.c_str(),  sizeof(pi.name_) - 1);
         std::strncpy(pi.fs_type_, type.c_str(), sizeof(pi.fs_type_) - 1);
-        pi.size_bytes_ = human.empty() ? size_sec * 512 : parseHumanSize(human);
+        // (Not the "(200M)" at the line's end: it's rounded, and "[active]" may stand before it.)
+        pi.size_bytes_ = xserver::sticks::sizeOn(conf, name);
+        if (pi.size_bytes_ == 0) pi.size_bytes_ = size_sec * 512;
 
         // Check mount
         auto it = mounts.find(name);

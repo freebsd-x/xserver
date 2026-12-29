@@ -31,6 +31,18 @@ TEST(StickList, TheNameOfWhatIsOnAPartition) {
 
 }  // namespace
 
+TEST(StickList, HowBigAPartitionIs) {
+    const char* all = "0 DISK da0 15518924800 512 hd 255 sc 63\n"
+                      "1 PART da0s1 15517876224 512 i 1 o 1048576 ty fat32lba xs MBR xt 12\n"
+                      "2 LABEL msdosfs/STICK 15517876224 512 i 0 o 0\n";
+    EXPECT_EQ(15517876224u, sizeOn(all, "da0s1"));
+    EXPECT_EQ(15518924800u, sizeOn(all, "da0"));
+    EXPECT_EQ(0u, sizeOn(all, "da0s2"));
+    EXPECT_EQ(0u, sizeOn(all, "msdosfs/STICK"));
+    EXPECT_EQ(0u, sizeOn("1 PART da0s1 lots\n1 PART da0s1\n", "da0s1"));
+    EXPECT_EQ(0u, sizeOn("", "da0s1"));
+}
+
 TEST(StickList, TheComputersOwnDisksArent) {
     EXPECT_TRUE(with("").empty());
     EXPECT_EQ("", nameOn("", "da0"));
