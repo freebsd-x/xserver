@@ -14,6 +14,7 @@
 #include "../drivers/intel/xi_vbt.h"
 #include "xi_sim.h"
 #include "xserver/drm_device.h"
+#include "xserver/edid_name.h"
 #include "xserver/lid_state.h"
 #include "xserver/seat_manager.h"
 
@@ -73,6 +74,33 @@ std::vector<uint8_t> monitor() {
     for (uint8_t b : e) sum = static_cast<uint8_t>(sum + b);
     e[127] = static_cast<uint8_t>(-sum);
     return e;
+}
+
+// The same with a television's extension block (CEA-861), and named so.
+std::vector<uint8_t> withExtension(std::vector<uint8_t> e, const char* name) {
+    e.resize(256);
+    std::memset(&e[95], ' ', 13);
+    std::memcpy(&e[95], name, std::strlen(name));
+    e[95 + std::strlen(name)] = 0x0a;
+    e[126] = 1;
+    e[128] = 0x02, e[129] = 3, e[130] = 4;
+    for (const int block : {0, 128}) {
+        uint8_t sum = 0;
+        for (int i = block; i < block + 127; ++i) sum = static_cast<uint8_t>(sum + e[i]);
+        e[block + 127] = static_cast<uint8_t>(-sum);
+    }
+    return e;
+}
+
+TEST(Television, ToldByItsNameAndItsExtension) {
+    EXPECT_TRUE(isTelevision(withExtension(monitor(), "LG TV SSCR2")));
+    EXPECT_TRUE(isTelevision(withExtension(monitor(), "LG TV")));
+    EXPECT_TRUE(isTelevision(withExtension(monitor(), "Philips FTV")));
+    EXPECT_TRUE(isTelevision(withExtension(monitor(), "SAMSUNG")));
+    EXPECT_FALSE(isTelevision(withExtension(monitor(), "DELL U2720Q")));
+    EXPECT_FALSE(isTelevision(withExtension(monitor(), "TVLOGIC 24")));   // (a word that starts with TV)
+    EXPECT_FALSE(isTelevision(withExtension(monitor(), "SAMSUNG C27")));
+    EXPECT_FALSE(isTelevision(monitor()));                                  // "Test TV", but no extension
 }
 
 class TwoMonitors : public ::testing::Test {
@@ -224,6 +252,36 @@ TEST_F(TwoMonitors, TheMonitorPulledOutWithTheLidShut) {
     EXPECT_TRUE(show(0, 0x777777));
     EXPECT_EQ(0x777777u, sim_pixel(5, 5));
     EXPECT_FALSE(sim_two_lit());
+}
+
+// The screen gone dark: a monitor is switched off, a television kept on, black
+// (switched off, many switch themselves off and only their remote wakes them).
+TEST_F(TwoMonitors, ATelevisionIsKeptOnWhenTheScreenGoesDark) {
+    tv = withExtension(tv, "LG TV");
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_TRUE(drm->isTelevision(drm->outputs()[1].connector_id));
+    EXPECT_FALSE(drm->isTelevision(drm->outputs()[0].connector_id));
+    EXPECT_TRUE(show(1, 0));
+    EXPECT_TRUE(drm->setDpms(false));
+    EXPECT_TRUE(sim_two_lit());
+    EXPECT_EQ(0u, sim_two_pixel(5, 5));
+    EXPECT_TRUE(drm->setDpms(true));
+    EXPECT_TRUE(show(1, 0x333333));
+    EXPECT_EQ(0x333333u, sim_two_pixel(5, 5));
+}
+
+TEST_F(TwoMonitors, AMonitorIsSwitchedOffWhenTheScreenGoesDark) {
+    tv = withExtension(tv, "DELL U2720Q");
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_FALSE(drm->isTelevision(drm->outputs()[1].connector_id));
+    EXPECT_TRUE(drm->setDpms(false));
+    EXPECT_FALSE(sim_two_lit());
+    EXPECT_TRUE(drm->setDpms(true));
+    EXPECT_TRUE(sim_two_lit());
 }
 
 TEST(Lid, OnlyTheLaptopsScreenIsDarkWithAMonitor) {

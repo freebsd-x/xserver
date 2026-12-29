@@ -21,4 +21,19 @@ namespace fbx::xserver {
     return {};
 }
 
+// A television, not a computer monitor: many switch themselves off a while after
+// the picture stops, and then only their own remote brings them back (nothing
+// here can: no CEC). So when the screen goes dark one is shown black, not
+// switched off. Told by its name ("LG TV", "SONY TV", "Philips FTV", "SAMSUNG"),
+// and only one with a television's extension block (CEA-861) counts.
+[[nodiscard]] inline bool isTelevision(std::span<const uint8_t> edid) {
+    if (edid.size() < 256 || edid[126] == 0 || edid[128] != 0x02) return false;
+    const std::string name = edidName(edid);
+    for (size_t at = 0; (at = name.find("TV", at)) != std::string::npos; at += 2)
+        if (at + 2 == name.size() || name[at + 2] == ' ') return true;   // (a word that ends in TV)
+    for (const char* brand : {"SAMSUNG", "SONY", "HISENSE", "TCL", "VIZIO", "PANASONIC", "TOSHIBA-TV"})
+        if (name == brand) return true;
+    return false;
+}
+
 }  // namespace fbx::xserver

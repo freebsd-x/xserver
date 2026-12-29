@@ -195,7 +195,8 @@ public:
     // property, which the kernel turns into the CRTC off/on keeping the planes as they
     // were, so what was last shown comes back with them. No flips while off (they'd
     // fail): the caller stops drawing first. True if every connector took it.
-    bool setDpms(bool on) noexcept;
+    bool setDpms(bool on) noexcept;   // (off: not a television's, which stays on, black)
+    [[nodiscard]] bool isTelevision(uint32_t connector_id) const noexcept;
 
     [[nodiscard]] const std::vector<DrmObject>& connectors() const noexcept { return connectors_; }
     [[nodiscard]] const std::vector<DrmObject>& crtcs() const noexcept { return crtcs_; }

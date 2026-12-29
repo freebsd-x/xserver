@@ -1136,8 +1136,21 @@ bool DrmDevice::setConnectorDpms(uint32_t connector_id, bool on) noexcept {
 
 bool DrmDevice::setDpms(bool on) noexcept {
     bool all = true;
-    for (const auto& out : outputs_) all = setConnectorDpms(out.connector_id, on) && all;
+    for (const auto& out : outputs_) {
+        // A television keeps its (black) picture: switched off, it may switch
+        // itself off for good (edid_name.h).
+        if (!on && isTelevision(out.connector_id)) {
+            std::cout << "[xserver] connector " << out.connector_id << " is a television: kept on, black\n";
+            continue;
+        }
+        all = setConnectorDpms(out.connector_id, on) && all;
+    }
     return all;
+}
+
+bool DrmDevice::isTelevision(uint32_t connector_id) const noexcept {
+    const auto c = std::ranges::find_if(connectors_, [&](const DrmObject& o) { return o.id_ == connector_id; });
+    return c != connectors_.end() && fbx::xserver::isTelevision(edidOf(fd_.get(), *c));
 }
 
 std::optional<DrmDevice::CursorPicture> DrmDevice::cursorPicture() const noexcept {
