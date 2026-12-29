@@ -138,6 +138,9 @@ public:
     // isVrrCapable() returns true when the CRTC exposes the VRR_ENABLED property.
     // setVrrEnabled() issues a non-modeset atomic commit to toggle VRR.
     [[nodiscard]] bool isVrrCapable(size_t output_idx) const noexcept;
+    // Which monitor it is: the same for one plugged in again, by its own description; its
+    // socket's, if it gives none. Never 0.
+    [[nodiscard]] uint64_t monitorKey(size_t output_idx) const noexcept;
     [[nodiscard]] std::expected<void, std::error_code> setVrrEnabled(size_t output_idx, bool enable) noexcept;
 
     // Refresh rate (com.freebsdx.RefreshRate). refreshRates: those this output offers

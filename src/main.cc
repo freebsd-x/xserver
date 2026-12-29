@@ -1319,6 +1319,7 @@ int main(int argc, char** argv) {
                 float ph = static_cast<float>(out.mode.height_);
                 float sc = 1.0f; // default; Settings app can override via SetOutputScale
                 OutputInfo oi{};
+                oi.monitor_     = drm_ptr->monitorKey(layout.size());
                 oi.phys_width_  = pw;
                 oi.phys_height_ = ph;
                 oi.scale_       = sc;
@@ -1487,6 +1488,7 @@ int main(int argc, char** argv) {
                         float pw = static_cast<float>(out.mode.width_);
                         float ph = static_cast<float>(out.mode.height_);
                         OutputInfo oi{};
+                        oi.monitor_     = drm_ptr->monitorKey(layout.size());
                         oi.phys_width_  = pw;
                         oi.phys_height_ = ph;
                         oi.scale_       = 1.0f; // preserved by setOutputLayout if already set

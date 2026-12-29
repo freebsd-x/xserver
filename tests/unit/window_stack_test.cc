@@ -592,6 +592,66 @@ TEST_F(WindowStackTest, WindowsOfAMonitorThatGoesComeBack) {
     }
 }
 
+// Plugged in again (or its socket's wire just let go for a moment, as televisions' do when
+// their input is changed): its windows are where they were.
+TEST_F(WindowStackTest, WindowsGoBackToAMonitorThatsBack) {
+    OutputInfo a{}, b{}, other{};
+    a.monitor_ = 11; b.monitor_ = 22; other.monitor_ = 33;
+    b.phys_width_ = other.phys_width_ = 2560; b.phys_height_ = other.phys_height_ = 1440;
+    stack_.setOutputLayout({a, b});
+    for (uint32_t id : {1u, 2u, 3u, 4u, 5u}) {
+        stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+        stack_.setResizes(id);
+    }
+    for (auto& w : stack_.getWindowsMutable()) {
+        w.target_position_ = w.position_ = {100.0f, 200.0f};
+        if (w.surface_id_ == 1) continue;            // the first screen's own
+        w.output_idx_ = 1;
+        w.target_position_ = w.position_ = {1920.0f + 1700.0f, 700.0f};
+        if (w.surface_id_ == 3) {
+            w.is_maximized_ = true;
+            w.restore_rect_ = {{1920.0f + 50.0f, 60.0f}, {800.0f, 600.0f}};
+        }
+        if (w.surface_id_ == 4) w.target_size_ = {2400.0f, 1300.0f};
+    }
+    const auto find = [&](uint32_t id) -> Window& {
+        for (auto& w : stack_.getWindowsMutable()) if (w.surface_id_ == id) return w;
+        throw std::out_of_range("no such window");
+    };
+    stack_.setOutputLayout({a});
+    EXPECT_FLOAT_EQ(1920.0f, find(4).target_size_.width_);
+    find(5).target_position_.x_ += 40.0f;           // moved by its user meanwhile: it stays
+    stack_.setOutputLayout({a, other});             // another monitor: nothing goes there
+    for (uint32_t id : {1u, 2u, 3u, 4u, 5u}) EXPECT_EQ(0u, find(id).output_idx_) << id;
+    stack_.setOutputLayout({a});
+    stack_.setOutputLayout({a, b});
+    EXPECT_EQ(0u, find(1).output_idx_);
+    EXPECT_EQ(0u, find(5).output_idx_);
+    EXPECT_EQ(1u, find(2).output_idx_);
+    EXPECT_FLOAT_EQ(1920.0f + 1700.0f, find(2).target_position_.x_);
+    EXPECT_FLOAT_EQ(700.0f, find(2).target_position_.y_);
+    EXPECT_EQ(1u, find(3).output_idx_);
+    EXPECT_FLOAT_EQ(1920.0f, find(3).target_position_.x_);
+    EXPECT_FLOAT_EQ(2560.0f, find(3).target_size_.width_);
+    EXPECT_FLOAT_EQ(1920.0f + 50.0f, find(3).restore_rect_.position_.x_);
+    EXPECT_FLOAT_EQ(2400.0f, find(4).target_size_.width_);
+}
+
+TEST_F(WindowStackTest, EachMonitorKeepsItsScale) {
+    OutputInfo a{}, b{}, c{};
+    a.monitor_ = 11; b.monitor_ = 22; c.monitor_ = 33;
+    stack_.setOutputLayout({a, b});
+    stack_.setOutputScale(0, 1.25f);
+    stack_.setOutputScale(1, 2.0f);
+    stack_.setOutputLayout({b});                    // the lid shut: the monitor is the first now
+    EXPECT_FLOAT_EQ(2.0f, stack_.getOutputScale(0));
+    stack_.setOutputLayout({a, c});                 // a new one starts at its own size
+    EXPECT_FLOAT_EQ(1.25f, stack_.getOutputScale(0));
+    EXPECT_FLOAT_EQ(1.0f, stack_.getOutputScale(1));
+    stack_.setOutputLayout({a, b});
+    EXPECT_FLOAT_EQ(2.0f, stack_.getOutputScale(1));
+}
+
 TEST_F(WindowStackTest, ANewScaleIsToldToTheWindowsThatDrawAtIt) {
     OutputInfo oi{};   // 1920×1080
     stack_.setOutputLayout({oi});
@@ -1571,4 +1631,14 @@ TEST(FlipWait, OnePulledOutIsForgotten) {
     EXPECT_EQ(nullptr, w.flag(fbx::xserver::FlipWait::kMost));
     w.sent(fbx::xserver::FlipWait::kMost);   // (nothing to keep it in: never waited for)
     EXPECT_FALSE(w.any());
+}
+
+TEST_F(WindowStackTest, ThePointerGoesOnToTheMonitorButNotWhileLocked) {
+    OutputInfo a{}, b{};
+    b.phys_width_ = 2560; b.phys_height_ = 1440;
+    stack_.setOutputLayout({a, b});
+    EXPECT_EQ(std::make_pair(2500.0f, 1400.0f), stack_.keepPointer(2500, 1400));
+    EXPECT_EQ(std::make_pair(1919.0f, 1079.0f), stack_.keepPointer(2500, 1400, true));
+    stack_.setOutputScale(0, 1.25f);   // the laptop's 1536 wide: the monitor begins there
+    EXPECT_EQ(std::make_pair(1600.0f, 1300.0f), stack_.keepPointer(1600, 1300));
 }

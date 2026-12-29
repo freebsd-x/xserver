@@ -912,6 +912,22 @@ void DrmDevice::showCursor(size_t output_idx) noexcept {
 
 // ─────────────────────────── VRR / Adaptive Sync ─────────────────────────────
 
+uint64_t DrmDevice::monitorKey(size_t output_idx) const noexcept {
+    if (output_idx >= outputs_.size()) return 1;
+    const uint32_t id = outputs_[output_idx].connector_id;
+    uint64_t key = 0;
+    for (const DrmObject& c : connectors_) {
+        const auto edid = c.id_ == id ? c.props_.find("EDID") : c.props_.end();
+        if (edid == c.props_.end() || edid->second.value_ == 0) continue;
+        drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(fd_.get(), static_cast<uint32_t>(edid->second.value_));
+        if (!blob) continue;
+        key = 14695981039346656037ull;                       // FNV-1a
+        for (uint32_t i = 0; i < blob->length; ++i) key = (key ^ static_cast<const uint8_t*>(blob->data)[i]) * 1099511628211ull;
+        drmModeFreePropertyBlob(blob);
+    }
+    return key ? key : (uint64_t{1} << 63 | id);
+}
+
 bool DrmDevice::isVrrCapable(size_t output_idx) const noexcept {
     if (output_idx >= outputs_.size()) return false;
     const Output& out = outputs_[output_idx];

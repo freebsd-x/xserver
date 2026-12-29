@@ -42,6 +42,7 @@ struct OutputInfo {
     bool     hdr_capable_{false};       // hardware supports HDR_OUTPUT_METADATA connector property
     bool     hdr_enabled_{false};       // HDR is currently active on this output
     uint32_t hdr_max_luminance_{0};     // peak luminance in nits (0 = not configured)
+    uint64_t monitor_{0};               // which monitor it is (DrmDevice::monitorKey); 0: not known
 };
 
 // How tall the title bar we draw above a window's content is.
@@ -136,6 +137,14 @@ struct Window {
     } restore_rect_;
 
     uint32_t output_idx_{0};  // which physical output this window lives on
+    // Where it was on a monitor that was pulled out, from that monitor's left; and where it
+    // was put instead: still there, it goes back when that monitor is plugged in again.
+    struct Rect { xkit::Offset at{0, 0}; xkit::Size size{0, 0}; };
+    struct {
+        uint64_t monitor{0};      // 0: none
+        Rect was, restore, windowed, put;
+        bool maximized{false}, snapped{false}, fullscreen{false};
+    } away_;
     std::string title_{""};   // window title bar text (UTF-8)
     std::string app_{};       // the installed app it belongs to, for its place (""  = none)
     uint32_t born_{0};        // new when it's added, only (assistant_look.h)
@@ -266,8 +275,13 @@ public:
     void setOutputLayout(std::vector<OutputInfo> outputs) noexcept {
         if (outputs.empty()) return;
         // Preserve any scale values already configured for each output
-        for (size_t i = 0; i < outputs.size() && i < outputs_.size(); ++i) {
-            if (outputs_[i].scale_ != 1.0f)
+        // (another monitor on that socket: what that one had, or none)
+        for (const auto& o : outputs_)
+            if (o.monitor_) monitor_scales_[o.monitor_] = o.scale_;
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            const auto known = monitor_scales_.find(outputs[i].monitor_);
+            if (outputs[i].monitor_ && known != monitor_scales_.end()) outputs[i].scale_ = known->second;
+            else if (i < outputs_.size() && outputs_[i].scale_ != 1.0f && (!outputs[i].monitor_ || !outputs_[i].monitor_))
                 outputs[i].scale_ = outputs_[i].scale_;
         }
         const std::vector<OutputInfo> before = std::exchange(outputs_, std::move(outputs));
@@ -283,6 +297,7 @@ public:
         screen_w_ = outputs_[0].width_;
         screen_h_ = outputs_[0].height_;
         if (outputs_.size() < before.size()) bringBack(before);
+        sendAway();
         updateLayout();
     }
 
@@ -299,6 +314,16 @@ public:
         updateLayout();
     }
 
+    // The pointer at (x, y), kept on the screens; on the first only (the lock and sign-in
+    // screens are there).
+    [[nodiscard]] std::pair<float, float> keepPointer(float x, float y, bool first_only = false) const noexcept {
+        std::vector<layout::ScreenSpan> spans;
+        for (const auto& o : outputs_) {
+            spans.push_back({o.x_offset_, o.width_, o.height_});
+            if (first_only) break;
+        }
+        return layout::keepOnScreens(spans, x, y);
+    }
     [[nodiscard]] float outputLeft(size_t idx) const noexcept { return idx < outputs_.size() ? outputs_[idx].x_offset_ : 0.0f; }
     [[nodiscard]] float getOutputScale(size_t idx) const noexcept {
         return (idx < outputs_.size()) ? outputs_[idx].scale_ : 1.0f;
@@ -2013,20 +2038,62 @@ private:
             for (auto& w : ws.windows_) {
                 if (w.is_shell_ || w.is_subsurface_ || w.output_idx_ < outputs_.size()) continue;
                 const float from = w.output_idx_ < before.size() ? before[w.output_idx_].x_offset_ : 0.0f;
-                w.output_idx_ = 0;
+                w.away_ = {};
+                if (w.output_idx_ < before.size() && before[w.output_idx_].monitor_ && !w.is_dragging_ && !w.is_resizing_) {
+                    const auto rect = [from](const xkit::Offset& at, const xkit::Size& size) { return Window::Rect{{at.x_ - from, at.y_}, size}; };
+                    w.away_ = {before[w.output_idx_].monitor_, rect(w.target_position_, w.target_size_), rect(w.restore_rect_.position_, w.restore_rect_.size_),
+                               rect(w.windowed_.position_, w.windowed_.size_), {}, w.is_maximized_, w.is_snapped_, w.is_fullscreen_};
+                }
+                fitFirst(w, from);
+                w.away_.put = {w.target_position_, w.target_size_};
+            }
+    }
+    // Onto the first screen, from one that began at `from`.
+    void fitFirst(Window& w, float from) noexcept {
+        w.output_idx_ = 0;
+        w.damage_full_ = true;
+        for (float* x : {&w.position_.x_, &w.target_position_.x_, &w.restore_rect_.position_.x_, &w.windowed_.position_.x_}) *x -= from;
+        if (w.is_maximized_) {
+            const snap::Frame f = snapFrame(snap::To::Whole, 0);
+            w.placeFrame(f.x, f.y, f.w, f.h);
+            return;
+        }
+        if (w.is_fullscreen_) { cover(w); return; }
+        const float bar = w.barAbove();
+        if (w.resizes_)
+            w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, std::max(200.0f, screen_h_ - bar))};
+        w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
+                              std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
+    }
+    // Windows of a monitor that's back go back to it, unless they were moved since, sized or
+    // closed: as they were there, if it still has the room.
+    void sendAway() noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (!w.away_.monitor) continue;
+                const auto to = std::ranges::find(outputs_, w.away_.monitor, &OutputInfo::monitor_);
+                if (to == outputs_.end()) continue;
+                const auto a = std::exchange(w.away_, {});
+                const auto same = [](float x, float y) { return std::fabs(x - y) < 1.0f; };
+                if (w.output_idx_ != 0 || w.is_dragging_ || w.is_resizing_ || w.is_maximized_ != a.maximized || w.is_fullscreen_ != a.fullscreen ||
+                    !same(w.target_position_.x_, a.put.at.x_) || !same(w.target_position_.y_, a.put.at.y_) ||
+                    !same(w.target_size_.width_, a.put.size.width_) || !same(w.target_size_.height_, a.put.size.height_)) continue;
+                const float left = to->x_offset_;
+                w.output_idx_ = static_cast<uint32_t>(to - outputs_.begin());
                 w.damage_full_ = true;
-                for (float* x : {&w.position_.x_, &w.target_position_.x_, &w.restore_rect_.position_.x_, &w.windowed_.position_.x_}) *x -= from;
+                w.is_snapped_ = a.snapped;
+                w.restore_rect_ = {{a.restore.at.x_ + left, a.restore.at.y_}, a.restore.size};
+                w.windowed_ = {{a.windowed.at.x_ + left, a.windowed.at.y_}, a.windowed.size};
+                if (w.is_fullscreen_) { cover(w); continue; }
                 if (w.is_maximized_) {
-                    const snap::Frame f = snapFrame(snap::To::Whole, 0);
+                    const snap::Frame f = snapFrame(snap::To::Whole, w.output_idx_);
                     w.placeFrame(f.x, f.y, f.w, f.h);
                     continue;
                 }
-                if (w.is_fullscreen_) { cover(w); continue; }
                 const float bar = w.barAbove();
-                if (w.resizes_)
-                    w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, std::max(200.0f, screen_h_ - bar))};
-                w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
-                                      std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
+                if (w.resizes_) w.target_size_ = {std::min(a.was.size.width_, to->width_), std::min(a.was.size.height_, to->height_ - bar)};
+                w.target_position_ = {left + std::clamp(a.was.at.x_, 0.0f, std::max(0.0f, to->width_ - w.target_size_.width_)),
+                                      std::clamp(a.was.at.y_, bar, std::max(bar, to->height_ - w.target_size_.height_))};
             }
     }
 
@@ -2089,6 +2156,7 @@ private:
     float cursor_x_{960}, cursor_y_{540};
 
     std::vector<OutputInfo> outputs_;
+    std::unordered_map<uint64_t, float> monitor_scales_;   // of those that were here, by OutputInfo::monitor_
     std::unordered_map<uint32_t, uint32_t> pending_parents_; // child_id → parent_id before window is added
 };
 

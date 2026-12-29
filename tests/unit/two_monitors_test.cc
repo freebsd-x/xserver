@@ -157,6 +157,24 @@ TEST_F(TwoMonitors, PluggedInPulledOutAndInAgain) {
     EXPECT_EQ(3u, sim_two_times());
 }
 
+TEST_F(TwoMonitors, OneThatComesBackIsKnown) {
+    start();
+    const uint64_t panel = drm->monitorKey(0);
+    EXPECT_NE(0u, panel);
+    plugged(true);
+    const uint64_t first = drm->monitorKey(1);
+    EXPECT_NE(panel, first);
+    EXPECT_EQ(panel, drm->monitorKey(0));
+    plugged(false);
+    plugged(true);
+    EXPECT_EQ(first, drm->monitorKey(1));
+    plugged(false);
+    tv[12] ^= 1;                        // another of the same make: its serial number
+    tv[127] = static_cast<uint8_t>(tv[127] + (tv[12] & 1 ? -1 : 1));
+    plugged(true);
+    EXPECT_NE(first, drm->monitorKey(1));
+}
+
 TEST_F(TwoMonitors, TheLidShutWithAMonitorThere) {
     sim_set_panel_off(true);
     sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
