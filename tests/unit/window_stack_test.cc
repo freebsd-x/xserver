@@ -669,7 +669,10 @@ TEST_F(WindowStackTest, WindowsStayOnTheirScreenWhenTheScreensAreArranged) {
     EXPECT_EQ(1u, stack_.outputForX(-9000.0f));
     EXPECT_EQ(0u, stack_.outputForX(9000.0f));
     EXPECT_EQ(std::make_pair(-2560.0f, 1439.0f), stack_.keepPointer(-9000, 9000));
+    const std::vector<OutputInfo> before = stack_.outputLayout();
     stack_.setOutputLayout({tv, laptop});               // and the main one: the laptop is left of it
+    EXPECT_FLOAT_EQ(-1920.0f + 500.0f, stack_.followX(500.0f, before)) << "the pointer stays on the laptop's";
+    EXPECT_FLOAT_EQ(10.0f, stack_.followX(-2560.0f + 10.0f, before)) << "and on the monitor";
     on(1, 1, -1920.0f + 100.0f);
     on(2, 0, 300.0f);
     stack_.setSecondLeft(false);

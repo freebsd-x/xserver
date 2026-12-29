@@ -312,6 +312,16 @@ public:
         return best;
     }
 
+    // Where a point is once the outputs, which were `before`, have been arranged anew: as
+    // far from its own screen's left edge as it was.
+    [[nodiscard]] float followX(float x, const std::vector<OutputInfo>& before) const noexcept {
+        for (const auto& was : before) {
+            if (x < was.x_offset_ || x >= was.x_offset_ + was.width_ || !was.monitor_) continue;
+            const auto now = std::ranges::find(outputs_, was.monitor_, &OutputInfo::monitor_);
+            return now == outputs_.end() ? x - was.x_offset_ : x - was.x_offset_ + now->x_offset_;
+        }
+        return x;
+    }
     // Which side of the first screen the second is on, from the next setOutputLayout.
     void setSecondLeft(bool left) noexcept { second_left_ = left; }
     // The output next to this one on that side (-1 left, 1 right), or this one.

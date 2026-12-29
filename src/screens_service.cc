@@ -71,7 +71,7 @@ shared::ScreensState ScreensService::state() noexcept {
     st.monitor_main_ = g_now.monitor_main;
     st.monitor_left_ = g_now.monitor_left;
     st.lid_shut_ = lidShut();
-    st.keep_ = g_back.has_value();
+    st.keep_ = g_back ? static_cast<uint32_t>(g_back->show) + 1 : 0;
     st.laptop_scale_pct_ = savedScale(false);
     st.monitor_scale_pct_ = savedScale(true);
     if (g_hw.size) {

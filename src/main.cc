@@ -509,6 +509,16 @@ static void switchUserTick() {
 static std::unique_ptr<XsessiondDeviceManager> g_test_seat;
 static std::vector<SeatDevice> g_test_seat_devices;
 
+// The desktop's screens from now on, the windows and the pointer each staying on its own.
+static void putScreens(const std::vector<OutputInfo>& layout, bool second_left) {
+    const std::vector<OutputInfo> before = window_stack.outputLayout();
+    window_stack.setSecondLeft(second_left);
+    window_stack.setOutputLayout(layout);
+    std::tie(cursor_x, cursor_y) = window_stack.keepPointer(window_stack.followX(cursor_x, before), cursor_y);
+    DisplayService::setOutputs(window_stack.outputLayout());
+    DisplayService::BroadcastOutputChanged();
+}
+
 static screens::Use g_screens;   // how the laptop's screen and a monitor are used now
 
 // Headless, a laptop's screen, and a monitor and a lid that are only told of: in the file
@@ -565,10 +575,7 @@ static void startTestScreens(VulkanCompositor& comp, EventLoop& loop, uint32_t w
             c->trimOutputs(layout.size());
             c->damageAll();
             if (use.same && layout.size() > 1) layout.resize(1);
-            window_stack.setSecondLeft(use.second_left);
-            window_stack.setOutputLayout(layout);
-            DisplayService::setOutputs(window_stack.outputLayout());
-            DisplayService::BroadcastOutputChanged();
+            putScreens(layout, use.second_left);
             g_redraw_asked = true;
             return true;
         },
@@ -1589,10 +1596,7 @@ int main(int argc, char** argv) {
 
                     // (The same on both: one screen to the desktop, shown twice.)
                     if (g_screens.same && layout.size() > 1) layout.resize(1);
-                    window_stack.setSecondLeft(g_screens.second_left);
-                    window_stack.setOutputLayout(layout);
-                    DisplayService::setOutputs(window_stack.outputLayout());
-                    DisplayService::BroadcastOutputChanged();
+                    putScreens(layout, g_screens.second_left);
                 }
 
                 // Re-upload cursor image — new CRTCs need it after modeset.

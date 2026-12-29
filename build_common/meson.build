@@ -275,7 +275,7 @@ xbus_service_srcs = files(
   '../src/pointer_service.cc',
   '../src/color_filter_service.cc',
   '../src/touchpad_service.cc',
-  '../src/display_scale_service.cc',
+  '../src/screens_service.cc',
   '../src/system_sounds_service.cc',
   '../src/privacy_service.cc',
   '../src/focus_mode_service.cc',
