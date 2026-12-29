@@ -148,7 +148,7 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             const PowerProfileState st = getState();
             std::memset(resp.payload_, 0, sizeof(resp.payload_));
             std::memcpy(resp.payload_, &st, sizeof(st));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         });
         return true;
     }

@@ -874,7 +874,7 @@ int main(int argc, char** argv) {
                         .width_      = static_cast<uint32_t>(size->width_),
                         .height_     = static_cast<uint32_t>(size->height_)
                     };
-                    (void)g_surface_clients[new_id]->sendMessage({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
+                    (void)g_surface_clients[new_id]->sendSurely({reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg)});
                     tellSeen(new_id, false);
                     RebuildAndBroadcastWindowList(&window_stack);
                 }

@@ -854,7 +854,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             std::cerr << (captured ? "[XBusDispatcher] xscreenshot: captured " : "[XBusDispatcher] xscreenshot: refused: ") + std::string(resp.path_) + "\n";
             shared::XBusMessage reply = asked;
             std::memcpy(reply.payload_, &resp, sizeof(resp));
-            (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&reply), sizeof(reply)});
         };
         if (answer != devcapture::Answer::Capture) {
             say(false, devcapture::why(answer));
