@@ -103,6 +103,8 @@ TEST(WebPolicy, UrlsABrowserMayAskFor) {
     EXPECT_TRUE(webUrlAllowed("HTTP://example.com"));
     EXPECT_TRUE(webUrlAllowed("https://example.com:8443/a?b=c#d"));
     EXPECT_TRUE(webUrlAllowed("http://example.com:80/"));
+    EXPECT_TRUE(webUrlAllowed("https://example.com/?q=" + std::string(20000, 'a')));   // (some pages' own are that long)
+    EXPECT_FALSE(webUrlAllowed("https://example.com/?q=" + std::string(fbx::xserver::fetch_policy::kWebMaxUrl, 'a')));
     EXPECT_FALSE(webUrlAllowed("file:///etc/passwd"));
     EXPECT_FALSE(webUrlAllowed("ftp://example.com/"));
     EXPECT_FALSE(webUrlAllowed("javascript:alert(1)"));

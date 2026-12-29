@@ -58,7 +58,7 @@ struct Url {
 // to anything on this machine or the local network.
 inline constexpr const char* kWebApp = "com.freebsdx.web";
 inline constexpr size_t kWebMaxBytes = 32 * kMiB;
-inline constexpr size_t kWebMaxUrl = 8192;   // real stylesheet and search addresses get long
+inline constexpr size_t kWebMaxUrl = 64 * 1024;   // (a sign-in's or an advert's can be many KB)
 inline constexpr size_t kWebMaxPost = 4 * kMiB;   // a form's whole request, address and body
 
 // A POST's content type: a form's, or a script's (fetch, XMLHttpRequest: JSON and the
