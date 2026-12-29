@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,9 @@ inline constexpr int kTooManySignedIn = 2;
 // Who has a desktop open (switching user), for the sign-in screen only; empty
 // if xsessiond won't say.
 std::vector<std::string> signedInViaXsessiond() noexcept;
+// How many other people have a desktop open (to warn before shutting down), or a negative
+// errno (-ENOSYS: one desktop at a time here). On a connection of its own: any thread may.
+int32_t othersSignedInViaXsessiond() noexcept;
 
 // Full password check for `service`: tries xsessiond (root daemon), then
 // in-process PAM (only works if the compositor runs as root, i.e. dev). The old

@@ -1249,10 +1249,14 @@ int main(int argc, char** argv) {
         g_switch_due = true;
         g_redraw_asked = true;
     });
-    SessionService::setInfo([] {
-        if (!g_own_session || !g_native_vt) return std::pair<bool, uint32_t>{false, 0};
-        const int32_t n = g_native_vt->othersSignedIn();
-        return n < 0 ? std::pair<bool, uint32_t>{false, 0} : std::pair<bool, uint32_t>{true, static_cast<uint32_t>(n)};
+    SessionService::setInfo([](SessionService::InfoDone done) {
+        if (!g_own_session || !g_native_vt) { done(false, 0); return; }
+        // (Not on the seat's connection, which is the loop's: the loop waited 0.2 to 0.4 s
+        // for the answer as the screen locked.)
+        aside([done = std::move(done)] {
+            const int32_t n = othersSignedInViaXsessiond();
+            done(n >= 0, n < 0 ? 0u : static_cast<uint32_t>(n));
+        });
     });
     SessionService::init([]() {
         if (g_own_session) {          // (xsessiond's: signing out ends this desktop)

@@ -153,6 +153,15 @@ std::vector<std::string> signedInViaXsessiond() noexcept {
     return who;
 }
 
+int32_t othersSignedInViaXsessiond() noexcept {
+    const int fd = xsessiond_connect();
+    if (fd < 0) return -ENOTCONN;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+    if (!xsessiond_send(fd, Opcode::Others, 8, {}, {})) return -EIO;
+    const int32_t r = xsessiond_recv(fd, Reply::SeatResult);
+    return r == kReplyError ? -EIO : r;
+}
+
 // ── XsessiondSession ──────────────────────────────────────────────────────────────
 
 std::unique_ptr<XsessiondSession> XsessiondSession::open(const char* user,

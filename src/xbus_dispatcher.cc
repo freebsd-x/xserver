@@ -996,12 +996,13 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             fbx::event::info("Switch user asked for");
             SessionService::switchUser();
         } else if (msg->opcode_ == static_cast<uint32_t>(shared::DesktopSessionOpcode::Info)) {
-            const auto [can, others] = SessionService::info();
-            shared::DesktopSessionInfo info{};
-            info.can_switch_ = can ? 1u : 0u;
-            info.others_ = others;
-            std::memcpy(response.payload_, &info, sizeof(info));
-            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            SessionService::info([response, client](bool can, uint32_t others) mutable {
+                shared::DesktopSessionInfo info{};
+                info.can_switch_ = can ? 1u : 0u;
+                info.others_ = others;
+                std::memcpy(response.payload_, &info, sizeof(info));
+                (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            });
         }
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.System") == 0) {

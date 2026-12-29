@@ -266,6 +266,9 @@ int main(int argc, char** argv) {
     int32_t caps = roundtrip(Opcode::Hello, Reply::Welcome, 0, nullptr);
     check("Hello advertises auth|session|device|priv|activation|vt", caps == want_caps);
 
+    // (This daemon has no desktops of its own to count.)
+    check("others signed in: asked on its own connection (-ENOSYS)", othersSignedInViaXsessiond() == -ENOSYS);
+
     // --- Single-process multiplexing: N concurrent connections ------------------
     {
         constexpr int N = 4;

@@ -25,8 +25,9 @@ public:
     static void setSwitchUser(std::function<void()> fn) noexcept { switch_cb_ = std::move(fn); }
     static void switchUser() noexcept { if (switch_cb_) switch_cb_(); }
     // Whether this desktop can switch user, and how many others are signed in.
-    static void setInfo(std::function<std::pair<bool, uint32_t>()> fn) noexcept { info_cb_ = std::move(fn); }
-    static std::pair<bool, uint32_t> info() noexcept { return info_cb_ ? info_cb_() : std::pair<bool, uint32_t>{false, 0}; }
+    using InfoDone = std::function<void(bool can_switch, uint32_t others)>;   // (called once, on any thread)
+    static void setInfo(std::function<void(InfoDone)> fn) noexcept { info_cb_ = std::move(fn); }
+    static void info(InfoDone done) noexcept { if (info_cb_) info_cb_(std::move(done)); else done(false, 0); }
     // Behind (switched away from, still running): silent, and its idle and
     // battery timers stopped; the desktop in front does those.
     static void setBehind(bool b) noexcept { behind_ = b; }
@@ -40,7 +41,7 @@ private:
 
     static std::function<void()> logout_cb_;
     static inline std::function<void()> switch_cb_;
-    static inline std::function<std::pair<bool, uint32_t>()> info_cb_;
+    static inline std::function<void(InfoDone)> info_cb_;
     static inline std::atomic<bool> behind_{false};
 };
 
