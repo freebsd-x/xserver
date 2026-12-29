@@ -1,7 +1,8 @@
 // weather_service.cc — com.freebsdx.Weather
 //
 // Fetches weather from wttr.in (free JSON API, no key) through
-// xfetch every 30 minutes.  Parses temp/condition/wind/humidity
+// xfetch every 30 minutes (sooner after a
+// time without an answer).  Parses temp/condition/wind/humidity
 // and the 3-day forecast from the JSON response.
 
 #include "xserver/aside.h"
@@ -11,7 +12,6 @@
 #include "xserver/weather_parse.h"
 #include "xserver/weather_reports.h"
 #include "xserver/safe_store.h"
-#include "shared/icons.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
@@ -37,27 +37,6 @@ std::vector<WeatherForecastDay>     WeatherService::forecast_;
 bool                                WeatherService::has_data_ = false;
 std::string                         WeatherService::city_     = "auto";
 std::string                         WeatherService::config_path_;
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-const char* WeatherService::conditionIcon(const std::string& desc) noexcept {
-    if (desc.find("Sunny")    != std::string::npos ||
-        desc.find("Clear")    != std::string::npos)  return ICON_SUN;
-    if (desc.find("Partly")   != std::string::npos)  return ICON_PARTLY_CLOUDY;
-    if (desc.find("Overcast") != std::string::npos ||
-        desc.find("Cloudy")   != std::string::npos)  return ICON_CLOUD;
-    if (desc.find("Drizzle")  != std::string::npos)  return ICON_SHOWERS;
-    if (desc.find("Rain")     != std::string::npos)  return ICON_RAIN;
-    if (desc.find("Thunder")  != std::string::npos ||
-        desc.find("Storm")    != std::string::npos)  return ICON_STORM;
-    if (desc.find("Blizzard") != std::string::npos ||
-        desc.find("Snow")     != std::string::npos)  return ICON_SNOWFLAKE;
-    if (desc.find("Sleet")    != std::string::npos ||
-        desc.find("Ice")      != std::string::npos)  return ICON_SNOW;
-    if (desc.find("Fog")      != std::string::npos ||
-        desc.find("Mist")     != std::string::npos)  return ICON_FOG;
-    return ICON_THERMOMETER;
-}
 
 // ── JSON field extraction ─────────────────────────────────────────────────────
 // Minimal key:"value" scanner — sufficient for wttr.in's flat fields.
@@ -111,6 +90,8 @@ bool WeatherService::fetchAndStore() noexcept {
     const auto got = reports().get(city, std::time(nullptr), 10 * 60);
     const std::string& json = got.json;
 
+    // (An old one kept on the disk is shown all the same, and asked for again soon.)
+    const bool fresh = !got.tried;
     if (json.empty() || json.find("current_condition") == std::string::npos) {
         std::cerr << "[WeatherService] empty or invalid response\n";
         return false;
@@ -126,7 +107,7 @@ bool WeatherService::fetchAndStore() noexcept {
 
     const std::string& desc = report.desc;
     std::strncpy(cond.condition_, desc.c_str(),           sizeof(cond.condition_) - 1);
-    std::strncpy(cond.icon_,      conditionIcon(desc),    sizeof(cond.icon_)      - 1);
+    std::strncpy(cond.icon_,      xserver::wttr::iconFor(desc), sizeof(cond.icon_)      - 1);
     std::strncpy(cond.wind_dir_,  jsonStr(json, "winddir16Point").c_str(),
                  sizeof(cond.wind_dir_) - 1);
 
@@ -144,7 +125,7 @@ bool WeatherService::fetchAndStore() noexcept {
         WeatherForecastDay fd{};
         std::strncpy(fd.date_,      day.date.c_str(),         sizeof(fd.date_)      - 1);
         std::strncpy(fd.condition_, day.desc.c_str(),         sizeof(fd.condition_) - 1);
-        std::strncpy(fd.icon_,      conditionIcon(day.desc),  sizeof(fd.icon_)      - 1);
+        std::strncpy(fd.icon_,      xserver::wttr::iconFor(day.desc), sizeof(fd.icon_)      - 1);
         try { fd.max_c_ = day.max_c.empty() ? 0 : std::stoi(day.max_c); } catch(...) {}
         try { fd.min_c_ = day.min_c.empty() ? 0 : std::stoi(day.min_c); } catch(...) {}
         try { fd.max_f_ = day.max_f.empty() ? 0 : std::stoi(day.max_f); } catch(...) {}
@@ -154,6 +135,7 @@ bool WeatherService::fetchAndStore() noexcept {
 
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        if (city_ != city) return true;   // (another place was chosen meanwhile: its own answer is on its way)
         current_  = cond;
         forecast_ = forecast;
         has_data_ = true;
@@ -169,22 +151,17 @@ bool WeatherService::fetchAndStore() noexcept {
 
     std::cout << "[WeatherService] " << area << ": "
               << cond.temp_c_ << "°C " << desc << "\n";
-    return true;
+    return fresh;
 }
 
 void WeatherService::backgroundThread() noexcept {
     // First fetch after a short delay (let the server finish init)
     sleep(5);
-    try { fetchAndStore(); } catch (...) {
-        std::cerr << "[WeatherService] initial fetch threw\n";
-    }
-
-    while (true) {
-        // Re-fetch every 30 minutes
-        sleep(30 * 60);
-        try { fetchAndStore(); } catch (...) {
-            std::cerr << "[WeatherService] periodic fetch threw, will retry\n";
-        }
+    for (int failed = 0;;) {
+        bool ok = false;
+        try { ok = fetchAndStore(); } catch (...) { std::cerr << "[WeatherService] the fetch threw, will retry\n"; }
+        failed = ok ? 0 : failed + 1;
+        sleep(static_cast<unsigned>(g_offline ? 30 * 60 : xserver::wttr::secondsToNext(failed)));
     }
 }
 

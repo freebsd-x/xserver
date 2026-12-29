@@ -3,7 +3,11 @@
 // "value" also labels the area, country and region, so each is found from the key
 // it belongs to rather than by counting "value"s through the file.
 
+#include "shared/icons.h"
+
+#include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fbx::xserver::wttr {
@@ -73,6 +77,31 @@ inline Report parse(const std::string& json) {
         at = next;
     }
     return r;
+}
+
+// The icon for a description ("Sunny", "Patchy rain nearby", "Light snow showers": only the
+// first word has a capital). The worst of it, where it names two.
+inline const char* iconFor(std::string desc) {
+    std::ranges::transform(desc, desc.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    const auto has = [&desc](std::string_view word) { return desc.find(word) != std::string::npos; };
+    if (has("thunder") || has("storm")) return ICON_STORM;
+    if (has("sleet") || has("ice ")) return ICON_SNOW;
+    if (has("snow") || has("blizzard")) return ICON_SNOWFLAKE;
+    if (has("drizzle")) return ICON_SHOWERS;
+    if (has("rain")) return ICON_RAIN;
+    if (has("fog") || has("mist") || has("haze") || has("smoke")) return ICON_FOG;
+    if (has("partly")) return ICON_PARTLY_CLOUDY;
+    if (has("overcast") || has("cloudy")) return ICON_CLOUD;
+    if (has("sunny") || has("clear")) return ICON_SUN;
+    return ICON_THERMOMETER;
+}
+
+// How long until it's asked again: half an hour; after a time without an answer (a laptop
+// just started, not on the Wi-Fi yet) soon, then less and less often.
+inline int secondsToNext(int failed_in_a_row) {
+    constexpr int kUsual = 30 * 60;
+    if (failed_in_a_row <= 0) return kUsual;
+    return failed_in_a_row > 6 ? kUsual : std::min(kUsual, 15 << failed_in_a_row);   // 30 s, 1, 2, 4, 8, 16 min
 }
 
 }  // namespace fbx::xserver::wttr

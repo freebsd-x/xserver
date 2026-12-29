@@ -63,3 +63,29 @@ TEST(WeatherParse, ADayWithFewerHoursDoesntBorrowTheNextDays) {
     EXPECT_EQ(r.days[0].desc, "Fog");
     EXPECT_EQ(r.days[1].desc, "Snow");
 }
+
+TEST(WeatherParse, IconsWhereverTheCapitalsAre) {
+    using wttr::iconFor;
+    EXPECT_STREQ(iconFor("Patchy rain nearby"), ICON_RAIN);
+    EXPECT_STREQ(iconFor("Light rain"), ICON_RAIN);
+    EXPECT_STREQ(iconFor("Light drizzle"), ICON_SHOWERS);
+    EXPECT_STREQ(iconFor("Heavy snow"), ICON_SNOWFLAKE);
+    EXPECT_STREQ(iconFor("Moderate or heavy sleet"), ICON_SNOW);
+    EXPECT_STREQ(iconFor("Light showers of ice pellets"), ICON_SNOW);
+    EXPECT_STREQ(iconFor("Patchy light rain with thunder"), ICON_STORM);
+    EXPECT_STREQ(iconFor("Thundery outbreaks possible"), ICON_STORM);
+    EXPECT_STREQ(iconFor("Freezing fog"), ICON_FOG);
+    EXPECT_STREQ(iconFor("Partly Cloudy"), ICON_PARTLY_CLOUDY);
+    EXPECT_STREQ(iconFor("Overcast"), ICON_CLOUD);
+    EXPECT_STREQ(iconFor("Clear"), ICON_SUN);
+    EXPECT_STREQ(iconFor("Something else"), ICON_THERMOMETER);
+}
+
+TEST(WeatherParse, AskedAgainSoonAfterNoAnswer) {
+    EXPECT_EQ(1800, wttr::secondsToNext(0));
+    EXPECT_EQ(30, wttr::secondsToNext(1));
+    EXPECT_EQ(60, wttr::secondsToNext(2));
+    EXPECT_EQ(960, wttr::secondsToNext(6));
+    EXPECT_EQ(1800, wttr::secondsToNext(7));
+    EXPECT_EQ(1800, wttr::secondsToNext(1000));
+}
