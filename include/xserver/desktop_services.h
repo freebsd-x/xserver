@@ -45,6 +45,9 @@ inline constexpr const char* kReservedIdPrefix = "com.freebsdx.";
 // (out/<base>[_app]) or installed, or any bundle's own. "" if it isn't one of
 // the installed apps.
 [[nodiscard]] std::string verifiedAppId(int fd) noexcept;
+// Finds that out for all the system's apps, off the event loop, as the desktop starts: the first
+// window of each waited for it, and everything with it (0.7 s with the disk busy, 2026-12-29).
+void learnAppNames() noexcept;
 
 // com.freebsdx.Backup — archive jobs from ~/.config/freebsdx/backups
 // ("name<TAB>source<TAB>destination"; default: the home folder → ~/Backups).

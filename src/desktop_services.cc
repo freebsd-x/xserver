@@ -185,33 +185,48 @@ std::vector<InstalledApp> installedApps() noexcept {
     return out;
 }
 
+// Which of the system's own apps a program is doesn't change, and finding out reads every
+// app's manifest: once for each. (An app from outside is looked for each time.)
+static std::mutex g_own_apps_mutex;
+static std::map<std::string, std::string> g_own_apps;   // program → identifier
+
+void learnAppNames() noexcept {
+    const auto apps = installedApps();
+    const std::string& dir = peer::ownDirectory();
+    for (const auto& a : apps) {
+        if (!a.system) continue;
+        for (const std::string& path : {dir.empty() ? std::string() : dir + a.base, dir.empty() ? std::string() : dir + a.base + "_app", "/usr/local/bin/" + a.base}) {
+            char real[PATH_MAX];
+            if (path.empty() || !::realpath(path.c_str(), real)) continue;
+            std::lock_guard lk(g_own_apps_mutex);
+            g_own_apps.emplace(real, a.id);                          // (the first one's, as below)
+        }
+    }
+}
+
 std::string verifiedAppId(int fd) noexcept {
     const std::string exe = peer::executable(fd);
     if (exe.empty()) return {};
-    // Which of the system's own apps a program is doesn't change, and finding out reads every
-    // app's manifest: once for each. (An app from outside is looked for each time.)
-    static std::mutex mu;
-    static std::map<std::string, std::string> own;
     // A program of the desktop's that's no app (the Wayland bridge, a helper) is found in none of
     // them: remembered as well, or every file opened with an app read them all again, once for
     // each such program, while input waited. For a minute: a manifest may have been unreadable.
     static std::map<std::string, std::chrono::steady_clock::time_point> no_app;
     const auto now = std::chrono::steady_clock::now();
     {
-        std::lock_guard lk(mu);
-        if (const auto it = own.find(exe); it != own.end()) return it->second;
+        std::lock_guard lk(g_own_apps_mutex);
+        if (const auto it = g_own_apps.find(exe); it != g_own_apps.end()) return it->second;
         if (const auto it = no_app.find(exe); it != no_app.end() && now - it->second < std::chrono::minutes(1)) return {};
     }
     for (const auto& a : installedApps()) {
         if (a.system && peer::isBuiltin(exe, a.base)) {              // out/<base>[_app], installed
-            std::lock_guard lk(mu);
-            return own[exe] = a.id;
+            std::lock_guard lk(g_own_apps_mutex);
+            return g_own_apps[exe] = a.id;
         }
         char real[PATH_MAX];
         if (!a.exec.empty() && ::realpath(a.exec.c_str(), real) && exe == real) return a.id;   // the bundle's binary
     }
     if (const std::string& dir = peer::ownDirectory(); !dir.empty() && exe.starts_with(dir)) {   // (no other: it may be put in as an app any time)
-        std::lock_guard lk(mu);
+        std::lock_guard lk(g_own_apps_mutex);
         no_app[exe] = now;
     }
     return {};

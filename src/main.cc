@@ -1065,6 +1065,7 @@ int main(int argc, char** argv) {
         if (in) in->setPointerConfig(speed, accel, tap);
     }, [in = input.get(), test = headless && std::getenv("FBX_TEST_TOUCHPAD")] { return in ? in->hasTouchpad() : test; });
     setUserAppsDir([] { return AppManagerService::appsDir(); });
+    aside([] { learnAppNames(); });
     // What the services keep of an app in memory, read again once its data's deleted
     // (Settings > Apps > Reset, or uninstalled with its data).
     DataHelper::init(loop.get());
