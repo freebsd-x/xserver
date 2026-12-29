@@ -51,6 +51,8 @@ public:
     bool stop(uint32_t id);
     // Each second or so.
     std::vector<Happened> tick(int64_t now);
+    // Whether the last tick put alarms at other moments: the clock was set back, or shows another zone's time.
+    [[nodiscard]] bool moved() const { return moved_; }
 
     // As it's kept; lines that make no sense are left out. False: that's no such file.
     [[nodiscard]] std::string text() const;
@@ -61,6 +63,7 @@ private:
     std::vector<Item> items_;
     uint32_t last_id_ = 0;
     int64_t  last_ = 0;
+    bool     moved_ = false;
 };
 
 // What the alarm sounds like: 16-bit mono, less than a second, again and again.

@@ -95,7 +95,7 @@ void ClockService::tick() noexcept try {
         (void)IdleService::noteInput("an alarm rings");   // the screen lights up, and stays so
         NotifSoundService::playAlarm();
     }
-    if (!happened.empty()) changed();
+    if (!happened.empty() || g_clock.moved()) changed();
 } catch (...) {}
 
 void ClockService::handleMessage(const XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept try {

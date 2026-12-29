@@ -71,6 +71,27 @@ TEST_F(Rules, SummerTime) {
     EXPECT_EQ(23 * 3600, at(2026, 3, 8, 7, 0) - at(2026, 3, 7, 7, 0));
 }
 
+TEST_F(Rules, AnotherTimeZone) {
+    zone("Asia/Seoul");
+    const auto noon = at(2026, 12, 17, 12, 0);
+    alarm(7 * 60, 0x7f, noon);
+    EXPECT_EQ("", ticks(noon));
+    EXPECT_FALSE(c.moved());
+    zone("Europe/London");                                                       // (3 in the morning there)
+    EXPECT_EQ("", ticks(noon + 1));
+    EXPECT_TRUE(c.moved());
+    EXPECT_EQ(at(2026, 12, 17, 7, 0), c.items()[0].next);
+    EXPECT_EQ("", ticks(noon + 2));
+    EXPECT_FALSE(c.moved());
+    EXPECT_EQ("R1", ticks(at(2026, 12, 17, 7, 0)));
+    // One that isn't there that day is looked for once, not each second.
+    zone("America/New_York");
+    alarm(2 * 60 + 30, 0, at(2027, 3, 13, 12, 0));
+    (void)ticks(at(2027, 3, 13, 12, 0));
+    (void)ticks(at(2027, 3, 13, 12, 1));
+    EXPECT_FALSE(c.moved());
+}
+
 TEST_F(Rules, SnoozeAndAgain) {
     const auto t = at(2026, 12, 17, 7, 0);
     const auto id = alarm(7 * 60, 0x7f, t - 60);

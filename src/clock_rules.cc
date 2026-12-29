@@ -98,15 +98,27 @@ bool Clock::stop(uint32_t id) {                         // also a snooze: it doe
 
 std::vector<Happened> Clock::tick(int64_t now) {
     std::vector<Happened> out;
+    moved_ = false;
     // The clock was set back: the alarms are at their times by the new one.
-    if (last_ && now < last_ - 60)
+    if (last_ && now < last_ - 60) {
+        moved_ = !items_.empty();
         for (auto& i : items_) {
             if (!i.timer && i.on) i.next = nextAlarm(i.minute, i.days, now);
             if (i.timer && i.on) i.next = std::min(i.next, now + i.length);
             if (i.snooze) i.snooze = std::min(i.snooze, now + kSnoozeMinutes * 60);
             if (i.since) i.since = now;
         }
+    }
     last_ = now;
+    // Another time zone: seven o'clock is seven there. (One that's due now rings.)
+    for (auto& i : items_) {
+        if (i.timer || !i.on || i.next <= now) continue;
+        const std::time_t t = i.next;
+        std::tm at{};
+        if (!::localtime_r(&t, &at) || at.tm_hour * 60 + at.tm_min == i.minute) continue;
+        const int64_t next = nextAlarm(i.minute, i.days, now);      // (in spring's missing hour: the same again)
+        if (next && next != i.next) { i.next = next; moved_ = true; }
+    }
     for (auto& i : items_) {
         if (i.since && now - i.since >= kRingsFor) {
             out.push_back({Happened::GaveUp, i, i.since});
