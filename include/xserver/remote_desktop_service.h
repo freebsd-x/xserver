@@ -38,7 +38,8 @@ public:
     static bool isRunning() noexcept;
 
     // At each frame, on the event loop: the picture visitors wait for, if any does.
-    static void tick() noexcept;
+    // Each turn of the desktop's loop. `drew`: the screen was drawn again in this one.
+    static void tick(bool drew) noexcept;
     // The pointer's shape now and how large it's drawn, asked in tick(): a viewer that
     // draws the pointer itself is sent it.
     static void setCursorQuery(std::function<std::pair<uint32_t, float>()> query) noexcept;
@@ -61,6 +62,7 @@ private:
         bool                 cursor = false;  // it draws the pointer itself, in the shape it's sent
         uint64_t             cursor_sent = ~uint64_t{0};   // the shape and size it has
         uint32_t             w = 0, h = 0;    // the screen's size, as it was told
+        uint64_t             drawn_seen = ~uint64_t{0};   // drawn_ when its last picture was asked for
         bool                 resizes = false; // it can be told another (DesktopSize)
         bool                 clip_extended = false;   // it knows the Extended Clipboard (UTF-8)
         uint64_t             clip_seen = 0;   // ClipboardService::changes() when it was last told
@@ -94,6 +96,7 @@ private:
     static std::deque<shared::InputMessage> inject_queue_;
 
     static std::function<std::pair<uint32_t, float>()> cursor_query_;   // the desktop's thread only
+    static std::atomic<uint64_t>    drawn_;                  // how many times the screen has been drawn
     static std::atomic<uint64_t>    cursor_now_;             // the shape, and its size in thousandths above it
     static std::mutex               picture_mutex_;          // for these four
     static std::condition_variable  picture_taken_;

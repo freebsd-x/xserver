@@ -284,7 +284,10 @@ void RemoteDesktopService::setCursorQuery(std::function<std::pair<uint32_t, floa
     cursor_query_ = std::move(query);
 }
 
-void RemoteDesktopService::tick() noexcept {
+std::atomic<uint64_t> RemoteDesktopService::drawn_{0};
+
+void RemoteDesktopService::tick(bool drew) noexcept {
+    if (drew) ++drawn_;   // (before a picture is taken below: that one has this drawing in it)
     if (cursor_query_ && client_count_.load() != 0) {
         const auto [shape, scale] = cursor_query_();
         cursor_now_.store(shape | static_cast<uint64_t>(std::clamp(scale, 0.5f, 2.0f) * 1000.0f) << 32);
@@ -822,6 +825,14 @@ std::string RemoteDesktopService::currentPassword() noexcept {
 // The picture `v` asked for, if there is one to send: all of it, or what changed since the
 // last it was sent. Nothing new: nothing is sent and it stays wanted. False: the visitor's gone.
 bool RemoteDesktopService::sendFrameUpdate(int fd, Visitor& v) noexcept {
+    // The screen hasn't been drawn since the picture this visitor has: there's nothing new
+    // to look for, and no picture is taken. (A picture is all of the screen copied out, and
+    // was taken twenty times a second for as long as a viewer sat before a still screen.)
+    // A drawing between this count and the picture is in the picture, and looked for again.
+    const uint64_t drawn = drawn_.load();
+    const uint64_t pointer_now = cursor_now_.load();
+    if (!v.whole && !v.last.empty() && drawn == v.drawn_seen && !(v.cursor && pointer_now != v.cursor_sent)) return true;
+    v.drawn_seen = drawn;
     const auto shot = askPicture();
     void* at = MAP_FAILED;
     size_t bytes = 0;
