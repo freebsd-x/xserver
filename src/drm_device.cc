@@ -951,6 +951,7 @@ void DrmDevice::hideCursor(size_t output_idx) noexcept {
 }
 
 void DrmDevice::showCursor(size_t output_idx) noexcept {
+    cursor_hidden_ = false;
     if (output_idx >= outputs_.size() || !outputs_[output_idx].active) return;
     if (!cursor_.gem_handle) return;
     drmModeSetCursor2(fd_.get(), outputs_[output_idx].crtc_id,
@@ -1102,6 +1103,7 @@ DrmDevice::setHdrEnabled(size_t output_idx, bool enable, uint32_t max_luminance_
 }
 
 void DrmDevice::hideCursorAll() noexcept {
+    cursor_hidden_ = true;
     for (size_t i = 0; i < outputs_.size(); ++i) hideCursor(i);
 }
 
@@ -1157,6 +1159,7 @@ void DrmDevice::setCursorShape(uint32_t shape, float scale) noexcept {
 
     cursor_.hot_x = hot_x;
     cursor_.hot_y = hot_y;
+    if (cursor_hidden_) return;        // (shown as this when it's back)
 
     for (const auto& out : outputs_) {
         if (!out.active) continue;

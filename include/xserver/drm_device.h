@@ -279,6 +279,7 @@ private:
     Monitor the_monitor_{};
     std::pair<uint32_t, uint32_t> panel_size_{0, 0};
     CursorPlane cursor_{};
+    bool cursor_hidden_{false};   // hideCursorAll: another shape doesn't bring it back
     std::map<uint32_t, std::pair<int32_t, int32_t>> cursor_at_;   // where it points, by CRTC
 
     std::vector<DrmObject> connectors_;
