@@ -1,4 +1,5 @@
 #include "xserver/permission_store.h"
+#include "xserver/replace_file.h"
 #include "shared/app_data.h"
 
 #include <cstdlib>
@@ -98,8 +99,7 @@ bool PermissionStore::save() const noexcept {
     if (path_.empty()) return false;
     std::error_code ec;
     fs::create_directories(fs::path(path_).parent_path(), ec);
-    std::ofstream f(path_, std::ios::trunc);
-    if (!f.is_open()) return false;
+    std::ostringstream f;
     f << "# FreeBSD-X App Permissions v1 — app net cam mic fs gpu (0/1/-)\n";
     for (const auto& [app, rec] : apps_) {
         f << app;
@@ -107,7 +107,7 @@ bool PermissionStore::save() const noexcept {
             f << ' ' << (rec.set[c] ? (rec.val[c] ? '1' : '0') : '-');
         f << '\n';
     }
-    return true;
+    return replaceFile(path_, f.str());
 }
 
 }  // namespace fbx::xserver

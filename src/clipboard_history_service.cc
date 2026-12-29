@@ -1,4 +1,5 @@
 #include "xserver/clipboard_history_service.h"
+#include "xserver/replace_file.h"
 #include "shared/app_data.h"
 #include "xserver/clipboard_service.h"
 #include "shared/logger.h"
@@ -99,15 +100,14 @@ bool ClipboardHistoryService::loadFromDisk() noexcept {
 }
 
 bool ClipboardHistoryService::saveToDisk() noexcept {
-    std::ofstream f(history_path_, std::ios::trunc);
-    if (!f.is_open()) return false;
+    std::ostringstream f;
     f << "# FreeBSD-X Clipboard History v1\n";
     for (const auto& e : items_)
         f << e.id << '|'
           << (e.pinned ? "1" : "0") << '|'
           << e.timestamp << '|'
           << pipeEsc(e.text) << '\n';
-    return true;
+    return replaceFile(history_path_, f.str());
 }
 
 // ─── record() — called by ClipboardService ───────────────────────────────────

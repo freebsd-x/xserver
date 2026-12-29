@@ -1,8 +1,10 @@
 #include "xserver/security_events_service.h"
+#include "xserver/replace_file.h"
 #include "shared/app_data.h"
 #include "shared/logger.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -54,7 +56,11 @@ bool SecurityEventsService::loadFromDisk() noexcept {
         setField(e.type_,   sizeof(e.type_),   type);
         setField(e.user_,   sizeof(e.user_),   user);
         setField(e.source_, sizeof(e.source_), source);
-        e.timestamp_ = ts.empty()      ? 0u : static_cast<uint64_t>(std::stoull(ts));
+        // (A damaged line is left out. It ended the desktop here, at every start.)
+        if (!ts.empty()) {
+            const auto [end, bad] = std::from_chars(ts.data(), ts.data() + ts.size(), e.timestamp_);
+            if (bad != std::errc{} || end != ts.data() + ts.size()) continue;
+        }
         e.success_   = success == "1" ? 1u : 0u;
         events_.push_back(e);
         if (events_.size() > kMaxEvents) events_.pop_back();
@@ -63,13 +69,12 @@ bool SecurityEventsService::loadFromDisk() noexcept {
 }
 
 bool SecurityEventsService::saveToDisk() noexcept {
-    std::ofstream f(log_path_, std::ios::trunc);
-    if (!f.is_open()) return false;
+    std::ostringstream f;
     f << "# FreeBSD-X Security Events v1\n";
     for (const auto& e : events_)
         f << e.type_ << '|' << e.timestamp_ << '|' << e.user_ << '|'
           << e.source_ << '|' << (e.success_ ? 1 : 0) << '\n';
-    return true;
+    return replaceFile(log_path_, f.str());
 }
 
 void SecurityEventsService::record(const std::string& type, const std::string& user,
@@ -79,7 +84,7 @@ void SecurityEventsService::record(const std::string& type, const std::string& u
     // Strip anything that would break the pipe-delimited log or inject control
     // characters into the audit trail (usernames come from untrusted input).
     auto clean = [](std::string s) {
-        for (char& c : s) if (c == '|' || c == '\n' || c == '\r' || c < 0x20) c = '?';
+        for (char& c : s) if (c == '|' || static_cast<unsigned char>(c) < 0x20) c = '?';   // (not a Korean name's bytes)
         return s;
     };
     setField(e.user_,   sizeof(e.user_),   clean(user));

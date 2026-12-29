@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 
 namespace fs = std::filesystem;
@@ -150,4 +151,22 @@ TEST_F(SecurityEventsTest, ClearEmptiesLog) {
     SecurityEventsService::record("fail", "x", "local", false);
     clearEvents();
     EXPECT_EQ(list(1, 0).total_, 0u);
+}
+
+// A file damaged by a power cut: its other lines are read, and the desktop starts.
+TEST_F(SecurityEventsTest, ADamagedLineIsLeftOut) {
+    SecurityEventsService::record("login", "\xed\x99\x8d", "local", true);   // (a Korean name, as it is)
+    EXPECT_STREQ(list(1, 0).entries_[0].user_, "\xed\x99\x8d");
+    std::string path;
+    for (const auto& f : fs::recursive_directory_iterator(root_))
+        if (f.path().filename() == "security-events") path = f.path();
+    ASSERT_FALSE(path.empty());
+    {
+        std::ofstream f(path, std::ios::app);
+        f << "login|what|someone|local|1\nlogin|99999999999999999999999|someone|local|1\nlogin|" << std::string(8, '\0') << "\nlogin|17|last|local|1\n";
+    }
+    SecurityEventsService::init();
+    const SecurityEventPage page = list(2, 0);
+    ASSERT_EQ(page.total_, 2u);
+    EXPECT_STREQ(page.entries_[1].user_, "last");
 }
