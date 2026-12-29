@@ -402,6 +402,7 @@ static void tend_shell() {
 // restored. Orphans are reparented to init, which reaps them; by the time we
 // return we have already handed the seat back, so a straggler is harmless.
 static void shutdown_children() noexcept {
+    FetchBroker::sessionEnds();
     if (g_session_group <= 0) return;
     std::cout << "[xserver] Signalling desktop session (pgrp " << g_session_group << ")...\n";
     kill(-g_session_group, SIGTERM);
@@ -1259,6 +1260,7 @@ int main(int argc, char** argv) {
         });
     });
     SessionService::init([]() {
+        FetchBroker::sessionEnds();
         if (g_own_session) {          // (xsessiond's: signing out ends this desktop)
             LoginService::endSession();
             g_exit_code = 0;

@@ -365,6 +365,10 @@ struct KeptTab {
     bool                     ending = false;   // with its window: there, but nothing it says counts
 };
 std::vector<KeptTab>    g_kept_tabs;
+// The tabs of a Browser that ended suddenly, till the user has said whether to open them,
+// and the tab that asks: in the session still, should this one end suddenly too.
+std::vector<std::string> g_lost_tabs;
+std::weak_ptr<IpcSocket> g_lost_asker;
 std::deque<std::string> g_closed_tabs;
 
 // Each tab's id while it's open, for the Browser to name one by: the row a tab shows may
@@ -403,9 +407,9 @@ KeptTab* keptTabLocked(const IpcSocket* c) {
     return nullptr;
 }
 
-// The open tabs, in their windows' order, then any not in a group yet. Written only when
-// a tab says something (not as they end: a window closing ends them one by one, and its
-// tabs are the session to come back to).
+// The open tabs, in their windows' order, then any not in a group yet. Written when a tab
+// says something and when a window's closed; not as a process ends, which may be a crash
+// that takes them all, one by one: then they're the tabs to offer on the next start.
 void saveSessionLocked() {
     std::vector<std::string> states;
     const auto add = [&](const IpcSocket* c) {
@@ -421,6 +425,9 @@ void saveSessionLocked() {
             }
     for (const KeptTab& k : g_kept_tabs)
         if (auto s = k.socket.lock(); s && std::find(grouped.begin(), grouped.end(), s.get()) == grouped.end()) add(s.get());
+    if (g_lost_asker.expired()) g_lost_tabs.clear();
+    for (const std::string& s : g_lost_tabs)
+        if (states.size() < tabsession::kMostTabs) states.push_back(s);
     safestore::write(sessionPath(), tabsession::sessionFile(states));
 }
 
@@ -526,17 +533,36 @@ bool FetchBroker::showTab(const std::shared_ptr<IpcSocket>& shown, Go go, uint32
 std::vector<std::shared_ptr<IpcSocket>> FetchBroker::windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     std::vector<std::shared_ptr<IpcSocket>> others;
-    auto* g = groupOfLocked(shown.get());
-    if (!g) return others;
-    for (const auto& w : *g)
-        if (auto s = w.lock()) {
-            KeptTab* kept = keptTabLocked(s.get());
-            if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{s, {}, false, false});
-            kept->ending = true;
-            if (s != shown) others.push_back(std::move(s));
-        }
-    g->clear();
+    std::vector<std::shared_ptr<IpcSocket>> tabs;
+    if (auto* g = groupOfLocked(shown.get())) {
+        for (const auto& w : *g)
+            if (auto s = w.lock()) tabs.push_back(std::move(s));
+        g->clear();
+    } else {
+        tabs.push_back(shown);
+    }
+    // (Closed by the user: not to be offered on the next start, but Ctrl+Shift+T has them,
+    // the first of them first.)
+    for (size_t i = tabs.size(); i-- > 0;) {
+        KeptTab* kept = keptTabLocked(tabs[i].get());
+        if (!kept) kept = &g_kept_tabs.emplace_back(KeptTab{tabs[i], {}, false, false});
+        if (!kept->closed && !kept->ending) tabsession::pushClosed(g_closed_tabs, kept->state);
+        kept->ending = true;
+        if (g_lost_asker.lock() == tabs[i]) g_lost_asker.reset();
+    }
+    saveSessionLocked();
+    for (auto& s : tabs)
+        if (s != shown) others.push_back(std::move(s));
     return others;
+}
+
+void FetchBroker::sessionEnds() noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::erase_if(g_kept_tabs, [](const KeptTab& k) { return k.socket.expired(); });
+    if (g_kept_tabs.empty()) return;   // (no Browser: what an earlier one left is still to be offered)
+    for (KeptTab& k : g_kept_tabs) k.ending = true;
+    // A question not answered yet is asked again next time.
+    saveSessionLocked();
 }
 
 std::vector<std::shared_ptr<IpcSocket>> FetchBroker::tabGone(const std::shared_ptr<IpcSocket>& client) noexcept {
@@ -1005,14 +1031,24 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             }
         } else {
             // Only for the first tab: with others open, they're the session.
+            shared::FetchRequest req{};
+            std::memcpy(&req, msg.payload_, sizeof(req));
             const bool others = std::any_of(g_kept_tabs.begin(), g_kept_tabs.end(), [&](const KeptTab& k) {
                 return !k.closed && !k.ending && k.socket.lock().get() != client.get() && !goneTab(k);
             });
             if (!others) {
                 if (!kept) g_kept_tabs.push_back(KeptTab{client, {}, false, false});   // (a second start waits for this one)
-                if (const auto file = userfiles::readFile(sessionPath())) {
-                    const auto states = tabsession::readSession(*file);
-                    if (!states.empty()) text = tabsession::pack(states);
+                if (g_lost_asker.lock() != client) {
+                    const auto file = userfiles::readFile(sessionPath());
+                    g_lost_tabs = file ? tabsession::readSession(*file) : std::vector<std::string>{};
+                    g_lost_asker = client;
+                }
+            }
+            if (g_lost_asker.lock() == client && !g_lost_tabs.empty()) {
+                text = tabsession::pack(g_lost_tabs);
+                if (!(req.flags_ & shared::kSessionLook)) {
+                    g_lost_tabs.clear();
+                    saveSessionLocked();
                 }
             }
         }
@@ -1060,6 +1096,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
             replyTo(from, h.txn, done);
         } else if (auto from = h.from.lock()) {
             // A tab going on to another site stays the same tab.
+            if (g_lost_asker.lock() == from) g_lost_asker = client;
             if (auto* g = groupOfLocked(from.get())) (*g)[indexInGroup(*g, from.get())] = client;
             // The old one is told (and ends) once the new one is in its place: it has drawn
             // there (it stays shown till then, not a moment of nothing).

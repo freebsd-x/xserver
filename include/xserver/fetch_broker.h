@@ -39,8 +39,11 @@ public:
     enum class Go { Next, Before, Place, Last, Id };
     static bool showTab(const std::shared_ptr<IpcSocket>& shown, Go go, uint32_t n = 0) noexcept;
     // The window `shown` is in front in was closed: its other tabs, to be ended with it.
-    // They stay in the session, to come back on the next start.
+    // They're out of the session: only a sudden end leaves tabs to offer on the next start.
     static std::vector<std::shared_ptr<IpcSocket>> windowClosed(const std::shared_ptr<IpcSocket>& shown) noexcept;
+    // The user signs out, or the desktop stops or restarts as asked: no sudden end, for the
+    // Browser's tabs open. Before their processes are ended.
+    static void sessionEnds() noexcept;
 
     // `client` hung up: if it was a tab of several, one that wasn't being closed (it
     // crashed), it's out of its group and can be opened again as a closed one can; the
