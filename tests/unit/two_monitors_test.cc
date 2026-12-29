@@ -14,6 +14,7 @@
 #include "../drivers/intel/xi_vbt.h"
 #include "xi_sim.h"
 #include "xserver/drm_device.h"
+#include "xserver/lid_state.h"
 #include "xserver/seat_manager.h"
 
 namespace {
@@ -154,6 +155,60 @@ TEST_F(TwoMonitors, PluggedInPulledOutAndInAgain) {
         EXPECT_EQ(0x333333u, sim_pixel(5, 5));
     }
     EXPECT_EQ(3u, sim_two_times());
+}
+
+TEST_F(TwoMonitors, TheLidShutWithAMonitorThere) {
+    sim_set_panel_off(true);
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_TRUE(drm->hasMonitor());
+    EXPECT_TRUE(show(0, 0x111111));
+    EXPECT_TRUE(show(1, 0x222222));
+    for (int i = 0; i < 2; ++i) {
+        drm->usePanel(false);
+        ASSERT_TRUE(drm->rescan());
+        ASSERT_TRUE(drm->forceEnableDisplay());
+        ASSERT_EQ(1u, drm->outputs().size());
+        EXPECT_TRUE(show(0, 0x444444));
+        xdrm_test_advance(1'000'000'000);
+        EXPECT_EQ(0x444444u, sim_two_pixel(5, 5));
+        EXPECT_EQ(0u, sim_light()) << "the laptop's screen is dark";
+        EXPECT_EQ(1u, sim_two_times()) << "the monitor stayed lit all along";
+        drm->usePanel(true);
+        ASSERT_TRUE(drm->rescan());
+        ASSERT_TRUE(drm->forceEnableDisplay());
+        ASSERT_EQ(2u, drm->outputs().size());
+        EXPECT_TRUE(show(0, 0x555555));
+        EXPECT_TRUE(show(1, 0x666666));
+        xdrm_test_advance(1'000'000'000);
+        EXPECT_EQ(0x555555u, sim_pixel(5, 5));
+        EXPECT_EQ(0x666666u, sim_two_pixel(5, 5));
+        EXPECT_GT(sim_light(), 0u);
+    }
+}
+
+// Then the laptop's own screen is all there is, lid or no lid.
+TEST_F(TwoMonitors, TheMonitorPulledOutWithTheLidShut) {
+    sim_set_panel_off(true);
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    drm->usePanel(false);
+    ASSERT_TRUE(drm->rescan());
+    ASSERT_TRUE(drm->forceEnableDisplay());
+    EXPECT_TRUE(show(0, 0x444444));
+    plugged(false);
+    EXPECT_FALSE(drm->hasMonitor());
+    ASSERT_EQ(1u, drm->outputs().size());
+    EXPECT_TRUE(show(0, 0x777777));
+    EXPECT_EQ(0x777777u, sim_pixel(5, 5));
+    EXPECT_FALSE(sim_two_lit());
+}
+
+TEST(Lid, OnlyTheLaptopsScreenIsDarkWithAMonitor) {
+    static_assert(lid::wanted(false, false).panel && !lid::wanted(false, false).closed);
+    static_assert(lid::wanted(true, false).panel && lid::wanted(true, false).closed);
+    static_assert(lid::wanted(false, true).panel && !lid::wanted(false, true).closed);
+    static_assert(!lid::wanted(true, true).panel && !lid::wanted(true, true).closed);
 }
 
 }  // namespace

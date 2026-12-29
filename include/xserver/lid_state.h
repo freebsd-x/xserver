@@ -21,4 +21,14 @@ inline std::optional<bool> closed(const char* name = "dev.acpi_lid.0.state") noe
     return open == 0;
 }
 
+// What a lid means with a monitor there: the work goes on on the monitor, and only the
+// laptop's own screen is dark. Without one, shut is shut.
+struct Wanted {
+    bool panel;    // the laptop's own screen is used
+    bool closed;   // nobody can see a thing: dark, keys go nowhere, asleep if that's chosen
+};
+[[nodiscard]] constexpr Wanted wanted(bool shut, bool monitor) noexcept {
+    return {!(shut && monitor), shut && !monitor};
+}
+
 } // namespace fbx::xserver::lid

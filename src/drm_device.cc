@@ -70,6 +70,7 @@ DrmDevice::~DrmDevice() noexcept {
 
     for (auto& t : copy_targets_)
         for (auto& f : t.frames) destroyDumbFrame(f);
+    destroyDumbFrame(dark_frame_);
 
     if (seat_manager_ && device_id_ >= 0) {
         (void)drmDropMaster(fd_.get());
@@ -191,16 +192,24 @@ uint32_t DrmDevice::getPropertyId(const DrmObject& obj, const std::string& prop_
 std::expected<void, std::error_code> DrmDevice::discoverResources() noexcept {
     drmModeRes* res = drmModeGetResources(fd_.get());
     if (!res) return std::unexpected(std::error_code(errno, std::generic_category()));
+    std::vector<uint32_t> own;   // the laptop's own screen(s)
+    monitor_ = false;
     for (int i = 0; i < res->count_connectors; ++i) {
         drmModeConnector* conn = drmModeGetConnector(fd_.get(), res->connectors[i]);
         if (conn) {
             if (conn->connection == DRM_MODE_CONNECTED) {
+                if (conn->connector_type == DRM_MODE_CONNECTOR_eDP || conn->connector_type == DRM_MODE_CONNECTOR_LVDS || conn->connector_type == DRM_MODE_CONNECTOR_DSI)
+                    own.push_back(conn->connector_id);
+                else
+                    monitor_ = true;
                 DrmObject obj; obj.id_ = conn->connector_id; obj.type_ = DRM_MODE_OBJECT_CONNECTOR;
                 fetchObjectProperties(obj); connectors_.push_back(std::move(obj));
             }
             drmModeFreeConnector(conn);
         }
     }
+    if (!use_panel_ && monitor_)
+        std::erase_if(connectors_, [&](const DrmObject& c) { return std::ranges::find(own, c.id_) != own.end(); });
     for (int i = 0; i < res->count_crtcs; ++i) {
         DrmObject obj; obj.id_ = res->crtcs[i]; obj.type_ = DRM_MODE_OBJECT_CRTC;
         fetchObjectProperties(obj); crtcs_.push_back(std::move(obj));
@@ -339,13 +348,29 @@ std::expected<void, std::error_code> DrmDevice::rescan() noexcept {
     connectors_.clear(); crtcs_.clear(); planes_.clear(); outputs_.clear();
     auto found = discoverResources();
     if (!found) return found;
+    // The laptop's own screen back in use: it's woken first.
+    if (dark_panel_ != 0 && std::ranges::any_of(connectors_, [&](const DrmObject& c) { return c.id_ == dark_panel_; }))
+        (void)setConnectorDpms(std::exchange(dark_panel_, 0), true);
     // A monitor that was pulled out goes dark: nobody else turns its half of the
     // hardware off, and with it on the display can't sleep deeply.
     for (const Output& was : before) {
         const bool used = std::any_of(outputs_.begin(), outputs_.end(), [&](const Output& o) { return o.crtc_id == was.crtc_id; });
-        if (was.active && !used && drmModeSetCrtc(fd_.get(), was.crtc_id, 0, 0, 0, nullptr, 0, nullptr) != 0)
+        if (!was.active || used) continue;
+        drmModeConnector* conn = drmModeGetConnectorCurrent(fd_.get(), was.connector_id);
+        const bool there = conn && conn->connection == DRM_MODE_CONNECTED;
+        if (conn) drmModeFreeConnector(conn);
+        if (there && leaveDark(was)) continue;
+        if (drmModeSetCrtc(fd_.get(), was.crtc_id, 0, 0, 0, nullptr, 0, nullptr) != 0)
             std::cerr << "[drm] CRTC " << was.crtc_id << " not turned off: " << std::strerror(errno) << "\n";
     }
+    // Each screen's buffers go with it, whichever number it has now: it's showing them.
+    std::vector<CopyTarget> targets(outputs_.size());
+    for (size_t i = 0; i < copy_targets_.size(); ++i) {
+        const auto now = std::ranges::find_if(outputs_, [&](const Output& o) { return i < before.size() && o.crtc_id == before[i].crtc_id; });
+        if (now != outputs_.end()) targets[static_cast<size_t>(now - outputs_.begin())] = std::exchange(copy_targets_[i], CopyTarget{});
+        else for (auto& f : copy_targets_[i].frames) destroyDumbFrame(f);
+    }
+    copy_targets_ = std::move(targets);
     return found;
 }
 
@@ -653,6 +678,7 @@ std::expected<void, std::error_code> DrmDevice::forceEnableDisplay() noexcept {
 
     if (enabled == 0)
         return std::unexpected(std::make_error_code(std::errc::device_or_resource_busy));
+    if (dark_panel_ == 0) destroyDumbFrame(dark_frame_);   // (another is on it now)
 
     std::cout << "[xserver] " << enabled << "/" << outputs_.size()
               << " output(s) enabled.\n";
@@ -1028,20 +1054,32 @@ void DrmDevice::showCursorAll() noexcept {
     for (size_t i = 0; i < outputs_.size(); ++i) showCursor(i);
 }
 
+// The laptop's own screen, its lid shut: asleep, on a picture of its own. (Turned off
+// altogether, it shows the text console; and that happens too when the picture it's on is
+// thrown away, as all of ours are after a rescan.)
+bool DrmDevice::leaveDark(const Output& panel) noexcept {
+    destroyDumbFrame(dark_frame_);
+    if (!createDumbFrame(panel.mode.width_, panel.mode.height_, dark_frame_)) return false;
+    drmModeAtomicReqPtr req = allocateAtomicReq();
+    if (!req) return false;
+    addPlaneProps(req, panel, dark_frame_.fb_id);
+    if (!commitAtomic(req, 0, nullptr) || !setConnectorDpms(panel.connector_id, false)) return false;
+    dark_panel_ = panel.connector_id;
+    return true;
+}
+
+bool DrmDevice::setConnectorDpms(uint32_t connector_id, bool on) noexcept {
+    DrmObject conn; conn.id_ = connector_id; conn.type_ = DRM_MODE_OBJECT_CONNECTOR;
+    fetchObjectProperties(conn);
+    const uint32_t prop = getPropertyId(conn, "DPMS");
+    if (prop && drmModeConnectorSetProperty(fd_.get(), connector_id, prop, on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF) == 0) return true;
+    std::cerr << "[xserver] DPMS " << (on ? "on" : "off") << " failed on connector " << connector_id << ": " << std::strerror(errno) << "\n";
+    return false;
+}
+
 bool DrmDevice::setDpms(bool on) noexcept {
     bool all = true;
-    for (const auto& out : outputs_) {
-        const DrmObject* conn = nullptr;
-        for (const auto& c : connectors_)
-            if (c.id_ == out.connector_id) { conn = &c; break; }
-        const uint32_t prop = conn ? getPropertyId(*conn, "DPMS") : 0;
-        if (!prop || drmModeConnectorSetProperty(fd_.get(), out.connector_id, prop,
-                                                 on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF) != 0) {
-            std::cerr << "[xserver] DPMS " << (on ? "on" : "off") << " failed on connector " << out.connector_id
-                      << ": " << std::strerror(errno) << "\n";
-            all = false;
-        }
-    }
+    for (const auto& out : outputs_) all = setConnectorDpms(out.connector_id, on) && all;
     return all;
 }
 

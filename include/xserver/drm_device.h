@@ -80,6 +80,12 @@ public:
 
     std::expected<void, std::error_code> discoverResources() noexcept;
     std::expected<void, std::error_code> rescan() noexcept;
+    // Whether a monitor is plugged in, as of the last scan: not the laptop's own screen.
+    [[nodiscard]] bool hasMonitor() const noexcept { return monitor_; }
+    // The laptop's own screen left dark (its lid shut) while there's a monitor: from the
+    // next rescan() on. Without a monitor it's used all the same.
+    void usePanel(bool use) noexcept { use_panel_ = use; }
+    [[nodiscard]] bool usesPanel() const noexcept { return use_panel_; }
 
     ConnectorInfo getNativeResolution(uint32_t connector_id) noexcept;
     [[nodiscard]] int startMode(const drmModeConnector& conn) const noexcept;
@@ -234,6 +240,10 @@ private:
     void destroyDumbFrame(DumbFrame& f) noexcept;
     // The output's buffers, (re)made if it has none of its size.
     std::expected<CopyTarget*, std::error_code> copyTarget(size_t output_idx) noexcept;
+    uint32_t dark_panel_{0};      // the connector of the laptop's screen that's left dark,
+    DumbFrame dark_frame_;        // and the black picture it has meanwhile
+    bool leaveDark(const Output& panel) noexcept;
+    bool setConnectorDpms(uint32_t connector_id, bool on) noexcept;
     // Show the whole of fb_id on the output's primary plane.
     void addPlaneProps(drmModeAtomicReqPtr req, const Output& out, uint32_t fb_id) noexcept;
 
@@ -252,6 +262,8 @@ private:
     UniqueFd fd_;
     ISeatManager* seat_manager_;
     int device_id_{-1};
+    bool monitor_{false};
+    bool use_panel_{true};
     CursorPlane cursor_{};
     std::map<uint32_t, std::pair<int32_t, int32_t>> cursor_at_;   // where it points, by CRTC
 

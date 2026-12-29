@@ -1064,10 +1064,24 @@ int main(int argc, char** argv) {
         .real = [] { return !(g_headless || HeadlessService::isRemoteTest()); },
     });
     // (Not a headless run's: the machine's lid isn't its screen.)
+    // With a monitor there the desktop goes on on it, and only the laptop's screen is dark.
+    static bool lid_shut = false;
+    static std::function<void()> arrange_outputs;   // (set once there are outputs: below)
+    static DrmDevice* const lid_drm = drm.get();
+    static const auto follow_lid = [] {
+        const lid::Wanted want = lid::wanted(lid_shut, lid_drm && lid_drm->hasMonitor());
+        if (lid_drm && arrange_outputs && lid_drm->usesPanel() != want.panel) {
+            fbx::event::info(want.panel ? "The laptop's own screen is used again" : "Lid closed, with a monitor: the desktop goes on on that");
+            lid_drm->usePanel(want.panel);
+            arrange_outputs();
+        }
+        if (want.closed == IdleService::lidClosed()) return;
+        IdleService::setLid(want.closed);
+        if (want.closed) PowerService::lidClosed();
+    };
     if (input && !g_headless) input->setOnLid([](bool closed) {
-        if (closed == IdleService::lidClosed()) return;
-        IdleService::setLid(closed);
-        if (closed) PowerService::lidClosed();
+        lid_shut = closed;
+        follow_lid();
     });
     // Mic mute gates the input at the OSS mixer.
     MicMuteService::init([](bool muted) { MicMuteService::applyToMixer(muted); mic::setMuted(muted); });
@@ -1439,9 +1453,8 @@ int main(int argc, char** argv) {
     std::unique_ptr<UdevMonitor> drm_hotplug_monitor;
 
     if (udev_ctx && drm_ptr) {
-        auto mon_res = UdevMonitor::create(udev_ctx, "drm",
-            [comp, drm_ptr]() noexcept {
-                std::cout << "[xserver] Hot-plug event: rescanning DRM outputs...\n" << std::flush;
+        arrange_outputs = [comp, drm_ptr]() noexcept {
+                std::cout << "[xserver] Rescanning DRM outputs...\n" << std::flush;
 
                 // Rebuild connector → CRTC → plane assignments
                 (void)drm_ptr->rescan();
@@ -1511,9 +1524,16 @@ int main(int argc, char** argv) {
                 if (!comp || !comp->isGpuCursorEnabled())
                     (void)drm_ptr->initCursor(window_stack.getOutputScale(0) * g_cursor_size_factor);
 
-                std::cout << "[xserver] Hot-plug rescan complete: "
+                std::cout << "[xserver] Rescan complete: "
                           << new_outputs.size() << " output(s) active.\n" << std::flush;
-            });
+        };
+        auto mon_res = UdevMonitor::create(udev_ctx, "drm", []() noexcept {
+            const bool had = lid_drm->hasMonitor();
+            arrange_outputs();
+            if (lid_drm->hasMonitor() != had) fbx::event::info(had ? "A monitor was pulled out" : "A monitor was plugged in");
+            follow_lid();
+            (void)IdleService::noteInput("a monitor");   // (the displays are on again now, whatever they were)
+        });
 
         if (mon_res) {
             drm_hotplug_monitor = std::move(mon_res.value());
@@ -1768,10 +1788,8 @@ int main(int argc, char** argv) {
     // and the lock screen sat over the login screen, taking the password typed there.
     // Not a headless run's business: the lid isn't its screen.
     if (!g_headless) {
-        int lid = 1;
-        size_t len = sizeof(lid);
-        if (sysctlbyname("dev.acpi_lid.0.state", &lid, &len, nullptr, 0) == 0 && lid == 0)
-            IdleService::setLid(true);
+        lid_shut = lid::closed().value_or(false);
+        follow_lid();
     }
 
     // ── Gamepad / controller support ──────────────────────────────────────
@@ -1848,7 +1866,10 @@ int main(int argc, char** argv) {
                 }
                 // The lid may have been opened (or shut) meanwhile, with nobody told:
                 // while it's thought shut, every key and touch is ignored.
-                if (!g_headless) IdleService::setLid(lid::closed().value_or(false));   // (not a test's: the machine's lid)
+                if (!g_headless) {   // (not a test's: the machine's lid)
+                    lid_shut = lid::closed().value_or(false);
+                    follow_lid();
+                }
                 (void)IdleService::noteInput("coming back to this VT");
                 if (drm_ptr) {
                     (void)drm_ptr->forceEnableDisplay();
