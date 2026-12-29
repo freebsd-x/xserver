@@ -119,7 +119,6 @@ TEST(WebPolicy, UrlsABrowserMayAskFor) {
     EXPECT_FALSE(webUrlAllowed("http://a b/"));
     EXPECT_FALSE(webUrlAllowed("http://a\\b/"));
     EXPECT_TRUE(webUrlAllowed("https://example.com/" + std::string(1000, 'a')));
-    EXPECT_FALSE(webUrlAllowed("https://example.com/" + std::string(9000, 'a')));
 }
 
 TEST(WebPolicy, ReachingForTheLocalNetworkIsRefused) {

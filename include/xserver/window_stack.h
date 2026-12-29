@@ -731,7 +731,7 @@ public:
             [](const Window& w) { return w.is_modal_; });
         for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
             const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.is_subsurface_ || w.layer_ >= 0) continue;
+            if (w.is_shell_ || w.is_minimized_ || w.is_subsurface_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;
             if (has_modal && !w.is_modal_) continue;
 
             float wx = w.position_.x_;
@@ -1386,7 +1386,7 @@ public:
             [](const Window& w) { return w.is_modal_; });
         for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
             const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0) continue;
+            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
             if (has_modal && !w.is_modal_) continue;
             if (w.is_fullscreen_) return std::nullopt;   // (no title bar, and over all below it)
             if (mouse_pos.x_ >= w.position_.x_ &&
@@ -1411,7 +1411,7 @@ public:
             [](const Window& w) { return w.is_modal_; });
         for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
             const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0) continue;
+            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
             if (has_modal && !w.is_modal_) continue;
             if (mouse_pos.x_ >= w.position_.x_ &&
                 mouse_pos.x_ <= w.position_.x_ + w.size_.width_ &&

@@ -871,6 +871,20 @@ TEST_F(WindowStackTest, AWindowMovesToAWorkspaceWithItsDialog) {
     EXPECT_FALSE(shows(stack_, 3));
 }
 
+// A window that isn't shown yet takes no clicks: they're for the one that's seen there.
+TEST_F(WindowStackTest, AWindowHeldBackTakesNoClicks) {
+    stack_.addWindow(1, VK_NULL_HANDLE, 800, 600);
+    stack_.addWindow(2, VK_NULL_HANDLE, 800, 600);
+    const Window& w = *std::ranges::find(stack_.getWindows(), 2u, &Window::surface_id_);
+    const xkit::Offset inside{w.position_.x_ + 400, w.position_.y_ + 300}, bar{w.position_.x_ + 200, w.position_.y_ - 5};
+    EXPECT_EQ(stack_.bodyHitTest(inside), 2u);
+    stack_.holdBack(2);
+    EXPECT_EQ(stack_.bodyHitTest(inside), 1u);
+    EXPECT_NE(stack_.hitTest(bar), 2u);
+    stack_.releaseHold(2);
+    EXPECT_EQ(stack_.bodyHitTest(inside), 2u);
+}
+
 // A tab opened while another is on its way to the front: behind, not a window of its own.
 TEST_F(WindowStackTest, ANewTabCanGoStraightBehind) {
     const auto window = [&](uint32_t id) -> const Window& {
