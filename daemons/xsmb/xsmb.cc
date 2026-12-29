@@ -175,6 +175,7 @@ public:
     // made if nothing has it.
     int make(const std::string& folder, const std::string& name, bool is_folder, uint64_t size, const Source& source) {
         if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos) return EINVAL;
+        if (!shares::goodNewName(name)) return EILSEQ;
         const std::string whole = at(folder.empty() ? name : folder + "/" + name);
         errno = 0;
         if (is_folder) return smbc_getFunctionMkdir(c_)(c_, whole.c_str(), 0755) == 0 ? 0 : why(errno);

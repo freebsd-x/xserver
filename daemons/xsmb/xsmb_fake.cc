@@ -91,6 +91,7 @@ public:
     }
     int make(const std::string& folder, const std::string& name, bool is_folder, uint64_t size, const std::function<size_t(uint8_t*, size_t)>& source) {
         if (const int e = lost()) return e;
+        if (!shares::goodNewName(name)) return EILSEQ;           // (as xsmb)
         const fs::path to = top_ / folder / name;
         std::error_code e;
         if (fs::exists(to, e)) return EEXIST;

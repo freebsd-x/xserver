@@ -1082,6 +1082,7 @@ std::string errorText(int e) {
         case EFBIG:        return "It's too big for that drive.";
         case EINVAL:       return "It can't go there.";
         case EFTYPE:       return "It isn't an ordinary file.";
+        case EILSEQ:       return "A name there can't have any of these in it: \\ : * ? \" < > |";   // (a share)
         case EOPNOTSUPP:   return "That drive can't hold it.";
         case ESTALE:       return "It changed while it was being moved, so it was left where it was.";
         case ENOTEMPTY:    return "Something in it changed meanwhile, and was left where it was.";

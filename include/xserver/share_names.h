@@ -37,6 +37,11 @@ inline bool goodAddress(std::string_view s) {
 inline bool goodFolder(std::string_view s) {
     return !s.empty() && s.size() <= 240 && s != "." && s != ".." && plain(s) && s.find_first_of("/\\:*?\"<>|") == s.npos;
 }
+// A name to make in it. What can't be in one there isn't only refused: "a:b" is a hidden part of
+// the file "a", and "a\b" is b in the folder a.
+inline bool goodNewName(std::string_view s) {
+    return !s.empty() && s != "." && s != ".." && plain(s) && s.find_first_of("/\\:*?\"<>|") == s.npos;
+}
 // "name", "DOMAIN\name", or "" for a guest.
 inline bool goodUser(std::string_view s) {
     return s.size() <= 200 && plain(s) && s.find('/') == s.npos && std::count(s.begin(), s.end(), '\\') <= 1 && (s.empty() || (s.front() != '\\' && s.back() != '\\'));

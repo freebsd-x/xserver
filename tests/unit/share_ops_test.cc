@@ -82,6 +82,8 @@ TEST(ShareNames, WhatCantBeOneIsRefused) {
     for (const char* bad : {"", "-N", ".", "a..b", "a/b", "a b", "user@nas", "nas:445", "a%2f", "[::1]"}) EXPECT_FALSE(shares::goodComputer(bad)) << bad;
     for (const char* good : {"Papers", "한글 폴더", "C$", "a%b", "it's"}) EXPECT_TRUE(shares::goodFolder(good)) << good;
     for (const char* bad : {"", ".", "..", "a/b", "a\\b", "a:b", "a?b", "a\nb"}) EXPECT_FALSE(shares::goodFolder(bad)) << bad;
+    for (const char* good : {"a.txt", "한글.txt", "50% & more; it's #1", ".hidden", "a..b", " x"}) EXPECT_TRUE(shares::goodNewName(good)) << good;
+    for (const char* bad : {"", ".", "..", "a/b", "a\\b", "..\\up", "a:b", "10:30.png", "what?", "a*", "\"a\"", "<a>", "a|b", "a\nb"}) EXPECT_FALSE(shares::goodNewName(bad)) << bad;
     for (const char* good : {"", "sam", "WORK\\sam", "sam@work.example"}) EXPECT_TRUE(shares::goodUser(good)) << good;
     for (const char* bad : {"\\sam", "WORK\\", "a\\b\\c", "a/b", "a\tb"}) EXPECT_FALSE(shares::goodUser(bad)) << bad;
 }
