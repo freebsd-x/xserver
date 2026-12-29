@@ -9,6 +9,7 @@
 // visits as their servers allow (web_cache.h).
 #include "xserver/told_url.h"
 #include "web_cache.h"
+#include "site_storage.h"
 
 #include "shared/aside.h"
 #include "shared/logger.h"
@@ -68,6 +69,7 @@ std::shared_ptr<xserver::IpcSocket> g_sock;
 std::mutex                          g_send_mu;
 fs::path                            g_cache_dir;
 xfetch::WebCache                    g_kept;        // the pages' files
+xfetch::SiteStorage                 g_site_storage;   // localStorage
 
 // Requests queue here for the network thread, which runs every transfer in
 // ONE curl multi handle: requests to a host share its connection (HTTP/2
@@ -93,6 +95,7 @@ struct Job {
     int hops = 0;
     bool app_host = false;       // one its manifest names and the user allowed (the compositor checked)
     bool doc_cookie = false;     // document.cookie (web, cookies): `body` is "R" or "W<cookie>"
+    bool doc_storage = false;    // localStorage (web, cookies): `body` is "R" or "W<changes>"
     bool clear_cookies = false;  // every cookie forgotten (the compositor's, for the Browser's settings)
     bool clear_kept = false;     // the pages' files kept, all removed (the same)
     // A page's file (web): the site whose page it's for (the compositor's word), and it may
@@ -1065,7 +1068,10 @@ void networkLoop() {
                     g_cookies_dirty = false;
                     LOG_INFO("cookies cleared");
                 }
-                r.status_ = static_cast<int32_t>(g_cookie_jar ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
+                // What sites' scripts keep signs people in just as cookies do: it goes too.
+                const bool storage = g_site_storage.clear();
+                LOG_INFO("sites' storage {}", storage ? "cleared" : "not all cleared");
+                r.status_ = static_cast<int32_t>(g_cookie_jar && storage ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
                 r.http_status_ = 200;
                 body = "\ntext/plain\n";
                 finish(job, r, body, now);
@@ -1076,6 +1082,17 @@ void networkLoop() {
                 r.status_ = static_cast<int32_t>(all ? shared::FetchStatus::Ok : shared::FetchStatus::Unavailable);
                 r.http_status_ = 200;
                 body = "\ntext/plain\n";
+                finish(job, r, body, now);
+            } else if (job.doc_storage) {
+                const bool write = job.body.starts_with('W');
+                std::optional<std::string> all;
+                if (write ? g_site_storage.apply(job.url, std::string_view(job.body).substr(1)) : (all = g_site_storage.read(job.url)).has_value()) {
+                    body = job.url + "\ntext/plain\n" + all.value_or(std::string{});
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+                    r.http_status_ = 200;
+                } else {
+                    r.status_ = static_cast<int32_t>(shared::FetchStatus::Unavailable);
+                }
                 finish(job, r, body, now);
             } else if (job.doc_cookie) {
                 // Here, on the thread whose transfers share the jar.
@@ -1319,6 +1336,7 @@ void networkLoop() {
         // Sleep until a socket is ready, a timer is due, or main() queues a
         // request (curl_multi_wakeup).
         writeCookies();
+        g_site_storage.save();
         curl_multi_poll(multi, nullptr, 0, 1000, nullptr);
     }
 }
@@ -1339,6 +1357,7 @@ int main() {
         if (!g_kept.open(fs::path(home) / ".cache" / "freebsdx" / "web")) LOG_WARN("no folder for the pages' files: none is kept");
         fbx::shared::appdata::moveOld(fbx::shared::appdata::kDesktop);   // (cookies.txt was one up)
         g_cookie_file = fbx::shared::appdata::desktop("cookies.txt");
+        if (!g_site_storage.open(fbx::shared::appdata::desktop("site-storage"))) LOG_WARN("no folder for what sites keep: it's gone when the page is");
     }
 
     const char* path = std::getenv("XBUS_SOCKET");
@@ -1399,18 +1418,19 @@ int main() {
             url = head.substr(0, eol);
             job.download = std::make_shared<xserver::UniqueFd>(std::move(res->second));
             job.navigate = false;
-        } else if ((req.flags_ & shared::kFetchDocCookie) && job.cookies) {
-            // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie>".
+        } else if ((req.flags_ & (shared::kFetchDocCookie | shared::kFetchDocStorage)) && job.cookies) {
+            // The compositor's own checked copy: "<page url>\nR" or "<page url>\nW<cookie, or changes>".
+            const bool storage = (req.flags_ & shared::kFetchDocStorage) != 0;
             struct stat st{};
             const int fd = res->second.get();
-            if (fd < 0 || ::fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > xserver::fetch_policy::kWebMaxUrl + 8192)
+            if (fd < 0 || ::fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > xserver::fetch_policy::kWebMaxUrl + (storage ? xserver::fetch_policy::kWebMaxStorage : 8192))
                 continue;
             std::string request(static_cast<size_t>(st.st_size), '\0');
             if (::pread(fd, request.data(), request.size(), 0) != st.st_size) continue;
             const size_t eol = request.find('\n');
             if (eol == std::string::npos || eol + 1 >= request.size()) continue;
             url = request.substr(0, eol);
-            job.doc_cookie = true;
+            (storage ? job.doc_storage : job.doc_cookie) = true;
             job.body = request.substr(eol + 1);
         } else if ((req.flags_ & shared::kFetchScript) && job.web) {
             // The compositor's own checked copy: "<method>\n<url>\n<headers>\n\n<body>".
@@ -1471,5 +1491,6 @@ int main() {
         if (CURLM* multi = g_multi.load()) curl_multi_wakeup(multi);
     }
     LOG_INFO("compositor closed the connection; exiting");
+    g_site_storage.save(true);
     std::_Exit(0);   // detached transfers may be mid-request: skip atexit teardown
 }

@@ -1198,18 +1198,21 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::string long_url;
         UniqueFd url_copy;
         const bool post = web && (req.flags_ & shared::kFetchPost);
-        const bool doc_cookie = web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
+        // What its site keeps, one way or the other: asked for alike, and checked alike.
+        const bool doc_storage = web && (req.flags_ & shared::kFetchDocStorage) && !(req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies);
+        const bool doc_cookie = doc_storage || (web && (req.flags_ & shared::kFetchDocCookie) && (req.flags_ & shared::kFetchCookies));
         const bool script = web && !post && !doc_cookie && (req.flags_ & shared::kFetchScript);
-        if (!web || !doc_cookie) req.flags_ &= ~shared::kFetchDocCookie;
+        if (!doc_cookie || doc_storage) req.flags_ &= ~shared::kFetchDocCookie;
+        if (!doc_storage) req.flags_ &= ~shared::kFetchDocStorage;
         req.flags_ &= ~(shared::kFetchAppHost | shared::kFetchDownload | shared::kDownloadAskWhere | shared::kFetchClearCookies | shared::kFetchClearKept | shared::kFetchWebSocket);   // (ours to say)
         if (!web) req.flags_ &= ~shared::kFetchNavigate;
         if (!web || post || doc_cookie || (req.flags_ & shared::kFetchNavigate)) req.flags_ &= ~shared::kFetchKeep;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
         if (doc_cookie) {
-            // "<page url>\nR" or "<page url>\nW<cookie>": the page's address checked like
+            // "<page url>\nR" or "<page url>\nW<cookie, or changes>": the page's address checked like
             // any other, and below, that it's this process's site; xfetch checks the rest.
             std::string request;
-            const size_t eol = readLongUrl(fd.get(), request, fetch_policy::kWebMaxUrl + 8192) ? request.find('\n') : std::string::npos;
+            const size_t eol = readLongUrl(fd.get(), request, fetch_policy::kWebMaxUrl + (doc_storage ? fetch_policy::kWebMaxStorage : 8192)) ? request.find('\n') : std::string::npos;
             const bool ok = eol != std::string::npos && eol < fetch_policy::kWebMaxUrl && eol + 1 < request.size() &&
                             (request[eol + 1] == 'R' || request[eol + 1] == 'W');
             if (!ok || !(url_copy = textFd(request))) {

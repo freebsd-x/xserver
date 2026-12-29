@@ -1,6 +1,7 @@
 // Unit tests for xfetch's web_cache: which of a page's files are kept between visits, for
 // how long, and the folder they're in.
 #include "../../daemons/xfetch/web_cache.h"
+#include "../../daemons/xfetch/site_storage.h"
 
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -291,4 +292,98 @@ TEST(WebCache, WithoutAFolderNothingIsKept) {
     EXPECT_FALSE(c.find(kKey));
     EXPECT_TRUE(c.clear());
     EXPECT_FALSE(c.open("/dev/null/web"));
+}
+
+// ── site_storage.h: what sites' scripts keep with localStorage ───────────────
+
+namespace {
+std::string set(const std::u16string& k, const std::u16string& v) {
+    std::string out;
+    fbx::shared::site_storage::encode(out, 'S', k, v);
+    return out;
+}
+std::string change(char op, const std::u16string& k = {}) {
+    std::string out;
+    fbx::shared::site_storage::encode(out, op, k, {});
+    return out;
+}
+const std::string kPage = "https://example.com/a?b#c";
+}  // namespace
+
+TEST(SiteStorage, EachAddressHasItsOwnFile) {
+    EXPECT_EQ(SiteStorage::nameOf("HTTPS://Www.Example.com:443/a/../b"), "https~www.example.com");
+    EXPECT_EQ(SiteStorage::nameOf("http://localhost:8000?x"), "http~localhost~8000");
+    EXPECT_NE(SiteStorage::nameOf("http://example.com/"), SiteStorage::nameOf("https://example.com/"));
+    EXPECT_NE(SiteStorage::nameOf("http://a_80.example.com/"), SiteStorage::nameOf("http://a.example.com:80/"));
+    for (const char* none : {"file:///a", "http://", "http://a/b@c", "http://../x", "http://a%2fb/", "http://u@h/", "http://[::1]/", "http://h:x/", "about:blank", ""})
+        if (const std::string n = SiteStorage::nameOf(none); !n.empty()) EXPECT_TRUE(n.starts_with("http~") && n.find('/') == std::string::npos) << none;
+    EXPECT_EQ(SiteStorage::nameOf("http://" + std::string(300, 'a')), "");
+}
+
+TEST(SiteStorage, KeptForTheNextRunByAddress) {
+    Folder f;
+    {
+        SiteStorage s;
+        ASSERT_TRUE(s.open(f.path));
+        EXPECT_EQ(s.read(kPage), "");
+        EXPECT_TRUE(s.apply(kPage, set(u"k", u"\uAC00") + set(u"gone", u"1") + change('D', u"gone")));
+        EXPECT_TRUE(s.apply(kPage, set(u"half", std::u16string(1, char16_t(0xD800)))));   // (within the second: save() writes it)
+        EXPECT_EQ(s.read("http://example.com/"), "");
+        EXPECT_EQ(s.read("https://example.com:8443/"), "");
+        s.save(true);
+        struct stat st{};
+        ASSERT_EQ(::stat((f.path / "https~example.com").c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0600);
+        ASSERT_EQ(::stat(f.path.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777, 0700);
+        EXPECT_EQ(f.files(), 1u);
+    }
+    SiteStorage s;
+    ASSERT_TRUE(s.open(f.path));
+    EXPECT_EQ(s.read("https://EXAMPLE.com/elsewhere"), set(u"half", std::u16string(1, char16_t(0xD800))) + set(u"k", u"\uAC00"));
+    EXPECT_TRUE(s.apply(kPage, change('C')));
+    s.save(true);
+    EXPECT_EQ(f.files(), 0u);   // nothing kept: no file
+    EXPECT_TRUE(s.apply(kPage, set(u"k", u"v")));
+    EXPECT_TRUE(s.clear());
+    s.save(true);
+    EXPECT_EQ(f.files(), 0u);
+    EXPECT_EQ(s.read(kPage), "");
+}
+
+TEST(SiteStorage, WhatIsWrongOrTooMuchIsRefusedWhole) {
+    Folder f;
+    SiteStorage s;
+    EXPECT_FALSE(s.read(kPage));   // no folder yet
+    EXPECT_FALSE(s.apply(kPage, set(u"k", u"v")));
+    ASSERT_TRUE(s.open(f.path));
+    EXPECT_TRUE(s.apply(kPage, set(u"k", u"v")));
+    const std::string whole = set(u"a", u"bcd");
+    for (size_t n = 1; n < whole.size(); ++n) EXPECT_FALSE(s.apply(kPage, set(u"x", u"y") + whole.substr(0, n))) << n;
+    EXPECT_FALSE(s.apply(kPage, "Q"));
+    EXPECT_FALSE(s.apply(kPage, std::string("S\xff\xff\xff\xff", 5)));
+    EXPECT_FALSE(s.apply(kPage, set(u"x", u"y") + set(u"big", std::u16string(fbx::shared::site_storage::kMaxUnits, u'z'))));
+    EXPECT_EQ(s.read(kPage), set(u"k", u"v"));
+    EXPECT_FALSE(s.apply("file:///a", set(u"k", u"v")));
+    s.save(true);
+    // A damaged file: as if there were none.
+    std::ofstream(f.path / "https~example.com", std::ios::binary) << "S\x05";
+    SiteStorage again;
+    ASSERT_TRUE(again.open(f.path));
+    EXPECT_EQ(again.read(kPage), "");
+}
+
+TEST(SiteStorage, TheLongestUnusedGoFirst) {
+    Folder f;
+    SiteStorage s;
+    ASSERT_TRUE(s.open(f.path, 5000));
+    for (const char* host : {"a", "b"}) {
+        EXPECT_TRUE(s.apply(std::string("https://") + host + "/", set(u"k", std::u16string(1000, u'x'))));
+        const struct timespec then[2] = {{host[0], 0}, {host[0], 0}};   // long ago, `a` the longer
+        ::utimensat(AT_FDCWD, (f.path / (std::string("https~") + host)).c_str(), then, 0);
+    }
+    EXPECT_TRUE(s.apply("https://c/", set(u"k", std::u16string(1000, u'x'))));
+    EXPECT_EQ(s.read("https://a/"), "");
+    EXPECT_NE(s.read("https://b/"), "");
+    EXPECT_NE(s.read("https://c/"), "");
 }

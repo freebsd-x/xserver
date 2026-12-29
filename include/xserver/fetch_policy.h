@@ -82,6 +82,7 @@ inline bool formContentTypeAllowed(const std::string& type) {
 // the ones the browser owns: Host, Cookie, the connection's own; Origin and Referer the
 // engine sets itself and are let through).
 inline constexpr size_t kWebMaxScriptRequest = 4 * kMiB;
+inline constexpr size_t kWebMaxStorage = 12 * kMiB;   // what a page changed in its localStorage (shared/site_storage.h)
 inline bool scriptMethodAllowed(const std::string& m) {
     for (const char* ok : {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
         if (m == ok) return true;
