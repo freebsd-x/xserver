@@ -2627,6 +2627,24 @@ TEST_F(ServiceRoundtrip, QuietGateHoldsUnderDndExceptAlarms) {
     EXPECT_TRUE(NotifScheduleService::holdNow("Mail"));
     EXPECT_TRUE(NotifScheduleService::holdNow(""));
     EXPECT_FALSE(NotifScheduleService::holdNow("Clock"));     // alarms allowed by default
+    ConfigService::set("shell.interrupt", "Chat,Mail");       // those that may interrupt it
+    EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
+    EXPECT_FALSE(NotifScheduleService::holdNow("Chat"));
+    EXPECT_TRUE(NotifScheduleService::holdNow("Cha"));
+    EXPECT_TRUE(NotifScheduleService::holdNow(""));
+    ConfigService::set("shell.interrupt", "");
+    writeHomeFile(home_ + "/.freebsdx-dnd", "1 1 1000\n");    // an hour long since over
+    EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
+}
+
+TEST_F(ServiceRoundtrip, FocusHoldsNotificationsTillItsOver) {
+    ConfigService::set("focus.active", "1");
+    ConfigService::set("focus.end_ts", "0");
+    EXPECT_TRUE(NotifScheduleService::holdNow("Mail"));
+    EXPECT_FALSE(NotifScheduleService::holdNow("Clock"));
+    ConfigService::set("focus.end_ts", "1000");
+    EXPECT_FALSE(NotifScheduleService::holdNow("Mail"));
+    EXPECT_EQ("0", ConfigService::get("focus.active"));
 }
 
 TEST_F(ServiceRoundtrip, NotifSoundRemembersAppsAndPreviews) {

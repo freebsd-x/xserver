@@ -15,6 +15,8 @@ public:
 
     // DND on right now (a timed DND that has run out counts as off).
     [[nodiscard]] static bool isActive() noexcept;
+    // Now and then: a time that has run out is told (the switches show off again).
+    static void tick() noexcept;
 };
 
 }  // namespace fbx::xserver

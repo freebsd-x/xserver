@@ -3,6 +3,7 @@
 #include "xserver/notif_services.h"
 #include "xserver/notif_parse.h"
 #include "xserver/dnd_service.h"
+#include "xserver/focus_mode_service.h"
 #include "xserver/config_service.h"
 #include "xserver/toggle_store.h"
 #include "xserver/xbus_reply.h"
@@ -116,8 +117,10 @@ bool NotifScheduleService::holdNow(std::string_view app) noexcept {
     std::time_t now = std::time(nullptr);
     std::tm tm{};
     localtime_r(&now, &tm);
-    bool quiet = DoNotDisturbService::isActive() || notif::inQuietWindow(s, tm) ||
-                 (g_extra_hold && g_extra_hold());
+    // (Settings' "These May Interrupt Do Not Disturb": that, and no other quiet time.)
+    const bool dnd = DoNotDisturbService::isActive() && !notif::isListed(ConfigService::get("shell.interrupt"), app);
+    const bool quiet = dnd || FocusModeService::currentState().active_ || notif::inQuietWindow(s, tm) ||
+                       (g_extra_hold && g_extra_hold());
     return quiet && !notif::breaksThrough(s, app);
 }
 

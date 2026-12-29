@@ -11,5 +11,7 @@ public:
     static void handleMessage(const shared::XBusMessage& msg,
                               std::shared_ptr<IpcSocket> client) noexcept;
     [[nodiscard]] static shared::FocusModeState currentState() noexcept;
+    // Now and then: how long is left, each minute, and that it's over, are told.
+    static void tick() noexcept;
 };
 }  // namespace fbx::xserver

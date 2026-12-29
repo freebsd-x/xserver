@@ -35,6 +35,14 @@ void bcast(const shared::FocusModeState& st) {
 }
 }  // namespace
 shared::FocusModeState FocusModeService::currentState() noexcept { return build(); }
+void FocusModeService::tick() noexcept {
+    static uint32_t told = 0;                            // the minutes left last told; 0: no time running
+    const auto st = build();
+    const uint32_t left = st.active_ ? (st.remaining_secs_ + 59) / 60 : 0;
+    if (left == told) return;
+    told = left;
+    bcast(st);
+}
 void FocusModeService::handleMessage(const shared::XBusMessage& msg,
                                      std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::FocusModeOpcode;

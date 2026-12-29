@@ -36,6 +36,8 @@
 #include "xserver/refresh_rate_service.h"
 #include "xserver/screens_service.h"
 #include "xserver/color_filter_service.h"
+#include "xserver/dnd_service.h"
+#include "xserver/focus_mode_service.h"
 #include "xserver/nightlight_service.h"
 #include <array>
 #include "xserver/micmute_service.h"
@@ -1825,6 +1827,8 @@ int main(int argc, char** argv) {
 
     // Notifications put off, and the end of quiet time (timer id=2)
     (void)loop->addTimer(2, 5000, []() {
+        DoNotDisturbService::tick();
+        FocusModeService::tick();
         NotificationService::tick();
         for (const std::string& path : DownloadsService::finished()) {
             shared::NotificationPayload p{};

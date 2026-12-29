@@ -49,6 +49,16 @@ inline bool breaksThrough(const Schedule& s, std::string_view app) {
     return (s.allow_alarms && isAlarmApp(app)) || (s.allow_calls && isCallApp(app));
 }
 
+// One of the apps that may interrupt ("Mail,Chat")?
+inline bool isListed(std::string_view list, std::string_view app) {
+    while (!app.empty() && !list.empty()) {
+        const size_t comma = std::min(list.find(','), list.size());
+        if (list.substr(0, comma) == app) return true;
+        list.remove_prefix(std::min(comma + 1, list.size()));
+    }
+    return false;
+}
+
 // ── Per-app sounds ───────────────────────────────────────────────────────────
 
 enum Sound : uint32_t { kDefault = 0, kChime = 1, kPing = 2, kSilent = 3 };
