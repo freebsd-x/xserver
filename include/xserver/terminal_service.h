@@ -56,6 +56,9 @@ private:
         uint32_t    last_active{0};
         // Clients currently attached to this session (receive OutputChunk).
         std::set<std::shared_ptr<IpcSocket>> attached_clients;
+        // What was typed and the program hasn't taken yet, and what wakes the thread for it.
+        std::string typed;
+        std::shared_ptr<UniqueFd> wake;
         // Reader thread stop flag — set to false to signal shutdown.
         std::shared_ptr<std::atomic<bool>> running;
         // Code's (its builds, its terminal): it began in the folder the user gave Code, and
@@ -78,7 +81,7 @@ private:
     // The session of that number, if it's Code's and Code asks, or neither. (sessions_mutex_ held.)
     static Session* reach(uint32_t id, bool code) noexcept;
 
-    // Kill PTY, signal reader thread, erase session from map.
+    // End what runs in it, tell its thread, erase session from map.
     static void doDestroy(uint32_t id) noexcept;
 
     // Broadcast SessionChanged to all clients.
@@ -87,6 +90,7 @@ private:
     // Per-session PTY reader loop — run in std::thread.
     static void readerLoop(uint32_t session_id,
                            int      master_fd,
+                           std::shared_ptr<UniqueFd> wake,
                            std::shared_ptr<std::atomic<bool>> running) noexcept;
 };
 

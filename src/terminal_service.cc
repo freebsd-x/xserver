@@ -6,6 +6,11 @@
 #include "xserver/unique_fd.h"
 #include <sys/stat.h>
 #include <thread>
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <algorithm>
 #include <iostream>
 #include <cstring>
@@ -55,14 +60,43 @@ void TerminalService::broadcastChanged(uint32_t ended) noexcept {
     BroadcastXBusMessage(msg);
 }
 
-// PTY reader loop — detached thread per session.
-// Reads from master_fd, breaks into ≤248-byte OutputChunk broadcasts,
-// then sends to all currently-attached clients.
+// What may wait for a program that isn't reading; more isn't taken.
+static constexpr size_t kMostTyped = 16u << 20;
+
+// The session's thread: reads master_fd into ≤248-byte OutputChunks for the attached
+// clients, and writes what was typed as the program takes it (the event loop did, and the
+// whole desktop waited with it for a program that didn't read). master_fd never waits, and
+// this thread alone closes it: closing one that is being read hangs up on nobody.
 void TerminalService::readerLoop(uint32_t session_id, int master_fd,
+                                  std::shared_ptr<UniqueFd> wake,
                                   std::shared_ptr<std::atomic<bool>> running) noexcept {
     uint8_t buf[248];
     while (running->load()) {
-        ssize_t n = ::read(master_fd, buf, sizeof(buf));
+        bool typed = false;
+        {
+            std::lock_guard<std::mutex> lock(sessions_mutex_);
+            if (const auto it = sessions_.find(session_id); it != sessions_.end()) typed = !it->second.typed.empty();
+        }
+        pollfd on[2] = {{master_fd, static_cast<short>(typed ? POLLIN | POLLOUT : POLLIN), 0}, {wake->get(), POLLIN, 0}};
+        if (::poll(on, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (on[1].revents != 0) {
+            eventfd_t told = 0;
+            (void)::eventfd_read(wake->get(), &told);
+        }
+        if (on[0].revents & POLLOUT) {
+            std::lock_guard<std::mutex> lock(sessions_mutex_);
+            if (const auto it = sessions_.find(session_id); it != sessions_.end()) {
+                std::string& waiting = it->second.typed;
+                const ssize_t w = ::write(master_fd, waiting.data(), std::min<size_t>(waiting.size(), 4096));
+                if (w > 0) waiting.erase(0, static_cast<size_t>(w));
+            }
+        }
+        if (!(on[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+        const ssize_t n = ::read(master_fd, buf, sizeof(buf));
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         if (n <= 0) break;   // PTY closed / EOF
 
         TerminalDataChunk chunk{};
@@ -89,19 +123,22 @@ void TerminalService::readerLoop(uint32_t session_id, int master_fd,
                 {reinterpret_cast<const uint8_t*>(&msg), sizeof(msg)});
         }
     }
-    // The PTY's other side is closed: its shell has ended (`exit`, Ctrl+D) — unless
-    // the session was destroyed, which closed the master itself and took it away.
-    // The session goes, the shell is reaped, and it is said, so that the Terminal
-    // closes its tab (it used to stay, showing the `exit`, taking keys to no one).
+    // The PTY's other side is closed: its shell has ended (`exit`, Ctrl+D). The session
+    // goes, the shell is reaped, and it is said, so that the Terminal closes its tab (it
+    // used to stay, showing the `exit`, taking keys to no one). Or the session was
+    // destroyed, and is gone already: closing the master hangs up on what runs in it.
     pid_t pid = -1;
+    bool ended = false;
     {
         std::lock_guard<std::mutex> lock(sessions_mutex_);
-        auto it = sessions_.find(session_id);
-        if (it == sessions_.end() || !running->load()) return;
-        ::close(it->second.master_fd);
-        pid = it->second.pid;
-        sessions_.erase(it);
+        if (const auto it = sessions_.find(session_id); it != sessions_.end()) {
+            ended = true;
+            pid = it->second.pid;
+            sessions_.erase(it);
+        }
     }
+    ::close(master_fd);
+    if (!ended) return;
     if (pid > 0) (void)::waitpid(pid, nullptr, 0);
     std::cout << "[TerminalService] Session " << session_id << " ended\n";
     broadcastChanged(session_id);
@@ -129,6 +166,9 @@ uint32_t TerminalService::doCreate(const std::string& name,
     struct winsize ws{};
     ws.ws_col = cols;
     ws.ws_row = rows;
+
+    auto wake = std::make_shared<UniqueFd>(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    if (!wake->isValid()) return 0;
 
     int master_fd = -1;
     const std::string browser = opener();
@@ -175,6 +215,10 @@ uint32_t TerminalService::doCreate(const std::string& name,
         ::_exit(1);
     }
 
+    // (Kept from what the desktop starts: a copy there would keep the session from hanging up.)
+    (void)::fcntl(master_fd, F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(master_fd, F_SETFL, ::fcntl(master_fd, F_GETFL) | O_NONBLOCK);
+
     uint32_t id = next_id_.fetch_add(1);
     auto running = std::make_shared<std::atomic<bool>>(true);
 
@@ -188,17 +232,18 @@ uint32_t TerminalService::doCreate(const std::string& name,
     session.created     = static_cast<uint32_t>(std::time(nullptr));
     session.last_active = session.created;
     session.running     = running;
+    session.wake        = wake;
     session.code        = !folder.empty();
-
-    // Start reader thread (detached — lifetime managed via `running` flag)
-    aside([session_id = id, master_fd, running]() mutable {
-        readerLoop(session_id, master_fd, running);
-    });
 
     {
         std::lock_guard<std::mutex> lock(sessions_mutex_);
         sessions_.emplace(id, std::move(session));
     }
+
+    // Start reader thread (detached — lifetime managed via `running` flag)
+    aside([session_id = id, master_fd, wake, running] {
+        readerLoop(session_id, master_fd, wake, running);
+    });
 
     std::cout << "[TerminalService] Created session " << id
               << " (pid=" << pid << ")\n";
@@ -207,18 +252,28 @@ uint32_t TerminalService::doCreate(const std::string& name,
 }
 
 void TerminalService::doDestroy(uint32_t id) noexcept {
-    std::lock_guard<std::mutex> lock(sessions_mutex_);
-    auto it = sessions_.find(id);
-    if (it == sessions_.end()) return;
-
-    Session& s = it->second;
-    s.running->store(false);
-    if (s.pid > 0)       ::kill(s.pid, SIGTERM);
-    if (s.master_fd >= 0) ::close(s.master_fd);
-    ::waitpid(s.pid, nullptr, WNOHANG);
-
+    pid_t pid = -1;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return;
+        pid = it->second.pid;
+        if (pid > 0) ::kill(pid, SIGTERM);
+        it->second.running->store(false);
+        (void)::eventfd_write(it->second.wake->get(), 1);   // (its thread closes the master)
+        sessions_.erase(it);
+    }
     std::cout << "[TerminalService] Destroyed session " << id << "\n";
-    sessions_.erase(it);
+    // An interactive shell ignores SIGTERM and ends as the terminal hangs up; one that
+    // does neither within two seconds is ended.
+    if (pid > 0) aside([pid] {
+        for (int i = 0; i < 40; ++i) {
+            if (::waitpid(pid, nullptr, WNOHANG) != 0) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        ::kill(pid, SIGKILL);
+        (void)::waitpid(pid, nullptr, 0);
+    });
 }
 
 std::string TerminalService::busyWith() noexcept {
@@ -462,9 +517,10 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             std::lock_guard<std::mutex> lock(sessions_mutex_);
             if (Session* s = reach(chunk.session_id_, code); s && s->master_fd >= 0 &&
                 chunk.size_ > 0 && chunk.size_ <= sizeof(chunk.data_)) {
-                (void)::write(s->master_fd,
-                              chunk.data_,
-                              static_cast<size_t>(chunk.size_));
+                if (s->typed.size() + chunk.size_ <= kMostTyped) {
+                    s->typed.append(reinterpret_cast<const char*>(chunk.data_), chunk.size_);
+                    (void)::eventfd_write(s->wake->get(), 1);
+                }
                 s->last_active =
                     static_cast<uint32_t>(std::time(nullptr));
             }
