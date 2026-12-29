@@ -20,6 +20,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <set>
@@ -191,9 +192,15 @@ std::string verifiedAppId(int fd) noexcept {
     // app's manifest: once for each. (An app from outside is looked for each time.)
     static std::mutex mu;
     static std::map<std::string, std::string> own;
+    // A program of the desktop's that's no app (the Wayland bridge, a helper) is found in none of
+    // them: remembered as well, or every file opened with an app read them all again, once for
+    // each such program, while input waited. For a minute: a manifest may have been unreadable.
+    static std::map<std::string, std::chrono::steady_clock::time_point> no_app;
+    const auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard lk(mu);
         if (const auto it = own.find(exe); it != own.end()) return it->second;
+        if (const auto it = no_app.find(exe); it != no_app.end() && now - it->second < std::chrono::minutes(1)) return {};
     }
     for (const auto& a : installedApps()) {
         if (a.system && peer::isBuiltin(exe, a.base)) {              // out/<base>[_app], installed
@@ -202,6 +209,10 @@ std::string verifiedAppId(int fd) noexcept {
         }
         char real[PATH_MAX];
         if (!a.exec.empty() && ::realpath(a.exec.c_str(), real) && exe == real) return a.id;   // the bundle's binary
+    }
+    if (const std::string& dir = peer::ownDirectory(); !dir.empty() && exe.starts_with(dir)) {   // (no other: it may be put in as an app any time)
+        std::lock_guard lk(mu);
+        no_app[exe] = now;
     }
     return {};
 }
