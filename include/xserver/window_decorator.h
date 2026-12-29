@@ -20,7 +20,7 @@ enum class DecorationError {
 // ── Geometry constants ────────────────────────────────────────────────────────
 // All offsets are relative to window.position_ (top-left of the client area).
 
-constexpr float kShadowReach    = 30.0f;  // how far the shadow goes, at most (see decorate())
+constexpr float kShadowReach    = 30.0f;  // how far the shadow goes, at most (see rounded.frag)
 constexpr float kResizeHandle   =  6.0f;  // hit-zone width for resize edges
 
 // ── WindowDecorator ───────────────────────────────────────────────────────────
@@ -82,6 +82,10 @@ private:
     void drawRoundedRect(VkCommandBuffer cmd,
                          float x, float y, float w, float h, float radius,
                          float r, float g, float b, float a, float mark = 0.0f) noexcept;
+
+    // Draws the shadow around a window at (x, y), its title bar included, whose top corners
+    // are this round; a is how dark it is at the window's edge.
+    void drawShadow(VkCommandBuffer cmd, float x, float y, float w, float h, float radius, float a) noexcept;
 
     // Draws the title bar's buttons, for a frame whose bar is w by bar_h at (x, by); on a
     // light bar their signs are dark.

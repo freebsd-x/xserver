@@ -45,6 +45,16 @@ void WindowDecorator::drawRoundedRect(VkCommandBuffer cmd,
     vkCmdDraw(cmd, 4, 1, 0, 0);
 }
 
+void WindowDecorator::drawShadow(VkCommandBuffer cmd, float x, float y, float w, float h,
+                                 float radius, float a) noexcept {
+    if (rounded_pipeline_ == VK_NULL_HANDLE) return;
+    const float pc[12] = { x - kShadowReach, y - kShadowReach, w + 2.0f * kShadowReach, h + 2.0f * kShadowReach,
+                           screen_w_, screen_h_, radius, -kShadowReach, 0.0f, 0.0f, 0.0f, a * fade_ };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rounded_pipeline_);
+    vkCmdPushConstants(cmd, solid_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
+    vkCmdDraw(cmd, 4, 4, 0, 0);   // (the four strips around it: rounded.vert)
+}
+
 void WindowDecorator::drawButtons(VkCommandBuffer cmd, float x, float by, float w, float bar_h,
                                   bool maximized, bool is_focused, bool light, TitleButton hovered) noexcept {
     const float bw = buttonWidth(w);
@@ -96,32 +106,10 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     const float by   = y - window.barAbove();   // title bar top
 
     // ── Drop shadow ───────────────────────────────────────────────────────────
-    // Layered translucent rects simulating a soft Gaussian drop shadow.
-    // Expanded further downward than sideways (macOS shadow offset ≈ (0, +4)).
-    const float shadow_mul = is_focused ? 1.0f : 0.45f;
-    const float win_h = window.barAbove() + std::max(h, 0.0f);
-
-    struct ShadowLayer { float expand; float dy; float alpha; };
-    constexpr ShadowLayer kShadows[] = {
-        { 22.0f, 8.0f, 0.040f },
-        { 14.0f, 5.0f, 0.075f },
-        {  7.0f, 3.0f, 0.130f },
-        {  3.0f, 1.5f, 0.200f },
-    };
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solid_pipeline_);
-    // Only around the window: this pass runs after its content is drawn, and a
-    // shadow across the whole rect would darken what's inside.
-    for (const auto& s : kShadows) {
-        const float alpha = s.alpha * shadow_mul;
-        const float top = by - s.expand + s.dy;
-        const float bottom = by + win_h + s.expand + s.dy;
-        const float left = x - s.expand, right = x + w + s.expand;
-        const float outer_w = right - left;
-        drawRect(cmd, left, top, outer_w, by - top, 0.0f, 0.0f, 0.0f, alpha);
-        drawRect(cmd, left, by + win_h, outer_w, bottom - (by + win_h), 0.0f, 0.0f, 0.0f, alpha);
-        drawRect(cmd, left, by, s.expand, win_h, 0.0f, 0.0f, 0.0f, alpha);
-        drawRect(cmd, x + w, by, s.expand, win_h, 0.0f, 0.0f, 0.0f, alpha);
-    }
+    // Soft, and only around the window: this pass runs after its content is drawn.
+    const float win_h  = window.barAbove() + std::max(h, 0.0f);
+    const float corner = window.is_maximized_ ? 0.0f : kCornerRadius;
+    drawShadow(cmd, x, by, w, win_h, corner, is_focused ? 0.42f : 0.19f);
 
     if (window.own_bar_ > 0.0f) {   // the rest of the bar is in its content
         drawButtons(cmd, x, by, w, window.own_bar_, window.is_maximized_, is_focused, window.bar_light_, hovered);
@@ -138,7 +126,6 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
 
     // ── Title bar: rounded top corners, square bottom ─────────────────────────
     // 1. Full rounded rect (provides the antialiased top curve).
-    const float corner = window.is_maximized_ ? 0.0f : kCornerRadius;
     drawRoundedRect(cmd, x, by, w, kTitleBarHeight, corner,
                     bar_r, bar_g, bar_b, bar_a);
     // 2. Solid rect covering the bottom kCornerRadius pixels → squares the bottom edge.
