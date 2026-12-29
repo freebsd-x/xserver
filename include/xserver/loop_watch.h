@@ -15,10 +15,11 @@ public:
     static constexpr ms kStill{250}, kQuiet{10000};
 
     // The loop slept until `now`, and should have been woken after `due` at the latest.
-    std::optional<std::string> woke(Clock::time_point slept, Clock::time_point now, ms due) {
+    // `pages`: how many of its own it waited for the disk to bring back, meanwhile.
+    std::optional<std::string> woke(Clock::time_point slept, Clock::time_point now, ms due, long pages = 0) {
         const auto late = std::chrono::duration_cast<ms>(now - slept) - due;
         if (late < kStill || late >= kQuiet) return std::nullopt;       // (longer: the computer slept)
-        return say(now, late, "its turn on the processor came late");
+        return say(now, late, pages > 0 ? "it woke late, with " + std::to_string(pages) + " pages read from disk" : "it woke late");
     }
     // `what` was done from `from` to `now`, with `own` of that spent working.
     std::optional<std::string> did(const char* what, long id, Clock::time_point from, Clock::time_point now, ms own) {

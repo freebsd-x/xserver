@@ -6,6 +6,7 @@
 // that re-arming counts every timer and leaves them firing at their intervals.)
 #include "xserver/event_loop.h"
 #include "xserver/loop_watch.h"
+#include "xserver/warm_pages.h"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <thread>
@@ -54,9 +55,32 @@ TEST(LoopWatchTest, SaysWhatItStoodStillFor) {
     EXPECT_EQ("the desktop stood still for 580 ms: descriptor 23, working for 3 ms of it", w.did("descriptor", 23, t, t + ms(580), ms(3)));
     EXPECT_FALSE(w.did("timer", 1, t + ms(600), t + ms(900), ms(300)));        // (not a line each time)
     EXPECT_FALSE(w.woke(t + ms(10900), t + ms(10920), ms(16)));                // (on time)
-    EXPECT_EQ("the desktop stood still for 284 ms: its turn on the processor came late (and 1 more since the last line)",
+    EXPECT_EQ("the desktop stood still for 284 ms: it woke late (and 1 more since the last line)",
               w.woke(t + ms(11000), t + ms(11300), ms(16)));
+    EXPECT_EQ("the desktop stood still for 484 ms: it woke late, with 5 pages read from disk", w.woke(t + ms(22000), t + ms(22500), ms(16), 5));
     EXPECT_FALSE(w.woke(t + ms(30000), t + ms(90000), ms(16)));                // (the computer slept)
+}
+
+// What was in use once is touched from then on, and nothing else is read in.
+TEST(WarmPagesTest, KeepsWhatWasUsed) {
+    const size_t page = static_cast<size_t>(::getpagesize());
+    void* at = ::mmap(nullptr, 64 * page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    ASSERT_NE(MAP_FAILED, at);
+    auto* bytes = static_cast<volatile char*>(at);
+    WarmPages w;
+    EXPECT_EQ(0u, w.keep(at, 64 * page));
+    bytes[3 * page] = 1;
+    bytes[40 * page] = 1;
+    EXPECT_EQ(2u, w.keep(at, 64 * page));
+    ASSERT_EQ(0, ::munmap(at, 64 * page));                       // (dropped, and there again)
+    ASSERT_EQ(at, ::mmap(at, 64 * page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0));
+    EXPECT_EQ(2u, w.keep(at, 64 * page));
+    std::vector<char> in(64);
+    ASSERT_EQ(0, ::mincore(at, 64 * page, in.data()));
+    EXPECT_TRUE(in[3] & MINCORE_INCORE);
+    EXPECT_FALSE(in[20] & MINCORE_INCORE);
+    (void)::munmap(at, 64 * page);
+    EXPECT_GT(w.keepCode(), 10u);                                // (this program's own)
 }
 
 TEST(LoopWatchTest, TheLoopTellsItsLog) {

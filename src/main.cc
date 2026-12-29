@@ -18,6 +18,7 @@
 #include "xserver/event_loop.h"
 #include "xserver/shell_keeper.h"
 #include "xserver/shell_watch.h"
+#include "xserver/warm_pages.h"
 #include <sys/user.h>
 #include "xserver/seat_manager.h"
 #include "xserver/xsessiond_device.h"
@@ -2027,6 +2028,7 @@ int main(int argc, char** argv) {
         (void)AppSettingsService::store().set(app, AppSettingsService::kWindow, place::format(p));
     });
     AppSettingsService::setOnReset([] { window_stack.forgetApps(); });
+    WarmPages::start();
     loop->run();
     window_stack.tellPlaces();   // (those open now were never closed)
     FilesService::stopAll();     // no copy is left half done
