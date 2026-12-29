@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -30,8 +31,6 @@ static std::atomic<bool>     g_update_check_inflight{false};
 // isn't announced (the shell forgets which updates it told of when it hears 0).
 static std::atomic<bool>     g_checked{false};
 
-// Runs `pkg version -l '<'` and returns the number of outdated packages.
-// Returns 0 on any error (pkg not installed, etc.). Blocking — background only.
 static std::atomic<bool> g_without_pkg{false};
 
 void UpdateService::withoutPkg() noexcept { g_without_pkg = true; }
@@ -52,9 +51,10 @@ static shared::UpdateAvailableState stateOf(uint32_t count, const std::string& n
     return st;
 }
 
-// `pkg version -vl '<'`: a line per outdated package, with the version it can go to.
-// Nothing (pkg not installed, any error) is none. Blocking — background only.
-static std::vector<pkg::Upgrade> queryPendingUpdatesBlocking() noexcept {
+// What pkg::kOutdated says: a line per outdated package, with the version it can go to.
+// Nothing when pkg didn't finish (none here, or cut off): what it had said by then is no
+// count. Blocking — background only.
+static std::optional<std::vector<pkg::Upgrade>> queryPendingUpdatesBlocking() noexcept {
     if (g_without_pkg) {
         // Headless: what pkg would have said, if the test says; else N made up.
         if (const char* said = std::getenv("FBX_PKG_VERSION_OUTPUT")) return pkg::others(pkg::parseOutdated(said));
@@ -65,7 +65,10 @@ static std::vector<pkg::Upgrade> queryPendingUpdatesBlocking() noexcept {
     }
     // posix_spawn, not popen (see async_shell.h — popen deadlocks the forked child on
     // a libc stdio lock in the multithreaded compositor).
-    return pkg::others(pkg::parseOutdated(spawnArgvCapture({"pkg", "version", "-vl", "<"}, {.timeout_sec = 120})));
+    int code = -1;
+    const std::string said = spawnArgvCapture({pkg::kOutdated.begin(), pkg::kOutdated.end()}, {.timeout_sec = 120, .exit_code = &code});
+    if (code != 0) return std::nullopt;
+    return pkg::others(pkg::parseOutdated(said));
 }
 
 static void broadcastAvailable(uint32_t count) noexcept;
@@ -79,7 +82,13 @@ static void refreshPendingUpdatesAsync() noexcept {
     bool expected = false;
     if (!g_update_check_inflight.compare_exchange_strong(expected, true)) return;
     aside([] {
-        const auto ups = queryPendingUpdatesBlocking();
+        const auto found = queryPendingUpdatesBlocking();
+        if (!found) {   // (what's known stays, until it's asked again)
+            std::cerr << "[UpdateService] pkg didn't say what's out of date.\n";
+            g_update_check_inflight.store(false, std::memory_order_relaxed);
+            return;
+        }
+        const auto& ups = *found;
         const auto count = static_cast<uint32_t>(ups.size());
         std::string names = pkg::describe(ups, sizeof(shared::UpdateAvailableState::names_) - 1);
         bool changed;

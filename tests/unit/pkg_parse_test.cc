@@ -77,6 +77,13 @@ TEST(PkgOutdated, OtherLinesAndNewerOnesSkipped) {
     EXPECT_TRUE(parseOutdated("curl-8.2.0   =   up-to-date with index\n").empty());
 }
 
+// With /usr/ports on the computer, pkg compares with that unless told otherwise.
+TEST(PkgParse, OutdatedIsByTheCatalogue) {
+    const std::string flags = kOutdated[2];
+    EXPECT_NE(std::string::npos, flags.find('R'));
+    EXPECT_STREQ("-U", kOutdated.back());
+}
+
 TEST(PkgOutdated, DescribedWholeLinesOnly) {
     std::vector<Upgrade> ups{{"tailscale", "1.106.4_1", "1.106.6"}, {"git", "2.40.0", ""}};
     EXPECT_EQ(describe(ups, 200), "tailscale 1.106.4_1 \u2192 1.106.6\ngit 2.40.0");

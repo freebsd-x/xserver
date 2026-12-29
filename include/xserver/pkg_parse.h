@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -59,8 +60,11 @@ inline std::vector<Upgrade> parseUpgrades(std::string_view text) noexcept {
     return out;
 }
 
-// `pkg version -vl '<'`, which needs no root and no network, says what's out of
-// date a line each: "tailscale-1.106.4_1   <   needs updating (remote has 1.106.6)".
+// What's out of date, by the catalogue that `pkg upgrade` installs from; no root and no network.
+// (Without -R pkg compares with /usr/ports where there is one: it told of updates that weren't
+// to be had, and took longer than it was given, so each time it was another number of them.)
+inline constexpr std::array<const char*, 5> kOutdated{"pkg", "version", "-vRl", "<", "-U"};
+// It says a line each: "tailscale-1.106.4_1   <   needs updating (remote has 1.106.6)".
 // The new version is there only when pkg's catalogue knows it (else it's "").
 inline bool parseOutdatedLine(std::string_view line, Upgrade& out) noexcept {
     line = detail::trim(line);
