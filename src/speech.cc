@@ -4,6 +4,8 @@
 #include "xserver/config_service.h"
 #include "xserver/spawn_util.h"
 
+#include "shared/personal_data.h"
+
 #include <algorithm>
 #include <csignal>
 #include <cstdlib>
@@ -22,9 +24,9 @@ std::string clean(const std::string& text) {
         if (c == ' ') { space = !out.empty(); continue; }
         if (space) { out += ' '; space = false; }
         out += static_cast<char>(c);
-        if (out.size() >= 300) break;
+        if (out.size() > 300) break;
     }
-    return out;
+    return shared::personal::cut(out, 300);
 }
 
 namespace {

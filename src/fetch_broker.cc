@@ -20,6 +20,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/safe_store.h"
 #include "xserver/tab_session.h"
+#include "shared/personal_data.h"
 #include "xserver/user_files.h"
 
 #include <cstdio>
@@ -818,7 +819,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Where the user picks (the shell's save dialog, which asks before replacing one).
         const std::string name = downloadName(suggested, url);
         const uint32_t txn = msg.transaction_id_;
-        const bool picking = FileChooserService::askToSave("Save " + name.substr(0, 40), downloadsDir() + "//" + name, client,
+        const bool picking = FileChooserService::askToSave("Save " + shared::personal::cut(name, 40), downloadsDir() + "//" + name, client,
             [weak = std::weak_ptr<IpcSocket>(client), txn, url, flags](bool chosen, const std::string& path) {
                 std::lock_guard<std::mutex> lk(g_mu);
                 const auto c = weak.lock();
