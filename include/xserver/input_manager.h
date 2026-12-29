@@ -1,6 +1,7 @@
 #pragma once
 #include "xserver/key_filters.h"
 #include "xserver/super_tap.h"
+#include "xserver/whole_steps.h"
 
 #include "xserver/input_devices.h"
 #include "xserver/seat_manager.h"
@@ -127,6 +128,7 @@ private:
 
     uint32_t modifiers_{0};
     KeyFilters key_filters_;
+    WholeSteps pointer_x_, pointer_y_, wheel_x_, wheel_y_;
     SuperTap super_tap_;
     void handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept;
 

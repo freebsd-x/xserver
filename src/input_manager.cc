@@ -306,8 +306,8 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             auto* motion = libinput_event_get_pointer_event(event);
             messages.push_back({
                 .type_ = shared::InputEventType::MouseMove,
-                .value_a_ = static_cast<int32_t>(libinput_event_pointer_get_dx(motion)),
-                .value_b_ = static_cast<int32_t>(libinput_event_pointer_get_dy(motion)),
+                .value_a_ = pointer_x_.of(libinput_event_pointer_get_dx(motion)),
+                .value_b_ = pointer_y_.of(libinput_event_pointer_get_dy(motion)),
                 .modifiers_ = modifiers_
             });
             if (pointer) {
@@ -350,19 +350,15 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             }
         } else if (type == LIBINPUT_EVENT_POINTER_AXIS) {
             auto* ptr = libinput_event_get_pointer_event(event);
-            if (libinput_event_pointer_has_axis(ptr, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL)) {
-                double val = libinput_event_pointer_get_axis_value(ptr, LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
-                // In libinput's degrees: 15 (shared::kWheelNotch) a notch of a mouse's wheel.
-                int32_t lines = static_cast<int32_t>(val);
-                if (lines == 0 && val != 0.0) lines = (val > 0.0) ? 1 : -1;
-                messages.push_back({
-                    .type_ = shared::InputEventType::MouseWheel,
-                    .value_a_ = 0,
-                    .value_b_ = lines,
-                    .modifiers_ = modifiers_,
-                    .char_value_ = 0
-                });
-            }
+            // In libinput's degrees: 15 (shared::kWheelNotch) a notch of a mouse's wheel. Each
+            // way is a message of its own: sideways in value_a_, up and down in value_b_.
+            const auto turned = [&](libinput_pointer_axis axis, WholeSteps& steps) {
+                return libinput_event_pointer_has_axis(ptr, axis) ? steps.of(libinput_event_pointer_get_axis_value(ptr, axis)) : 0;
+            };
+            if (const int32_t by = turned(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL, wheel_y_))
+                messages.push_back({.type_ = shared::InputEventType::MouseWheel, .value_a_ = 0, .value_b_ = by, .modifiers_ = modifiers_, .char_value_ = 0});
+            if (const int32_t by = turned(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL, wheel_x_))
+                messages.push_back({.type_ = shared::InputEventType::MouseWheel, .value_a_ = by, .value_b_ = 0, .modifiers_ = modifiers_, .char_value_ = 0});
         } else if (type == LIBINPUT_EVENT_TOUCH_DOWN) {
             auto* touch = libinput_event_get_touch_event(event);
             int slot = libinput_event_touch_get_seat_slot(touch);

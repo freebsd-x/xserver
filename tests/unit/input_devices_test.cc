@@ -1,6 +1,7 @@
 // Pure helpers for com.freebsdx.InputDevice.
 
 #include "xserver/input_devices.h"
+#include "xserver/whole_steps.h"
 #include <gtest/gtest.h>
 
 using namespace fbx::xserver::inputdev;
@@ -40,4 +41,14 @@ TEST(InputDevices, OverridesRoundTripAndRejectJunk) {
     ASSERT_EQ(junk.size(), 1u);                                  // only 12:40:1 survives
     EXPECT_EQ(junk[12].sensitivity, 40u);
     EXPECT_TRUE(parseOverrides("").empty());
+}
+
+TEST(WholeSteps, NothingOfASlowMoveIsLostOrAdded) {
+    fbx::xserver::WholeSteps x;
+    int went = 0;
+    for (int i = 0; i < 100; ++i) went += x.of(0.25);
+    EXPECT_EQ(went, 25);
+    for (int i = 0; i < 100; ++i) went += x.of(-0.25);
+    EXPECT_EQ(went, 0);
+    EXPECT_EQ(x.of(15.0), 15);      // a wheel's notch is one still
 }
