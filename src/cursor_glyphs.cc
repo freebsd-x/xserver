@@ -1,4 +1,5 @@
 #include "xserver/cursor_glyphs.h"
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -625,8 +626,30 @@ void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
     }
 }
 
+static std::mutex g_picture_mu;             // (Remote Desktop's threads draw it too)
+static cursorpicture::Picture g_picture;
+static uint32_t g_picture_no = 0;
+
+uint32_t KeepCursorPicture(const cursorpicture::Picture& picture) noexcept {
+    std::lock_guard lock(g_picture_mu);
+    if (picture.hot_x != g_picture.hot_x || picture.hot_y != g_picture.hot_y || picture.pixels != g_picture.pixels || !g_picture_no) {
+        g_picture = picture;
+        g_picture_no = g_picture_no % 0xFFFFFF + 1;
+    }
+    return g_picture_no << 8 | cursorpicture::kOwnPicture;
+}
+
 void DrawCursorShape(uint32_t shape, float scale, uint32_t* pixels, uint32_t stride, uint32_t size,
                      int32_t& hot_x, int32_t& hot_y) noexcept {
+    if ((shape & 0xFF) == cursorpicture::kOwnPicture) {      // (made for the screen's scale already)
+        std::lock_guard lock(g_picture_mu);
+        const uint32_t side = std::min(size, cursorpicture::kSide);
+        for (uint32_t y = 0; y < side; ++y)
+            std::copy_n(g_picture.pixels.begin() + y * cursorpicture::kSide, side, pixels + static_cast<size_t>(y) * stride);
+        hot_x = g_picture.hot_x;
+        hot_y = g_picture.hot_y;
+        return;
+    }
     // Block glyphs draw on a 20x20 logical grid scaled up by `sc`; the arrow
     // renders anti-aliased at the raw float `scale`.
     int sc = static_cast<int>(std::round(scale));

@@ -1,4 +1,5 @@
 #pragma once
+#include "xserver/cursor_picture.h"
 #include <cstdint>
 
 namespace fbx::xserver {
@@ -132,6 +133,10 @@ void DrawVResize(uint32_t* pixels, uint32_t stride, uint32_t size,
 // `pixels`.
 void DrawArrow(uint32_t* pixels, uint32_t stride, uint32_t size,
                float scale, int32_t& hot_x, int32_t& hot_y) noexcept;
+
+// The picture of the program's own that's shown from now on; the shape's number to ask for it by
+// (cursorpicture::kOwnPicture in its low byte, another number for each picture).
+[[nodiscard]] uint32_t KeepCursorPicture(const cursorpicture::Picture& picture) noexcept;
 
 // The cursor of a shape's number (the cursor-shape protocol's: 1 the arrow, 9 the I-beam,
 // 35 none ...), at `scale`, by the ones above. The screen's own pointer and the one a

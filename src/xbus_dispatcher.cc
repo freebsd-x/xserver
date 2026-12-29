@@ -5,6 +5,8 @@
 #include "shared/app_data.h"
 #include "xserver/shell_input_region.h"
 #include "xserver/xbus_dispatcher.h"
+#include "xserver/cursor_glyphs.h"
+#include <sys/stat.h>
 #include "xserver/peer_identity.h"
 #include "xserver/compositor_state.h"
 #include "xserver/wire_string.h"
@@ -1193,6 +1195,21 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             // Cursor shape change request (wp_cursor_shape_v1)
             uint32_t shape = 0;
             std::memcpy(&shape, msg->payload_, sizeof(shape));
+            if (shape > 35) {              // a picture of its own (cursor_picture.h), or no shape at all
+                cursorpicture::Picture picture;
+                struct stat st{};
+                int32_t hot[2];
+                std::memcpy(hot, msg->payload_ + sizeof(shape), sizeof(hot));
+                constexpr size_t kBytes = sizeof(picture.pixels);
+                shape = 1;
+                if (fd_opt.isValid() && ::fstat(fd_opt.get(), &st) == 0 && S_ISREG(st.st_mode) &&
+                    ::pread(fd_opt.get(), picture.pixels.data(), kBytes, 0) == static_cast<ssize_t>(kBytes)) {
+                    picture.hot_x = std::clamp(hot[0], 0, static_cast<int32_t>(cursorpicture::kSide) - 1);
+                    picture.hot_y = std::clamp(hot[1], 0, static_cast<int32_t>(cursorpicture::kSide) - 1);
+                    // (Kept only for the one that may show it: the window the pointer is over.)
+                    if (const auto on = compositor::g_surface_clients.find(compositor::g_hover_surface); on != compositor::g_surface_clients.end() && on->second == client) shape = KeepCursorPicture(picture);
+                }
+            }
             if (cursor_shape_cb_) cursor_shape_cb_(client, shape);
         }
     }

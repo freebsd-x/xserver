@@ -1,6 +1,7 @@
 // The pointer arrow (cursor_glyphs.cc): a whole arrow, white on top of its outline
 // and shadow, inside its 64x64 picture at every scale.
 #include "xserver/cursor_glyphs.h"
+#include "xserver/cursor_picture.h"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <vector>
@@ -66,4 +67,44 @@ TEST(CursorArrow, ItFitsAtEveryScale) {
         EXPECT_LT(a.hot_y + 23.0f * s + 2, static_cast<float>(kSize)) << s;
         EXPECT_EQ(255u, Arrow::alpha(a.at(9.2f, 20.5f))) << s;
     }
+}
+
+// A program's own pointer: as it is if there's room, smaller if not; and where it points.
+TEST(CursorPicture, FitsWhatTheCardShows) {
+    using namespace fbx::xserver::cursorpicture;
+    std::vector<uint32_t> small(32 * 32, 0xFFFF0000u);
+    small[0] = 0xFF00FF00u;
+    const auto same = fitted(small.data(), 32, 32, 32, 32, 32, 0.5, 0.25);
+    EXPECT_EQ(0xFF00FF00u, same.pixels[0]);
+    EXPECT_EQ(0xFFFF0000u, same.pixels[31]);
+    EXPECT_EQ(0u, same.pixels[32]);
+    EXPECT_EQ(0u, same.pixels[32 * kSide]);
+    EXPECT_EQ(16, same.hot_x);
+    EXPECT_EQ(8, same.hot_y);
+    std::vector<uint32_t> big(128 * 64, 0x80402010u);
+    const auto less = fitted(big.data(), 128, 64, 128, 128, 64, 1.0, 1.0);
+    EXPECT_EQ(0x80402010u, less.pixels[63]);
+    EXPECT_EQ(0x80402010u, less.pixels[31 * kSide + 63]);
+    EXPECT_EQ(0u, less.pixels[32 * kSide]);
+    EXPECT_EQ(63, less.hot_x);
+    EXPECT_EQ(31, less.hot_y);
+    EXPECT_EQ(0, fitted(nullptr, 1, 1, 1, 1, 1, 0, 0).hot_x);
+    EXPECT_EQ(0u, fitted(big.data(), 0, 64, 128, 1, 1, 0, 0).pixels[0]);
+}
+
+TEST(CursorPicture, EachHasItsOwnNumberAndIsDrawn) {
+    using namespace fbx::xserver;
+    cursorpicture::Picture a;
+    a.pixels[5] = 0xFF123456u;
+    a.hot_x = 3;
+    const uint32_t first = KeepCursorPicture(a);
+    EXPECT_EQ(cursorpicture::kOwnPicture, first & 0xFF);
+    EXPECT_EQ(first, KeepCursorPicture(a));
+    std::vector<uint32_t> out(64 * 64, 0);
+    int32_t x = 0, y = 0;
+    DrawCursorShape(first, 1.0f, out.data(), 64, 64, x, y);
+    EXPECT_EQ(0xFF123456u, out[5]);
+    EXPECT_EQ(3, x);
+    a.hot_y = 1;
+    EXPECT_NE(first, KeepCursorPicture(a));
 }
