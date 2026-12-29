@@ -40,6 +40,11 @@ void TrayService::unregister(uint32_t id) noexcept {
     broadcastChanged();
 }
 
+void TrayService::ownerGone(const std::shared_ptr<IpcSocket>& owner) noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (std::erase_if(entries_, [&](const Entry& e) { const auto o = e.owner.lock(); return !o || o == owner; })) broadcastChanged();
+}
+
 void TrayService::setIcon(const shared::TrayUpdateRequest& req) noexcept {
     std::lock_guard<std::mutex> lk(mutex_);
     for (auto& e : entries_) {

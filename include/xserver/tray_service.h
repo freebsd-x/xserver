@@ -15,6 +15,8 @@ public:
     static shared::TrayEntry     registerIcon(const shared::TrayRegisterRequest& req,
                                               std::shared_ptr<IpcSocket> owner) noexcept;
     static void                  unregister(uint32_t id) noexcept;
+    // An app that ended: its icons go with it.
+    static void                  ownerGone(const std::shared_ptr<IpcSocket>& owner) noexcept;
     static void                  setIcon(const shared::TrayUpdateRequest& req) noexcept;
     static void                  setTooltip(const shared::TrayUpdateRequest& req) noexcept;
     static void                  setStatus(const shared::TrayStatusRequest& req) noexcept;

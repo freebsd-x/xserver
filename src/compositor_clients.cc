@@ -198,6 +198,7 @@ void acceptClient(CompositorContext& c) {
                 if (!to_remove.empty()) RebuildAndBroadcastWindowList(&window_stack);
                 // Detach this client from any terminal sessions it held.
                 TerminalService::OnClientDisconnect(c_sock);
+                TrayService::ownerGone(c_sock);
                 IdleService::onClientDisconnect(c_sock);
                 FilesService::onClientDisconnect(c_sock);
                 AudioService::getInstance().onClientDisconnect(c_sock);
