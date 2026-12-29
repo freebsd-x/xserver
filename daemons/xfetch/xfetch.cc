@@ -363,8 +363,9 @@ void sendProgress(uint32_t txn, uint64_t total) {
 }
 
 // Answer one request: the body (if ok) goes in a read-only shm fd.
+// (`why` it failed, for the log: curl's words for it, which name no address.)
 void finish(const Job& job, shared::FetchReply r, const std::string& body,
-            std::chrono::steady_clock::time_point started) {
+            std::chrono::steady_clock::time_point started, const char* why = nullptr) {
     int fd = -1;
     if ((r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && !job.download) ||
         r.status_ == static_cast<int32_t>(shared::FetchStatus::Download)) {
@@ -373,7 +374,8 @@ void finish(const Job& job, shared::FetchReply r, const std::string& body,
         else r.size_ = body.size();
     }
     if (r.status_ != static_cast<int32_t>(shared::FetchStatus::Ok))
-        LOG_INFO("{} → status {} (HTTP {})", xserver::toldUrl(job.url, job.web), r.status_, r.http_status_);
+        LOG_INFO("{} → status {} (HTTP {}){}{}", xserver::toldUrl(job.url, job.web), r.status_, r.http_status_,
+                 why ? ": " : "", why ? why : "");
     reply(job.txn, r, fd);
     if (fd >= 0) ::close(fd);
     if (g_trace) {
@@ -1280,7 +1282,7 @@ void networkLoop() {
                     if (t->job.cookies) g_cookies_dirty = true;   // a step's Set-Cookie
                     if (t->job.hops >= kMaxRedirects) {
                         r.status_ = static_cast<int32_t>(shared::FetchStatus::NetworkError);
-                        finish(t->job, r, {}, t->started);
+                        finish(t->job, r, {}, t->started, "too many redirects");
                     } else {
                         Job next = std::move(t->job);
                         next.url = location;
@@ -1355,7 +1357,7 @@ void networkLoop() {
             if (r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && t->cacheable &&
                 t->body.data.size() <= kMaxCached)
                 writeCache(t->job.url, t->body.data);
-            finish(t->job, r, t->body.data, t->started);
+            finish(t->job, r, t->body.data, t->started, rc == CURLE_OK ? nullptr : curl_easy_strerror(rc));
             if (!t->job.keep_for.empty() && r.status_ == static_cast<int32_t>(shared::FetchStatus::Ok) && code == 200 && hops == 0) {
                 const xfetch::Said said = saidBy(c);
                 if (const auto v = xfetch::judge(said, std::time(nullptr)); v.keep && t->started > kept_cleared)
