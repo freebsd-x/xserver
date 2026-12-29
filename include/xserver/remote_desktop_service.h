@@ -2,6 +2,7 @@
 #include <utility>
 #include <functional>
 #include "xserver/ipc_socket.h"
+#include "xserver/remote_input.h"
 #include "xserver/rfb_encode.h"
 #include "xserver/unique_fd.h"
 #include "shared/protocol.h"
@@ -43,6 +44,8 @@ public:
     // At each frame, on the event loop: the picture visitors wait for, if any does.
     // Each turn of the desktop's loop. `drew`: the screen was drawn again in this one.
     static void tick(bool drew) noexcept;
+    // Where the pointer is, asked in drainInjectedInput().
+    static void setPointerQuery(std::function<std::pair<float, float>()> query) noexcept;
     // The pointer's shape now and how large it's drawn, asked in tick(): a viewer that
     // draws the pointer itself is sent it.
     static void setCursorQuery(std::function<std::pair<uint32_t, float>()> query) noexcept;
@@ -57,6 +60,7 @@ private:
     // A visitor: how it wants its pixels, whether it unpacks ZRLE, and the picture it has.
     struct Visitor {
         rfb::PixelFormat     format;
+        RemoteInput          input;           // what it holds down
         bool                 zrle = false;
         rfb::Zrle            packer;
         std::vector<uint8_t> last;            // the picture sent last, a row right after another
@@ -83,8 +87,8 @@ private:
         shared::ScreencopyFrameInfo info{};
     };
     static std::shared_ptr<Picture> askPicture() noexcept;   // null: there was none in time
-    static void injectKeyEvent(uint32_t keysym, uint8_t down) noexcept;
-    static void injectPointerEvent(uint8_t btn, uint16_t x, uint16_t y) noexcept;
+    // What a visitor typed and pointed at, for the desktop's next turn.
+    static void take(const std::vector<RemoteInput::Event>& events) noexcept;
     static void broadcastStatus() noexcept;
 
     static VulkanCompositor*         comp_;
@@ -97,7 +101,8 @@ private:
     static constexpr uint16_t        kPort = 5900;
 
     static std::mutex                       inject_mutex_;
-    static std::deque<shared::InputMessage> inject_queue_;
+    static std::deque<RemoteInput::Event>   inject_queue_;
+    static std::function<std::pair<float, float>()> pointer_query_;
 
     static std::function<std::pair<uint32_t, float>()> cursor_query_;   // the desktop's thread only
     static std::atomic<uint64_t>    drawn_;                  // how many times the screen has been drawn

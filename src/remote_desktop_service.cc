@@ -6,6 +6,8 @@
 #include "xserver/rfb_tls.h"
 #include "xserver/toggle_store.h"
 #include "shared/app_data.h"
+#include <optional>
+#include <cmath>
 #include <system_error>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -57,7 +59,8 @@ std::thread                       RemoteDesktopService::accept_thread_;
 std::string                       RemoteDesktopService::password_;
 std::mutex                        RemoteDesktopService::password_mutex_;
 std::mutex                        RemoteDesktopService::inject_mutex_;
-std::deque<shared::InputMessage>  RemoteDesktopService::inject_queue_;
+std::deque<RemoteInput::Event>    RemoteDesktopService::inject_queue_;
+std::function<std::pair<float, float>()> RemoteDesktopService::pointer_query_;
 std::mutex                        RemoteDesktopService::picture_mutex_;
 std::condition_variable           RemoteDesktopService::picture_taken_;
 uint64_t                          RemoteDesktopService::pictures_asked_ = 0;
@@ -162,105 +165,6 @@ static void write_be16(uint8_t* dst, uint16_t v) noexcept {
     dst[1] = static_cast<uint8_t>(v & 0xFF);
 }
 
-// ─── Keysym → Linux scancode mapping ─────────────────────────────────────────
-
-// ASCII 0x20–0x7e → Linux keycode + shift flag
-// Returns {keycode, needs_shift}; keycode==-1 means unsupported
-struct KeyMapping { int keycode; bool shift; };
-
-static KeyMapping asciiToLinux(uint32_t ks) noexcept {
-    // Space
-    if (ks == 0x0020) return {57, false};
-
-    // Digits 0-9 (no shift)
-    if (ks >= '0' && ks <= '9') {
-        // keycodes: 1=ESC, 2='1', 3='2', ..., 11='0'
-        return {static_cast<int>((ks == '0') ? 11 : (ks - '0' + 1)), false};
-    }
-
-    // Shifted digits: ! @ # $ % ^ & * ( )
-    static const struct { char ch; int kc; } shifted_digits[] = {
-        {'!',2},{'@',3},{'#',4},{'$',5},{'%',6},{'^',7},{'&',8},{'*',9},{'(',10},{')',11}
-    };
-    for (auto& e : shifted_digits)
-        if (ks == static_cast<uint32_t>(e.ch)) return {e.kc, true};
-
-    // Letters a-z (no shift) / A-Z (shift)
-    if (ks >= 'a' && ks <= 'z') {
-        // Linux keycodes for a-z:
-        // a=30 b=48 c=46 d=32 e=18 f=33 g=34 h=35 i=23 j=36 k=37 l=38
-        // m=50 n=49 o=24 p=25 q=16 r=19 s=31 t=20 u=22 v=47 w=17 x=45 y=21 z=44
-        static const int kc[] = {
-            30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44
-        };
-        return {kc[ks - 'a'], false};
-    }
-    if (ks >= 'A' && ks <= 'Z') {
-        static const int kc[] = {
-            30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44
-        };
-        return {kc[ks - 'A'], true};
-    }
-
-    // Punctuation and symbols
-    static const struct { uint32_t sym; int kc; bool sh; } punct[] = {
-        {'-',12,false},{'_',12,true},{'=',13,false},{'+',13,true},
-        {'[',26,false},{'{',26,true},{']',27,false},{'}',27,true},
-        {'\\',43,false},{'|',43,true},{';',39,false},{':',39,true},
-        {'\'',40,false},{'"',40,true},{'`',41,false},{'~',41,true},
-        {',',51,false},{'<',51,true},{'.',52,false},{'>',52,true},
-        {'/',53,false},{'?',53,true},
-    };
-    for (auto& e : punct)
-        if (ks == e.sym) return {e.kc, e.sh};
-
-    return {-1, false};
-}
-
-static int keysymToLinux(uint32_t ks) noexcept {
-    // ASCII range
-    if (ks >= 0x0020 && ks <= 0x007e) {
-        return asciiToLinux(ks).keycode;
-    }
-
-    switch (ks) {
-    case 0xFF08: return 14;  // BackSpace
-    case 0xFF09: return 15;  // Tab
-    case 0xFF0D: return 28;  // Return
-    case 0xFF1B: return 1;   // Escape
-    case 0xFF51: return 105; // Left
-    case 0xFF52: return 103; // Up
-    case 0xFF53: return 106; // Right
-    case 0xFF54: return 108; // Down
-    case 0xFF50: return 102; // Home
-    case 0xFF57: return 107; // End
-    case 0xFF55: return 104; // Prior (PgUp)
-    case 0xFF56: return 109; // Next (PgDn)
-    case 0xFF63: return 110; // Insert
-    case 0xFFFF: return 111; // Delete
-    case 0xFF7F: return 119; // Pause
-    case 0xFFBE: return 59;  // F1
-    case 0xFFBF: return 60;  // F2
-    case 0xFFC0: return 61;  // F3
-    case 0xFFC1: return 62;  // F4
-    case 0xFFC2: return 63;  // F5
-    case 0xFFC3: return 64;  // F6
-    case 0xFFC4: return 65;  // F7
-    case 0xFFC5: return 66;  // F8
-    case 0xFFC6: return 67;  // F9
-    case 0xFFC7: return 68;  // F10
-    case 0xFFC8: return 87;  // F11
-    case 0xFFC9: return 88;  // F12
-    case 0xFFE1: case 0xFFE2: return 42; // Shift_L / Shift_R
-    case 0xFFE3: case 0xFFE4: return 29; // Control_L / Control_R
-    case 0xFFE7: case 0xFFE8: return 125;// Super_L / Super_R
-    case 0xFFE9: case 0xFFEA: return 56; // Alt_L / Alt_R
-    case 0xFF20: return 56;  // Meta (treat as Alt)
-    case 0xFF8D: return 28;  // KP_Enter
-    default: return -1;
-    }
-}
-
 // ─── Public interface ─────────────────────────────────────────────────────────
 
 void RemoteDesktopService::setCompositor(VulkanCompositor* comp) noexcept {
@@ -275,13 +179,36 @@ std::vector<shared::InputMessage> RemoteDesktopService::drainInjectedInput() noe
     std::lock_guard<std::mutex> lock(inject_mutex_);
     std::vector<shared::InputMessage> out;
     out.reserve(inject_queue_.size());
-    for (auto& m : inject_queue_) out.push_back(m);
+    // A visitor says where the pointer is; input says how far it moved from where it was. (That's
+    // where it is now, moved by this computer's own mouse too: clicks came down beside the place.)
+    std::optional<std::pair<int32_t, int32_t>> at;
+    for (const auto& [m, to_place] : inject_queue_) {
+        out.push_back(m);
+        if (m.type_ != shared::InputEventType::MouseMove) continue;
+        if (!at) {
+            const auto [x, y] = pointer_query_ ? pointer_query_() : std::pair{0.0f, 0.0f};
+            at.emplace(static_cast<int32_t>(std::floor(x)), static_cast<int32_t>(std::floor(y)));
+        }
+        if (!to_place) {
+            at->first += m.value_a_;
+            at->second += m.value_b_;
+            continue;
+        }
+        out.back().value_a_ = m.value_a_ - at->first;
+        out.back().value_b_ = m.value_b_ - at->second;
+        at.emplace(m.value_a_, m.value_b_);
+        if (out.back().value_a_ == 0 && out.back().value_b_ == 0) out.pop_back();
+    }
     inject_queue_.clear();
     return out;
 }
 
 std::function<std::pair<uint32_t, float>()> RemoteDesktopService::cursor_query_;
 std::atomic<uint64_t> RemoteDesktopService::cursor_now_{1 | uint64_t{1000} << 32};
+
+void RemoteDesktopService::setPointerQuery(std::function<std::pair<float, float>()> query) noexcept {
+    pointer_query_ = std::move(query);
+}
 
 void RemoteDesktopService::setCursorQuery(std::function<std::pair<uint32_t, float>()> query) noexcept {
     cursor_query_ = std::move(query);
@@ -326,7 +253,7 @@ void RemoteDesktopService::pushInjectedInput(const shared::InputMessage& msg) no
     std::lock_guard<std::mutex> lock(inject_mutex_);
     // Cap queue at 256 events to avoid memory growth if the event loop stalls
     if (inject_queue_.size() < 256) {
-        inject_queue_.push_back(msg);
+        inject_queue_.push_back({msg});
     }
 }
 
@@ -704,7 +631,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
                                   (static_cast<uint32_t>(kev[4]) << 16) |
                                   (static_cast<uint32_t>(kev[5]) << 8)  |
                                    static_cast<uint32_t>(kev[6]);
-                injectKeyEvent(keysym, down);
+                take(v.input.key(keysym, down != 0, RemoteInput::Clock::now()));
             }
             break;
         }
@@ -715,7 +642,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
                 uint8_t btn    = pev[0];
                 uint16_t px    = (static_cast<uint16_t>(pev[1]) << 8) | pev[2];
                 uint16_t py    = (static_cast<uint16_t>(pev[3]) << 8) | pev[4];
-                injectPointerEvent(btn, px, py);
+                take(v.input.pointer(btn, px, py));
             }
             break;
         }
@@ -764,6 +691,7 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
     }
 
 done:
+    take(v.input.gone());
     ::close(fd);
     if (client_count_.load() > 0) --client_count_;
     std::cout << "[RemoteDesktop] VNC client disconnected (remaining: "
@@ -1003,74 +931,12 @@ bool RemoteDesktopService::sendFrameUpdate(int fd, Visitor& v) noexcept {
 
 // ─── Input injection ──────────────────────────────────────────────────────────
 
-void RemoteDesktopService::injectKeyEvent(uint32_t keysym, uint8_t down) noexcept {
-    int linux_kc = keysymToLinux(keysym);
-    if (linux_kc < 0) return;
-
-    shared::InputMessage msg{};
-    msg.type_    = shared::InputEventType::KeyPress;
-    msg.value_a_ = linux_kc;
-    msg.value_b_ = down ? 1 : 0;
-    msg.modifiers_ = 0;
-
-    // For ASCII printable, also set char_value_ so text inputs work
-    if (keysym >= 0x0020 && keysym <= 0x007e && down) {
-        msg.char_value_ = static_cast<int32_t>(keysym);
-    }
-
-    pushInjectedInput(msg);
-}
-
-void RemoteDesktopService::injectPointerEvent(uint8_t btn, uint16_t x, uint16_t y) noexcept {
-    // Thread-local tracking of previous state for delta computation
-    static uint16_t last_x   = 0;
-    static uint16_t last_y   = 0;
-    static uint8_t  last_btn = 0;
-
-    if (x != last_x || y != last_y) {
-        shared::InputMessage msg{};
-        msg.type_    = shared::InputEventType::MouseMove;
-        msg.value_a_ = static_cast<int32_t>(x) - static_cast<int32_t>(last_x);
-        msg.value_b_ = static_cast<int32_t>(y) - static_cast<int32_t>(last_y);
-        pushInjectedInput(msg);
-        last_x = x;
-        last_y = y;
-    }
-
-    if (btn != last_btn) {
-        // RFB button mask: bit0=left, bit1=middle, bit2=right,
-        //                  bit3=scroll-up, bit4=scroll-down
-        auto button_changed = [&](uint8_t bit, int btn_code) {
-            bool now = (btn      & bit) != 0;
-            bool was = (last_btn & bit) != 0;
-            if (now != was) {
-                shared::InputMessage msg{};
-                msg.type_    = shared::InputEventType::MouseButton;
-                msg.value_a_ = btn_code;
-                msg.value_b_ = now ? 1 : 0;
-                pushInjectedInput(msg);
-            }
-        };
-
-        button_changed(0x01, 272); // BTN_LEFT
-        button_changed(0x02, 274); // BTN_MIDDLE
-        button_changed(0x04, 273); // BTN_RIGHT
-
-        // Scroll wheel (bit 3 = up, bit 4 = down)
-        if ((btn & 0x08) && !(last_btn & 0x08)) {
-            shared::InputMessage msg{};
-            msg.type_    = shared::InputEventType::MouseWheel;
-            msg.value_b_ = -shared::kWheelNotch; // a notch up
-            pushInjectedInput(msg);
-        }
-        if ((btn & 0x10) && !(last_btn & 0x10)) {
-            shared::InputMessage msg{};
-            msg.type_    = shared::InputEventType::MouseWheel;
-            msg.value_b_ = shared::kWheelNotch;  // a notch down
-            pushInjectedInput(msg);
-        }
-
-        last_btn = btn;
+void RemoteDesktopService::take(const std::vector<RemoteInput::Event>& events) noexcept {
+    std::lock_guard<std::mutex> lock(inject_mutex_);
+    for (const auto& e : events) {
+        // (Only the last of several moves in a row matters.)
+        if (e.at && !inject_queue_.empty() && inject_queue_.back().at) inject_queue_.back() = e;
+        else if (inject_queue_.size() < 4096) inject_queue_.push_back(e);
     }
 }
 

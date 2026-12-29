@@ -1328,6 +1328,7 @@ int main(int argc, char** argv) {
 
     // Give RemoteDesktopService a back-pointer to the compositor for screen capture.
     RemoteDesktopService::setCompositor(comp.get());
+    RemoteDesktopService::setPointerQuery([] { return std::pair{cursor_x, cursor_y}; });
     RemoteDesktopService::setCursorQuery([] { return std::pair{g_cursor_shape, window_stack.getOutputScale(0) * g_cursor_size_factor}; });
 
     // Desktop wallpaper: the compositor draws the configured image as the
