@@ -304,6 +304,20 @@ void BluetoothService::runScan() noexcept {
     std::cout << "[BluetoothService] Inquiry complete\n";
 }
 
+std::optional<bool> BluetoothService::isOn() noexcept try {
+    std::lock_guard<std::mutex> lk(g_xb_mutex);
+    xblued::Client* xb = xbluedLocked();
+    const auto a = xb ? xb->state() : std::nullopt;
+    if (!a || !a->present) return std::nullopt;
+    return a->powered != 0;
+} catch (...) { return std::nullopt; }
+
+bool BluetoothService::setOn(bool on) noexcept try {
+    std::lock_guard<std::mutex> lk(g_xb_mutex);
+    xblued::Client* xb = xbluedLocked();
+    return xb && xb->setPowered(on) == 0;
+} catch (...) { return false; }
+
 // ── Through xblued ────────────────────────────────────────────────────────────
 // true = handled (replied); false = xblued isn't there (the legacy path then).
 bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& client,

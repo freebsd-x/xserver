@@ -1787,7 +1787,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.AirplaneMode") == 0) {
-        AirplaneModeService::handleMessage(*msg, client);
+        bluetooth_worker.post([m = *msg, client] { AirplaneModeService::handleMessage(m, client); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DoNotDisturb") == 0) {

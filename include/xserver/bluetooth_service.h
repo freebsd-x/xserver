@@ -2,6 +2,7 @@
 
 #include "shared/protocol.h"
 #include <memory>
+#include <optional>
 #include <vector>
 #include <string>
 #include <mutex>
@@ -23,6 +24,11 @@ class BluetoothService {
 public:
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
+
+    // The adapter itself, for airplane mode (through xblued; it may take a moment). Nothing:
+    // there's no adapter, or no xblued.
+    static std::optional<bool> isOn() noexcept;
+    static bool setOn(bool on) noexcept;
 
 private:
     // Through xblued when it's installed; false = use the legacy CLI path.

@@ -56,6 +56,10 @@
 #include "xserver/audio_service.h"
 #include "xserver/sleep_service.h"
 #include "xserver/priv_broker.h"
+#include "xserver/airplane_mode_service.h"
+#include "xserver/async_shell.h"
+#include "xserver/bluetooth_service.h"
+#include "xserver/sysadmin_parse.h"
 #include "xserver/priv_ops.h"
 #include "xserver/screenshot_service.h"
 #include "xserver/user_services.h"
@@ -1236,6 +1240,12 @@ int main(int argc, char** argv) {
     if (input && !g_headless) input->setOnLid([](bool closed) {
         lid_shut = closed;
         follow_lid();
+    });
+    AirplaneModeService::init({
+        .wifi = [] { return sysadmin::parseWlanIfaces(spawnArgvCapture({"ifconfig", "-l", "-u"})); },
+        .set_wifi = [](const std::string& name, bool on) { return runPrivilegedOp(privops::kWlanState, name + (on ? ":1" : ":0")); },
+        .bluetooth = [] { return BluetoothService::isOn(); },
+        .set_bluetooth = [](bool on) { return BluetoothService::setOn(on); },
     });
     // Mic mute gates the input at the OSS mixer. (Not a test's: that's the machine's own.)
     MicMuteService::init([](bool muted) {

@@ -1,11 +1,9 @@
 #include "xserver/refused.h"
+#include "xserver/xbus_reply.h"
 #include "xserver/airplane_mode_service.h"
 #include "xserver/toggle_store.h"
-#include "xserver/async_shell.h"
 #include "xserver/config_service.h"
 #include "xserver/priv_broker.h"
-#include "xserver/priv_ops.h"
-#include "xserver/sysadmin_parse.h"
 #include "shared/logger.h"
 
 #include <cstring>
@@ -24,18 +22,22 @@ shared::AirplaneModeState load() {
     st.enabled_ = v[0]; st.wifi_was_on_ = v[1]; st.bt_was_on_ = v[2];
     return st;
 }
-std::vector<std::string> wifiUp() { return sysadmin::parseWlanIfaces(spawnArgvCapture({"ifconfig", "-l", "-u"})); }
+AirplaneModeService::Radios g_radios;
 
-// As it is. Wi-Fi comes on with the computer, and may be turned on by itself: it's no airplane
-// mode then, and was still said to be.
+// As it is. Both come on with the computer, and Wi-Fi may be turned on by itself: it's no
+// airplane mode then, and was still said to be. (Bluetooth alone may be on in it: headphones
+// on a flight. Only where there was no Wi-Fi to turn off does it go by that.)
 shared::AirplaneModeState now() {
     shared::AirplaneModeState st = load();
-    if (!st.enabled_ || wifiUp().empty()) return st;
+    if (!st.enabled_) return st;
+    const bool back = !g_radios.wifi().empty() ||
+                      (ConfigService::get("airplane.wlan_down").empty() && st.bt_was_on_ && g_radios.bluetooth().value_or(false));
+    if (!back) return st;
     st.enabled_ = 0;
     ConfigService::set("airplane.wlan_down", "");
     uint32_t v[3] = {0, st.wifi_was_on_, st.bt_was_on_};
     toggle::saveInts("airplane", v, 3);
-    LOG_INFO("AirplaneMode: over, Wi-Fi is on");
+    LOG_INFO("AirplaneMode: over, a radio is on");
     return st;
 }
 
@@ -50,6 +52,8 @@ void reply(IpcSocket* c, uint32_t tid, shared::AirplaneModeOpcode op,
 }
 }  // namespace
 
+void AirplaneModeService::init(Radios radios) noexcept { g_radios = std::move(radios); }
+
 void AirplaneModeService::handleMessage(const shared::XBusMessage& msg,
                                         std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::AirplaneModeOpcode;
@@ -62,12 +66,12 @@ void AirplaneModeService::handleMessage(const shared::XBusMessage& msg,
         std::memcpy(&req, msg.payload_, sizeof(req));
         shared::AirplaneModeState st = now();
         if (req.enabled_ && !st.enabled_) {
-            // Take down the Wi-Fi interfaces that are up, and remember them.
-            const auto up = wifiUp();
+            // Take down the Wi-Fi interfaces that are up, and remember them; then Bluetooth.
+            const auto up = g_radios.wifi();
             std::string downed;
             bool ok = true;
             for (const auto& ifc : up) {
-                int r = runPrivilegedOp(privops::kWlanState, ifc + ":0");
+                int r = g_radios.set_wifi(ifc, false);
                 if (r != 0) {
                     ok = false;
                     LOG_WARN("AirplaneMode: can't take {} down ({})", ifc,
@@ -80,22 +84,26 @@ void AirplaneModeService::handleMessage(const shared::XBusMessage& msg,
             if (ok) {
                 st.enabled_ = 1;
                 st.wifi_was_on_ = up.empty() ? 0u : 1u;
-                st.bt_was_on_ = 0;   // no Bluetooth control on this system
+                const bool bt = g_radios.bluetooth().value_or(false);
+                st.bt_was_on_ = bt && g_radios.set_bluetooth(false) ? 1u : 0u;
+                if (bt && !st.bt_was_on_) svc::tellUser("Bluetooth", "Bluetooth is still on", "It couldn't be turned off with airplane mode. Turn it off in Quick Settings.");
                 ConfigService::set("airplane.wlan_down", downed);
-                LOG_INFO("AirplaneMode: on (Wi-Fi off: {})", downed.empty() ? "none was up" : downed);
+                LOG_INFO("AirplaneMode: on (Wi-Fi off: {}; Bluetooth {})", downed.empty() ? "none was up" : downed,
+                         st.bt_was_on_ ? "off" : bt ? "still on" : "wasn't on");
             } else {
                 // Restore what we already took down; stay off.
                 std::istringstream in(downed);
-                for (std::string ifc; std::getline(in, ifc, ',');) runPrivilegedOp(privops::kWlanState, ifc + ":1");
+                for (std::string ifc; std::getline(in, ifc, ',');) (void)g_radios.set_wifi(ifc, true);
             }
         } else if (!req.enabled_ && st.enabled_) {
-            // Bring back exactly the interfaces airplane mode took down.
+            // Bring back exactly what airplane mode turned off.
             std::istringstream in(ConfigService::get("airplane.wlan_down"));
             for (std::string ifc; std::getline(in, ifc, ',');)
-                if (runPrivilegedOp(privops::kWlanState, ifc + ":1") != 0)
+                if (g_radios.set_wifi(ifc, true) != 0)
                     LOG_WARN("AirplaneMode: can't bring {} back up", ifc);
             ConfigService::set("airplane.wlan_down", "");
             st.enabled_ = 0;
+            if (st.bt_was_on_ && !g_radios.set_bluetooth(true)) LOG_WARN("AirplaneMode: can't turn Bluetooth on again");
             LOG_INFO("AirplaneMode: off");
         }
         uint32_t v[3] = {st.enabled_, st.wifi_was_on_, st.bt_was_on_};

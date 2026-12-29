@@ -11,6 +11,7 @@
 // Services are driven directly (not through the dispatcher, which pulls in the
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
+#include "xserver/airplane_mode_service.h"
 #include "xserver/font_manager_service.h"
 #include "xserver/refused.h"
 #include "xserver/ipc_socket.h"
@@ -86,6 +87,7 @@
 #include "xserver/gesture_service.h"
 #include "xserver/a11y_settings_service.h"
 #include "xserver/config_service.h"
+#include <optional>
 #include <fstream>
 #include <filesystem>
 #include "xserver/unique_fd.h"
@@ -1282,6 +1284,83 @@ TEST_F(ServiceRoundtrip, MicMuteDrivesApplyHook) {
     EXPECT_TRUE((*applied)[1]);
 
     MicMuteService::init(nullptr);        // clear the static hook
+}
+
+// ── Airplane mode: both radios, and back as they were ─────────────────────────
+
+TEST_F(ServiceRoundtrip, AirplaneModeTurnsBothRadiosOff) {
+    struct Air { std::set<std::string> wifi{"wlan0"}; std::optional<bool> bt = true; int refuse = 0; bool bt_stuck = false; };
+    auto air = std::make_shared<Air>();
+    AirplaneModeService::init({
+        .wifi = [air] { return std::vector<std::string>(air->wifi.begin(), air->wifi.end()); },
+        .set_wifi = [air](const std::string& n, bool on) {
+            if (air->refuse) return air->refuse;
+            if (on) air->wifi.insert(n);
+            else air->wifi.erase(n);
+            return 0;
+        },
+        .bluetooth = [air] { return air->bt; },
+        .set_bluetooth = [air](bool on) { if (air->bt_stuck) return false; air->bt = on; return true; },
+    });
+    auto p = makePipe();
+    uint32_t tid = 0xF2000001;
+    const auto ask = [&](AirplaneModeOpcode op, bool on = false) {
+        AirplaneModeEnableRequest req{};
+        req.enabled_ = on ? 1 : 0;
+        AirplaneModeService::handleMessage(makeReq("com.freebsdx.AirplaneMode", static_cast<uint32_t>(op), ++tid, &req, sizeof(req)), p.svc);
+        const XBusMessage r = recvReply(p.peer, "com.freebsdx.AirplaneMode", static_cast<uint32_t>(op), tid);
+        AirplaneModeState st{};
+        std::memcpy(&st, r.payload_, sizeof(st));
+        return st;
+    };
+    const auto set = [&](bool on) { return ask(AirplaneModeOpcode::SetEnabled, on).enabled_ != 0; };
+    const auto on = [&] { return ask(AirplaneModeOpcode::GetState).enabled_ != 0; };
+
+    EXPECT_FALSE(on());
+    EXPECT_TRUE(set(true));
+    EXPECT_TRUE(air->wifi.empty());
+    EXPECT_EQ(air->bt, false);
+    air->bt = true;                                  // headphones, on the flight
+    EXPECT_TRUE(on());
+    air->bt = false;
+    EXPECT_FALSE(set(false));
+    EXPECT_EQ(air->wifi.count("wlan0"), 1u);
+    EXPECT_EQ(air->bt, true);
+
+    air->bt = false;                                 // off before: stays off after
+    EXPECT_TRUE(set(true));
+    EXPECT_FALSE(set(false));
+    EXPECT_EQ(air->bt, false);
+
+    air->bt = true;                                  // the computer started again in it
+    EXPECT_TRUE(set(true));
+    air->wifi.insert("wlan0");
+    air->bt = true;
+    EXPECT_FALSE(on());
+    EXPECT_FALSE(on());
+
+    air->wifi.clear();                               // the same without any Wi-Fi
+    EXPECT_TRUE(set(true));
+    EXPECT_EQ(air->bt, false);
+    EXPECT_TRUE(on());
+    air->bt = true;
+    EXPECT_FALSE(on());
+
+    air->wifi.insert("wlan0");                       // refused: nothing has changed
+    air->refuse = -EPERM;
+    EXPECT_FALSE(set(true));
+    EXPECT_EQ(air->bt, true);
+    air->refuse = 0;
+
+    air->bt_stuck = true;                            // Bluetooth won't: not said to have been turned off
+    EXPECT_TRUE(set(true));
+    EXPECT_EQ(ask(AirplaneModeOpcode::GetState).bt_was_on_, 0u);
+    air->bt_stuck = false;
+    EXPECT_FALSE(set(false));
+    air->bt.reset();                                 // none at all
+    EXPECT_TRUE(set(true));
+    EXPECT_FALSE(set(false));
+    AirplaneModeService::init({});
 }
 
 // The microphone's own level: left alone unless it was muted here.
