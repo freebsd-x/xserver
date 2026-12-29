@@ -85,10 +85,16 @@ public:
         smbc_setTimeout(c_, 15000);
         smbc_setOptionUseKerberos(c_, 0);
         smbc_setOptionNoAutoAnonymousLogin(c_, 1);               // (a wrong password isn't quietly a guest)
+        // Its open connection is found again by these. Untold, it looks for one of this computer's own
+        // user, and finding none signs in anew: without the password, and so refused.
+        const size_t split = in.user.find('\\');
+        smbc_setUser(c_, in.user.empty() ? "guest" : in.user.substr(split == std::string::npos ? 0 : split + 1).c_str());
+        if (split != std::string::npos) smbc_setWorkgroup(c_, in.user.substr(0, split).c_str());
         if (!smbc_init_context(c_)) return why(errno);
         if (const int e = settings(!in.user.empty())) return e;
         if (!smbc_setOptionProtocols(c_, "SMB2", "SMB3")) return ENOTSUP;
-        smbc_setOptionSmbEncryptionLevel(c_, SMBC_ENCRYPTLEVEL_REQUEST);
+        // (A guest has no password to make a key from: asked for, it's refused.)
+        smbc_setOptionSmbEncryptionLevel(c_, in.user.empty() ? SMBC_ENCRYPTLEVEL_NONE : SMBC_ENCRYPTLEVEL_REQUEST);
         return 0;
     }
 

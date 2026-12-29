@@ -170,6 +170,18 @@ TEST_F(Shares, ItsFilesAreListed) {
     EXPECT_EQ(ENOENT, mediaops::list(root + "/not there", got, false));
 }
 
+// What's added, changed or removed on the other computer while it's open here is seen when it's listed again.
+TEST_F(Shares, WhatComesLaterThereIsSeen) {
+    open();
+    EXPECT_EQ(Names{}, names(root));
+    write(there + "/사진.jfif", std::string(3941170, 'j'));
+    EXPECT_EQ(Names{"사진.jfif"}, names(root));
+    write(there + "/b.txt", "b");
+    EXPECT_EQ((Names{"b.txt", "사진.jfif"}), names(root));
+    fs::remove(there + "/b.txt");
+    EXPECT_EQ(Names{"사진.jfif"}, names(root));
+}
+
 TEST_F(Shares, CopiedBothWaysTheyreTheSame) {
     std::string big(5 << 20, '\0');
     uint32_t x = 2463534242u;

@@ -6,6 +6,8 @@ import os, pwd, signal, socket, subprocess, sys, tempfile, time
 
 SMBD, PDBEDIT = "/usr/local/sbin/smbd", "/usr/local/bin/pdbedit"
 PASSWORD = "made-up-52!"
+# (Not the name of who runs this: Samba's library takes that one if it isn't told another.)
+NAME = "sam@work.example"
 
 
 def main():
@@ -24,12 +26,14 @@ def main():
         at = lambda x: os.path.join(top, x)
         for x in ("share", "private", "state", "lock", "cache", "pid", "rpc", "log"):
             os.mkdir(at(x), 0o700)
+        with open(at("names"), "w") as f:
+            f.write(f"{user} = {NAME}\n")
         with open(at("smb.conf"), "w") as f:
             f.write("\n".join(["[global]", "server role = standalone server", "interfaces = 127.0.0.1/8", "bind interfaces only = yes",
                 f"smb ports = {port}", "disable netbios = yes", "load printers = no", "printing = bsd", "printcap name = /dev/null",
                 f"private dir = {at('private')}", f"state directory = {at('state')}", f"lock directory = {at('lock')}",
                 f"cache directory = {at('cache')}", f"pid directory = {at('pid')}", f"ncalrpc dir = {at('rpc')}",
-                f"log file = {at('log')}/smbd", "log level = 1", "passdb backend = tdbsam", "map to guest = never",
+                f"log file = {at('log')}/smbd", "log level = 1", "passdb backend = tdbsam", "map to guest = never", f"username map = {at('names')}",
                 "[Papers]", f"path = {at('share')}", "read only = no", f"valid users = {user}", ""]))
         subprocess.run([PDBEDIT, "-s", at("smb.conf"), "-a", "-t", "-u", user], input=f"{PASSWORD}\n{PASSWORD}\n",
                        text=True, stdout=subprocess.DEVNULL, check=True)
@@ -48,7 +52,7 @@ def main():
             else:
                 print("the server didn't answer")
             return subprocess.run([test], env=dict(os.environ, XSMB=xsmb, SHARE_PORT=str(port), SHARE_DISK=at("share"),
-                                                   SHARE_USER=user, SHARE_PASSWORD=PASSWORD)).returncode
+                                                   SHARE_USER=NAME, SHARE_PASSWORD=PASSWORD)).returncode
         finally:
             try:
                 os.killpg(p.pid, signal.SIGTERM)      # (a session of its own: only what it started)
