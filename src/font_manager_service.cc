@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <fstream>
 #include <shared/desktop_font.h>
+#include "shared/personal_data.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/async_shell.h"
 
@@ -36,25 +37,27 @@ std::vector<shared::FontInfo> FontManagerService::cache_;
 bool                          FontManagerService::cache_ready_ = false;
 
 // ── isValidFontPath ───────────────────────────────────────────────────────────
-// Allows only alphanumeric + /._- characters, must start with '/', max 255.
+// A whole path, to a kind of file that's a font. Any name will do (no shell sees it, and
+// "나눔고딕.ttf" was turned down), but one that would break fc-list's lines.
 
 bool FontManagerService::isValidFontPath(const std::string& path) noexcept {
     if (path.empty() || path[0] != '/' || path.size() > 255) return false;
-    for (unsigned char c : path) {
-        if (!std::isalnum(c) && c != '/' && c != '.' && c != '_' && c != '-' && c != ' ')
-            return false;
-    }
-    return true;
+    if (std::any_of(path.begin(), path.end(), [](unsigned char c) { return c < 0x20 || c == 0x7F; })) return false;
+    return detectFormat(path) != "?";
 }
 
 // ── isUserFont ────────────────────────────────────────────────────────────────
 
-bool FontManagerService::isUserFont(const std::string& path) noexcept {
+bool FontManagerService::isUserFont(const std::string& path) noexcept try {
     const char* home = std::getenv("HOME");
     if (!home) return false;
-    std::string prefix = std::string(home) + "/.fonts/";
-    return path.rfind(prefix, 0) == 0;
-}
+    // (Where it really is: "~/.fonts/../x.ttf" isn't in it.)
+    std::error_code ec, ec2;
+    const fs::path in = fs::canonical(fs::path(path).parent_path(), ec), ours = fs::canonical(std::string(home) + "/.fonts", ec2);
+    if (ec || ec2) return false;
+    const std::string at = in.string() + "/", base = ours.string() + "/";
+    return at.rfind(base, 0) == 0;
+} catch (...) { return false; }
 
 // ── detectFormat ─────────────────────────────────────────────────────────────
 
@@ -69,7 +72,7 @@ std::string FontManagerService::detectFormat(const std::string& path) noexcept {
     if (ext == "ttc")  return "TTC";
     if (ext == "pfa" || ext == "pfb") return "Type1";
     if (ext == "bdf")  return "BDF";
-    if (ext == "pcf" || ext == "pcf.gz") return "PCF";
+    if (ext == "pcf" || (ext == "gz" && path.size() > 7 && path[ext_pos - 4] == '.')) return "PCF";   // (.pcf.gz)
     if (ext == "woff") return "WOFF";
     if (ext == "woff2") return "WOFF2";
     return "?";
@@ -125,9 +128,9 @@ std::vector<shared::FontInfo> FontManagerService::enumerateFonts() noexcept {
         if (family.empty() || path.empty()) continue;
 
         shared::FontInfo fi{};
-        std::strncpy(fi.family_, family.c_str(), sizeof(fi.family_) - 1);
-        std::strncpy(fi.style_,  style.c_str(),  sizeof(fi.style_)  - 1);
-        std::strncpy(fi.path_,   path.c_str(),   sizeof(fi.path_)   - 1);
+        shared::personal::put(fi.family_, family);
+        shared::personal::put(fi.style_, style);
+        shared::personal::put(fi.path_, path);
         std::string fmt = detectFormat(path);
         std::strncpy(fi.format_, fmt.c_str(),    sizeof(fi.format_) - 1);
         fi.is_user_installed_ = (!user_prefix.empty() && path.rfind(user_prefix, 0) == 0) ? 1u : 0u;
@@ -159,11 +162,18 @@ bool FontManagerService::installFont(const std::string& src_path) noexcept {
     // Validate dest path
     if (!isValidFontPath(dest)) return false;
 
-    // Copy the font file
-    fs::copy_file(src_path, dest,
-                  fs::copy_options::overwrite_existing, ec);
+    if (!fs::is_regular_file(src_path, ec)) return false;       // (a pipe would never end)
+    if (fs::equivalent(src_path, dest, ec)) return true;        // (it's there already)
+
+    // Beside it and then in its place: written over, it changed under the apps that have it open.
+    const std::string tmp = dest + ".new";
+    std::error_code gone;
+    fs::copy_file(src_path, tmp, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::permissions(tmp, fs::perms(0644), ec);
+    if (!ec) fs::rename(tmp, dest, ec);
     if (ec) {
         std::cerr << "[FontManager] copy failed: " << ec.message() << "\n";
+        fs::remove(tmp, gone);
         return false;
     }
 

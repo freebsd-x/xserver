@@ -19,11 +19,12 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
     // The desktop's font (Settings > Appearance), saved in the desktop folder.
     static bool saveDesktopFont(shared::desktopfont::Font font, shared::desktopfont::Style style) noexcept;
+    // A font of the user's, in ~/.fonts.
+    static bool installFont(const std::string& src_path) noexcept;
+    static bool removeFont(const std::string& path) noexcept;
 
 private:
     static std::vector<shared::FontInfo> enumerateFonts() noexcept;
-    static bool                          installFont(const std::string& src_path) noexcept;
-    static bool                          removeFont(const std::string& path) noexcept;
     static std::string                   detectFormat(const std::string& path) noexcept;
     static bool                          isUserFont(const std::string& path) noexcept;
     static bool                          isValidFontPath(const std::string& path) noexcept;

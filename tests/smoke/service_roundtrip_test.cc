@@ -11,6 +11,7 @@
 // Services are driven directly (not through the dispatcher, which pulls in the
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
+#include "xserver/font_manager_service.h"
 #include "xserver/refused.h"
 #include "xserver/ipc_socket.h"
 #include "xkit/translator.h"
@@ -2070,6 +2071,41 @@ TEST_F(ServiceRoundtrip, ClipboardHistoryHasATextOnceAndWholeLetters) {
     for (int i = 0; i < 40; ++i) ClipboardHistoryService::record("filler " + std::to_string(i));
     EXPECT_EQ(page(0).total_, 30u);
     EXPECT_EQ(page(29).entry_.pinned_, 1u) << "what's pinned stays";
+}
+
+// "나눔고딕.ttf" was turned down for its name; and "~/.fonts/../x.ttf" was removed as the user's font.
+TEST_F(ServiceRoundtrip, FontsAreInstalledWhateverTheirNameAndOnlyThoseRemoved) {
+    namespace fs = std::filesystem;
+    using fbx::FontManagerService;
+    const auto write = [](const std::string& to, const char* what) { std::ofstream(to) << what; };
+    const auto read = [](const std::string& from) { std::ifstream f(from); std::string s; std::getline(f, s); return s; };
+    const std::string from = home_ + "/나눔고딕.ttf", in = home_ + "/.fonts/나눔고딕.ttf";
+    write(from, "one");
+    ASSERT_TRUE(FontManagerService::installFont(from));
+    EXPECT_EQ(read(in), "one");
+    // Again: beside it and in its place, so whoever has the old one open still has it.
+    const int open_one = ::open(in.c_str(), O_RDONLY | O_CLOEXEC);
+    write(from, "two");
+    EXPECT_TRUE(FontManagerService::installFont(from));
+    EXPECT_EQ(read(in), "two");
+    char was[4] = {};
+    EXPECT_EQ(::read(open_one, was, 3), 3);
+    ::close(open_one);
+    EXPECT_STREQ(was, "one");
+    EXPECT_TRUE(FontManagerService::installFont(in));          // its own copy
+    EXPECT_EQ(read(in), "two");
+
+    write(home_ + "/notes.txt", "x");
+    EXPECT_FALSE(FontManagerService::installFont(home_ + "/notes.txt"));
+    EXPECT_FALSE(FontManagerService::installFont(home_ + "/missing.ttf"));
+    fs::create_directories(home_ + "/folder.ttf");
+    EXPECT_FALSE(FontManagerService::installFont(home_ + "/folder.ttf"));
+
+    EXPECT_FALSE(FontManagerService::removeFont(home_ + "/.fonts/../나눔고딕.ttf"));
+    EXPECT_FALSE(FontManagerService::removeFont(from));
+    EXPECT_TRUE(fs::exists(from));
+    EXPECT_TRUE(FontManagerService::removeFont(in));
+    EXPECT_FALSE(fs::exists(in));
 }
 
 TEST_F(ServiceRoundtrip, EjectSaysWhyNot) {
