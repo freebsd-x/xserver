@@ -12,6 +12,9 @@
 #include "xserver/security_events_service.h"
 #include "xserver/xsessiond_session.h"
 #include "xserver/ipc_socket.h"
+#include <sys/time.h>
+#include <sys/sysctl.h>
+#include "xserver/config_service.h"
 #include "shared/event_log.h"
 #include <security/pam_appl.h>
 #include <sys/types.h>
@@ -195,6 +198,20 @@ void LoginService::startSession(const char* username) noexcept {
     if (shell_spawner_) shell_spawner_();
 }
 
+// Whether the start-up sound is to be played now: it's on (Settings > Sound), and hasn't
+// been since the computer started. When it started is kept with the setting, so a desktop
+// started again the same day stays quiet.
+static bool startupSoundDue() noexcept {
+    if (ConfigService::get("audio.startup_sound", "1") == "0") return false;
+    struct timeval boot{};
+    size_t len = sizeof(boot);
+    if (::sysctlbyname("kern.boottime", &boot, &len, nullptr, 0) != 0) return false;
+    const std::string now = std::to_string(static_cast<long long>(boot.tv_sec));
+    if (ConfigService::get("audio.startup_sound_boot", "") == now) return false;
+    ConfigService::set("audio.startup_sound_boot", now);
+    return true;
+}
+
 // ── Spawn greeter ─────────────────────────────────────────────────────────────
 
 void LoginService::decidePage() noexcept {
@@ -272,6 +289,12 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::lock_guard<std::mutex> lk(state_mutex_);
         greeter_client_ = client;
         std::cout << "[LoginService] Greeter registered\n";
+        // The sound at start-up: for the first sign-in screen since the computer started
+        // (not one after signing out, nor a desktop started again), unless it's switched off.
+        const uint32_t sound = startupSoundDue() ? 1u : 0u;
+        if (sound) std::cout << "[LoginService] The start-up sound is asked for\n";
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &sound, sizeof(sound));
         (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }

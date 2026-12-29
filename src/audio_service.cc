@@ -1,4 +1,5 @@
 #include "xserver/audio_service.h"
+#include "xserver/config_service.h"
 #include "xserver/bluetooth_audio.h"
 #include "xserver/mic_input.h"
 #include "xserver/audio_sinks.h"
@@ -635,6 +636,24 @@ bool AudioService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &vs, sizeof(vs));
+        (void)client->sendSurely(
+            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        break;
+    }
+
+    case AudioOpcode::GetStartupSound: {
+        const uint32_t on = ConfigService::get("audio.startup_sound", "1") != "0" ? 1u : 0u;
+        std::memset(response.payload_, 0, sizeof(response.payload_));
+        std::memcpy(response.payload_, &on, sizeof(on));
+        (void)client->sendSurely(
+            {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        break;
+    }
+
+    case AudioOpcode::SetStartupSound: {
+        uint32_t on = 1;
+        std::memcpy(&on, msg.payload_, sizeof(on));
+        ConfigService::set("audio.startup_sound", on ? "1" : "0");
         (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;
