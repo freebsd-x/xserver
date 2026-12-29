@@ -3,6 +3,7 @@
 #include "shared/app_data.h"
 #include "xserver/fs_noexcept.h"
 #include "xserver/mini_json.h"
+#include <mutex>
 #include "xserver/fetch_broker.h"
 #include "xserver/app_manager_service.h"
 #include "xserver/data_helper.h"
@@ -50,13 +51,14 @@ struct CatalogEntry {
     uint32_t    size_kb{0};
 };
 
+// (A thread of its own fetches a new one, while the event loop answers from it.)
+static std::mutex                g_catalog_mutex;
 static std::vector<CatalogEntry> g_catalog;
-static std::time_t               g_catalog_ts{0};
-[[maybe_unused]] static bool                      g_catalog_updating{false};
 
 // JSON scanning of manifests / the catalog: xserver/mini_json.h.
 
-static void loadCatalogFromDisk() noexcept {
+// (g_catalog_mutex held.)
+static void loadCatalogFromDisk() {
     const fs::path cache = fbx::shared::appdata::cache(fbx::shared::appdata::kDesktop, "catalog.json");
     if (!fsn::exists(cache)) return;
 
@@ -85,10 +87,6 @@ static void loadCatalogFromDisk() noexcept {
         if (!ce.identifier.empty() && !ce.name.empty())
             g_catalog.push_back(std::move(ce));
     }
-
-    // Extract last_updated timestamp if present
-    std::string ts = mini_json::value(json, "updated");
-    if (!ts.empty()) g_catalog_ts = std::time(nullptr); // approximate
 }
 
 static shared::AppManagerRemotePage buildRemotePage(
@@ -628,10 +626,12 @@ shared::AppManagerCatalogState AppManagerService::updateCatalog() noexcept {
     const bool fetched = FetchBroker::fetchToFile(kCatalogUrl, cache.string(), std::chrono::seconds(20));
 
     if (fetched && fsn::exists(cache)) {
-        loadCatalogFromDisk();
-        st.total_packages_ = static_cast<uint32_t>(g_catalog.size());
+        {
+            const std::lock_guard lock(g_catalog_mutex);
+            loadCatalogFromDisk();
+            st.total_packages_ = static_cast<uint32_t>(g_catalog.size());
+        }
         st.last_updated_   = static_cast<uint32_t>(std::time(nullptr));
-        g_catalog_ts       = std::time(nullptr);
     } else {
         st.error_ = 1;
         std::strncpy(st.error_msg_, "Catalog download failed", 23);
@@ -640,12 +640,14 @@ shared::AppManagerCatalogState AppManagerService::updateCatalog() noexcept {
 }
 
 shared::AppManagerRemotePage AppManagerService::listRemote(uint32_t page) noexcept {
+    const std::lock_guard lock(g_catalog_mutex);
     if (g_catalog.empty()) loadCatalogFromDisk();
     return buildRemotePage(g_catalog, page);
 }
 
 shared::AppManagerRemotePage AppManagerService::searchRemote(
         const shared::AppManagerSearchRequest& req) noexcept {
+    const std::lock_guard lock(g_catalog_mutex);
     if (g_catalog.empty()) loadCatalogFromDisk();
 
     std::string ql = wireString(req.query_);
@@ -684,6 +686,7 @@ void AppManagerService::installRemote(
 
     // If download_url not provided, look it up from in-memory catalog
     if (url.empty()) {
+        const std::lock_guard lock(g_catalog_mutex);
         for (const auto& e : g_catalog) {
             if (e.identifier == id) { url = e.download_url; break; }
         }
