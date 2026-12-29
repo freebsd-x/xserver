@@ -66,6 +66,23 @@ TEST(AudioSinks, Names) {
     EXPECT_EQ(n[5].name, "Headphones 2"); EXPECT_EQ(n[5].kind, K::Headphones);
 }
 
+TEST(AudioSinks, TheMonitorsNameForItsSound) {
+    using namespace fbx::xserver::audio;
+    using K = fbx::shared::AudioDeviceKind;
+    std::vector<AudioSink> sinks{{"pcm0", "Realtek ALC294 (Analog 2.0+HP/4ch)", true},
+                                 {"pcm1", "Intel Kaby Lake (HDMI/DP 8ch)", false}};
+    auto n = names(sinks, "LG TV SSCR2");
+    EXPECT_EQ(n[0].name, "Speakers / Headphones");
+    EXPECT_EQ(n[1].name, "LG TV SSCR2");
+    EXPECT_EQ(n[1].kind, K::Hdmi);
+    EXPECT_EQ(names(sinks)[1].name, "HDMI") << "no monitor";
+    // Two of them: which is the monitor's isn't known, so they keep their words.
+    sinks.push_back({"pcm2", "Intel Kaby Lake (HDMI/DP 8ch)", false});
+    n = names(sinks, "LG TV SSCR2");
+    EXPECT_EQ(n[1].name, "HDMI");
+    EXPECT_EQ(n[2].name, "HDMI 2");
+}
+
 TEST(AudioSinks, DescribeTheDriversWords) {
     using namespace fbx::xserver::audio;
     using K = fbx::shared::AudioDeviceKind;

@@ -4,6 +4,7 @@
 #include "xserver/bluetooth_audio.h"
 #include "xserver/mic_input.h"
 #include "xserver/audio_sinks.h"
+#include "xserver/screens_service.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
@@ -203,7 +204,7 @@ std::vector<shared::AudioDevice> AudioService::enumDevices(bool capture,
         std::ifstream f("/dev/sndstat");
         const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         const auto sinks = audio::parseSndstat(text);
-        const auto names = audio::names(sinks);
+        const auto names = audio::names(sinks, capture ? std::string{} : ScreensService::monitorName());
         for (size_t i = 0; i < sinks.size(); ++i) {
             const std::string path = "/dev/dsp" + std::to_string(audio::unitOfId(sinks[i].id));
             shared::AudioDevice dev{};

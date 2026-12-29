@@ -47,6 +47,8 @@ public:
     // A screen's scale, saved: false for one that isn't offered. mainIsMonitor: which is output 0.
     static bool setScale(bool of_monitor, uint32_t pct) noexcept;
     [[nodiscard]] static bool mainIsMonitor() noexcept;
+    // The monitor plugged in, as it calls itself ("LG TV SSCR2"); empty if none, or nameless.
+    [[nodiscard]] static std::string monitorName() noexcept;
     // The mode a monitor is to be lit at (by its key): one being tried, else the one kept for
     // it, else none (the one it prefers). Asked before init too, at the first lighting.
     [[nodiscard]] static std::optional<shared::ScreenMode> modeFor(uint64_t monitor_key) noexcept;

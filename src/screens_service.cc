@@ -175,6 +175,11 @@ bool ScreensService::setMode(shared::ScreenMode m) noexcept {
     return true;
 }
 
+std::string ScreensService::monitorName() noexcept {
+    if (!g_monitor || !g_hw.name) return {};
+    return g_hw.name();
+}
+
 bool ScreensService::mainIsMonitor() noexcept {
     const auto how = screens::use(g_now, g_monitor != 0, lidShut());
     return g_monitor != 0 && (how.monitor_first || !how.laptop);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -111,10 +112,13 @@ inline Named describe(const std::string& desc) {
 }
 
 // Every output's, in order; two that would read the same are told apart by number
-// ("Headphones", "Headphones 2").
-inline std::vector<Named> names(const std::vector<AudioSink>& sinks) {
+// ("Headphones", "Headphones 2"). With a monitor plugged in (its name, from its
+// description) and one HDMI or DisplayPort output, that one's the monitor's: "LG TV SSCR2".
+inline std::vector<Named> names(const std::vector<AudioSink>& sinks, const std::string& monitor = {}) {
     std::vector<Named> v;
     for (const auto& s : sinks) v.push_back(describe(s.name));
+    if (!monitor.empty() && std::ranges::count(v, shared::AudioDeviceKind::Hdmi, &Named::kind) == 1)
+        for (auto& n : v) if (n.kind == shared::AudioDeviceKind::Hdmi) n.name = monitor;
     const std::vector<Named> plain = v;
     for (size_t i = 0; i < v.size(); ++i) {
         int nth = 1;
