@@ -6,6 +6,7 @@
 #include "xserver/rfb_tls.h"
 #include "xserver/toggle_store.h"
 #include "shared/app_data.h"
+#include <system_error>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include "xserver/cursor_glyphs.h"
@@ -374,7 +375,16 @@ void RemoteDesktopService::startServer() noexcept {
     }
 
     running_.store(true);
-    accept_thread_ = std::thread([]() { acceptLoop(); });
+    try {
+        accept_thread_ = std::thread([]() { acceptLoop(); });
+    } catch (const std::system_error& e) {
+        std::cerr << "[RemoteDesktop] It couldn't be started: " << e.what() << "\n";
+        running_.store(false);
+        notStarted(e.code().value());
+        ::close(listen_fd_);
+        listen_fd_ = -1;
+        return;
+    }
 
     std::cout << "[RemoteDesktop] RFB server listening on port " << kPort << "\n";
     broadcastStatus();

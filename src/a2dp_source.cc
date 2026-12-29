@@ -1,5 +1,7 @@
 #include "xserver/a2dp_source.h"
 
+#include <iostream>
+#include <system_error>
 #include <sys/socket.h>
 
 #include <cerrno>
@@ -39,7 +41,14 @@ bool A2dpSource::start(uint32_t pcm_rate) {
     stopping_ = false;
     label_ = 0;
     state_ = State::Starting;
-    thread_ = std::thread([this] { run(); });
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::system_error& e) {
+        std::cerr << "[A2DP] It couldn't be started: " << e.what() << "\n";
+        stop();
+        state_ = State::Ended;
+        return false;
+    }
     return true;
 }
 

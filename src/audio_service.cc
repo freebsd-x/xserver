@@ -8,6 +8,7 @@
 #include "xserver/mono_audio_service.h"
 #include "xserver/mono_mix.h"
 #include "xserver/privacy_service.h"
+#include <system_error>
 #include <iostream>
 #include <cerrno>
 #include <climits>
@@ -108,7 +109,15 @@ bool AudioService::init() noexcept {
               << master_vol_.load() << "%\n";
 
     running_ = true;
-    audio_thread_ = std::thread(&AudioService::audioThreadLoop, this);
+    try {
+        audio_thread_ = std::thread(&AudioService::audioThreadLoop, this);
+    } catch (const std::system_error& e) {   // (tried again when an app next wants sound)
+        std::cerr << "[AudioService] It couldn't be started: " << e.what() << "\n";
+        running_ = false;
+        ::close(dsp_fd_);
+        dsp_fd_ = -1;
+        return false;
+    }
     return true;
 }
 

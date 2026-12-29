@@ -11,6 +11,7 @@
 #include "xserver/mic_input.h"
 #include "xserver/xblued_protocol.h"
 
+#include <system_error>
 #include <bluetooth.h>
 #include <sdp.h>
 #include <sys/socket.h>
@@ -224,7 +225,12 @@ void startRemote(const hci::BdAddr& a) {
     std::lock_guard lk(g_remote_mutex);
     if (g_remotes.contains(path)) return;
     auto link = std::make_shared<RemoteLink>();
-    link->thread = std::thread(runRemote, link, a, path);
+    try {
+        link->thread = std::thread(runRemote, link, a, path);
+    } catch (const std::system_error& e) {
+        std::cerr << "[BluetoothAudio] " << path << ": without its keys and volume: " << e.what() << "\n";
+        return;
+    }
     g_remotes[path] = std::move(link);
 }
 

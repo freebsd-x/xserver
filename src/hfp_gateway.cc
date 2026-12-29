@@ -1,5 +1,6 @@
 #include "xserver/hfp_gateway.h"
 
+#include <system_error>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -95,7 +96,13 @@ bool Gateway::start() {
     if (running_.load()) return true;
     if (::pipe2(wake_, O_CLOEXEC | O_NONBLOCK) != 0) return false;
     running_ = true;
-    thread_ = std::thread([this] { run(); });
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::system_error& e) {
+        std::cerr << "[HFP] It couldn't be started: " << e.what() << "\n";
+        stop();
+        return false;
+    }
     return true;
 }
 
