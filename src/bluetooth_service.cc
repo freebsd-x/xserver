@@ -481,9 +481,11 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Connect HID device via bthidcontrol
         (void)spawnArgvRun({"bthidcontrol", "-a", req.addr_.str_, "-c", "/etc/bluetooth/bthidd.conf", "connect"}, 10);
         std::cout << "[BluetoothService] Connect: " << req.addr_.str_ << "\n";
-        for (auto& d : known_devices_)
-            if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0)
-                d.connected_ = 1;
+        {
+            const std::lock_guard lk(devices_mutex_);   // (a scan may be adding to them)
+            for (auto& d : known_devices_)
+                if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0) d.connected_ = 1;
+        }
         // Broadcast DeviceChanged
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
@@ -501,9 +503,11 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
         (void)spawnArgvRun({"bthidcontrol", "-a", req.addr_.str_, "-c", "/etc/bluetooth/bthidd.conf", "disconnect"}, 10);
         std::cout << "[BluetoothService] Disconnect: " << req.addr_.str_ << "\n";
-        for (auto& d : known_devices_)
-            if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0)
-                d.connected_ = 0;
+        {
+            const std::lock_guard lk(devices_mutex_);   // (a scan may be adding to them)
+            for (auto& d : known_devices_)
+                if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0) d.connected_ = 0;
+        }
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
         BroadcastXBusMessage(bcast);
@@ -521,9 +525,11 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Initiate pairing: hccontrol create_connection + hcsecd handles key exchange
         (void)spawnArgvRun({"hccontrol", "-n", kNode, "create_connection", req.addr_.str_}, 10);
         std::cout << "[BluetoothService] Pair: " << req.addr_.str_ << "\n";
-        for (auto& d : known_devices_)
-            if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0)
-                d.paired_ = 1;
+        {
+            const std::lock_guard lk(devices_mutex_);   // (a scan may be adding to them)
+            for (auto& d : known_devices_)
+                if (std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0) d.paired_ = 1;
+        }
         XBusMessage bcast = resp;
         bcast.opcode_ = static_cast<uint32_t>(BluetoothOpcode::DeviceChanged);
         BroadcastXBusMessage(bcast);
@@ -541,12 +547,10 @@ void BluetoothService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         // Remove stored link key
         (void)spawnArgvRun({"hccontrol", "-n", kNode, "delete_stored_link_key", req.addr_.str_}, 10);
         std::cout << "[BluetoothService] Forget: " << req.addr_.str_ << "\n";
-        known_devices_.erase(
-            std::remove_if(known_devices_.begin(), known_devices_.end(),
-                [&req](const BluetoothDevice& d) {
-                    return std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0;
-                }),
-            known_devices_.end());
+        {
+            const std::lock_guard lk(devices_mutex_);
+            std::erase_if(known_devices_, [&req](const BluetoothDevice& d) { return std::strncmp(d.addr_.str_, req.addr_.str_, 17) == 0; });
+        }
         (void)client->sendMessage({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         break;
     }
