@@ -430,7 +430,7 @@ static const ShellOnlyService* shellOnlyService(const char* name) noexcept {
         {"com.freebsdx.InputMethod",     &InputMethodService::handleMessage},
         {"com.freebsdx.Downloads",       &DownloadsService::handleMessage},
         {"com.freebsdx.AppTimeLimit",    &AppTimeLimitService::handleMessage},
-        {"com.freebsdx.SecurityKey",     &SecurityKeyService::handleMessage},
+        {"com.freebsdx.SecurityKey",     &SecurityKeyService::handleMessage, true},
         {"com.freebsdx.FileSync",        &FileSyncService::handleMessage, true},
     };
     for (const auto& e : kTable)
