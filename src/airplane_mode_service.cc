@@ -1,3 +1,4 @@
+#include "xserver/refused.h"
 #include "xserver/airplane_mode_service.h"
 #include "xserver/toggle_store.h"
 #include "xserver/async_shell.h"
@@ -23,6 +24,21 @@ shared::AirplaneModeState load() {
     st.enabled_ = v[0]; st.wifi_was_on_ = v[1]; st.bt_was_on_ = v[2];
     return st;
 }
+std::vector<std::string> wifiUp() { return sysadmin::parseWlanIfaces(spawnArgvCapture({"ifconfig", "-l", "-u"})); }
+
+// As it is. Wi-Fi comes on with the computer, and may be turned on by itself: it's no airplane
+// mode then, and was still said to be.
+shared::AirplaneModeState now() {
+    shared::AirplaneModeState st = load();
+    if (!st.enabled_ || wifiUp().empty()) return st;
+    st.enabled_ = 0;
+    ConfigService::set("airplane.wlan_down", "");
+    uint32_t v[3] = {0, st.wifi_was_on_, st.bt_was_on_};
+    toggle::saveInts("airplane", v, 3);
+    LOG_INFO("AirplaneMode: over, Wi-Fi is on");
+    return st;
+}
+
 void reply(IpcSocket* c, uint32_t tid, shared::AirplaneModeOpcode op,
            const shared::AirplaneModeState& st) {
     shared::XBusMessage m{};
@@ -39,15 +55,15 @@ void AirplaneModeService::handleMessage(const shared::XBusMessage& msg,
     using O = shared::AirplaneModeOpcode;
     switch (static_cast<O>(msg.opcode_)) {
     case O::GetState:
-        reply(client.get(), msg.transaction_id_, O::GetState, load());
+        reply(client.get(), msg.transaction_id_, O::GetState, now());
         break;
     case O::SetEnabled: {
         shared::AirplaneModeEnableRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        shared::AirplaneModeState st = load();
+        shared::AirplaneModeState st = now();
         if (req.enabled_ && !st.enabled_) {
             // Take down the Wi-Fi interfaces that are up, and remember them.
-            auto up = sysadmin::parseWlanIfaces(spawnArgvCapture({"ifconfig", "-l", "-u"}));
+            const auto up = wifiUp();
             std::string downed;
             bool ok = true;
             for (const auto& ifc : up) {
@@ -56,6 +72,7 @@ void AirplaneModeService::handleMessage(const shared::XBusMessage& msg,
                     ok = false;
                     LOG_WARN("AirplaneMode: can't take {} down ({})", ifc,
                              r == kBrokerUnreachable ? "broker unavailable — needs root" : "broker refused");
+                    tellRefused("Network", "Airplane mode wasn't turned on", r, "FreeBSD refused. The system log may say why.");
                     break;
                 }
                 downed += (downed.empty() ? "" : ",") + ifc;
