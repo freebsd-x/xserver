@@ -1,0 +1,160 @@
+// A monitor plugged in and pulled out while the desktop runs: the compositor's
+// DrmDevice on xdrm_intel, driving a simulated chip (kernel/xdrm/tests/xi_sim.c).
+#include <gtest/gtest.h>
+
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cstring>
+#include <set>
+#include <vector>
+
+#include "xdrm_test.h"
+#include "../drivers/intel/xi_vbt.h"
+#include "xi_sim.h"
+#include "xserver/drm_device.h"
+#include "xserver/seat_manager.h"
+
+namespace {
+int g_fd = -1;
+std::set<void*>& mapped() { static std::set<void*> s; return s; }
+}
+
+// libdrm's ioctl()/read() reach xdrm through its harness; mmap() of the device here.
+extern "C" void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
+    if (fd >= 0 && fd == g_fd) {
+        void* p = xdrm_test_mmap(fd, static_cast<uint64_t>(off), len);
+        if (!p) { errno = EACCES; return MAP_FAILED; }
+        mapped().insert(p);
+        return p;
+    }
+    using Fn = void* (*)(void*, size_t, int, int, int, off_t);
+    static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "mmap"));
+    return real(addr, len, prot, flags, fd, off);
+}
+extern "C" int munmap(void* p, size_t len) {
+    if (g_fd >= 0 && mapped().erase(p)) return 0;
+    using Fn = int (*)(void*, size_t);
+    static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "munmap"));
+    return real(p, len);
+}
+
+namespace fbx::xserver {
+namespace {
+
+struct TestSeat : ISeatManager {
+    std::expected<SeatDevice, std::error_code> openDevice(const std::string&) noexcept override {
+        g_fd = xdrm_test_open();
+        return SeatDevice{UniqueFd(g_fd), 1};
+    }
+    std::expected<void, std::error_code> closeDevice(int) noexcept override {
+        xdrm_test_close(g_fd);
+        g_fd = -1;
+        return {};
+    }
+    int getFd() const noexcept override { return -1; }
+    std::expected<void, std::error_code> dispatch(int) noexcept override { return {}; }
+};
+
+// 1920x1080 at 60 Hz.
+std::vector<uint8_t> monitor() {
+    std::vector<uint8_t> e(128);
+    const uint8_t head[] = {0, 255, 255, 255, 255, 255, 255, 0, 0x04, 0x72};
+    const uint8_t mode[] = {0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58, 0x2c, 0x45, 0, 0x0f, 0x28, 0x21, 0, 0, 0x1e};
+    std::memcpy(e.data(), head, sizeof(head));
+    std::memcpy(&e[54], mode, sizeof(mode));
+    uint8_t sum = 0;
+    for (uint8_t b : e) sum = static_cast<uint8_t>(sum + b);
+    e[127] = static_cast<uint8_t>(-sum);
+    return e;
+}
+
+class TwoMonitors : public ::testing::Test {
+protected:
+    TestSeat seat;
+    std::unique_ptr<DrmDevice> drm;
+    std::vector<uint8_t> tv = monitor();
+    xi_vbt vbt{};
+    bool pending[2]{};
+
+    void SetUp() override {
+        if (access("/dev/dri/card0", F_OK) != 0) GTEST_SKIP() << "DrmDevice looks for /dev/dri";
+        sim_reset();
+        vbt.version = 212;
+        vbt.nports = 2;
+        vbt.port[0].ddi = 'A', vbt.port[0].panel = true;
+        vbt.port[1].ddi = 'B', vbt.port[1].hdmi = true, vbt.port[1].ddc_pin = 5;
+        sim_set_ports(&vbt);
+    }
+    void start() {
+        const char* why = nullptr;
+        ASSERT_EQ(0, sim_create(&why)) << (why ? why : "");
+        auto r = DrmDevice::create(seat);
+        ASSERT_TRUE(r);
+        drm = std::move(*r);
+        ASSERT_TRUE(drm->discoverResources());
+        drm->setCopyScanout(true);
+        ASSERT_TRUE(drm->forceEnableDisplay());
+    }
+    // As main.cc does when it's told.
+    void plugged(bool in) {
+        sim_plug('B', in ? tv.data() : nullptr, in ? tv.size() : 0, SIM_MON_OK);
+        const unsigned told = xdrm_test_hotplugs();
+        xdrm_test_advance(2'100'000'000);
+        xdrm_test_work();
+        ASSERT_EQ(told + 1, xdrm_test_hotplugs());
+        ASSERT_TRUE(drm->rescan());
+        ASSERT_TRUE(drm->forceEnableDisplay());
+    }
+    bool show(size_t output, uint32_t colour) {
+        const auto& m = drm->outputs()[output].mode;
+        const std::vector<uint32_t> px(size_t{m.width_} * m.height_, colour);
+        pending[output] = true;
+        const bool ok = drm->presentPixels(output, reinterpret_cast<const uint8_t*>(px.data()), m.width_ * 4, &pending[output]).has_value();
+        xdrm_test_advance(34'000'000);
+        if (ok) drm->handleEvent();   // (it waits for one)
+        return ok && !pending[output];
+    }
+    void TearDown() override {
+        drm.reset();
+        xdrm_test_destroy_device();
+        EXPECT_EQ(0, xdrm_test_allocations()) << "leaked buffers";
+        EXPECT_TRUE(mapped().empty()) << "leaked mappings";
+        EXPECT_EQ(0u, sim_bad_writes());
+    }
+};
+
+TEST_F(TwoMonitors, OneThereFromTheStart) {
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_EQ(1920u, drm->outputs()[1].mode.width_);
+    EXPECT_TRUE(show(0, 0x111111));
+    EXPECT_TRUE(show(1, 0x222222));
+    EXPECT_EQ(0x111111u, sim_pixel(5, 5));
+    EXPECT_EQ(0x222222u, sim_two_pixel(5, 5));
+}
+
+TEST_F(TwoMonitors, PluggedInPulledOutAndInAgain) {
+    start();
+    ASSERT_EQ(1u, drm->outputs().size());
+    EXPECT_TRUE(show(0, 0x111111));
+    for (unsigned i = 1; i < 4; ++i) {
+        plugged(true);
+        ASSERT_EQ(2u, drm->outputs().size());
+        EXPECT_TRUE(show(1, i));
+        EXPECT_TRUE(show(0, 0x111100 + i));
+        EXPECT_EQ(i, sim_two_pixel(1919, 1079));
+        EXPECT_EQ(0x111100 + i, sim_pixel(5, 5));
+        plugged(false);
+        ASSERT_EQ(1u, drm->outputs().size());
+        EXPECT_FALSE(sim_two_lit()) << "dark once it's gone";
+        EXPECT_TRUE(show(0, 0x333333));
+        EXPECT_EQ(0x333333u, sim_pixel(5, 5));
+    }
+    EXPECT_EQ(3u, sim_two_times());
+}
+
+}  // namespace
+}  // namespace fbx::xserver

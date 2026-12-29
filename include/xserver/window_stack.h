@@ -270,14 +270,19 @@ public:
             if (outputs_[i].scale_ != 1.0f)
                 outputs[i].scale_ = outputs_[i].scale_;
         }
-        outputs_ = std::move(outputs);
+        const std::vector<OutputInfo> before = std::exchange(outputs_, std::move(outputs));
         // Recompute logical dims using scale
+        // (and where each begins: a scaled screen is narrower, the next one is right beside it)
+        float x = 0.0f;
         for (auto& o : outputs_) {
             o.width_  = o.phys_width_  / o.scale_;
             o.height_ = o.phys_height_ / o.scale_;
+            o.x_offset_ = x;
+            x += o.width_;
         }
         screen_w_ = outputs_[0].width_;
         screen_h_ = outputs_[0].height_;
+        if (outputs_.size() < before.size()) bringBack(before);
         updateLayout();
     }
 
@@ -2000,6 +2005,29 @@ private:
         }
         // Clamp to last output if beyond the right edge
         return outputs_.empty() ? 0u : static_cast<uint32_t>(outputs_.size() - 1u);
+    }
+
+    // The windows of a monitor that's gone: onto the first screen, as far as they fit on it.
+    void bringBack(const std::vector<OutputInfo>& before) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_) {
+                if (w.is_shell_ || w.is_subsurface_ || w.output_idx_ < outputs_.size()) continue;
+                const float from = w.output_idx_ < before.size() ? before[w.output_idx_].x_offset_ : 0.0f;
+                w.output_idx_ = 0;
+                w.damage_full_ = true;
+                for (float* x : {&w.position_.x_, &w.target_position_.x_, &w.restore_rect_.position_.x_, &w.windowed_.position_.x_}) *x -= from;
+                if (w.is_maximized_) {
+                    const snap::Frame f = snapFrame(snap::To::Whole, 0);
+                    w.placeFrame(f.x, f.y, f.w, f.h);
+                    continue;
+                }
+                if (w.is_fullscreen_) { cover(w); continue; }
+                const float bar = w.barAbove();
+                if (w.resizes_)
+                    w.target_size_ = {std::min(w.target_size_.width_, screen_w_), std::min(w.target_size_.height_, std::max(200.0f, screen_h_ - bar))};
+                w.target_position_ = {std::clamp(w.target_position_.x_, 0.0f, std::max(0.0f, screen_w_ - w.target_size_.width_)),
+                                      std::clamp(w.target_position_.y_, bar, std::max(bar, screen_h_ - w.target_size_.height_))};
+            }
     }
 
     void updateLayout() noexcept {

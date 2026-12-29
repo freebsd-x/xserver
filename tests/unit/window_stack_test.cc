@@ -537,6 +537,60 @@ TEST_F(WindowStackTest, AnOutsideProgramsWindowIsAskedToFitAfterANewScale) {
     EXPECT_EQ(again[0].height, 300u);
 }
 
+TEST_F(WindowStackTest, AMonitorIsRightBesideAScaledScreen) {
+    OutputInfo a{}, b{};              // both 1920x1080
+    stack_.setOutputLayout({a});
+    stack_.setOutputScale(0, 1.25f);  // 1536 wide
+    b.x_offset_ = 1920.0f;            // (as a monitor plugged in comes: in pixels)
+    stack_.setOutputLayout({a, b});
+    EXPECT_FLOAT_EQ(0.0f, stack_.outputLeft(0));
+    EXPECT_FLOAT_EQ(1536.0f, stack_.outputLeft(1));
+}
+
+TEST_F(WindowStackTest, WindowsOfAMonitorThatGoesComeBack) {
+    OutputInfo a{}, b{};
+    b.phys_width_ = 2560; b.phys_height_ = 1440;
+    stack_.setOutputLayout({a, b});
+    for (uint32_t id : {1u, 2u, 3u}) {
+        stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+        stack_.setResizes(id);
+    }
+    for (auto& w : stack_.getWindowsMutable()) {
+        if (w.surface_id_ == 1) { w.target_position_ = w.position_ = {100.0f, 200.0f}; continue; }
+        w.output_idx_ = 1;
+        w.target_position_ = w.position_ = {1920.0f + 300.0f, 400.0f};
+        if (w.surface_id_ == 3) { w.target_position_ = {1920.0f + 1900.0f, 1300.0f}; w.target_size_ = {2400.0f, 1300.0f}; }
+    }
+    stack_.setOutputLayout({a});
+    for (const auto& w : stack_.getWindows()) {
+        EXPECT_EQ(0u, w.output_idx_);
+        const auto& at = w.target_position_;
+        if (w.surface_id_ == 1) { EXPECT_FLOAT_EQ(100.0f, at.x_); EXPECT_FLOAT_EQ(200.0f, at.y_); }
+        if (w.surface_id_ == 2) { EXPECT_FLOAT_EQ(300.0f, at.x_); EXPECT_FLOAT_EQ(400.0f, at.y_); }
+        if (w.surface_id_ == 3) {
+            EXPECT_FLOAT_EQ(0.0f, at.x_);
+            EXPECT_FLOAT_EQ(1920.0f, w.target_size_.width_);
+            EXPECT_LE(at.y_ + w.target_size_.height_, 1080.0f);
+        }
+    }
+    // A maximized one fills the first screen, and has its own place there when it's restored.
+    stack_.setOutputLayout({a, b});
+    for (auto& w : stack_.getWindowsMutable()) {
+        if (w.surface_id_ != 2) continue;
+        w.output_idx_ = 1;
+        w.is_maximized_ = true;
+        w.restore_rect_ = {{1920.0f + 50.0f, 60.0f}, {800.0f, 600.0f}};
+        w.target_size_ = {2560.0f, 1400.0f};
+    }
+    stack_.setOutputLayout({a});
+    for (const auto& w : stack_.getWindows()) {
+        if (w.surface_id_ != 2) continue;
+        EXPECT_FLOAT_EQ(0.0f, w.target_position_.x_);
+        EXPECT_FLOAT_EQ(1920.0f, w.target_size_.width_);
+        EXPECT_FLOAT_EQ(50.0f, w.restore_rect_.position_.x_);
+    }
+}
+
 TEST_F(WindowStackTest, ANewScaleIsToldToTheWindowsThatDrawAtIt) {
     OutputInfo oi{};   // 1920×1080
     stack_.setOutputLayout({oi});

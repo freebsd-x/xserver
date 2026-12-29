@@ -335,8 +335,18 @@ void DrmDevice::buildOutputAssignments(drmModeRes* res) noexcept {
 }
 
 std::expected<void, std::error_code> DrmDevice::rescan() noexcept {
+    const std::vector<Output> before = std::move(outputs_);
     connectors_.clear(); crtcs_.clear(); planes_.clear(); outputs_.clear();
-    return discoverResources();
+    auto found = discoverResources();
+    if (!found) return found;
+    // A monitor that was pulled out goes dark: nobody else turns its half of the
+    // hardware off, and with it on the display can't sleep deeply.
+    for (const Output& was : before) {
+        const bool used = std::any_of(outputs_.begin(), outputs_.end(), [&](const Output& o) { return o.crtc_id == was.crtc_id; });
+        if (was.active && !used && drmModeSetCrtc(fd_.get(), was.crtc_id, 0, 0, 0, nullptr, 0, nullptr) != 0)
+            std::cerr << "[drm] CRTC " << was.crtc_id << " not turned off: " << std::strerror(errno) << "\n";
+    }
+    return found;
 }
 
 // The connector's modes, as refresh_rates.h takes them.
