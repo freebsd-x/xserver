@@ -1153,6 +1153,36 @@ bool DrmDevice::isTelevision(uint32_t connector_id) const noexcept {
     return c != connectors_.end() && fbx::xserver::isTelevision(edidOf(fd_.get(), *c));
 }
 
+std::optional<DrmDevice::HandedPointer> DrmDevice::handedPointer() const noexcept {
+    drmModePlaneRes* res = drmModeGetPlaneResources(fd_.get());
+    if (!res) return std::nullopt;
+    std::optional<HandedPointer> found;
+    for (uint32_t i = 0; i < res->count_planes && !found; ++i) {
+        drmModeObjectProperties* props = drmModeObjectGetProperties(fd_.get(), res->planes[i], DRM_MODE_OBJECT_PLANE);
+        if (!props) continue;
+        uint64_t type = ~0ull, crtc = 0, fb = 0;
+        int64_t x = 0, y = 0;
+        for (uint32_t k = 0; k < props->count_props; ++k) {
+            drmModePropertyRes* p = drmModeGetProperty(fd_.get(), props->props[k]);
+            if (!p) continue;
+            const std::string_view name = p->name;
+            const uint64_t v = props->prop_values[k];
+            if (name == "type") type = v;
+            else if (name == "CRTC_ID") crtc = v;
+            else if (name == "FB_ID") fb = v;
+            else if (name == "CRTC_X") x = static_cast<int64_t>(v);
+            else if (name == "CRTC_Y") y = static_cast<int64_t>(v);
+            drmModeFreeProperty(p);
+        }
+        drmModeFreeObjectProperties(props);
+        if (type != DRM_PLANE_TYPE_CURSOR || !crtc || !fb) continue;
+        for (size_t o = 0; o < outputs_.size(); ++o)
+            if (outputs_[o].crtc_id == crtc) { found = HandedPointer{o, static_cast<int32_t>(x), static_cast<int32_t>(y)}; break; }
+    }
+    drmModeFreePlaneResources(res);
+    return found;
+}
+
 std::optional<DrmDevice::CursorPicture> DrmDevice::cursorPicture() const noexcept {
     if (!cursor_.mapped || cursor_.mapped == MAP_FAILED) return std::nullopt;
     return CursorPicture{static_cast<const uint32_t*>(cursor_.mapped), cursor_.pitch / 4, kCursorSize, cursor_.hot_x, cursor_.hot_y};

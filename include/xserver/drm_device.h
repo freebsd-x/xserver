@@ -183,6 +183,11 @@ public:
     // Its picture, for a recording: premultiplied ARGB. Null if there's none, or it's hidden.
     struct CursorPicture { const uint32_t* pixels; uint32_t stride, size; int32_t hot_x, hot_y; };
     [[nodiscard]] std::optional<CursorPicture> cursorPicture() const noexcept;
+    // Where the pointer was left (by the sign-in screen, or the desktop before this one): the
+    // output it's on and its corner's place there, from the pointer plane the display still
+    // has. Read before this one moves it.
+    struct HandedPointer { size_t output; int32_t x, y; };
+    [[nodiscard]] std::optional<HandedPointer> handedPointer() const noexcept;
     // Hide the cursor on a specific output (handle=0 disables the hardware plane).
     void hideCursor(size_t output_idx) noexcept;
     // Re-show a previously hidden cursor using the current cursor image.

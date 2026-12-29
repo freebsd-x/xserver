@@ -521,6 +521,7 @@ static void putScreens(const std::vector<OutputInfo>& layout, bool second_left) 
 }
 
 static screens::Use g_screens;   // how the laptop's screen and a monitor are used now
+static bool g_screens_stale = false;   // a monitor came or went since they were arranged
 
 // Headless, a laptop's screen, and a monitor and a lid that are only told of: in the file
 // FBX_TEST_SCREENS names, "monitor 2560x1440 NAME" and "lid shut", read again as it changes.
@@ -920,6 +921,9 @@ int main(int argc, char** argv) {
     uint32_t screen_h = headless ? headless_h : 1080;
     std::unique_ptr<ISeatManager> seat = nullptr;
     std::unique_ptr<DrmDevice> drm = nullptr;
+    // Where the sign-in screen (or the desktop before) left the pointer: it goes on from there
+    // (it showed there, and then jumped to the middle of the screen).
+    std::optional<DrmDevice::HandedPointer> handed_pointer;
     std::unique_ptr<InputManager> input = nullptr;
 
     if (enable_input && !virtual_boot) {
@@ -1002,6 +1006,7 @@ int main(int argc, char** argv) {
             if (drm_res) {
                 drm = std::move(drm_res.value());
                 (void)drm->discoverResources();
+                handed_pointer = drm->handedPointer();
                 // Use primary output's native resolution for the primary screen dimensions
                 if (!drm->outputs().empty() && drm->outputs()[0].mode.connected_) {
                     screen_w = drm->outputs()[0].mode.width_;
@@ -1459,6 +1464,14 @@ int main(int argc, char** argv) {
 
             window_stack.setOutputLayout(layout);
             DisplayService::setOutputs(layout);
+            if (handed_pointer && handed_pointer->output < layout.size()) {
+                const OutputInfo& on = window_stack.outputLayout()[handed_pointer->output];
+                const float scale = on.scale_ > 0.0f ? on.scale_ : 1.0f;
+                // (The plane's corner; the arrow's tip, its hot spot, 2 pixels in from it.)
+                std::tie(cursor_x, cursor_y) = window_stack.keepPointer(on.x_offset_ + static_cast<float>(handed_pointer->x + 2) / scale,
+                                                                        static_cast<float>(handed_pointer->y + 2) / scale);
+                std::cout << "[xserver] The pointer goes on from where it was: " << cursor_x << "," << cursor_y << "\n";
+            }
         }
 
 
@@ -1641,7 +1654,12 @@ int main(int argc, char** argv) {
             .can_same = [drm_ptr] { return drm_ptr->monitor().has_panels_size; },
             .lid_shut = [] { return lid_shut; },
             .use = [drm_ptr](const screens::Use& how) {
+                // As they're lit already, with no monitor come or gone since: left alone. At
+                // every start the saved choice came, the same as what was just lit, and both
+                // screens were lit again: they blinked, and the desktop's icons went.
+                if (how == g_screens && !g_screens_stale && !drm_ptr->outputs().empty()) return true;
                 g_screens = how;
+                g_screens_stale = false;
                 drm_ptr->use(how);
                 arrange_outputs();
                 return !drm_ptr->outputs().empty();
@@ -1654,6 +1672,7 @@ int main(int argc, char** argv) {
         auto mon_res = UdevMonitor::create(udev_ctx, "drm", []() noexcept {
             const bool had = lid_drm->hasMonitor();
             (void)lid_drm->rescan();                     // (which monitor it is, before how it's used)
+            g_screens_stale = true;                      // (arranged again, whatever's chosen)
             ScreensService::changed();
             if (lid_drm->hasMonitor() != had) fbx::event::info(had ? "A monitor was pulled out" : "A monitor was plugged in");
             follow_lid();
