@@ -15,8 +15,9 @@
 #include "shared/logger.h"
 
 #include <algorithm>
-#include <cctype>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -26,11 +27,16 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
-#include <unistd.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 
 namespace fbx::xserver {
 
@@ -63,6 +69,69 @@ std::string localStamp(std::time_t t, const char* fmt) {
     return buf;
 }
 
+// Everything in `source` into the tar.gz `into`, but for `without` ("./.cache") and what's in it:
+// tar's exit status, or -1. tar is told each name: finding them itself, it stops at the first
+// file it may not read, and what comes after, in the folders it had yet to look into too, isn't
+// in the archive. `left`: there was a folder that can't be looked into (tar doesn't mind that).
+int tarOf(const std::string& source, const std::string& into, const std::vector<std::string>& without, bool& left) {
+    const auto look = [&](const std::string& rel) { return ::opendir((source + "/" + rel).c_str()); };
+    DIR* d = look(".");
+    if (!d) return -1;
+    std::vector<std::string> args{"/usr/bin/tar", "--null", "-n", "-czf", into, "-C", source, "-T", "-"};
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    int names[2];
+    if (::pipe2(names, O_CLOEXEC) != 0) { ::closedir(d); return -1; }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, names[0], STDIN_FILENO);
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+    pid_t pid = -1;
+    const int bad = ::posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    ::close(names[0]);
+    if (bad) { ::close(names[1]); ::closedir(d); return -1; }
+    // (As tar takes them, not all at first: over an hour, many would be gone by their turn.)
+    const auto say = [&](const std::string& name) {
+        for (size_t at = 0; at <= name.size();) {               // (its end, a NUL, too)
+            const ssize_t n = ::write(names[1], name.c_str() + at, name.size() + 1 - at);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;                           // (tar has ended: it says why)
+            at += static_cast<size_t>(n);
+        }
+        return true;
+    };
+    bool going = say(".");
+    std::vector<std::string> folders{"."};
+    while (going && !folders.empty()) {
+        const std::string in = std::move(folders.back());
+        folders.pop_back();
+        if (!d) d = look(in);
+        if (!d) { left |= errno != ENOENT; continue; }
+        errno = 0;
+        while (const dirent* e = going ? ::readdir(d) : nullptr) {
+            const std::string name = in + "/" + e->d_name;
+            if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0 ||
+                std::find(without.begin(), without.end(), name) != without.end())
+                continue;
+            struct stat st{};
+            const bool folder = e->d_type == DT_DIR || (e->d_type == DT_UNKNOWN && ::fstatat(::dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode));
+            going = say(name);
+            if (folder) folders.push_back(name);
+            errno = 0;
+        }
+        if (going && errno != 0) left = true;                   // (a damaged disk: the rest of it isn't known)
+        ::closedir(std::exchange(d, nullptr));
+    }
+    if (d) ::closedir(d);
+    ::close(names[1]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
 void runBackup(desktop::BackupJob job, std::string id) {
     aside([job = std::move(job), id] {
         std::error_code ec;
@@ -74,16 +143,16 @@ void runBackup(desktop::BackupJob job, std::string id) {
         // (tar keeps the rights of a file that's there).
         const std::string part = archive + ".part";
         ::close(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
-        std::vector<std::string> argv{"/usr/bin/tar", "-czf", part, "-C", job.source};
-        if (auto rel = desktop::relativeInside(job.source, job.destination); !rel.empty())
-            argv.insert(argv.end(), {"--exclude", "./" + rel});
-        argv.insert(argv.end(), {"--exclude", "./.cache", "."});
+        std::vector<std::string> without{"./.cache"};
+        if (auto rel = desktop::relativeInside(job.source, job.destination); !rel.empty()) without.push_back("./" + rel);
         LOG_INFO("BackupService: '{}' → {}", job.name, archive);
-        int rc = spawnArgvStatus(argv);
+        bool shut = false;                                      // a folder that can't be looked into
+        const int rc = tarOf(job.source, part, without, shut);
         // One file it may not read (left by a command run as root) and tar says 1, as for a full
         // disk; but it goes on, and what it wrote is whole. All of that was thrown away.
-        const bool some_left = rc == 1 && spawnArgvStatus({"/usr/bin/gzip", "-t", part}) == 0;
-        const bool ok = (rc == 0 || some_left) && ::rename(part.c_str(), archive.c_str()) == 0;
+        const bool left_out = rc == 1 && spawnArgvStatus({"/usr/bin/gzip", "-t", part}) == 0;
+        const bool some_left = left_out || (rc == 0 && shut);
+        const bool ok = (rc == 0 || left_out) && ::rename(part.c_str(), archive.c_str()) == 0;
         if (ok && some_left) {
             LOG_WARN("BackupService: '{}' left out what couldn't be read", job.name);
             svc::tell({"System", {"The backup {0} is missing some files", job.name}, "They couldn't be read. The others are in it.", 10000, true});

@@ -112,6 +112,7 @@
 #include <memory>
 #include "xserver/app_sandbox_service.h"
 #include "xserver/async_shell.h"
+#include "xserver/user_files.h"
 #include <chrono>
 #include <atomic>
 #include <thread>
@@ -2858,8 +2859,20 @@ TEST_F(ServiceRoundtrip, BackupRunsTarOnAWorker) {
 
     // One file that can't be read (left by a command run as root): the whole backup was thrown away.
     std::filesystem::remove(archives[0]);
+    // (tar itself stops there: what it had yet to come to was missing, by the order they're in.)
+    std::vector<std::string> kept;
+    for (int i = 0; i < 12; ++i) {
+        kept.push_back("./n" + std::to_string(i) + ".txt");
+        kept.push_back("./in" + std::to_string(i) + "/deep/한글 " + std::to_string(i) + ".txt");
+    }
+    kept.push_back("./-C/x.txt");
+    for (const auto& k : kept) writeHomeFile(src + k.substr(1), k);
+    writeHomeFile(src + "/.cache/again.txt", "can be made again");
+    writeHomeFile(src + "/in3/.cache", "a file of its own");
     writeHomeFile(src + "/locked.txt", "not mine");
+    writeHomeFile(src + "/in5/locked.txt", "not mine");
     ASSERT_EQ(::chmod((src + "/locked.txt").c_str(), 0), 0);
+    ASSERT_EQ(::chmod((src + "/in5/locked.txt").c_str(), 0), 0);
     const auto run = [&](uint32_t tid) {
         XBusMessage again = makeReq("com.freebsdx.Backup", static_cast<uint32_t>(BackupOpcode::RunJob), tid, &r, sizeof(r));
         BackupService::handleMessage(again, p.svc);
@@ -2873,9 +2886,14 @@ TEST_F(ServiceRoundtrip, BackupRunsTarOnAWorker) {
         EXPECT_EQ(run(0x42001000), 0u);
         ASSERT_EQ(archives.size(), 1u);
         EXPECT_TRUE(archives[0].ends_with(".tar.gz"));
-        listing = spawnArgvCapture({"tar", "-tzf", archives[0]});
-        EXPECT_NE(listing.find("a.txt"), std::string::npos);
-        EXPECT_EQ(listing.find("locked"), std::string::npos);
+        const std::string back = home_ + "/back";
+        std::filesystem::create_directories(back);
+        EXPECT_EQ(spawnArgvStatus({"/usr/bin/tar", "-xzf", archives[0], "-C", back}), 0);
+        for (const auto& k : kept) EXPECT_EQ(userfiles::readFile(back + k.substr(1)).value_or("missing"), k);
+        EXPECT_EQ(userfiles::readFile(back + "/a.txt").value_or("missing"), "hello");
+        EXPECT_TRUE(std::filesystem::exists(back + "/in3/.cache"));
+        EXPECT_FALSE(std::filesystem::exists(back + "/.cache"));
+        EXPECT_FALSE(std::filesystem::exists(back + "/locked.txt"));
         std::filesystem::remove(archives[0]);
     }
     // What's to be kept isn't there: failed, and nothing is left behind.
