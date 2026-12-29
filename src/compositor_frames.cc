@@ -140,14 +140,13 @@ void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
             auto frame = comp->frameData(i);
             if (!frame) { LOG_ERROR("Output {}: no frame to copy", i); continue; }
             auto r = drm_ptr->presentPixels(i, frame->pixels, frame->stride,
-                                            i == 0 ? &g_flip_pending : nullptr, &drawn);
+                                            g_flips.flag(i), &drawn);
             if (!r) {
                 g_show_whole = g_scene_dirty = true;
                 LOG_ERROR("Output {}: showing a copied frame failed: {}", i, r.error().message());
-            } else if (i == 0) {
-                g_flip_pending = true;
-                g_flip_issued = std::chrono::steady_clock::now();
-                SystemService::incrementFrameCount();
+            } else {
+                g_flips.sent(i);
+                if (i == 0) SystemService::incrementFrameCount();
             }
             continue;
         }
@@ -176,12 +175,9 @@ void showFrames(CompositorContext& c, size_t num_outputs, bool& nothing_new) {
         }
 
         if (fb_id != 0 && drm_ptr) {
-            // Only gate the frame-rate on the primary output's page flip.
-            // Secondary outputs fire-and-forget (nullptr user_data).
-            void* flip_user_data = (i == 0) ? &g_flip_pending : nullptr;
-            auto flip_res = drm_ptr->flipOutput(i, fb_id, flip_user_data);
+            auto flip_res = drm_ptr->flipOutput(i, fb_id, g_flips.flag(i));
             if (flip_res) {
-                if (i == 0) { g_flip_pending = true; g_flip_issued = std::chrono::steady_clock::now(); }
+                g_flips.sent(i);
                 if (i == 0) SystemService::incrementFrameCount();
             } else {
                 LOG_ERROR("Output {}: DRM page flip failed: {}", i, flip_res.error().message());
@@ -203,7 +199,7 @@ void gpuStopped() {
 void displayEvent(CompositorContext& c) {
     if (!c.drm_ptr) return;
     c.drm_ptr->handleEvent();
-    if (g_flip_pending || !c.tick_waits) return;
+    if (g_flips.any() || !c.tick_waits) return;
     renderTick(c);
 }
 
@@ -322,19 +318,18 @@ void renderTick(CompositorContext& c) {
     tellFullScreens(IdleService::phase() == idle::Phase::Off);
     if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
     if (comp->frameBusy()) return;   // the last one's still being drawn
-    if (g_flip_pending) {
+    if (g_flips.any()) {
         // Watchdog: a healthy flip completes in ~1 frame (16ms @60Hz). If one
         // hasn't in 200ms, its completion event was dropped (a lost flip would
         // otherwise wedge the display black forever) — force-clear and re-render.
-        auto waited = std::chrono::steady_clock::now() - g_flip_issued;
-        if (waited < std::chrono::milliseconds(200)) {
+        if (g_flips.waited() < std::chrono::milliseconds(200)) {
             c.tick_waits = true;
             return;
         }
         drainDrmEvents(drm_ptr, 0);       // a busy loop, not a lost event?
-        if (g_flip_pending) {
+        if (g_flips.any()) {
             LOG_WARN("[flip] page-flip completion not seen in 200ms — recovering (dropped event?)");
-            g_flip_pending = false;
+            g_flips.forget();
         }
     }
 

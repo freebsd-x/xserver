@@ -10,6 +10,7 @@
 #include "xserver/buffer_releases.h"
 #include "xserver/close_requests.h"
 #include "xserver/event_loop.h"
+#include "xserver/flip_wait.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/key_repeat.h"
 #include "xserver/window_stack.h"
@@ -68,7 +69,7 @@ inline constexpr int kSoftwareExitCode = 76;
 extern const char* kSocketPath;
 
 // Frames and the display.
-extern bool g_flip_pending;
+extern FlipWait g_flips;
 extern bool g_dpms_off;
 extern bool g_composing_secure;
 extern std::atomic<uint64_t> g_secure_frames;
@@ -76,7 +77,6 @@ extern std::atomic<bool> g_last_shown_secure;
 extern std::atomic<bool> g_redraw_asked;
 extern std::atomic<bool> g_assistant_asked;
 void noteShown() noexcept;
-extern std::chrono::steady_clock::time_point g_flip_issued;
 void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept;
 extern bool g_scene_dirty;
 // A Browser window coming in another's place (a tab shown, a new tab, or a new site's

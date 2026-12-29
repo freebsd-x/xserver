@@ -1,6 +1,7 @@
 // Tests for WindowStack — pure logic, no Vulkan calls, no hardware required.
 // VkImage is used as an opaque handle (uint64_t on 64-bit); VK_NULL_HANDLE = 0.
 
+#include "xserver/flip_wait.h"
 #include "xserver/motion_engine.h"
 #include "xserver/window_buttons.h"
 #include "xserver/window_cover.h"
@@ -1537,4 +1538,37 @@ TEST(WindowStackDesktop, PopupsAreLiftedOverTheWindows) {
     fbx::xserver::WindowStack none;                            // no desktop: nothing to lift
     none.setLifts({{0, 0, 10, 10}});
     EXPECT_TRUE(none.lifts().empty());
+}
+
+// ── The next frame, once every screen shows the last ────────────────────────
+
+TEST(FlipWait, TheNextFrameWaitsForEveryScreen) {
+    using namespace std::chrono_literals;
+    fbx::xserver::FlipWait w;
+    const auto t = fbx::xserver::FlipWait::Clock::now();
+    EXPECT_FALSE(w.any());
+    w.sent(0, t);
+    w.sent(1, t + 1ms);
+    *w.flag(0) = false;                 // the first shows it
+    EXPECT_TRUE(w.any());               // (a frame now was refused by the second)
+    *w.flag(1) = false;
+    EXPECT_FALSE(w.any());
+    EXPECT_EQ(9ms, w.waited(t + 10ms));
+}
+
+TEST(FlipWait, AScreenWithNothingNewIsNotWaitedFor) {
+    fbx::xserver::FlipWait w;
+    w.sent(0);
+    *w.flag(0) = false;
+    EXPECT_FALSE(w.any());
+}
+
+TEST(FlipWait, OnePulledOutIsForgotten) {
+    fbx::xserver::FlipWait w;
+    w.sent(1);
+    w.forget();
+    EXPECT_FALSE(w.any());
+    EXPECT_EQ(nullptr, w.flag(fbx::xserver::FlipWait::kMost));
+    w.sent(fbx::xserver::FlipWait::kMost);   // (nothing to keep it in: never waited for)
+    EXPECT_FALSE(w.any());
 }

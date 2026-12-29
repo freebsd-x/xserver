@@ -209,7 +209,7 @@ bool shellPopupOpen() noexcept {
 bool desktopTakesPresses() noexcept {
     return g_surface_clients.contains(shared::kDesktopSurfaceId) && !shellPopupOpen();
 }
-bool g_flip_pending = false; // single-threaded event loop — no race
+FlipWait g_flips; // single-threaded event loop — no race
 // The displays are powered down (DPMS off) for the idle dark phase: set once its black
 // frame has flipped, cleared (powered up) before anything's drawn again.
 bool g_dpms_off = false;
@@ -231,19 +231,15 @@ void noteShown() noexcept {
 int g_exit_code = 0;
 
 
-// When the current page flip was issued. A page-flip completion event clears
-// g_flip_pending; if that event is ever dropped (e.g. a modeset during the
-// greeter→shell handoff), g_flip_pending would otherwise stay true forever and
-// the render timer's `if (g_flip_pending) return;` would wedge the whole display
-// on the last frame (a black screen). The watchdog below force-clears a flip that
-// hasn't completed in well over a frame so one lost event self-heals.
-std::chrono::steady_clock::time_point g_flip_issued{};
+// (A page flip's completion event clears its flag in g_flips. If one is ever dropped, e.g.
+// by a mode set during the greeter→shell handoff, renderTick would wait for it forever, the
+// display wedged on its last frame: it gives up on one that takes well over a frame.)
 
 // Read any DRM events (page-flip completions) already waiting on the device,
 // without blocking past wait_ms. The flip watchdog calls it before deciding a
 // flip was lost: after the event loop was busy (a slow handler) the completion
 // is usually just sitting unread. Declaring that flip lost and issuing another
-// let the late completion clear g_flip_pending for the NEW flip, so the frame
+// let the late completion clear the flag for the NEW flip, so the frame
 // after it was committed too early and failed with -EBUSY.
 void drainDrmEvents(DrmDevice* drm, int wait_ms) noexcept {
     if (!drm) return;

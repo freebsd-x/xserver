@@ -793,7 +793,7 @@ std::expected<void, std::error_code> DrmDevice::flipOutput(size_t output_idx, ui
 
     FlipCtx* ctx = flip_contexts_[output_idx].get();
     ctx->self         = this;
-    ctx->pending_flag = static_cast<bool*>(user_data); // nullptr for secondary outputs
+    ctx->pending_flag = static_cast<bool*>(user_data);
 
     drmModeAtomicReqPtr req = allocateAtomicReq();
     if (!req) return std::unexpected(std::make_error_code(std::errc::not_enough_memory));

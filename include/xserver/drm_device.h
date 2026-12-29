@@ -254,7 +254,7 @@ private:
     // flipOutput() and the corresponding handleEvent() callback.
     struct FlipCtx {
         DrmDevice* self{nullptr};
-        bool*      pending_flag{nullptr}; // nullptr for secondary outputs
+        bool*      pending_flag{nullptr}; // cleared once it's shown (FlipWait)
     };
     std::vector<std::unique_ptr<FlipCtx>> flip_contexts_;
     DrmFlipCallback                        flip_callback_;

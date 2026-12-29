@@ -1844,7 +1844,7 @@ int main(int argc, char** argv) {
             },
             [&input, drm_ptr, apply_color_pipeline, lp = loop.get()]() {
                 g_seat_active = true;
-                g_flip_pending = false;   // a flip in flight when master went never completes
+                g_flips.forget();   // a flip in flight when master went never completes
                 // Coming back counts as activity: a dark display wakes (DPMS on)
                 // instead of showing what the console left on it.
                 if (const auto wake = SleepService::takeWake(); wake && wake->slept) {
@@ -1938,7 +1938,7 @@ int main(int argc, char** argv) {
     if (!HeadlessService::isHeadless()) BacklightService::leaveIdleNow();
 
     // Drain a possibly-pending page flip so the restore modeset isn't -EBUSY.
-    if (g_flip_pending) drainDrmEvents(drm_ptr, 100);
+    if (g_flips.any()) drainDrmEvents(drm_ptr, 100);
 
     // Signed in or out, with xsessiond starting the next one: it keeps the VT and
     // our last frame until that has drawn its own. (Not when stopped by a signal,
