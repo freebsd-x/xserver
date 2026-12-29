@@ -16,6 +16,7 @@
 #include "shared/logger.h"
 #include "shared/app_data.h"
 #include "shared/protocol.h"
+#include "shared/web_identity.h"
 #include "shared/web_socket_stream.h"
 #include "xserver/crash_handler.h"
 #include "xserver/fetch_policy.h"
@@ -61,7 +62,6 @@ using namespace fbx;
 
 namespace {
 
-constexpr const char* kWebUserAgent = "Mozilla/5.0 (FreeBSD; x86_64) FreeBSD-X-xweb/0.1";
 constexpr size_t kMaxCached    = 8u << 20;       // cache entries are tiles; anything larger isn't cached
 constexpr long   kTimeoutSec   = 15;
 constexpr time_t kCacheMaxAge  = 7 * 24 * 3600;  // tiles: a week (OSM tile usage policy)
@@ -310,7 +310,7 @@ void setWebOptions(CURL* c) {
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");   // whatever curl can decompress
     curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, kWebUserAgent);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, shared::kWebUserAgent);
     // A page's many pictures share one HTTP/2 connection, each waiting its turn: a stalled
     // transfer gives up, not one still coming (velog's 30 large thumbnails ran past a
     // 15 s total and failed with their status already 200).
@@ -936,7 +936,7 @@ void webSocketSession(xserver::UniqueFd stream) {
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, onSslContext);
     curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, kWebUserAgent);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, shared::kWebUserAgent);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, kTimeoutSec);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);   // the handshake's, all of it
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
