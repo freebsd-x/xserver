@@ -271,6 +271,20 @@ TEST(Vcf, WhatWeWriteWeRead) {
     EXPECT_EQ(fieldsOf(back[1]), fieldsOf(d));
 }
 
+TEST(Vcf, CardsInTheOlderKoreanEncoding) {
+    const auto r = readVcf(
+        "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=EUC-KR;ENCODING=QUOTED-PRINTABLE:=B1=E8;=B9=CE=BC=F6\r\nTEL;CELL:010\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:2.1\r\nN:\xB1\xE8;\xB9\xCE\xBC\xF6\r\nORG:\xC8\xB8\xBB\xE7\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nN:Kim;Caf\xC3\xA9\r\nEND:VCARD\r\n"                       // (as it is now)
+        "BEGIN:VCARD\r\nN;CHARSET=UTF-8:Kim;A\xB1\xE8\r\nEND:VCARD\r\n");             // (it says it's something else)
+    ASSERT_EQ(r.size(), 4u);
+    EXPECT_EQ(r[0].last + " " + r[0].first, "김 민수");
+    EXPECT_EQ(r[1].last + " " + r[1].first, "김 민수");
+    EXPECT_EQ(r[1].organization, "회사");
+    EXPECT_EQ(r[2].first, "Café");
+    EXPECT_EQ(r[3].first, "A\xB1\xE8");
+}
+
 TEST(Vcf, OtherPeoplesCards) {
     const auto r = readVcf(
         "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=EA=B9=80;=EB=AF=\r\n=BC;;;\r\nTEL;CELL;PREF:010\r\nTEL;WORK;FAX:02\r\nEND:VCARD\r\n"

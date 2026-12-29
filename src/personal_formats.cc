@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cstring>
 #include <ctime>
+#define LIBICONV_PLUG      // (the system's, if GNU's header is found first)
+#include <iconv.h>
 #include <map>
 #include <optional>
 #include <set>
@@ -73,6 +75,30 @@ std::string unquoted(const std::string& s) {
     return out;
 }
 
+bool utf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        if (!n || i + n > s.size()) return false;
+        for (size_t k = 1; k < n; ++k) if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        i += n;
+    }
+    return true;
+}
+
+// Older phones and programs write Korean in CP949, and often don't say so. What isn't
+// that either stays as it was.
+void fromKorean(std::string& s) {
+    if (utf8(s)) return;
+    const iconv_t cd = ::iconv_open("UTF-8", "CP949");
+    if (cd == reinterpret_cast<iconv_t>(-1)) return;
+    std::string from = s, out(s.size() * 2, '\0');         // (two bytes of it are three)
+    char *in = from.data(), *to = out.data();
+    size_t left = from.size(), room = out.size();
+    if (::iconv(cd, &in, &left, &to, &room) == 0 && left == 0) { out.resize(out.size() - room); s = std::move(out); }
+    ::iconv_close(cd);
+}
+
 std::vector<Line> lines(std::string_view text) {
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
     std::vector<std::string> joined;
@@ -94,6 +120,7 @@ std::vector<Line> lines(std::string_view text) {
         if (s.empty()) continue;
         Line l = parsed(s);
         if (upper(l.param("ENCODING")) == "QUOTED-PRINTABLE") l.value = unquoted(l.value);
+        if (upper(l.param("CHARSET")) != "UTF-8") fromKorean(l.value);
         out.push_back(std::move(l));
     }
     return out;
