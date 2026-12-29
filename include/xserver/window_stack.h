@@ -12,6 +12,7 @@
 #include <vector>
 #include <optional>
 #include <algorithm>
+#include <tuple>
 #include <utility>
 #include <unordered_map>
 #include <string>
@@ -1899,16 +1900,51 @@ public:
     }
 
     // Move a window to a specific output (keyboard shortcut / API).
+    // Super+Shift+Left/Right: onto another screen, as it was on this one: full-screen,
+    // maximized or snapped there the same way, otherwise where it was on this one, and fitted
+    // (a maximized window came over at +50,+78 with its old size, hanging off the screen,
+    // and not maximized any more; a snapped one kept its half's size but not its place).
     void moveWindowToOutput(uint32_t surface_id, uint32_t output_idx) noexcept {
         if (output_idx >= outputs_.size()) return;
         for (auto& w : workspaces_[active_workspace_].windows_) {
-            if (w.surface_id_ == surface_id && !w.is_shell_) {
-                float x_off = outputs_[output_idx].x_offset_;
-                if (w.is_fullscreen_) leaveFullscreen(w);
-                w.output_idx_     = output_idx;
-                w.target_position_ = {x_off + 50.0f, 78.0f};
-                w.is_maximized_   = false;
+            if (w.surface_id_ != surface_id || w.is_shell_ || w.output_idx_ == output_idx) continue;
+            const uint32_t from = w.output_idx_;
+            const OutputInfo& to = outputs_[output_idx];
+            const float from_x = from < outputs_.size() ? outputs_[from].x_offset_ : 0.0f;
+            // Which half or quarter it's in on this screen, if it's snapped (not by a layout).
+            snap::To half = snap::To::Nowhere;
+            if (w.is_snapped_ && !w.is_maximized_)
+                for (const snap::To t : {snap::To::Left, snap::To::Right, snap::To::TopLeft, snap::To::TopRight, snap::To::BottomLeft, snap::To::BottomRight}) {
+                    Window there = w;
+                    const snap::Frame f = snapFrame(t, from);
+                    there.placeFrame(f.x, f.y, f.w, f.h);
+                    if (std::fabs(there.target_position_.x_ - w.target_position_.x_) < 2.0f && std::fabs(there.target_position_.y_ - w.target_position_.y_) < 2.0f &&
+                        std::fabs(there.target_size_.width_ - w.target_size_.width_) < 2.0f && std::fabs(there.target_size_.height_ - w.target_size_.height_) < 2.0f) { half = t; break; }
+                }
+            const uint8_t layout = w.snap_layout_, zone = w.snap_zone_;
+            const bool zoned = w.is_snapped_ && half == snap::To::Nowhere && w.snap_group_ && shared::snaps::known(layout, zone);
+            w.output_idx_ = output_idx;
+            w.damage_full_ = true;
+            w.snap_group_ = 0;                          // (its group stays on the other screen)
+            // Where it goes back to, moved along and fitted too.
+            const float bar = w.barAbove();
+            const auto fitted = [&](xkit::Offset at, xkit::Size size) {
+                at.x_ += to.x_offset_ - from_x;
+                if (w.resizes_) size = {std::min(size.width_, to.width_), std::min(size.height_, std::max(200.0f, usableHeight(to.height_) - bar))};
+                at = {std::clamp(at.x_, to.x_offset_, std::max(to.x_offset_, to.x_offset_ + to.width_ - size.width_)),
+                      std::clamp(at.y_, bar, std::max(bar, usableHeight(to.height_) - size.height_))};
+                return std::pair{at, size};
+            };
+            std::tie(w.restore_rect_.position_, w.restore_rect_.size_) = fitted(w.restore_rect_.position_, w.restore_rect_.size_);
+            std::tie(w.windowed_.position_, w.windowed_.size_) = fitted(w.windowed_.position_, w.windowed_.size_);
+            if (w.is_fullscreen_) { cover(w); continue; }
+            if (w.is_maximized_ || half != snap::To::Nowhere || zoned) {
+                const snap::Frame f = zoned ? zoneFrame(layout, zone, output_idx) : snapFrame(w.is_maximized_ ? snap::To::Whole : half, output_idx);
+                w.placeFrame(f.x, f.y, f.w, f.h);
+                continue;
             }
+            w.is_snapped_ = false;                      // (snapped some way it can't be there)
+            std::tie(w.target_position_, w.target_size_) = fitted(w.target_position_, w.target_size_);
         }
         updateLayout();
     }

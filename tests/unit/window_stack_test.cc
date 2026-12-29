@@ -592,6 +592,54 @@ TEST_F(WindowStackTest, WindowsOfAMonitorThatGoesComeBack) {
     }
 }
 
+// Super+Shift+Right: maximized stays maximized on the other screen, snapped goes to the
+// same half there, and an ordinary one keeps its place and is fitted (a maximized Browser
+// came over to the television at its old size, at +50,+78, no longer maximized).
+TEST_F(WindowStackTest, AWindowMovedToTheOtherScreenKeepsItsPlace) {
+    OutputInfo a{}, b{};
+    b.phys_width_ = 2560; b.phys_height_ = 1440;
+    stack_.setOutputLayout({a, b});
+    const auto& outs = stack_.outputLayout();
+    ASSERT_EQ(2u, outs.size());
+    const float left = outs[1].x_offset_, wide = outs[1].width_, high = outs[1].height_;
+    for (uint32_t id : {1u, 2u, 3u}) {
+        stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+        stack_.setResizes(id);
+    }
+    const auto win = [&](uint32_t id) -> const Window& {
+        for (const auto& w : stack_.getWindows()) if (w.surface_id_ == id) return w;
+        return stack_.getWindows().front();
+    };
+    stack_.maximizeWindow(1);
+    stack_.snapWindow(2, +1);
+    for (auto& w : stack_.getWindowsMutable())
+        if (w.surface_id_ == 3) { w.target_position_ = w.position_ = {1500.0f, 300.0f}; w.target_size_ = w.size_ = {1800.0f, 1000.0f}; }
+    for (uint32_t id : {1u, 2u, 3u}) stack_.moveWindowToOutput(id, 1);
+
+    const Window& m = win(1);
+    EXPECT_EQ(1u, m.output_idx_);
+    EXPECT_TRUE(m.is_maximized_);
+    EXPECT_FLOAT_EQ(left, m.target_position_.x_);
+    EXPECT_FLOAT_EQ(wide, m.target_size_.width_);
+    EXPECT_GE(m.restore_rect_.position_.x_, left);              // (restored, on this screen)
+
+    const Window& h = win(2);
+    EXPECT_TRUE(h.is_snapped_);
+    EXPECT_FLOAT_EQ(left + wide / 2.0f, h.target_position_.x_);  // the right half, here
+    EXPECT_FLOAT_EQ(wide / 2.0f, h.target_size_.width_);
+
+    const Window& o = win(3);
+    EXPECT_GE(o.target_position_.x_, left);
+    EXPECT_LE(o.target_position_.x_ + o.target_size_.width_, left + wide);
+    EXPECT_LE(o.target_position_.y_ + o.target_size_.height_, high);
+
+    // And back: maximized on the first screen again.
+    stack_.moveWindowToOutput(1, 0);
+    EXPECT_TRUE(win(1).is_maximized_);
+    EXPECT_FLOAT_EQ(0.0f, win(1).target_position_.x_);
+    EXPECT_FLOAT_EQ(outs[0].width_, win(1).target_size_.width_);
+}
+
 // Plugged in again (or its socket's wire just let go for a moment, as televisions' do when
 // their input is changed): its windows are where they were.
 TEST_F(WindowStackTest, WindowsGoBackToAMonitorThatsBack) {
