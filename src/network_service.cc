@@ -1,3 +1,4 @@
+#include "xserver/net_iface.h"
 #include "xserver/aside.h"
 #include "xserver/wifi_commands.h"
 #include "xserver/wpa_ctrl.h"
@@ -27,7 +28,9 @@
 #include <iostream>
 #include <vector>
 #include <cstdio>
+#include <algorithm>
 #include <sstream>
+#include <string_view>
 #include <regex>
 #include <thread>
 
@@ -42,26 +45,24 @@ std::atomic<bool> NetworkService::scanning_{false};
 
 // ── Interface helpers ─────────────────────────────────────────────────────────
 
-// The first with an address, but not `but`.
-static std::string findActiveInterface(const std::string& but) noexcept {
-    static const char* candidates[] = {
-        "wlan0", "wlan1", "em0", "igb0", "bge0", "re0", nullptr
-    };
-    int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return {};
-    std::string result;
-    for (int i = 0; candidates[i]; ++i) {
-        if (but == candidates[i]) continue;
-        struct ifreq ifr{};
-        std::strncpy(ifr.ifr_name, candidates[i], IFNAMSIZ - 1);
-        if (::ioctl(fd, SIOCGIFADDR, &ifr) == 0) {
-            result = candidates[i];
-            break;
-        }
+// The one the computer is online with (net_iface.h), but not `but`.
+static std::string findActiveInterface(const std::string& but) noexcept try {
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return {};
+    std::vector<netiface::Iface> found;
+    for (const ifaddrs* a = all; a; a = a->ifa_next) {
+        auto it = std::ranges::find(found, std::string_view(a->ifa_name), &netiface::Iface::name);
+        if (it == found.end()) it = found.insert(found.end(), {.name = a->ifa_name});
+        it->up = (a->ifa_flags & IFF_UP) != 0;
+        it->special = (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0;
+        if (!a->ifa_addr) continue;
+        if (a->ifa_addr->sa_family == AF_INET) it->address = true;
+        if (a->ifa_addr->sa_family == AF_LINK && a->ifa_data)
+            it->link = static_cast<const if_data*>(a->ifa_data)->ifi_link_state != LINK_STATE_DOWN;
     }
-    ::close(fd);
-    return result;
-}
+    ::freeifaddrs(all);
+    return netiface::online(found, but);
+} catch (...) { return {}; }
 
 static std::string findWlanInterface() noexcept {
     int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -181,6 +182,7 @@ shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
                 status.is_connected_ = 1;
         }
         off_net = !status.is_connected_ && wpa_out.find("wpa_state=") != std::string::npos;
+        if (off_net) std::memset(status.current_ssid_, 0, sizeof(status.current_ssid_));   // (one it's only trying)
         if (status.is_connected_)
             status.signal_strength_ = wifi::signalDbm(runCmd({"ifconfig", wlan, "list", "sta"}));
     }
@@ -200,7 +202,8 @@ shared::NetworkStatus NetworkService::getStatus(bool fresh) noexcept {
         ::close(fd);
     }
 
-    if (status.is_connected_ && status.current_ssid_[0] == '\0')
+    // (Not for a cable: it was shown as the last Wi-Fi network.)
+    if (status.is_connected_ && status.current_ssid_[0] == '\0' && (iface.empty() || netiface::isWifi(iface)))
         std::strncpy(status.current_ssid_,
                      ConfigService::get("net.last_ssid", "").c_str(),
                      sizeof(status.current_ssid_) - 1);
