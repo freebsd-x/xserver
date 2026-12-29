@@ -348,6 +348,15 @@ unlocked() {
     [ -n "$on" ] && ! echo "$on" | grep -qF .eli
 }
 
+# That package, as it should be there. What only somebody who makes programs needs was left out
+# of the installer's stick, and so of the partition it made (packaging/make-live.sh, leave_out).
+rwhole() {
+    ! rpkg check -s -q "$1" > "$made/check" 2>&1 || return 0
+    grep -vE ': missing file /usr/local/(include/|share/(doc|man|info|examples)/|.*\.(a|la)$)' "$made/check" > "$made/wrong"
+    cat "$made/wrong" >> "$FBX_UPDATE_LOG"
+    [ -s "$made/check" ] && [ ! -s "$made/wrong" ]
+}
+
 refresh_recovery() {
     [ ! -e "$MARK" ] || return 0                                 # (this is Recovery)
     [ -e "$FBX_UPDATE_BOOTMENU" ] || return 0
@@ -405,10 +414,10 @@ refresh_recovery() {
 
     free=$(($(df -k "$rmnt" | awk 'NR == 2 { print $4 }') * 1024))
     [ "$free" -gt $((size + 100000000)) ] || { say "There's no room on the recovery partition ($size bytes to install, $free free)."; return 1; }
-    pkg repo "$made/repo" >> "$FBX_UPDATE_LOG" 2>&1 || return 1
-    echo "Fetched: { url: \"file://$made/repo\", enabled: yes }" > "$made/conf/fetched.conf"
-    rpkg update -f >> "$FBX_UPDATE_LOG" 2>&1 || return 1
-    if [ -s "$made/names" ]; then
+    if [ -s "$made/names" ]; then       # (none: all is there since the last time, and only looked at again)
+        pkg repo "$made/repo" >> "$FBX_UPDATE_LOG" 2>&1 || return 1
+        echo "Fetched: { url: \"file://$made/repo\", enabled: yes }" > "$made/conf/fetched.conf"
+        rpkg update -f >> "$FBX_UPDATE_LOG" 2>&1 || return 1
         plan=$(rpkg install -n -U $(cat "$made/names") 2>&1)
         echo "$plan" >> "$FBX_UPDATE_LOG"
         ! echo "$plan" | grep -q REMOVED || { say "It would remove other packages, so the recovery partition stays as it is."; return 1; }
@@ -423,7 +432,7 @@ refresh_recovery() {
         [ "$(rpkg query %v "$n")" = "$(pkgcmd query %v "$n")" ] || { say "$n couldn't be installed on the recovery partition; tried again another day."; return 1; }
     done < "$made/names"
     for n in "$NAME" "$DRIVERS" FreeBSD-kernel-generic; do
-        ! rpkg query %n "$n" > /dev/null 2>&1 || rpkg check -s -q "$n" >> "$FBX_UPDATE_LOG" 2>&1 || { say "$n isn't whole on the recovery partition; tried again another day."; return 1; }
+        ! rpkg query %n "$n" > /dev/null 2>&1 || rwhole "$n" || { say "$n isn't whole on the recovery partition; tried again another day."; return 1; }
     done
     sync
     : > "$rmnt$MARK" && touch -r "$FBX_UPDATE_RDONE.half" "$rmnt$MARK" && sync || return 1
