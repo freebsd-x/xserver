@@ -1,6 +1,7 @@
 #include "xserver/clipboard_history_service.h"
 #include "xserver/replace_file.h"
 #include "shared/app_data.h"
+#include "shared/personal_data.h"
 #include "xserver/clipboard_service.h"
 #include "shared/logger.h"
 #include <algorithm>
@@ -119,27 +120,21 @@ void ClipboardHistoryService::record(const std::string& text) noexcept {
     // Deduplicate: if same text is already at front, skip
     if (!items_.empty() && items_.front().text == text) return;
 
-    // Remove any existing duplicate (non-pinned)
-    items_.erase(std::remove_if(items_.begin(), items_.end(),
-        [&text](const Entry& e){ return !e.pinned && e.text == text; }),
-        items_.end());
-
-    // Prepend new entry
+    // Copied before: it moves to the front, and stays pinned if it was. (A pinned one stayed
+    // where it was and the text was in the list twice.)
     Entry e;
+    e.pinned    = std::any_of(items_.begin(), items_.end(), [&text](const Entry& x) { return x.pinned && x.text == text; });
+    std::erase_if(items_, [&text](const Entry& x) { return x.text == text; });
     e.id        = next_id_++;
-    e.pinned    = false;
     e.timestamp = static_cast<uint32_t>(std::time(nullptr));
     e.text      = text;
     items_.push_front(std::move(e));
 
     // Evict oldest unpinned entries beyond kMaxHistory
     while (items_.size() > kMaxHistory) {
-        // Find last unpinned entry
-        for (auto it = items_.end() - 1; it >= items_.begin(); --it) {
-            if (!it->pinned) { items_.erase(it); break; }
-        }
-        // All pinned? Just cap
-        if (items_.size() > kMaxHistory) { items_.pop_back(); break; }
+        const auto last = std::find_if(items_.rbegin(), items_.rend() - 1, [](const Entry& x) { return !x.pinned; });
+        if (last == items_.rend() - 1) { items_.pop_back(); break; }   // (all the others pinned: the oldest goes, not the new one)
+        items_.erase(std::next(last).base());
     }
 
     saveToDisk();
@@ -172,7 +167,8 @@ void ClipboardHistoryService::sendPage(IpcSocket* client, uint32_t tid, uint32_t
         pg.entry_.pinned_    = e.pinned ? 1u : 0u;
         pg.entry_.timestamp_ = e.timestamp;
         pg.entry_.text_len_  = static_cast<uint32_t>(e.text.size());
-        std::strncpy(pg.entry_.text_, e.text.c_str(), sizeof(pg.entry_.text_) - 1);
+        // (whole letters: 191 bytes of Korean end in the middle of one)
+        std::strncpy(pg.entry_.text_, shared::personal::cut(e.text, sizeof(pg.entry_.text_) - 1).c_str(), sizeof(pg.entry_.text_) - 1);
     }
     shared::XBusMessage reply{};
     reply.transaction_id_ = tid;   // echo so the client's Call callback matches

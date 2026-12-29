@@ -1,6 +1,7 @@
 #include "xserver/syslog_service.h"
 #include "xserver/syslog_parse.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <chrono>
@@ -57,7 +58,7 @@ void SysLogService::handleMessage(const shared::XBusMessage& msg,
         pg.valid_ = 1;
         pg.level_ = e.level;
         std::strncpy(pg.facility_, e.facility.c_str(), sizeof(pg.facility_) - 1);
-        std::strncpy(pg.message_,  e.message.c_str(),  sizeof(pg.message_) - 1);
+        shared::personal::put(pg.message_, e.message);
     }
     pg.has_more_ = (req.page_ + 1 < lines.size()) ? 1u : 0u;
 

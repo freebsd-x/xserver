@@ -2037,6 +2037,41 @@ TEST_F(ServiceRoundtrip, ClipboardHistoryCopyPutsTheWholeTextBack) {
     EXPECT_EQ(std::string(reinterpret_cast<const char*>(cr.payload_), 255), std::string(255, 'x'));
 }
 
+// A pinned text copied again was in the list twice; and Korean was cut inside a letter.
+TEST_F(ServiceRoundtrip, ClipboardHistoryHasATextOnceAndWholeLetters) {
+    auto p = makePipe();
+    auto page = [&](uint32_t n) {
+        ClipHistoryPageRequest r{}; r.page_ = n;
+        ClipboardHistoryService::handleMessage(makeReq("com.freebsdx.ClipboardHistory",
+            static_cast<uint32_t>(ClipboardHistoryOpcode::GetPage), 0x43000010 + n, &r, sizeof(r)), p.svc);
+        XBusMessage a{};
+        EXPECT_GT(::recv(p.peer.fd(), &a, sizeof(a), 0), 0);
+        ClipHistoryPage pg{}; std::memcpy(&pg, a.payload_, sizeof(pg));
+        return pg;
+    };
+    std::string korean = "a";
+    for (int i = 0; i < 100; ++i) korean += "가";
+    ClipboardHistoryService::record(korean);
+    const ClipHistoryPage first = page(0);
+    EXPECT_EQ(first.entry_.text_len_, korean.size());
+    EXPECT_EQ(std::string(first.entry_.text_), korean.substr(0, 190));   // 1 + 63 letters of 3 bytes
+    ClipHistoryIdRequest id{}; id.id_ = first.entry_.id_;
+    ClipboardHistoryService::handleMessage(makeReq("com.freebsdx.ClipboardHistory",
+        static_cast<uint32_t>(ClipboardHistoryOpcode::Pin), 0x43000020, &id, sizeof(id)), p.svc);
+    XBusMessage a{};
+    ASSERT_GT(::recv(p.peer.fd(), &a, sizeof(a), 0), 0);
+    ClipboardHistoryService::record("between");
+    const uint32_t total = page(0).total_;
+    ClipboardHistoryService::record(korean);
+    const ClipHistoryPage again = page(0);
+    EXPECT_EQ(again.total_, total);
+    EXPECT_EQ(again.entry_.pinned_, 1u);
+    EXPECT_EQ(again.entry_.text_len_, korean.size());
+    for (int i = 0; i < 40; ++i) ClipboardHistoryService::record("filler " + std::to_string(i));
+    EXPECT_EQ(page(0).total_, 30u);
+    EXPECT_EQ(page(29).entry_.pinned_, 1u) << "what's pinned stays";
+}
+
 TEST_F(ServiceRoundtrip, EjectSaysWhyNot) {
     auto p = makePipe();
     UsbEjectRequest req{}; req.addr_ = (0u << 8) | 4u;

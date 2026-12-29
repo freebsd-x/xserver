@@ -1,5 +1,6 @@
 #include "xserver/reminder_service.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 #include "xserver/calendar_service.h"
 #include "xserver/personal_parse.h"
 #include "xserver/user_files.h"
@@ -61,7 +62,7 @@ void ReminderService::handleMessage(const shared::XBusMessage& msg,
             pg.valid_    = 1;
             pg.has_more_ = page + 1 < rs.size() ? 1u : 0u;
             std::strncpy(pg.id_, personal::reminderWireId(r.event_id).c_str(), sizeof(pg.id_) - 1);
-            std::strncpy(pg.title_, r.title.c_str(), sizeof(pg.title_) - 1);
+            shared::personal::put(pg.title_, r.title);
             std::tm tm{};
             localtime_r(&r.due, &tm);
             std::strftime(pg.due_, sizeof(pg.due_), "%Y-%m-%d %H:%M", &tm);
