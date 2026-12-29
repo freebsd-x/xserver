@@ -602,7 +602,7 @@ struct DiskNow {
     std::vector<fbx::xserver::diskops::Mounted> mounts;
 };
 
-int32_t lookAt(const std::string& dev, DiskNow& now) {
+int32_t lookAt(const std::string& dev, DiskNow& now, bool whole = false) {
     using namespace fbx::xserver;
     size_t len = 0;
     std::string conf;
@@ -611,7 +611,7 @@ int32_t lookAt(const std::string& dev, DiskNow& now) {
     len = conf.size();
     if (::sysctlbyname("kern.geom.conftxt", conf.data(), &len, nullptr, 0) != 0) return -errno;
     conf.resize(len);
-    now.place = diskops::locate(conf, dev);
+    now.place = whole ? diskops::locateDisk(conf, dev) : diskops::locate(conf, dev);
     if (now.place.disk.empty()) return -ENODEV;
 
     now.modes = diskops::idle(captureFixed("/sbin/geom", {"geom", "disk", "list", now.place.disk.c_str()}));
@@ -634,15 +634,18 @@ int32_t lookAt(const std::string& dev, DiskNow& now) {
     return 0;
 }
 
-int32_t mayUse(const DiskNow& now, const std::string& dev, uid_t caller_uid) {
+int32_t refusal(fbx::xserver::diskops::May may) {
     using fbx::xserver::diskops::May;
-    switch (fbx::xserver::diskops::mayUse(now.place, dev, now.modes, now.mounts, caller_uid)) {
+    switch (may) {
     case May::Yes:             return 0;
     case May::NoSuchPartition: return -ENODEV;
     case May::InUse:           return -EBUSY;
     case May::SystemDisk:      break;
     }
     return -EPERM;
+}
+int32_t mayUse(const DiskNow& now, const std::string& dev, uid_t caller_uid) {
+    return refusal(fbx::xserver::diskops::mayUse(now.place, dev, now.modes, now.mounts, caller_uid));
 }
 
 // Is there an XTFS volume on it?
@@ -793,21 +796,23 @@ int32_t unmountDisk(const std::string& dev, uid_t caller_uid) {
     return 0;
 }
 
-int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
+// Whether what makes it is there, and for whom: asked before anything is erased.
+int32_t canMake(const std::string& fs, uid_t caller_uid) {
+    if (fs != "xtfs") return 0;
+    if (::access(kNewfsXtfs, X_OK) != 0) return -EOPNOTSUPP;
+    return caller_uid == 0 || caller_uid == static_cast<uid_t>(-1) || !::getpwuid(caller_uid) ? -EPERM : 0;
+}
+// Makes a filesystem on what may be used for it, as was found out before.
+int32_t makeFs(const fbx::xserver::diskops::Format& f, uid_t caller_uid) {
     using namespace fbx::xserver;
-    diskops::Format f;
-    if (!diskops::parseFormat(arg, f)) return -EINVAL;
-    DiskNow now;
-    if (const int32_t r = lookAt(f.dev, now); r != 0) return r;
-    if (const int32_t r = mayUse(now, f.dev, caller_uid); r != 0) return r;
+    if (const int32_t r = canMake(f.fs, caller_uid); r != 0) return r;
     const std::string node = "/dev/" + f.dev;
     std::vector<const char*> argv;
     const char* program = f.fs == "ufs" ? "/sbin/newfs" : f.fs == "xtfs" ? kNewfsXtfs : "/sbin/newfs_msdos";
     std::string owner, group, cluster;
     if (f.fs == "ufs") argv = {"newfs", "-U"};
     else if (f.fs == "xtfs") {   // -f: over what's there, as was asked. It's the person's who asks
-        if (::access(program, X_OK) != 0) return -EOPNOTSUPP;
-        const passwd* pw = caller_uid == 0 || caller_uid == static_cast<uid_t>(-1) ? nullptr : ::getpwuid(caller_uid);
+        const passwd* pw = ::getpwuid(caller_uid);
         if (!pw) return -EPERM;
         owner = std::to_string(caller_uid);
         group = std::to_string(pw->pw_gid);
@@ -831,6 +836,63 @@ int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
     if (runFixed(program, argv) != 0) return -EIO;
     (void)readName(f.dev);
     return 0;
+}
+int32_t formatDisk(const std::string& arg, uid_t caller_uid) {
+    using namespace fbx::xserver;
+    diskops::Format f;
+    if (!diskops::parseFormat(arg, f)) return -EINVAL;
+    DiskNow now;
+    if (const int32_t r = lookAt(f.dev, now); r != 0) return r;
+    if (const int32_t r = mayUse(now, f.dev, caller_uid); r != 0) return r;
+    return makeFs(f, caller_uid);
+}
+
+// disk.erase: whatever partitions a disk has go, and one that fills it is made and formatted.
+int32_t eraseDisk(const std::string& arg, uid_t caller_uid) {
+    using namespace fbx::xserver;
+    diskops::Format f;
+    if (!diskops::parseFormat(arg, f)) return -EINVAL;
+    DiskNow now;
+    if (const int32_t r = lookAt(f.dev, now, true); r != 0) return r;
+    if (const int32_t r = refusal(diskops::mayErase(now.place, now.modes, now.mounts, caller_uid)); r != 0) return r;
+    if (const int32_t r = canMake(f.fs, caller_uid); r != 0) return r;
+
+    const std::string disk = f.dev, node = "/dev/" + disk;
+    off_t bytes = 0;
+    u_int sector = 0;
+    {   // (a card whose lock is on says so here, with nothing changed yet)
+        const int fd = ::open(node.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) return -errno;
+        const bool known = ::ioctl(fd, DIOCGMEDIASIZE, &bytes) == 0 && ::ioctl(fd, DIOCGSECTORSIZE, &sector) == 0;
+        ::close(fd);
+        if (!known || sector == 0) return -EIO;
+    }
+    constexpr off_t kEnds = 1024 * 1024;
+    if (bytes < 8 * kEnds) return -ENOSPC;
+    for (const auto& name : now.place.names) if (diskops::deviceName(name)) forgetName(name);
+    if (!now.place.tables.empty() && runFixed("/sbin/gpart", {"gpart", "destroy", "-F", disk.c_str()}) != 0) return -EIO;
+    {   // What an earlier table or filesystem left where the new ones look: both ends.
+        const int fd = ::open(node.c_str(), O_WRONLY | O_CLOEXEC);
+        if (fd < 0) return -errno;
+        const std::vector<char> none(static_cast<size_t>(kEnds), 0);
+        const off_t last = (bytes / kEnds - 1) * kEnds;
+        bool ok = true;
+        for (const off_t at : {off_t{0}, kEnds, last, last + kEnds}) {
+            const size_t n = static_cast<size_t>(std::min<off_t>(kEnds, bytes - at));
+            ok = ok && (n == 0 || ::pwrite(fd, none.data(), n, at) == static_cast<ssize_t>(n));
+        }
+        ::close(fd);
+        if (!ok) return -EIO;
+    }
+    const auto how = diskops::divide(f.fs, static_cast<uint64_t>(bytes), sector);
+    if (runFixed("/sbin/gpart", {"gpart", "create", "-s", how.scheme, disk.c_str()}) != 0 ||
+        runFixed("/sbin/gpart", {"gpart", "add", "-a", "1m", "-i", "1", "-t", how.type, disk.c_str()}) != 0) return -EIO;
+    f.dev = disk + how.ending;
+    for (int i = 0; ::access(("/dev/" + f.dev).c_str(), F_OK) != 0; ++i) {   // (its node comes a moment later)
+        if (i == 50) return -EIO;
+        ::usleep(100'000);
+    }
+    return makeFs(f, caller_uid);
 }
 
 // ── media.grant (usb_media.h) ──
@@ -1461,6 +1523,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kDiskMount)    return mountDisk(arg, caller_uid);
     if (verb == kDiskUnmount)  return unmountDisk(arg, caller_uid);
     if (verb == kDiskFormat)   return formatDisk(arg, caller_uid);
+    if (verb == kDiskErase)    return eraseDisk(arg, caller_uid);
     if (verb == kDiskName)     return nameDisk(arg, caller_uid);
     if (verb == kMediaGrant)   return grantMedia(arg, caller_uid);
     if (verb == kPowerProfile) return setPowerProfile(arg);
@@ -2685,7 +2748,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
-            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot ||
+            if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskErase || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot ||
                 verb == kServiceStart || verb == kServiceStop || verb == kBeActivate || verb == kBeDestroy || verb == kJailRemove || verb == kKmodUnload) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
                 break;

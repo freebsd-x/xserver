@@ -48,6 +48,7 @@ inline constexpr const char* kWifiSave         = "wifi.save";          // arg = 
 inline constexpr const char* kDiskMount        = "disk.mount";         // arg = a partition ("da0s1"): mounted in /media
 inline constexpr const char* kDiskUnmount      = "disk.unmount";       // arg = a partition
 inline constexpr const char* kDiskFormat       = "disk.format";        // arg = "<partition>:<ufs|fat32|xtfs>:<label>"
+inline constexpr const char* kDiskErase        = "disk.erase";         // the same of a whole disk: one partition in place of all
 inline constexpr const char* kPowerProfile     = "power.profile";      // arg = "performance" / "balanced" / "saver"
 inline constexpr const char* kVpnImport        = "vpn.import";         // arg = a name, a line end, a WireGuard configuration
 inline constexpr const char* kVpnUp            = "vpn.up";             // arg = a name; none: the first there is
@@ -86,7 +87,7 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kUpdateCheck     || v == kUpdateInstall || v == kSharesInstall ||
            v == kUsbEject        || v == kWifiForget || v == kWifiAuto || v == kWifiSave ||
            v == kPowerOff        || v == kPowerRestart ||
-           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskName || v == kDiskPassword ||
+           v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskErase || v == kDiskName || v == kDiskPassword ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
            v == kZfsSnapshot     || v == kPrinterAdd ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
@@ -316,7 +317,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     // A name only. Whether the system uses that disk is found out by the daemon (disk_ops.h).
     if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskName) return diskops::deviceName(arg);
     if (verb == kDiskPassword) return arg.empty() || install::readDiskPasswordChange(arg).has_value();
-    if (verb == kDiskFormat) { diskops::Format f; return diskops::parseFormat(arg, f); }
+    if (verb == kDiskFormat || verb == kDiskErase) { diskops::Format f; return diskops::parseFormat(arg, f); }
     if (verb == kMediaGrant) {
         // Numbers only: what the device is, the daemon finds out itself.
         uint32_t bus = 0, addr = 0;

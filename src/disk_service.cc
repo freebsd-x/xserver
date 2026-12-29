@@ -373,14 +373,15 @@ void DiskService::handleMessage(const XBusMessage& msg,
     }
 
     // ── Mount, unmount, format: the root daemon's (what it refuses: disk_ops.h) ──
-    if (op == DiskOpcode::Mount || op == DiskOpcode::Unmount || op == DiskOpcode::Format) {
+    if (op == DiskOpcode::Mount || op == DiskOpcode::Unmount || op == DiskOpcode::Format || op == DiskOpcode::FormatDisk) {
         std::string verb, arg, done;
-        if (op == DiskOpcode::Format) {
+        const bool formats = op == DiskOpcode::Format || op == DiskOpcode::FormatDisk;
+        if (formats) {
             DiskFormatRequest req{};
             std::memcpy(&req, msg.payload_, sizeof(req));
             std::string fs = wire(req.fs_type_, sizeof(req.fs_type_));
             if (fs == "msdos") fs = "fat32";
-            verb = xserver::privops::kDiskFormat;
+            verb = op == DiskOpcode::Format ? xserver::privops::kDiskFormat : xserver::privops::kDiskErase;
             arg = wire(req.device_, sizeof(req.device_)) + ":" + fs + ":" + wire(req.label_, sizeof(req.label_));
             done = "Format complete";
         } else {                                  // (both start with the partition's name)
@@ -389,11 +390,11 @@ void DiskService::handleMessage(const XBusMessage& msg,
             done = op == DiskOpcode::Mount ? "Mounted in /media/" + arg : "Unmounted";
         }
         if (!xserver::privops::validateOp(verb, arg)) {
-            sendStatus(client, txn, false, op == DiskOpcode::Format
+            sendStatus(client, txn, false, formats
                 ? "A label can have up to 11 letters, digits, - and _." : "That isn't a partition.");
             return;
         }
-        xserver::aside([verb, arg, done, op, client, txn]() {
+        xserver::aside([verb, arg, done, op, formats, client, txn]() {
             try {
                 const int rc = xserver::runPrivilegedOp(verb, arg);
                 broadcastDiskChanged();
@@ -405,11 +406,13 @@ void DiskService::handleMessage(const XBusMessage& msg,
                 case -EAGAIN: why = "The system is busy with something else. Try again in a moment."; break;
                 case -ENODEV: why = "There is no such partition any more."; break;
                 case -ENOENT: why = "It isn't mounted."; break;
+                case -EROFS: case -EACCES: why = "It can't be written to. A card may have a small switch on its side that locks it."; break;
+                case -ENOSPC: why = "It's too small for that."; break;
                 case -EOPNOTSUPP: why = "A part of FreeBSD-X that reads XTFS is missing. Install the freebsd-x-kmod package for this version of FreeBSD."; break;
                 case -EFTYPE: why = "FreeBSD-X can't read what is on it."; break;
                 case -EINVAL: why = "Restart the computer first, to finish the last update."; break;   // an older xsessiond
                 case xserver::kBrokerUnreachable: why = "The system service (xsessiond) isn't running."; break;
-                default: why = op == DiskOpcode::Format ? "It couldn't be formatted." : op == DiskOpcode::Mount
+                default: why = formats ? "It couldn't be formatted." : op == DiskOpcode::Mount
                                                         ? "It couldn't be mounted." : "It couldn't be unmounted."; break;
                 }
                 DiskService::sendStatus(client, txn, rc == 0, rc == 0 ? done : why);

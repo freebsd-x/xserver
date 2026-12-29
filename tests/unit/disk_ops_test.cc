@@ -59,6 +59,56 @@ TEST(DiskOps, AnUnusedStickMay) {
         EXPECT_EQ(may(dev, kStickIdle), May::NoSuchPartition) << dev;
 }
 
+TEST(DiskOps, AWholeDisk) {
+    const auto may = [](const char* disk, const std::map<std::string, bool>& modes, std::vector<Mounted> mounts = {}, uint32_t by = 1001, const std::string& conf = kSystem) {
+        mounts.insert(mounts.end(), kRoot.begin(), kRoot.end());
+        return mayErase(locateDisk(conf, disk), modes, mounts, by);
+    };
+    const auto place = locateDisk(kSystem, "da0");
+    EXPECT_EQ(place.names, (std::vector<std::string>{"da0", "da0s1", "msdosfs/STICK", "da0s2", "da0s2a"}));
+    EXPECT_EQ(place.tables, (std::vector<std::string>{"da0", "da0s2"}));
+    EXPECT_EQ(may("da0", kStickIdle), May::Yes);
+    EXPECT_EQ(may("da1", {{"da1", true}}), May::Yes);                       // no partitions: it too
+    // The system's: whatever of it is open, and with nothing known to be mounted.
+    EXPECT_EQ(may("nda0", idle(kSystemModes)), May::SystemDisk);
+    EXPECT_EQ(mayErase(locateDisk(kSystem, "nda0"), idle(kSystemModes), {}, 1001), May::SystemDisk);
+    const std::map<std::string, bool> quiet{{"nda0", true}, {"nda0p1", true}, {"nda0p2", true}, {"nda0p3", true}, {"nda0p4", true}};
+    EXPECT_EQ(may("nda0", quiet), May::SystemDisk);                         // its start-up partition is mounted
+    // One partition of it open, mounted by whom it may, by another, or not known of: no.
+    for (const char* dev : {"da0", "da0s1", "da0s2", "da0s2a"}) {
+        auto m = kStickIdle;
+        m[dev] = false;
+        EXPECT_EQ(may("da0", m), May::SystemDisk) << dev;
+        m.erase(dev);
+        EXPECT_EQ(may("da0", m), May::SystemDisk) << dev;
+    }
+    EXPECT_EQ(may("da0", kStickIdle, {{"msdosfs/STICK", "/media/da0s1", 0}}), May::InUse);
+    EXPECT_EQ(may("da0", kStickIdle, {{"da0s2a", "/usr/local", 0}}), May::SystemDisk);
+    EXPECT_EQ(may("da0", {}), May::SystemDisk);
+    // An encrypted volume or a mirror made from it.
+    std::string eli = kSystem;
+    eli.insert(eli.find("1 PART da0s2 "), "2 ELI da0s1.eli 31457000 4096 i 0 o 0\n");
+    EXPECT_EQ(may("da0", kStickIdle, {}, 1001, eli), May::SystemDisk);
+    // Only a disk, by its name.
+    for (const char* dev : {"da0s1", "da9", "md0", "msdosfs/WHOLE", "", "../da0", "nda0p4"})
+        EXPECT_EQ(may(dev, kStickIdle), May::NoSuchPartition) << dev;
+}
+
+TEST(DiskOps, HowItsDividedAnew) {
+    const auto is = [](const char* fs, uint64_t bytes, uint32_t sector = 512) {
+        const auto d = divide(fs, bytes, sector);
+        return std::string(d.scheme) + " " + d.type + " " + d.ending;
+    };
+    EXPECT_EQ(is("fat32", 15931539456), "mbr fat32lba s1");
+    EXPECT_EQ(is("xtfs", 15931539456), "mbr !127 s1");                       // (0x7F: docs/xtfs.md)
+    EXPECT_EQ(is("ufs", 15931539456), "mbr freebsd s1");
+    EXPECT_EQ(is("fat32", 512ull * 0xFFFFFFFF), "mbr fat32lba s1");
+    EXPECT_EQ(is("fat32", 512ull * 0x100000000), "gpt ms-basic-data p1");
+    EXPECT_EQ(is("xtfs", 4000000000000), "gpt !f355a792-b5bb-4611-9349-884e4cbbdacb p1");
+    EXPECT_EQ(is("ufs", 4000000000000), "gpt freebsd-ufs p1");
+    EXPECT_EQ(is("fat32", 4000000000000, 4096), "mbr fat32lba s1");
+}
+
 TEST(DiskOps, NothingKnownIsNo) {
     EXPECT_EQ(may("da0s1", {}), May::SystemDisk);
     EXPECT_EQ(may("da0s1", {{"da0s1", true}}), May::SystemDisk);

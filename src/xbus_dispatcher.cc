@@ -1894,8 +1894,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         // Format and Eject are destructive — denied to sandboxed apps
         const bool is_destructive =
             msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::Format) ||
+            msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::FormatDisk) ||
             msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::Eject);
-        if (!client->isTrusted() && is_destructive && !peer::isOneOf(client->fd(), {"diskmanager"})) {
+        const bool files_may = msg->opcode_ == static_cast<uint32_t>(shared::DiskOpcode::Format) && peer::isOneOf(client->fd(), {"files"});
+        if (!client->isTrusted() && is_destructive && !files_may && !peer::isOneOf(client->fd(), {"diskmanager"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Disk destructive op\n";
         } else {
             disk_worker.post([m = *msg, client] { DiskService::handleMessage(m, client); });

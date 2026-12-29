@@ -349,6 +349,8 @@ int main(int argc, char** argv) {
         check("disk.mount of no such disk (-ENODEV)", runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV);
         check("disk.format of no such disk (-ENODEV)", runPrivilegedOp("disk.format", "zz99s1:ufs:") == -ENODEV);
         check("...as XTFS neither", runPrivilegedOp("disk.format", "zz99s1:xtfs:Stick") == -ENODEV);
+        check("disk.erase of no such disk (-ENODEV)", runPrivilegedOp("disk.erase", "zz99:fat32:") == -ENODEV);
+        check("disk.erase by path refused", runPrivilegedOp("disk.erase", "/dev/zz99:fat32:") == -EINVAL);
         bool each = true;
         for (int i = 0; i < 10; ++i) each = each && runPrivilegedOp("disk.mount", "zz99s1") == -ENODEV;
         check("one right after another is answered too", each);

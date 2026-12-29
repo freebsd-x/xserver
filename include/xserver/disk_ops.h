@@ -18,7 +18,9 @@
 //     filesystem in a place for removable ones (swap, a ZFS pool, an encrypted volume,
 //     a program reading it), whichever partition was asked for;
 //   • and the partition itself completely unused;
-//   • it's mounted in /media under its own name: nobody picks the place.
+//   • it's mounted in /media under its own name: nobody picks the place;
+//   • a whole disk is erased, and made one partition, only when it's asked for as that
+//     (disk.erase), and only when nothing at all on it is open or mounted.
 namespace fbx::xserver::diskops {
 
 // A GEOM provider's name as used here: "da0", "nda1p2", "ada0s1a". No '/', so no label and
@@ -60,6 +62,7 @@ struct Place {
     std::string disk;                  // the disk it's on; empty: there's no such partition
     std::vector<std::string> names;    // itself, and the labels made from it
     std::map<std::string, std::vector<std::string>> under;   // everything on the disk, and what each has on it, itself included
+    bool other = false;                // locateDisk: something on it is neither a partition nor a label
     std::vector<std::string> tables;   // what has partitions of its own (the disk, a slice)
 };
 
@@ -93,6 +96,29 @@ inline Place locate(std::string_view conftxt, std::string_view dev) {
         if (here) { p.disk = all[i].name; found = p; break; }
     }
     return found;
+}
+
+// The whole of a disk, whatever partitions it has. Not to be erased with something on it that
+// isn't a partition or a label (an encrypted volume, a mirror): that's the system's to undo.
+inline Place locateDisk(std::string_view conftxt, std::string_view disk) {
+    const auto all = providers(conftxt);
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].rank != 0 || all[i].cls != "DISK" || all[i].name != disk || !deviceName(disk)) continue;
+        Place p;
+        p.disk = all[i].name;
+        for (size_t k = i; k < all.size() && (k == i || all[k].rank > 0); ++k) {
+            p.other = p.other || (k != i && all[k].cls != "PART" && all[k].cls != "LABEL");
+            p.names.push_back(all[k].name);
+            p.under[all[k].name];
+            if (k > i && all[k].cls == "PART") {               // (what it's right on has a table)
+                size_t on = k;
+                while (all[on].rank >= all[k].rank) --on;
+                if (deviceName(all[on].name) && (p.tables.empty() || p.tables.back() != all[on].name)) p.tables.push_back(all[on].name);
+            }
+        }
+        return p;
+    }
+    return {};
 }
 
 // `geom part list da0` / `geom disk list da0`: each provider's and consumer's "Mode:",
@@ -147,6 +173,33 @@ inline May mayUse(const Place& p, std::string_view dev, const std::map<std::stri
     }
     if (itself) return May::InUse;
     return self->second ? May::Yes : May::InUse;
+}
+
+// May all of a disk (locateDisk) be erased? Everything on it has to be known and unused.
+inline May mayErase(const Place& p, const std::map<std::string, bool>& modes, const std::vector<Mounted>& mounts, uint32_t asking) {
+    if (p.disk.empty()) return May::NoSuchPartition;
+    if (p.other) return May::SystemDisk;
+    bool open = false;
+    for (const auto& m : mounts) {
+        if (p.under.find(m.from) == p.under.end()) continue;
+        if (!usbeject::mayUnmount(m.on, m.by, asking)) return May::SystemDisk;
+        open = true;
+    }
+    if (open) return May::InUse;
+    for (const auto& name : p.names)                            // (labels aren't told of)
+        if (deviceName(name) && modes.find(name) == modes.end()) return May::SystemDisk;
+    for (const auto& [name, quiet] : modes) if (!quiet) return May::SystemDisk;
+    return May::Yes;
+}
+
+// How a disk is divided anew: what `gpart` is told, and what its one partition is called. An
+// old-style table, which cameras and TVs read, up to the 2^32 sectors that can count.
+struct Division { const char *scheme, *type, *ending; };
+inline Division divide(std::string_view fs, uint64_t bytes, uint32_t sector) noexcept {
+    const bool old = sector != 0 && bytes / sector <= 0xFFFFFFFFu;
+    if (fs == "ufs")  return old ? Division{"mbr", "freebsd", "s1"} : Division{"gpt", "freebsd-ufs", "p1"};
+    if (fs == "xtfs") return old ? Division{"mbr", "!127", "s1"} : Division{"gpt", "!f355a792-b5bb-4611-9349-884e4cbbdacb", "p1"};
+    return old ? Division{"mbr", "fat32lba", "s1"} : Division{"gpt", "ms-basic-data", "p1"};
 }
 
 // XTFS (kernel/xtfs), which fstyp doesn't know: one of its two superblocks, at 4 KB and at 8 MB,

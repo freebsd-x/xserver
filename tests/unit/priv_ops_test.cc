@@ -285,7 +285,8 @@ TEST(PrivOps, DisksByNameOnly) {
         for (const char* a : {"", "/dev/da0s1", "../da0", "da0s1 /etc", "-a0", "msdosfs/X"}) EXPECT_FALSE(validateOp(v, a)) << v << " " << a;
     }
     EXPECT_TRUE(validateOp(kDiskFormat, "da0s1:ufs:data"));
-    for (const char* a : {"", "da0s1", "da0s1:ext4:", "da0s1:ufs:-N", "da0s1:ufs:x y"}) EXPECT_FALSE(validateOp(kDiskFormat, a)) << a;
+    for (const char* a : {"", "da0s1", "da0s1:ext4:", "da0s1:ufs:-N", "da0s1:ufs:x y"}) { EXPECT_FALSE(validateOp(kDiskFormat, a)) << a; EXPECT_FALSE(validateOp(kDiskErase, a)) << a; }
+    EXPECT_TRUE(validateOp(kDiskErase, "da0:fat32:"));
 }
 
 TEST(PrivOps, ProfileVpnAndSnapshot) {
@@ -371,7 +372,7 @@ TEST(PrivOps, WhatOnlyAnAdministratorMayDo) {
     // The person's at the screen, as on a laptop.
     for (const char* v : {kPowerSuspend, kPowerOff, kPowerRestart, kPowerProfile, kWlanState, kWifiSave,
                           kWifiForget, kWifiAuto, kVpnUp, kVpnDown, kUsbEject, kMediaGrant,
-                          kDiskMount, kDiskUnmount, kDiskFormat, kZfsSnapshot, kUpdateCheck,
+                          kDiskMount, kDiskUnmount, kDiskFormat, kDiskErase, kZfsSnapshot, kUpdateCheck,
                           kAccountPicture, kAccountName, kAccountPassword})
         EXPECT_TRUE(needsAdministrator(v).empty()) << v;
     EXPECT_EQ(needsAdministrator(kUpdateInstall), "install updates");
