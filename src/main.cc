@@ -2122,6 +2122,7 @@ int main(int argc, char** argv) {
     loop->run();
     window_stack.tellPlaces();   // (those open now were never closed)
     FilesService::stopAll();     // no copy is left half done
+    FetchBroker::sessionEnds();  // (before what's to be saved is waited for: ended as asked, the tabs aren't asked about)
     const bool notes = DataHelper::flush(3000);
     if (!safestore::flush(3000) || !notes) LOG_ERROR("Some changes to notes, events or contacts aren't saved");
     if (socketclaim::stillMine(kSocketPath, g_socket_mine)) unlink(kSocketPath);   // (not another's made since)
