@@ -816,6 +816,7 @@ int main(int argc, char** argv) {
     // one was, the same size (told, so it lays out for it), and the one in front.
     // (Told its size at once, and shown once it has drawn at it: the old one, which ends
     // when `placed` is called, stays till then.)
+    FetchBroker::onLanguage([] { return LocaleService::currentLocale(); });
     FetchBroker::onHandoff([](const shared::XBusMessage& m) { return SendToShell(m); },
                            [](const IpcSocket* from, const IpcSocket* to, std::function<void()> placed) {
         uint32_t old_id = 0, new_id = 0;

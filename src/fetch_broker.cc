@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "xserver/told_url.h"
+#include "shared/web_identity.h"
 #include "shared/app_data.h"
 #include <deque>
 #include <vector>
@@ -334,6 +335,10 @@ constexpr size_t kMaxHandoffs = 8;
 constexpr auto kHandoffLife = std::chrono::seconds(30);
 constexpr size_t kMaxHandoffState = 256 * 1024;
 std::function<bool(const shared::XBusMessage&)> g_launcher;   // to the shell
+std::function<std::string()> g_locale;
+uint32_t languageBits() {
+    return (g_locale ? shared::webLanguage(g_locale()) : 0u) << shared::kFetchLanguageShift;
+}
 std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> g_placer;
 
 // Tabs, a process each. A group is the Browser windows shown in one place, one at
@@ -489,6 +494,8 @@ uint32_t nextIdLocked() {
 }  // namespace
 
 void FetchBroker::allowTestPorts() noexcept { g_test_ports_allowed = true; }
+
+void FetchBroker::onLanguage(std::function<std::string()> locale) noexcept { g_locale = std::move(locale); }
 
 void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> shower,
                          std::function<std::string(const IpcSocket*)> titler,
@@ -697,7 +704,7 @@ void startDownloadLocked(const std::shared_ptr<IpcSocket>& client, uint32_t txn,
     std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
     fwd.opcode_ = static_cast<uint32_t>(shared::FetchOpcode::Get);
     shared::FetchRequest out{};
-    out.flags_ = flags;
+    out.flags_ = (flags & ~shared::kFetchLanguageMask) | languageBits();
     std::memcpy(fwd.payload_, &out, sizeof(out));
     if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, file.get())) {
         ::unlink((dir + "/" + name + ".part").c_str());
@@ -1214,7 +1221,7 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::strncpy(fwd.service_name_, kName, sizeof(fwd.service_name_) - 1);
         fwd.opcode_ = static_cast<uint32_t>(O::Get);
         shared::FetchRequest out{};
-        out.flags_ = shared::kFetchWeb | shared::kFetchWebSocket;
+        out.flags_ = shared::kFetchWeb | shared::kFetchWebSocket | languageBits();
         std::memcpy(fwd.payload_, &out, sizeof(out));
         if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, xfetch_end.get())) {
             fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);
@@ -1374,6 +1381,8 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         shared::XBusMessage fwd = msg;
         fwd.transaction_id_ = id;
         fwd.opcode_ = static_cast<uint32_t>(O::Get);
+        req.flags_ &= ~shared::kFetchLanguageMask;
+        if (web) req.flags_ |= languageBits();
         std::memcpy(fwd.payload_, &req, sizeof(req));
         if (!provider->sendMessage({reinterpret_cast<const uint8_t*>(&fwd), sizeof(fwd)}, url_copy ? url_copy.get() : -1)) {
             fail(client, msg.transaction_id_, shared::FetchStatus::Unavailable);

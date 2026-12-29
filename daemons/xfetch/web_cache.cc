@@ -122,6 +122,7 @@ Verdict judge(const Said& said, time_t now) {
     eachItem(said.vary, [&](std::string_view item) {
         const std::string name = lower(item);
         if (name == "*" || name == "cookie" || name == "referer") no = true;
+        else if (name == "accept-language") ask = true;   // (the desktop's, which may be another by then)
     });
     if (no) return {};
 

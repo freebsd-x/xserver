@@ -100,6 +100,15 @@ TEST(WebCacheRules, NotWhatDependsOnWhoAsks) {
     EXPECT_TRUE(judge(s, kNow).keep);
 }
 
+// In the desktop's language, which may be another by the next visit: asked about each time.
+TEST(WebCacheRules, ByLanguageIsAskedEachTime) {
+    Said s = control("max-age=600");
+    s.vary = "Accept-Language";
+    EXPECT_FALSE(judge(s, kNow).keep);   // nothing to ask with
+    s.etag = "\"a\"";
+    EXPECT_TRUE(judge(s, kNow).keep);
+}
+
 TEST(WebCacheRules, AskedEachTime) {
     Said s = control("no-cache");
     EXPECT_FALSE(judge(s, kNow).keep);   // nothing to ask with

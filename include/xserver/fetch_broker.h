@@ -17,6 +17,9 @@ public:
     // connections, so tests can talk to a server of their own.
     static void allowTestPorts() noexcept;
 
+    // The desktop's locale ("ko_KR.UTF-8"): sites are asked for their pages in it.
+    static void onLanguage(std::function<std::string()> locale) noexcept;
+
     // A browser process handing its browsing to a new one (FetchOpcode::Handoff):
     // `launcher` sends the shell the message that starts it (false: no shell), and
     // `placer` puts the new one's window where the old one's was. Called on the loop.

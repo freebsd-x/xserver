@@ -102,6 +102,7 @@ struct Job {
     bool doc_storage = false;    // localStorage (web, cookies): `body` is "R" or "W<changes>"
     bool doc_database = false;   // IndexedDB (web, cookies): `body` is the request (databaseThread's, not the network's)
     bool clear_cookies = false;  // every cookie forgotten (the compositor's, for the Browser's settings)
+    uint32_t language = 0;       // which the site's asked for (web, shared/web_identity.h)
     bool clear_kept = false;     // the pages' files kept, all removed (the same)
     // A page's file (web): the site whose page it's for (the compositor's word), and it may
     // come from those kept, and be kept. Empty: neither.
@@ -868,7 +869,7 @@ bool webSocketSend(CURL* c, curl_socket_t sock, unsigned flags, std::string_view
     return true;
 }
 
-void webSocketSession(xserver::UniqueFd stream) {
+void webSocketSession(xserver::UniqueFd stream, uint32_t language) {
     namespace ws = shared::web_socket;
     const int out = stream.get();
     // The compositor's request, first on the stream (it wrote it before handing the other end on).
@@ -927,6 +928,7 @@ void webSocketSession(xserver::UniqueFd stream) {
     curl_slist* headers = nullptr;
     headers = curl_slist_append(headers, ("Origin: " + origin).c_str());
     if (!protocols.empty()) headers = curl_slist_append(headers, ("Sec-WebSocket-Protocol: " + protocols).c_str());
+    headers = curl_slist_append(headers, shared::webLanguageAt(language).header);
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> header_list(headers, curl_slist_free_all);
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "ws,wss");
@@ -1203,6 +1205,12 @@ void networkLoop() {
                     t->headers = curl_slist_append(nullptr, ("Content-Type: " + t->job.content_type).c_str());
                     curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->headers);
                 }
+                // (A page's script may ask for another one.)
+                if (t->job.web && std::none_of(t->job.headers.begin(), t->job.headers.end(), [](const std::string& h) {
+                        return ::strncasecmp(h.c_str(), "accept-language:", 16) == 0; })) {
+                    t->headers = curl_slist_append(t->headers, shared::webLanguageAt(t->job.language).header);
+                    curl_easy_setopt(c, CURLOPT_HTTPHEADER, t->headers);
+                }
                 if (t->kept) {
                     // Is it still good? (Neither, and it wouldn't have been kept past its time.)
                     if (!t->kept->etag.empty()) t->headers = curl_slist_append(t->headers, ("If-None-Match: " + t->kept->etag).c_str());
@@ -1435,11 +1443,12 @@ int main() {
         req.url_[sizeof(req.url_) - 1] = '\0';
         std::string url(req.url_);
         if ((req.flags_ & shared::kFetchWebSocket) && (req.flags_ & shared::kFetchWeb)) {
-            if (res->second.isValid()) fbx::aside(webSocketSession, std::move(res->second));
+            if (res->second.isValid()) fbx::aside(webSocketSession, std::move(res->second), (req.flags_ & shared::kFetchLanguageMask) >> shared::kFetchLanguageShift);
             continue;
         }
         Job job{m.transaction_id_, {}, (req.flags_ & shared::kFetchWeb) != 0, std::chrono::steady_clock::now()};
         job.cookies = job.web && (req.flags_ & shared::kFetchCookies);
+        job.language = (req.flags_ & shared::kFetchLanguageMask) >> shared::kFetchLanguageShift;
         job.app_host = !job.web && (req.flags_ & shared::kFetchAppHost);
         job.clear_cookies = job.web && (req.flags_ & shared::kFetchClearCookies);
         job.clear_kept = job.web && (req.flags_ & shared::kFetchClearKept);
