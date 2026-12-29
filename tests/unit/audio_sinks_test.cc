@@ -1,5 +1,6 @@
 // Pure parser for /dev/sndstat audio output sinks.
 
+#include "xserver/audio_output.h"
 #include "xserver/audio_sinks.h"
 #include <gtest/gtest.h>
 
@@ -113,4 +114,28 @@ TEST(AudioSinks, DescribeTheDriversWords) {
     EXPECT_EQ(describe("Logitech USB Headset").name, "Logitech USB Headset");
     EXPECT_EQ(describe("Some Chip (Mystery 2ch)").name, "Mystery 2ch");
     EXPECT_EQ(describe("").name, "");
+}
+
+// An output pulled out while it plays, and plugged in again.
+TEST(AudioOutput, IsLookedForAgainWhenItsGone) {
+    using fbx::xserver::audio::OutputFile;
+    OutputFile o;
+    const auto t0 = OutputFile::Clock::time_point{} + std::chrono::hours(1);
+    int asked = 0, there = -1;
+    const auto open = [&] { ++asked; return there; };
+    EXPECT_EQ(o.get(t0, open), -1);
+    EXPECT_EQ(o.get(t0 + std::chrono::milliseconds(23), open), -1);
+    EXPECT_EQ(asked, 1) << "asked for with every block";
+    there = 7;
+    EXPECT_EQ(o.get(t0 + OutputFile::kAgain, open), 7);
+    EXPECT_EQ(o.get(t0 + OutputFile::kAgain * 5, open), 7);
+    EXPECT_EQ(asked, 2) << "one that plays is left alone";
+    o.fd = -1;                                   // (closed: it's gone)
+    there = 9;
+    EXPECT_EQ(o.get(t0 + OutputFile::kAgain * 6, open), 9);
+
+    EXPECT_TRUE(OutputFile::isGone(-1, ENXIO));
+    EXPECT_TRUE(OutputFile::isGone(-1, EBADF));
+    EXPECT_FALSE(OutputFile::isGone(-1, EAGAIN)) << "full, not gone";
+    EXPECT_FALSE(OutputFile::isGone(4096, ENXIO)) << "an old errno";
 }

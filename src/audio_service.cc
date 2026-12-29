@@ -3,6 +3,7 @@
 #include "xserver/desktop_services.h"
 #include "xserver/bluetooth_audio.h"
 #include "xserver/mic_input.h"
+#include "xserver/audio_output.h"
 #include "xserver/audio_sinks.h"
 #include "xserver/screens_service.h"
 #include "xserver/mono_audio_service.h"
@@ -312,9 +313,7 @@ void AudioService::audioThreadLoop() noexcept {
 
     // One mix (and EQ state) per output device in use; streams go to their
     // app's route, else the default sink.
-    struct Output {
-        int                  fd = -1;
-        bool                 owned = true;    // the default fd belongs to init()
+    struct Output : audio::OutputFile {       // (not owned: the first one's file is init()'s)
         bool                 used = false;
         bool                 own_volume = false;   // headphones that turn it down themselves
         eq::Equalizer        equalizer;
@@ -351,8 +350,8 @@ void AudioService::audioThreadLoop() noexcept {
         const float global_scale = muted_ ? 0.0f
                                           : static_cast<float>(master_vol_.load()) / 100.0f;
 
-        // The output for `path`, opened on first use (a failed open is
-        // remembered so it isn't retried every block).
+        // The output for `path`, opened on first use (one that isn't there is looked for
+        // again now and then, not every block).
         auto outputFor = [&](const std::string& path) -> Output& {
             auto [it, inserted] = outputs.try_emplace(path);
             Output& o = it->second;
@@ -368,11 +367,12 @@ void AudioService::audioThreadLoop() noexcept {
             }
             if (inserted) {
                 if (path == init_path && dsp_fd_ >= 0) { o.fd = dsp_fd_; o.owned = false; }
-                else o.fd = openOutput(silent_ ? "/dev/null" : path, dsp_sample_rate_);
-                if (o.fd < 0) std::cerr << "[AudioService] Can't open " << path << "\n";
                 o.mix.assign(mix_frames * 2, 0);
                 o.equalizer.configure(eq_gains, static_cast<double>(dsp_sample_rate_));
             }
+            if (o.fd < 0 && o.get(audio::OutputFile::Clock::now(), [&] { return openOutput(silent_ ? "/dev/null" : path, dsp_sample_rate_); }) >= 0)
+                std::cout << "[AudioService] Playing on " << path << "\n";
+            else if (o.fd < 0 && inserted) std::cerr << "[AudioService] Can't open " << path << "\n";
             return o;
         };
 
@@ -386,6 +386,8 @@ void AudioService::audioThreadLoop() noexcept {
                 // A routed device that's gone (unplugged HDMI…) falls back to
                 // the default sink rather than going silent.
                 if (o->fd < 0 && !client->route_path_.empty()) o = &outputFor(default_sink_path_);
+                // The default one, pulled out: whatever the system has meanwhile.
+                if (o->fd < 0 && !bluetoothaudio::isBluetoothPath(default_sink_path_)) o = &outputFor("/dev/dsp");
                 if (o->fd < 0) continue;
                 o->used = true;
 
@@ -436,9 +438,13 @@ void AudioService::audioThreadLoop() noexcept {
             for (size_t i = 0; i < mix_frames * 2; ++i)
                 out_buffer[i] = static_cast<int16_t>(std::clamp(o.mix[i], -32768, 32767));
             auto written = ::write(o.fd, out_buffer.data(), mix_bytes);
-            if (written < 0 && bluetoothaudio::isBluetoothPath(path) && errno != EAGAIN) {
-                ::close(o.fd);        // its stream ended: asked for again next block
+            if (const int why = errno; audio::OutputFile::isGone(written, why)) {
+                if (!bluetoothaudio::isBluetoothPath(path))      // (that's its stream ended: asked for again next block)
+                    std::cerr << "[AudioService] " << path << " is gone: " << std::strerror(why) << "\n";
+                ::close(o.fd);
+                if (!o.owned) dsp_fd_ = -1;                      // (shutdown() closes it only after this thread)
                 o.fd = -1;
+                o.owned = true;
             }
         }
         // A Bluetooth output no one plays on now (the default went back): let it go.
