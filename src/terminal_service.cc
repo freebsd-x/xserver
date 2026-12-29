@@ -112,6 +112,14 @@ TerminalService::Session* TerminalService::reach(uint32_t id, bool code) noexcep
     return it != sessions_.end() && it->second.code == code ? &it->second : nullptr;
 }
 
+// xopen, beside the compositor (as BROWSER is set to in sessions), or "". (Not found by /proc:
+// FreeBSD seldom has one, and every link clicked was refused.)
+static std::string opener() {
+    const std::string& dir = peer::ownDirectory();
+    const std::string path = dir + "xopen";
+    return !dir.empty() && ::access(path.c_str(), X_OK) == 0 ? path : std::string();
+}
+
 uint32_t TerminalService::doCreate(const std::string& name,
                                     uint16_t cols, uint16_t rows, const std::string& folder,
                                     const std::string& command) noexcept {
@@ -123,6 +131,7 @@ uint32_t TerminalService::doCreate(const std::string& name,
     ws.ws_row = rows;
 
     int master_fd = -1;
+    const std::string browser = opener();
     pid_t pid = ::forkpty(&master_fd, nullptr, nullptr, &ws);
     if (pid < 0) {
         std::cerr << "[TerminalService] forkpty failed\n";
@@ -134,14 +143,7 @@ uint32_t TerminalService::doCreate(const std::string& name,
         ::setenv("COLORTERM", "truecolor", 1);   // (the terminal draws 24-bit colour)
         // A program opening a browser (Claude Code's sign-in, xdg-open) opens this
         // desktop's: xopen, beside the compositor, asks the shell for the Browser.
-        if (!::getenv("BROWSER")) {
-            char exe[1024];
-            const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
-            std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string();
-            if (const size_t slash = dir.rfind('/'); slash != std::string::npos) dir.resize(slash);
-            const std::string opener = dir + "/xopen";
-            if (!dir.empty() && ::access(opener.c_str(), X_OK) == 0) ::setenv("BROWSER", opener.c_str(), 1);
-        }
+        if (!::getenv("BROWSER") && !browser.empty()) ::setenv("BROWSER", browser.c_str(), 1);
         // (XBUS_SOCKET: inherited from the compositor, which set it to its own.)
         // Text is UTF-8 on this desktop: a session started without a locale (from
         // the compositor's own environment) would have shells show Hangul as raw bytes.
@@ -249,20 +251,6 @@ std::string TerminalService::busyWith() noexcept {
 }
 
 // ── ProcessMessage ─────────────────────────────────────────────────────────────
-
-namespace {
-// xopen, beside the compositor (as BROWSER is set to in sessions), or "".
-std::string opener() {
-    char exe[1024];
-    const ssize_t n = ::readlink("/proc/curproc/file", exe, sizeof exe - 1);
-    std::string dir = n > 0 ? std::string(exe, static_cast<size_t>(n)) : std::string();
-    const size_t slash = dir.rfind('/');
-    if (slash == std::string::npos) return {};
-    dir.resize(slash);
-    const std::string path = dir + "/xopen";
-    return ::access(path.c_str(), X_OK) == 0 ? path : std::string();
-}
-}  // namespace
 
 bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                       const XBusMessage& msg, UniqueFd* fd) noexcept {
