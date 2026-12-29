@@ -162,6 +162,105 @@ void cursor(const PixelFormat& format, const uint32_t* argb, uint32_t stride, ui
     }
 }
 
+std::string fromLatin1(std::string_view cut) {
+    std::string out;
+    out.reserve(cut.size());
+    for (size_t i = 0; i < cut.size(); ++i) {
+        const auto c = static_cast<uint8_t>(cut[i]);
+        if (c == 0) break;
+        if (c == '\r') {                               // (a viewer on Windows: CR LF, or a CR alone)
+            out.push_back('\n');
+            if (i + 1 < cut.size() && cut[i + 1] == '\n') ++i;
+        } else if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back(static_cast<char>(0xc0 | c >> 6));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3f)));
+        }
+    }
+    return out;
+}
+
+std::string toLatin1(std::string_view utf8) {
+    std::string out;
+    out.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size();) {
+        const auto c = static_cast<uint8_t>(utf8[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        // A character of two bytes up to U+00FF is 8859-1's; any other isn't. Its
+        // following bytes go with it either way.
+        const bool ours = (c == 0xc2 || c == 0xc3) && i + 1 < utf8.size() && (static_cast<uint8_t>(utf8[i + 1]) & 0xc0) == 0x80;
+        out.push_back(ours ? static_cast<char>((c & 0x03) << 6 | (static_cast<uint8_t>(utf8[i + 1]) & 0x3f)) : '?');
+        ++i;
+        while (i < utf8.size() && (static_cast<uint8_t>(utf8[i]) & 0xc0) == 0x80) ++i;
+    }
+    return out;
+}
+
+std::vector<uint8_t> packText(std::string_view utf8) {
+    std::string plain;
+    plain.reserve(utf8.size() + utf8.size() / 16 + 8);
+    plain.append(4, '\0');
+    for (const char c : utf8) {
+        if (c == '\n') plain.push_back('\r');
+        plain.push_back(c);
+    }
+    plain.push_back('\0');
+    const auto length = static_cast<uint32_t>(plain.size() - 4);   // (the NUL counted)
+    plain[0] = static_cast<char>(length >> 24);
+    plain[1] = static_cast<char>(length >> 16);
+    plain[2] = static_cast<char>(length >> 8);
+    plain[3] = static_cast<char>(length);
+    uLongf packed = compressBound(static_cast<uLong>(plain.size()));
+    std::vector<uint8_t> out(packed);
+    if (compress2(out.data(), &packed, reinterpret_cast<const Bytef*>(plain.data()), static_cast<uLong>(plain.size()), Z_DEFAULT_COMPRESSION) != Z_OK) return {};
+    out.resize(packed);
+    return out;
+}
+
+std::optional<std::string> unpackText(uint32_t flags, const uint8_t* packed, size_t size) {
+    if ((flags & kClipText) == 0) return std::nullopt;
+    // Its four bytes of length and the text, which is the first format in it; what's
+    // after that (other formats) isn't unpacked at all.
+    z_stream z{};
+    if (inflateInit(&z) != Z_OK) return std::nullopt;
+    z.next_in = const_cast<Bytef*>(packed);
+    z.avail_in = static_cast<uInt>(size);
+    std::string plain;
+    size_t want = 4;                                   // (then 4 + its length)
+    bool sized = false;
+    std::optional<std::string> text;
+    for (;;) {
+        const size_t had = plain.size();
+        plain.resize(want);
+        z.next_out = reinterpret_cast<Bytef*>(plain.data() + had);
+        z.avail_out = static_cast<uInt>(want - had);
+        const int done = inflate(&z, Z_SYNC_FLUSH);
+        if (z.avail_out != 0 || (done != Z_OK && done != Z_STREAM_END)) break;   // damaged, or shorter than it says
+        if (!sized) {
+            const uint32_t length = static_cast<uint32_t>(static_cast<uint8_t>(plain[0])) << 24 | static_cast<uint32_t>(static_cast<uint8_t>(plain[1])) << 16 |
+                                    static_cast<uint32_t>(static_cast<uint8_t>(plain[2])) << 8 | static_cast<uint8_t>(plain[3]);
+            if (length > kClipMost) break;
+            sized = true;
+            want = 4 + static_cast<size_t>(length);
+            if (length != 0) continue;
+        }
+        // CR LF to a line feed, as far as its NUL.
+        text.emplace();
+        for (size_t i = 4; i < plain.size() && plain[i] != '\0'; ++i) {
+            if (plain[i] == '\r' && i + 1 < plain.size() && plain[i + 1] == '\n') continue;
+            text->push_back(plain[i]);
+        }
+        break;
+    }
+    inflateEnd(&z);
+    return text;
+}
+
 struct Zrle::Stream {
     z_stream z{};
     bool     ready = false;

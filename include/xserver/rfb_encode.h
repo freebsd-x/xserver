@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace fbx::xserver::rfb {
 
 // Encodings (RFC 6143, 7.7) and the one pseudo-encoding asked about.
 constexpr int32_t kRaw = 0, kZrle = 16, kCursor = -239;
+constexpr int32_t kExtendedClipboard = static_cast<int32_t>(0xc0a1e5ceu);
 
 // A viewer's pixels (7.4): ours are 32 bits, little-endian, red at 16, green at 8, blue at 0.
 struct PixelFormat {
@@ -57,6 +60,29 @@ void raw(const PixelFormat& format, const uint8_t* picture, uint32_t stride, Rec
 // `format`, then a bit for each (a row begins a byte) that is set where the pointer is.
 // `argb`: `w` by `h` with alpha, `stride` pixels a row; half see-through and more counts as there.
 void cursor(const PixelFormat& format, const uint32_t* argb, uint32_t stride, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
+
+// ── The clipboard ────────────────────────────────────────────────────────────────────────
+// Text both ways. The protocol's own cut text (7.5.6, 7.6.4) is ISO 8859-1 with a line
+// feed between lines; the Extended Clipboard (the community's rfbproto) is UTF-8 with
+// carriage return and line feed, packed, and is what carries Korean. The desktop's own is
+// UTF-8 with a line feed.
+
+// The Extended Clipboard's flags: what's meant, and what's done with it.
+constexpr uint32_t kClipText = 1u << 0, kClipCaps = 1u << 24, kClipRequest = 1u << 25, kClipPeek = 1u << 26,
+                   kClipNotify = 1u << 27, kClipProvide = 1u << 28;
+// The most text taken from a viewer, or unpacked from what it sends.
+constexpr size_t kClipMost = 8u << 20;
+
+// Cut text from a viewer as the desktop's: every byte a character, lines ended by a line feed.
+[[nodiscard]] std::string fromLatin1(std::string_view cut);
+// And the desktop's for a viewer: a character 8859-1 hasn't is a question mark.
+[[nodiscard]] std::string toLatin1(std::string_view utf8);
+// A provide's packed data, of this text: its length, then it with CR LF and a NUL after it,
+// a zlib stream of its own. Empty: it couldn't be packed.
+[[nodiscard]] std::vector<uint8_t> packText(std::string_view utf8);
+// The text in a provide's packed data (`flags`: the formats in it, text the first). Nothing:
+// it's damaged, has no text, or is more than kClipMost.
+[[nodiscard]] std::optional<std::string> unpackText(uint32_t flags, const uint8_t* packed, size_t size);
 
 // ZRLE (7.7.6). One for a connection: its packed data is one zlib stream from start to end.
 class Zrle {

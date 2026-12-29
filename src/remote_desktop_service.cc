@@ -4,6 +4,8 @@
 #include "xserver/remote_desktop_service.h"
 #include "xserver/rfb_encode.h"
 #include "xserver/cursor_glyphs.h"
+#include "xserver/clipboard_service.h"
+#include "xserver/clipboard_history_service.h"
 #include "xserver/vnc_auth.h"
 #include "xserver/vulkan_compositor.h"
 #include "shared/protocol.h"
@@ -473,10 +475,42 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
     // 5. Message loop. A picture that was asked for and has nothing new in it yet waits here,
     // looked at again every 50 ms, and what the visitor types and points at is read meanwhile.
     Visitor v;
+    v.clip_seen = ClipboardService::changes();   // (what was copied before it came isn't sent it unasked)
+    // A cut-text message to the viewer: the protocol's own, or (flags) the Extended Clipboard's.
+    const auto cut = [fd](std::string_view text) {
+        std::vector<uint8_t> m = {3, 0, 0, 0, static_cast<uint8_t>(text.size() >> 24), static_cast<uint8_t>(text.size() >> 16),
+                                  static_cast<uint8_t>(text.size() >> 8), static_cast<uint8_t>(text.size())};
+        m.insert(m.end(), text.begin(), text.end());
+        return write_all(fd, m.data(), m.size());
+    };
+    const auto extended = [fd](uint32_t flags, const std::vector<uint8_t>& more) {
+        const auto length = static_cast<uint32_t>(-static_cast<int32_t>(4 + more.size()));
+        std::vector<uint8_t> m = {3, 0, 0, 0, static_cast<uint8_t>(length >> 24), static_cast<uint8_t>(length >> 16), static_cast<uint8_t>(length >> 8),
+                                  static_cast<uint8_t>(length), static_cast<uint8_t>(flags >> 24), static_cast<uint8_t>(flags >> 16),
+                                  static_cast<uint8_t>(flags >> 8), static_cast<uint8_t>(flags)};
+        m.insert(m.end(), more.begin(), more.end());
+        return write_all(fd, m.data(), m.size());
+    };
+    // Text the visitor copied, on the desktop's clipboard (and not sent back to it).
+    const auto copied = [&v](std::string text) {
+        v.clip_own = text;
+        ClipboardHistoryService::record(text);
+        ClipboardService::set(std::move(text));
+    };
     uint8_t type = 0;
     while (running_.load()) {
+        // Something was copied on the desktop: the viewer is told there's text to ask for,
+        // or, one that knows only the protocol's own cut text, is sent it.
+        if (const uint64_t changes = ClipboardService::changes(); changes != v.clip_seen) {
+            v.clip_seen = changes;
+            const std::string text = ClipboardService::text();
+            if (text != v.clip_own) {
+                v.clip_own.clear();
+                if (v.clip_extended ? !extended(rfb::kClipNotify | (text.empty() ? 0 : rfb::kClipText), {}) : !text.empty() && !cut(rfb::toLatin1(text))) goto done;
+            }
+        }
         struct pollfd waiting{fd, POLLIN, 0};
-        const int ready = ::poll(&waiting, 1, v.wanted ? 50 : 1000);
+        const int ready = ::poll(&waiting, 1, v.wanted ? 50 : 250);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
@@ -514,12 +548,22 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             if (count != 0 && !read_all(fd, list.data(), list.size())) goto done;
             v.zrle = false;
             v.cursor = false;
+            v.clip_extended = false;
             v.cursor_sent = ~uint64_t{0};
             for (size_t i = 0; i < count; ++i) {
                 const auto coding = static_cast<int32_t>(static_cast<uint32_t>(list[i * 4]) << 24 | static_cast<uint32_t>(list[i * 4 + 1]) << 16 |
                                                          static_cast<uint32_t>(list[i * 4 + 2]) << 8 | list[i * 4 + 3]);
                 if (coding == rfb::kZrle) v.zrle = true;
                 if (coding == rfb::kCursor) v.cursor = true;
+                if (coding == rfb::kExtendedClipboard) v.clip_extended = true;
+            }
+            // What we take of the Extended Clipboard, said each time it's listed: text, and
+            // no more than kClipMost of it unasked.
+            if (v.clip_extended) {
+                const uint32_t most = static_cast<uint32_t>(rfb::kClipMost);
+                if (!extended(rfb::kClipCaps | rfb::kClipText | rfb::kClipRequest | rfb::kClipPeek | rfb::kClipNotify | rfb::kClipProvide,
+                              {static_cast<uint8_t>(most >> 24), static_cast<uint8_t>(most >> 16), static_cast<uint8_t>(most >> 8), static_cast<uint8_t>(most)}))
+                    goto done;
             }
             break;
         }
@@ -555,18 +599,38 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             }
             break;
         }
-        case 6: { // ClientCutText
+        case 6: { // ClientCutText: what the visitor copied
             uint8_t cct[7]{};
             if (!read_all(fd, cct, 7)) goto done; // 3 pad + 4 len
-            {
-                uint32_t len = (static_cast<uint32_t>(cct[3]) << 24) |
-                               (static_cast<uint32_t>(cct[4]) << 16) |
-                               (static_cast<uint32_t>(cct[5]) << 8)  |
-                                static_cast<uint32_t>(cct[6]);
-                // Drain the text but ignore it (no clipboard integration yet)
-                if (len > 0 && len < 65536) {
-                    std::vector<char> text(len);
-                    if (!read_all(fd, text.data(), len)) goto done;
+            const auto length = static_cast<int32_t>(static_cast<uint32_t>(cct[3]) << 24 | static_cast<uint32_t>(cct[4]) << 16 |
+                                                     static_cast<uint32_t>(cct[5]) << 8 | cct[6]);
+            // (INT32_MIN has no positive; and more than is taken: it's put out, as what
+            // follows can't be told from the next message without reading it all.)
+            const size_t size = length == INT32_MIN ? SIZE_MAX : static_cast<size_t>(length < 0 ? -length : length);
+            if (size > rfb::kClipMost + 64) {
+                std::cerr << "[RemoteDesktop] A viewer sent more copied text than is taken, closing it\n";
+                goto done;
+            }
+            std::vector<uint8_t> body(size);
+            if (size != 0 && !read_all(fd, body.data(), size)) goto done;
+            if (length >= 0) {                                    // the protocol's own: ISO 8859-1
+                copied(rfb::fromLatin1({reinterpret_cast<const char*>(body.data()), size}));
+                break;
+            }
+            // The Extended Clipboard: flags, then what the action has with it.
+            if (size < 4 || !v.clip_extended) goto done;
+            const uint32_t flags = static_cast<uint32_t>(body[0]) << 24 | static_cast<uint32_t>(body[1]) << 16 | static_cast<uint32_t>(body[2]) << 8 | body[3];
+            if (flags & rfb::kClipCaps) break;                    // (what it takes: we only ever tell it there's text)
+            if (flags & rfb::kClipNotify) {                       // it has copied something: text is asked for
+                if ((flags & rfb::kClipText) && !extended(rfb::kClipRequest | rfb::kClipText, {})) goto done;
+            } else if (flags & rfb::kClipProvide) {               // ... and here it is
+                if (auto text = rfb::unpackText(flags, body.data() + 4, size - 4)) copied(std::move(*text));
+            } else if (flags & rfb::kClipPeek) {                  // is there anything?
+                if (!extended(rfb::kClipNotify | (ClipboardService::text().empty() ? 0 : rfb::kClipText), {})) goto done;
+            } else if (flags & rfb::kClipRequest) {               // it pastes: the desktop's text
+                if (flags & rfb::kClipText) {
+                    const std::vector<uint8_t> packed = rfb::packText(ClipboardService::text());
+                    if (!packed.empty() && !extended(rfb::kClipProvide | rfb::kClipText, packed)) goto done;
                 }
             }
             break;

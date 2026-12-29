@@ -58,6 +58,9 @@ private:
         bool                 whole = true;    // ... all of it, not only what changed
         bool                 cursor = false;  // it draws the pointer itself, in the shape it's sent
         uint64_t             cursor_sent = ~uint64_t{0};   // the shape and size it has
+        bool                 clip_extended = false;   // it knows the Extended Clipboard (UTF-8)
+        uint64_t             clip_seen = 0;   // ClipboardService::changes() when it was last told
+        std::string          clip_own;        // what it copied itself: not sent back to it
     };
     static bool sendFrameUpdate(int fd, uint32_t w, uint32_t h, Visitor& v) noexcept;
 

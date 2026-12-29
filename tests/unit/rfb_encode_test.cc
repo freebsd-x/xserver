@@ -253,6 +253,61 @@ TEST(RfbEncode, APointerIsItsPixelsAndWhereItIs) {
     EXPECT_EQ(std::vector<uint8_t>(out.begin() + 60, out.end()), (std::vector<uint8_t>{0xc0, 0x40, 0x00, 0x00, 0x00, 0x80}));
 }
 
+TEST(RfbEncode, CutTextIsLatin1AndTheDesktopsIsUtf8) {
+    EXPECT_EQ(fromLatin1("caf\xe9\r\nna\xefve\rend"), "caf\xc3\xa9\nna\xc3\xafve\nend");
+    EXPECT_EQ(fromLatin1(std::string_view("ab\0cd", 5)), "ab");
+    EXPECT_EQ(toLatin1("caf\xc3\xa9 \xc2\xa9"), "caf\xe9 \xa9");
+    // Korean and an emoji aren't in it: a question mark each, not one for every byte.
+    EXPECT_EQ(toLatin1("a\xed\x95\x9c\xea\xb8\x80z \xf0\x9f\x98\x80!"), "a??z ?!");
+    EXPECT_EQ(toLatin1("\xc3"), "?");                // (cut off in a character)
+    EXPECT_EQ(fromLatin1(toLatin1("d\xc3\xa9j\xc3\xa0\nvu")), "d\xc3\xa9j\xc3\xa0\nvu");
+}
+
+TEST(RfbEncode, PackedTextIsUnpackedAsAViewerWould) {
+    const std::string korean = "\xed\x95\x9c\xea\xb8\x80\nsecond line\n";
+    const std::vector<uint8_t> packed = packText(korean);
+    ASSERT_FALSE(packed.empty());
+    // By zlib alone: the length, the text with CR LF, a NUL that the length counts.
+    std::vector<uint8_t> plain(256);
+    uLongf got = plain.size();
+    ASSERT_EQ(uncompress(plain.data(), &got, packed.data(), packed.size()), Z_OK);
+    const std::string wire = "\xed\x95\x9c\xea\xb8\x80\r\nsecond line\r\n";
+    ASSERT_EQ(got, 4 + wire.size() + 1);
+    EXPECT_EQ((plain[0] << 24 | plain[1] << 16 | plain[2] << 8 | plain[3]), static_cast<int>(wire.size() + 1));
+    EXPECT_EQ(std::string(plain.begin() + 4, plain.begin() + 4 + static_cast<std::ptrdiff_t>(wire.size())), wire);
+    EXPECT_EQ(plain[4 + wire.size()], 0);
+
+    EXPECT_EQ(unpackText(kClipProvide | kClipText, packed.data(), packed.size()), korean);
+    EXPECT_EQ(unpackText(kClipProvide | kClipText, packText("").data(), packText("").size()), "");
+    EXPECT_FALSE(unpackText(kClipProvide | 2, packed.data(), packed.size())) << "no text in it";
+    EXPECT_FALSE(unpackText(kClipProvide | kClipText, packed.data(), packed.size() / 2)) << "cut short";
+    std::vector<uint8_t> bad = packed;
+    bad[bad.size() / 2] ^= 0x55;
+    bad[2] ^= 0xff;
+    (void)unpackText(kClipProvide | kClipText, bad.data(), bad.size());   // (must not crash or run on)
+
+    // One that's flushed and not ended, as some viewers send, with another format after it.
+    const std::string two = std::string("\0\0\0\x03hi\0\0\0\0\x02xy", 13);
+    z_stream z{};
+    ASSERT_EQ(deflateInit(&z, Z_DEFAULT_COMPRESSION), Z_OK);
+    std::vector<uint8_t> open(128);
+    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(two.data()));
+    z.avail_in = static_cast<uInt>(two.size());
+    z.next_out = open.data();
+    z.avail_out = static_cast<uInt>(open.size());
+    ASSERT_EQ(deflate(&z, Z_SYNC_FLUSH), Z_OK);
+    open.resize(open.size() - z.avail_out);
+    deflateEnd(&z);
+    EXPECT_EQ(unpackText(kClipProvide | kClipText | 2, open.data(), open.size()), "hi");
+
+    // One that says it's larger than is taken: refused before any of it is unpacked.
+    const std::string huge = std::string("\x7f\xff\xff\xff", 4) + std::string(100, 'x');
+    uLongf n = compressBound(huge.size());
+    std::vector<uint8_t> bomb(n);
+    ASSERT_EQ(compress(bomb.data(), &n, reinterpret_cast<const Bytef*>(huge.data()), huge.size()), Z_OK);
+    EXPECT_FALSE(unpackText(kClipProvide | kClipText, bomb.data(), n));
+}
+
 TEST(RfbEncode, OnlyWhatChangedIsFound) {
     const Picture before = mixed(300, 200, 4, 3);
     Picture now = before;

@@ -19,6 +19,7 @@ void tellClipboardChanged(const IpcSocket* by, bool picture);
 
 std::mutex  ClipboardService::mutex_;
 std::string ClipboardService::clipboard_data_, ClipboardService::picture_;
+std::atomic<uint64_t> ClipboardService::changes_{0};
 
 namespace {
 
@@ -64,11 +65,21 @@ UniqueFd textFd(const std::string& text) {
 
 }  // namespace
 
+std::string ClipboardService::text() noexcept {
+    try {
+        std::lock_guard lock(mutex_);
+        return clipboard_data_;
+    } catch (...) {
+        return {};
+    }
+}
+
 void ClipboardService::set(std::string text) noexcept {
     {
         std::lock_guard lock(mutex_);
         clipboard_data_ = std::move(text);
         picture_.clear();
+        ++changes_;
     }
     tellClipboardChanged(nullptr, false);
 }
@@ -78,6 +89,7 @@ void ClipboardService::setPicture(std::string png) noexcept {
         std::lock_guard lock(mutex_);
         picture_ = std::move(png);
         clipboard_data_.clear();
+        ++changes_;
     }
     tellClipboardChanged(nullptr, true);
 }
@@ -119,6 +131,7 @@ bool ClipboardService::ProcessMessage(std::shared_ptr<IpcSocket> client, const s
                 std::lock_guard lock(mutex_);
                 clipboard_data_ = std::move(text);
                 picture_.clear();
+                ++changes_;
             }
             tellClipboardChanged(client.get(), false);
             break;
@@ -138,6 +151,7 @@ bool ClipboardService::ProcessMessage(std::shared_ptr<IpcSocket> client, const s
                 std::lock_guard lock(mutex_);
                 picture_ = std::move(png);
                 clipboard_data_.clear();
+                ++changes_;
             }
             tellClipboardChanged(client.get(), true);
             break;
