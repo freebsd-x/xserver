@@ -83,6 +83,17 @@ TEST(AudioSinks, TheMonitorsNameForItsSound) {
     EXPECT_EQ(n[2].name, "HDMI 2");
 }
 
+TEST(AudioSinks, EachOutputsOwnVolume) {
+    using fbx::xserver::audio::mixerOf;
+    EXPECT_EQ(mixerOf("/dev/dsp1"), "/dev/mixer1");
+    EXPECT_EQ(mixerOf("/dev/dsp12"), "/dev/mixer12");
+    EXPECT_EQ(mixerOf("/dev/dsp"), "/dev/mixer");
+    EXPECT_EQ(mixerOf("bt:00:11:22:33:44:55"), "/dev/mixer");
+    EXPECT_EQ(mixerOf("/dev/dsp1.0"), "/dev/mixer");
+    EXPECT_EQ(mixerOf("/dev/dsp/../x"), "/dev/mixer");
+    EXPECT_EQ(mixerOf(""), "/dev/mixer");
+}
+
 TEST(AudioSinks, DescribeTheDriversWords) {
     using namespace fbx::xserver::audio;
     using K = fbx::shared::AudioDeviceKind;

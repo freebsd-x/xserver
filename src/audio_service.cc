@@ -44,7 +44,7 @@ int AudioService::readMixerVolume() noexcept {
     // Muted, the mixer reads 0: the level to come back to is the one kept.
     if (silent_ || muted_.load()) return master_vol_.load();
     int before = master_vol_.load();
-    int fd = ::open("/dev/mixer", O_RDONLY);
+    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDONLY);
     if (fd < 0) return before;
     int vol = 0;
     ::ioctl(fd, SOUND_MIXER_READ_VOLUME, &vol);
@@ -56,7 +56,7 @@ int AudioService::readMixerVolume() noexcept {
 
 void AudioService::writeMixerVolume(int level) noexcept {
     if (silent_) return;
-    int fd = ::open("/dev/mixer", O_RDWR);
+    int fd = ::open(audio::mixerOf(defaultSinkPath()).c_str(), O_RDWR);
     if (fd < 0) return;
     int vol = (level << 8) | level; // both channels
     ::ioctl(fd, SOUND_MIXER_WRITE_VOLUME, &vol);
@@ -463,6 +463,7 @@ void AudioService::useSink(const std::string& path) noexcept {
         default_sink_path_ = path;
     }
     std::cout << "[AudioService] Default sink → " << path << "\n";
+    writeMixerVolume(muted_ ? 0 : master_vol_.load());   // (the desktop's level, on this one too)
     broadcastVolumeChanged();
 }
 
@@ -475,6 +476,7 @@ void AudioService::sinkGone(const std::string& path) noexcept {
         now = default_sink_path_;
     }
     std::cout << "[AudioService] " << path << " gone: default sink → " << now << "\n";
+    writeMixerVolume(muted_ ? 0 : master_vol_.load());
     broadcastVolumeChanged();
 }
 

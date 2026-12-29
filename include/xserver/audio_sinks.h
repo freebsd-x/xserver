@@ -111,6 +111,16 @@ inline Named describe(const std::string& desc) {
     return {where + " Jack", K::LineOut};
 }
 
+// The volume of an output ("/dev/dsp1") is its own mixer's ("/dev/mixer1"): a TV's
+// over HDMI isn't the laptop's. The system's default output, and others, the default mixer.
+inline std::string mixerOf(const std::string& dsp) {
+    constexpr std::string_view head = "/dev/dsp";
+    if (!dsp.starts_with(head) || dsp.size() == head.size() || dsp.size() > head.size() + 3) return "/dev/mixer";
+    for (size_t i = head.size(); i < dsp.size(); ++i)
+        if (dsp[i] < '0' || dsp[i] > '9') return "/dev/mixer";
+    return "/dev/mixer" + dsp.substr(head.size());
+}
+
 // Every output's, in order; two that would read the same are told apart by number
 // ("Headphones", "Headphones 2"). With a monitor plugged in (its name, from its
 // description) and one HDMI or DisplayPort output, that one's the monitor's: "LG TV SSCR2".
