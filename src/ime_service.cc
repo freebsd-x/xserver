@@ -271,6 +271,8 @@ bool ImeService::filterHangul(const shared::InputMessage& msg) noexcept {
         return false;
     }
     char ch = static_cast<char>(msg.char_value_);
+    // Shift alone makes ㄲ of ㄱ: with Caps Lock on, every letter came as its capital.
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) ch = static_cast<char>((msg.modifiers_ & 1u) ? ch & ~0x20 : ch | 0x20);
     if (msg.char_value_ == 0 || !hangul::jamoForKey(ch)) {
         commitPending();
         return false;
@@ -358,10 +360,12 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     if (msg.value_b_ == 0) return false; // key release
 
     uint32_t key = static_cast<uint32_t>(msg.value_a_);
+    const bool again = msg.value_b_ == 2;   // held down: it does what it does once
 
     // Ctrl+Space (Ctrl alone held): toggle, as 한/영 does (below). The only Ctrl key
     // taken: a keyboard without 한/영 has it, as on other systems.
     if (active_client_ && key == kKeySpace && (msg.modifiers_ & 0xFu) == 2u) {
+        if (again) return true;
         closeChoices();
         toggleMethod();
         return true;
@@ -378,6 +382,7 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     // The list of choices has the keyboard while it's open; a key it has no use for
     // puts it away and does what it always does.
     const bool hanja_key = key == kKeyHanja || (key == kKeyF9 && locale_ == kLocaleKo);
+    if (again && hanja_key && active_client_) return true;
     if (list_.isOpen()) {
         if (hanja_key) { closeChoices(); return true; }
         switch (list_.key(key)) {
@@ -396,6 +401,7 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     // 한/영 or Shift+Space (and Ctrl+Space, above): toggle this field between Latin
     // and the default method (Korean when the default is Latin).
     if (active_client_ && (key == kKeyHangul || (key == kKeySpace && (msg.modifiers_ & 1u)))) {
+        if (again) return true;
         toggleMethod();
         return true;
     }

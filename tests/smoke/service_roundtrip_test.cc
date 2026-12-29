@@ -3034,6 +3034,34 @@ TEST_F(ServiceRoundtrip, CtrlSpaceTogglesTheLanguage) {
     EXPECT_EQ(ImeService::currentLocale(), 0u);
 }
 
+// With Caps Lock on a letter is what it is without: Shift alone doubles it.
+TEST_F(ServiceRoundtrip, CapsLockDoesNotDoubleKoreanLetters) {
+    auto p = makePipe();
+    activate(p.svc, 3);
+    for (char c : std::string("GKSRMF")) EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, c)));
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ')));
+    EXPECT_EQ(drainCommits(p.peer), "한글");
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(19, 'r', 1u)));       // Shift, Caps Lock on
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(37, 'K')));
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ')));
+    EXPECT_EQ(drainCommits(p.peer), "까");
+}
+
+// Held down, the key that switches the language switches it once.
+TEST_F(ServiceRoundtrip, AHeldLanguageKeySwitchesOnce) {
+    auto p = makePipe();
+    activate(p.svc, 0);
+    for (InputMessage k : {key(122, 0), key(57, ' ', 1u), key(57, ' ', 2u)}) {
+        const uint32_t before = ImeService::currentLocale();
+        EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, k));
+        const uint32_t after = ImeService::currentLocale();
+        EXPECT_NE(after, before);
+        k.value_b_ = 2;
+        for (int i = 0; i < 3; ++i) EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, k));
+        EXPECT_EQ(ImeService::currentLocale(), after);
+    }
+}
+
 TEST_F(ServiceRoundtrip, AnAppsFieldKeepsItsLanguage) {
     auto a = makePipe(), b = makePipe();
     activate(a.svc, 0);
