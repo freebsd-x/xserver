@@ -172,6 +172,9 @@ TitleButton updateHoveredButton(CompositorContext& c, bool resizing) noexcept {
 // ── The pointer held by a window (ShellOpcode::PointerHold) ──
 static uint32_t g_pointer_held_by = 0;   // its surface; 0: nobody's
 
+static void tellPointerOver(uint32_t client_of, uint32_t surface) noexcept;
+static bool isBridges(uint32_t surface) noexcept;
+
 static void sayPointerHeld(uint32_t surface, bool on) {
     const auto client = g_surface_clients.find(surface);
     if (client == g_surface_clients.end() || !client->second) return;
@@ -240,11 +243,13 @@ void processPointerMotion(CompositorContext& c) noexcept {
                 new_target = shared::kDesktopSurfaceId;
             if (new_target == dnd.source_surface && !dnd.from_files)
                 new_target = UINT32_MAX;  // ignore drops back on the source (Files has places in its window)
-            if (new_target != dnd.current_target) {
-                if (dnd.current_target != UINT32_MAX &&
+            if (new_target != dnd.current_target || (new_target != UINT32_MAX && isBridges(new_target))) {
+                const bool moved = new_target == dnd.current_target;
+                if (!moved && dnd.current_target != UINT32_MAX &&
                     g_surface_clients.contains(dnd.current_target)) {
                     DnDSendToClient(g_surface_clients[dnd.current_target],
                         shared::DnDOpcode::DragLeave, 0.0f, 0.0f, dnd.mime_type);
+                    tellPointerOver(dnd.current_target, 0);
                 }
                 if (new_target != UINT32_MAX &&
                     g_surface_clients.contains(new_target)) {
@@ -255,6 +260,7 @@ void processPointerMotion(CompositorContext& c) noexcept {
                     float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
                     DnDSendToClient(g_surface_clients[new_target],
                         shared::DnDOpcode::DragEnter, rx, ry, dnd.mime_type);
+                    if (!moved) tellPointerOver(new_target, new_target);
                 }
                 dnd.current_target = new_target;
             }
@@ -476,6 +482,13 @@ static void tellBridge(InputEventType what, uint32_t client_of, uint32_t surface
 }
 
 static void tellPointerOver(uint32_t client_of, uint32_t surface) noexcept { tellBridge(InputEventType::PointerSurface, client_of, surface); }
+
+// Something's dragged over a window of the bridge's: on which of them, and, as it's for the
+// page or the program in it to say where it may be dropped, each move (entering again).
+static bool isBridges(uint32_t surface) noexcept {
+    const auto it = g_surface_clients.find(surface);
+    return it != g_surface_clients.end() && it->second && peer::isOneOf(it->second->fd(), {"xwayland-bridge"});
+}
 // (With two of its windows open, what was typed after Alt+Tab went to the one clicked last,
 // and to none once that was closed.)
 void tellKeyboardOver() noexcept {
