@@ -29,6 +29,11 @@ static constexpr std::pair<std::string_view, std::string_view> kExtMime[] = {
     {".png",   "image/png"},
     {".jpg",   "image/jpeg"},
     {".jpeg",  "image/jpeg"},
+    {".jpe",   "image/jpeg"},
+    {".bmp",   "image/bmp"},
+    {".tif",   "image/tiff"},
+    {".tiff",  "image/tiff"},
+    {".avif",  "image/avif"},
     {".gif",   "image/gif"},
     {".webp",  "image/webp"},
     {".ico",   "image/x-icon"},
@@ -57,24 +62,89 @@ static constexpr std::pair<std::string_view, std::string_view> kExtMime[] = {
     {".gz",    "application/gzip"},
     {".bz2",   "application/x-bzip2"},
     {".xz",    "application/x-xz"},
+    {".tgz",   "application/gzip"},
+    {".tbz2",  "application/x-bzip2"},
+    {".txz",   "application/x-xz"},
+    {".zst",   "application/zstd"},
+    {".7z",    "application/x-7z-compressed"},
+    {".rar",   "application/vnd.rar"},
+    {".cpio",  "application/x-cpio"},
+    {".iso",   "application/x-iso9660-image"},
+    {".cab",   "application/vnd.ms-cab-compressed"},
+    {".jar",   "application/java-archive"},
     {".mp3",   "audio/mpeg"},
+    {".m4a",   "audio/mp4"},
+    {".opus",  "audio/opus"},
+    {".oga",   "audio/ogg"},
+    {".aac",   "audio/aac"},
+    {".aif",   "audio/aiff"},
+    {".aiff",  "audio/aiff"},
+    {".wma",   "audio/x-ms-wma"},
+    {".ape",   "audio/x-ape"},
+    {".wv",    "audio/x-wavpack"},
+    {".mpc",   "audio/x-musepack"},
+    {".tta",   "audio/x-tta"},
+    {".mka",   "audio/x-matroska"},
     {".ogg",   "audio/ogg"},
     {".wav",   "audio/wav"},
     {".flac",  "audio/flac"},
     {".mp4",   "video/mp4"},
     {".mkv",   "video/x-matroska"},
     {".webm",  "video/webm"},
+    {".m4v",   "video/mp4"},
+    {".mov",   "video/quicktime"},
+    {".avi",   "video/x-msvideo"},
+    {".mpg",   "video/mpeg"},
+    {".mpeg",  "video/mpeg"},
+    {".m2ts",  "video/mp2t"},                 // (.ts is TypeScript here)
+    {".ogv",   "video/ogg"},
+    {".3gp",   "video/3gpp"},
+    {".flv",   "video/x-flv"},
+    {".wmv",   "video/x-ms-wmv"},
+    {".ics",   "text/calendar"},
+    {".vcf",   "text/vcard"},
+    {".eml",   "message/rfc822"},
+    {".log",   "text/plain"},
+    {".text",  "text/plain"},
+    {".conf",  "text/plain"},
+    {".cfg",   "text/plain"},
+    {".ini",   "text/plain"},
+    {".diff",  "text/plain"},
+    {".patch", "text/plain"},
+    {".srt",   "text/plain"},
+    {".vtt",   "text/plain"},
+    {".csv",   "text/csv"},
+    {".tsv",   "text/tab-separated-values"},
+    {".tex",   "text/x-tex"},
+    {".lua",   "text/x-lua"},
+    {".pl",    "text/x-perl"},
+    {".php",   "text/x-php"},
+    {".sql",   "text/x-sql"},
+    {".swift", "text/x-swift"},
+    {".kt",    "text/x-kotlin"},
+    {".cmake", "text/x-cmake"},
+    {".jsx",   "text/javascript"},
+    {".tsx",   "text/typescript"},
 };
 
 // JSON scanning of manifests / the catalog: xserver/mini_json.h.
 
+// Text, whatever it's text of: what opens plain text can open it.
+static bool isText(std::string_view mime) {
+    return mime.starts_with("text/") || mime == "application/json" || mime == "application/xml" || mime == "application/toml" ||
+           mime == "application/yaml" || mime == "application/x-sh";
+}
+
 static std::string_view preferred(std::string_view mime) {
+    if (mime == "text/calendar") return "com.freebsdx.calendar";
+    if (mime == "text/vcard") return "com.freebsdx.contacts";
+    if (mime == "message/rfc822") return "com.freebsdx.mail";
     if (mime == "text/html" || mime == "application/xhtml+xml") return "com.freebsdx.browser";
     if (mime == "application/pdf") return "com.freebsdx.pdfviewer";
     if (mime.starts_with("image/")) return "com.freebsdx.imageviewer";
     if (mime.starts_with("audio/")) return "com.freebsdx.musicplayer";
     if (mime.starts_with("video/")) return "com.freebsdx.videoplayer";
-    if (mime.starts_with("text/") || mime == "application/json") return "com.freebsdx.texteditor";
+    if (isText(mime)) return "com.freebsdx.texteditor";
     return {};
 }
 
@@ -147,6 +217,18 @@ void MimeService::load(const std::string& apps_dir) noexcept {
         std::cerr << "[MimeService] loadFromAppsDir error: " << ex.what() << "\n";
     }
 
+    // What opens plain text comes last for every other kind of text (.yaml, .csv, .java:
+    // Files said that no app could open them).
+    if (const auto plain = registry_.find("text/plain"); plain != registry_.end()) {
+        const std::vector<AppEntry> openers = plain->second;
+        for (const auto& [ext, type] : kExtMime) {
+            if (!isText(type)) continue;
+            auto& handlers = registry_[std::string(type)];
+            for (const auto& o : openers)
+                if (std::none_of(handlers.begin(), handlers.end(), [&](const AppEntry& e) { return e.app_id == o.app_id; })) handlers.push_back(o);
+        }
+    }
+
     // With nothing chosen by the user, the app made for the kind comes first: which one was
     // first depended on the order of the folders on the disk.
     for (auto& [mime, handlers] : registry_) {
@@ -178,6 +260,25 @@ std::string MimeService::mimeFromExtension(std::string_view ext) noexcept {
         if (e == low) return std::string(m);
     }
     return "application/octet-stream";
+}
+
+std::string MimeService::mimeFromName(const std::string& path) noexcept {
+    const std::filesystem::path p(path);
+    const std::string ext = p.extension().string();
+    if (!ext.empty()) return mimeFromExtension(ext);
+    // No ending: the settings files (.zshrc), and those that are always text.
+    const std::string name = p.filename().string();
+    if (name.size() > 1 && name.front() == '.' && name != "..") return "text/plain";
+    for (const char* known : {"README", "LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "AUTHORS", "CHANGELOG", "CHANGES", "NEWS", "TODO", "INSTALL",
+                              "Makefile", "makefile", "GNUmakefile", "Dockerfile", "UPDATING"})
+        if (name == known) return "text/plain";
+    return "application/octet-stream";
+}
+
+void MimeService::forget(const std::string& app_id) noexcept {
+    settle();
+    for (auto& [mime, handlers] : registry_) std::erase_if(handlers, [&](const AppEntry& e) { return e.app_id == app_id; });
+    app_names_.erase(app_id);
 }
 
 std::string MimeService::defaultHandler(const std::string& mime_type) noexcept {
@@ -212,9 +313,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::string mime;
         if (req.is_path_) {
-            // Derive MIME from the file extension
-            std::filesystem::path p(req.path_);
-            mime = mimeFromExtension(p.extension().string());
+            mime = mimeFromName(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));
         } else {
             mime = std::string(req.path_, strnlen(req.path_, sizeof(req.path_)));
         }
@@ -260,7 +359,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         MimeHandlerAt req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         const std::string what(req.path_, strnlen(req.path_, sizeof(req.path_)));
-        const std::string mime = req.is_path_ ? mimeFromExtension(std::filesystem::path(what).extension().string()) : what;
+        const std::string mime = req.is_path_ ? mimeFromName(what) : what;
         MimeHandlerList page{};
         const auto it = registry_.find(mime);
         if (it != registry_.end() && req.index_ < it->second.size()) {
@@ -288,8 +387,7 @@ void MimeService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         std::string mime;
         if (req.is_path_) {
-            std::filesystem::path p(req.path_);
-            mime = mimeFromExtension(p.extension().string());
+            mime = mimeFromName(std::string(req.path_, strnlen(req.path_, sizeof(req.path_))));
         } else {
             mime = std::string(req.path_, strnlen(req.path_, sizeof(req.path_)));
         }

@@ -32,6 +32,10 @@ bool opensAtLogin(const std::string& id) {
 
 }  // namespace
 
+void LoginItemsService::forget(const std::string& app_id) noexcept {
+    if (::unlink(entryPath(app_id).c_str()) == 0) LOG_INFO("LoginItemsService: {} is uninstalled: not opened at login any more", app_id);
+}
+
 bool LoginItemsService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                                        const shared::XBusMessage& msg) noexcept {
     if (std::strcmp(msg.service_name_, "com.freebsdx.LoginItems") != 0) return false;

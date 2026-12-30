@@ -24,11 +24,14 @@ const std::vector<Category>& categories() {
     static const std::vector<Category> kAll = {
         {"Web Browser",  {"text/html"}},
         {"Text Editor",  {"text/plain", "text/markdown"}},
-        {"Image Viewer", {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/bmp"}},
-        {"Music",        {"audio/mpeg", "audio/flac", "audio/wav", "audio/ogg"}},
-        {"Video",        {"video/mp4", "video/x-matroska", "video/webm"}},
+        {"Image Viewer", {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/bmp", "image/tiff", "image/avif"}},
+        {"Music",        {"audio/mpeg", "audio/flac", "audio/wav", "audio/ogg",
+                          "audio/mp4", "audio/opus", "audio/aac", "audio/aiff", "audio/x-ms-wma", "audio/x-ape", "audio/x-wavpack", "audio/x-musepack", "audio/x-tta", "audio/x-matroska"}},
+        {"Video",        {"video/mp4", "video/x-matroska", "video/webm",
+                          "video/quicktime", "video/x-msvideo", "video/mpeg", "video/mp2t", "video/ogg", "video/3gpp", "video/x-flv", "video/x-ms-wmv"}},
         {"PDF Viewer",   {"application/pdf"}},
-        {"Archives",     {"application/zip", "application/x-tar", "application/gzip"}},
+        {"Archives",     {"application/zip", "application/x-tar", "application/gzip",
+                          "application/x-7z-compressed", "application/vnd.rar", "application/x-bzip2", "application/x-xz", "application/zstd", "application/x-cpio", "application/x-iso9660-image", "application/vnd.ms-cab-compressed", "application/java-archive"}},
     };
     return kAll;
 }

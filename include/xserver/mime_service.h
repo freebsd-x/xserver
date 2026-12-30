@@ -39,6 +39,12 @@ public:
     // Returns "application/octet-stream" for unknown extensions.
     [[nodiscard]] static std::string mimeFromExtension(std::string_view ext) noexcept;
 
+    // The same for a file's name or path: one with no ending can be known too (README, .zshrc).
+    [[nodiscard]] static std::string mimeFromName(const std::string& path) noexcept;
+
+    // It was uninstalled: it opens nothing any more. (What was chosen is kept, for if it's back.)
+    static void forget(const std::string& app_id) noexcept;
+
     // Return the default handler app_id for a given MIME type, or "" if none.
     [[nodiscard]] static std::string defaultHandler(const std::string& mime_type) noexcept;
 

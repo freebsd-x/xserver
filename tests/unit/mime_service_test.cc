@@ -13,6 +13,14 @@ namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage&) {
 
 namespace fbx::xserver::testing {
 
+// What's chosen is kept in the settings: a home folder of the tests' own, before any is read.
+struct OwnHome {
+    std::string at = (std::filesystem::temp_directory_path() / ("fbx-mime-home-" + std::to_string(::getpid()))).string();
+    OwnHome() { std::filesystem::create_directories(at); ::setenv("HOME", at.c_str(), 1); ::unsetenv("XDG_CONFIG_HOME"); }
+    ~OwnHome() { std::error_code ec; std::filesystem::remove_all(at, ec); }
+};
+const OwnHome g_own_home;
+
 // ── mimeFromExtension ─────────────────────────────────────────────────────────
 
 TEST(MimeServiceTest, TextExtensions) {
@@ -147,6 +155,39 @@ TEST(MimeServiceTest, LoadedInTheBackgroundItsThereWhenAsked) {
     MimeService::loadInBackground({(top / "system").string()});
     MimeService::loadInBackground({(top / "user").string()});
     EXPECT_EQ(MimeService::allHandlers("application/x-fbx-test").size(), 41u);
+    fs::remove_all(top);
+}
+
+// Every kind of text opens with what opens plain text, after an app of its own; a name with no
+// ending can be text; and an app that's uninstalled opens nothing any more.
+TEST(MimeServiceTest, TextOfEveryKindAndAnAppThatIsGone) {
+    namespace fs = std::filesystem;
+    const fs::path top = fs::temp_directory_path() / ("fbx-mime-text-" + std::to_string(::getpid()));
+    const auto app = [&](const char* id, const char* types) {
+        fs::create_directories(top / (std::string(id) + ".xapp"));
+        std::ofstream(top / (std::string(id) + ".xapp") / "manifest.json")
+            << "{\"identifier\": \"" << id << "\", \"name\": \"" << id << "\", \"executable\": \"run\", \"mime_types\": [" << types << "]}";
+    };
+    app("com.freebsdx.texteditor", "\"text/plain\"");
+    app("com.freebsdx.calendar", "\"text/calendar\"");
+    app("com.freebsdx.imageviewer", "\"image/png\", \"image/tiff\"");
+    app("com.example.sheets", "\"text/csv\", \"image/png\"");
+    MimeService::loadFromAppsDir(top.string());
+    const auto opens = [](const char* name) { return MimeService::defaultHandler(MimeService::mimeFromName(name)); };
+    for (const char* name : {"a.txt", "/x/a.log", "a.yaml", "A.CSV", "a.java", "a.toml", "README", "/home/x/.zshrc", "Makefile"})
+        EXPECT_EQ(opens(name), "com.freebsdx.texteditor") << name;
+    EXPECT_EQ(opens("a.ics"), "com.freebsdx.calendar");
+    EXPECT_EQ(MimeService::allHandlers("text/calendar").size(), 2u);
+    EXPECT_EQ(opens("a.TIF"), "com.freebsdx.imageviewer");
+    EXPECT_EQ(opens("program"), "");
+    EXPECT_EQ(opens("/a.dir/program"), "");
+
+    // Chosen for one kind; then it's uninstalled: the ones there are again.
+    EXPECT_TRUE(MimeService::setDefault("text/csv", "com.example.sheets"));
+    EXPECT_EQ(opens("a.csv"), "com.example.sheets");
+    MimeService::forget("com.example.sheets");
+    EXPECT_EQ(opens("a.csv"), "com.freebsdx.texteditor");
+    EXPECT_EQ(MimeService::allHandlers("image/png").size(), 1u);
     fs::remove_all(top);
 }
 

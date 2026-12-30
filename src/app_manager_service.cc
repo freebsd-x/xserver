@@ -14,6 +14,7 @@
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/mime_service.h"
+#include "xserver/login_items_service.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/shell_util.h"
 #include "xserver/app_sandbox_service.h"
@@ -489,6 +490,8 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 if (c.problem.empty()) closeApp(c.app.id);
                 fs::remove_all(at);
                 if (c.problem.empty()) {
+                    MimeService::forget(c.app.id);         // (its files went on being given to it)
+                    LoginItemsService::forget(c.app.id);
                     if (delete_data) {                     // (kept, it's there if it's installed again)
                         (void)wipe(c.app.id);
                         AppSandboxService::forgetApp(c.app.id);
