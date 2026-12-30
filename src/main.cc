@@ -1451,6 +1451,8 @@ int main(int argc, char** argv) {
         },
         .held = [] { return WakeLockService::isActive() || GameModeService::isOn(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
+        // (Files that wait for an answer aren't being copied.)
+        .working = [] { return MediaPlayerService::playing() || (FilesService::busy() && !FilesService::asking()); },
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
     if (!HeadlessService::isHeadless()) BacklightService::setIdle(BacklightService::Idle::Active);

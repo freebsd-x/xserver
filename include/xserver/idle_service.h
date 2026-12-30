@@ -16,6 +16,7 @@ public:
         std::function<void(idle::Phase)> set_phase;   // make the screen so
         std::function<bool()> held;                   // keep-awake, presentation mode
         std::function<bool()> at_greeter;
+        std::function<bool()> working;                // music, files being copied: no sleep, but the screen goes dark
     };
     static void init(Hooks hooks) noexcept;
 

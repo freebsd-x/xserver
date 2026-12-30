@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ using Clock = std::chrono::steady_clock;
 IdleService::Hooks g_hooks;
 Clock::time_point g_last_input = Clock::now();
 Clock::time_point g_locked_at;
+std::optional<Clock::time_point> g_worked_at;   // when the computer was last at work by itself
 bool g_was_locked = false;
 idle::Phase g_phase = idle::Phase::Active;
 bool g_lid_closed = false;
@@ -113,6 +115,8 @@ void IdleService::tick() noexcept {
     // Held until now: idle starts again from here, not from the last key.
     if (held && !locked) g_last_input = Clock::now();
 
+    if (g_hooks.working && g_hooks.working()) g_worked_at = Clock::now();
+
     idle::Settings s;
     s.lock_secs = LockService::timeoutSeconds();
     s.off_secs = ScreenTimeoutService::seconds();
@@ -120,6 +124,7 @@ void IdleService::tick() noexcept {
     s.sleep_secs = PowerService::getSleepTimeoutSeconds();
     idle::Now n;
     n.idle_secs = secondsSince(g_last_input);
+    if (g_worked_at) n.work_secs = secondsSince(*g_worked_at);
     n.locked = locked;
     n.locked_secs = locked ? secondsSince(g_locked_at) : 0;
     n.held = held;

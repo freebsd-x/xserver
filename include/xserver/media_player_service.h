@@ -21,6 +21,8 @@ public:
     // Called from the main input event loop when XF86 media keys are detected.
     // key: 0=play/pause, 1=stop, 2=next, 3=prev
     static void broadcastMediaKey(uint32_t key) noexcept;
+    // Something plays, in any of the players that are open.
+    [[nodiscard]] static bool playing() noexcept;
 
 private:
     static std::mutex              mutex_;

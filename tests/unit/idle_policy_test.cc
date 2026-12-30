@@ -106,6 +106,26 @@ TEST(Idle, LidClosedIsDarkAtOnceAndLocks) {
     EXPECT_EQ(decide({600, 600, 30}, n).phase, Phase::Active);
 }
 
+TEST(Idle, NoSleepInTheMiddleOfASong) {
+    Settings s{600, 600, 30};
+    s.sleep_secs = 900;
+    Now n;
+    n.idle_secs = 5000;
+    n.work_secs = 0;                                  // it plays
+    EXPECT_FALSE(decide(s, n).sleep);
+    EXPECT_TRUE(decide(s, n).lock);                   // the screen locks and goes dark all the same
+    n.locked = true;
+    n.locked_secs = 4400;
+    EXPECT_EQ(decide(s, n).phase, Phase::Off);
+    EXPECT_FALSE(decide(s, n).sleep);
+    n.work_secs = 899;                                // its end: from there on
+    EXPECT_FALSE(decide(s, n).sleep);
+    n.work_secs = 900;
+    EXPECT_TRUE(decide(s, n).sleep);
+    n.idle_secs = 10;                                 // a key since
+    EXPECT_FALSE(decide(s, n).sleep);
+}
+
 TEST(Idle, SleepsOnceWhenAsked) {
     Settings s{600, 600, 30};
     s.sleep_secs = 900;

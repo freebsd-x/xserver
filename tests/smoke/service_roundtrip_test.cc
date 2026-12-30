@@ -11,6 +11,7 @@
 // Services are driven directly (not through the dispatcher, which pulls in the
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
+#include "xserver/media_player_service.h"
 #include "xserver/airplane_mode_service.h"
 #include "xserver/security_context_service.h"
 #include "xserver/font_manager_service.h"
@@ -1434,6 +1435,26 @@ TEST_F(ServiceRoundtrip, WakeLockIsActiveAndExpiry) {
     std::ofstream(std::string(home ? home : "/tmp") + "/.freebsdx-wakelock")
         << "1 " << 1u << "\n";   // active=1, ends_ts=1 (long past)
     EXPECT_FALSE(WakeLockService::isActive());
+}
+
+// ── MediaPlayer::playing: the computer doesn't go to sleep in the middle of a song ─
+
+TEST_F(ServiceRoundtrip, SomethingPlaysUntilItsPausedOrClosed) {
+    auto p = makePipe();
+    const auto say = [&](uint32_t playing) {
+        MediaPlayerState s{};
+        s.is_playing_ = playing;
+        fbx::MediaPlayerService::handleMessage(
+            makeReq("com.freebsdx.MediaPlayer", static_cast<uint32_t>(MediaPlayerOpcode::ReportState), 0, &s, sizeof(s)), p.svc);
+    };
+    EXPECT_FALSE(fbx::MediaPlayerService::playing());
+    say(1);
+    EXPECT_TRUE(fbx::MediaPlayerService::playing());
+    say(0);
+    EXPECT_FALSE(fbx::MediaPlayerService::playing());
+    say(1);
+    fbx::MediaPlayerService::onClientDisconnect(p.svc);
+    EXPECT_FALSE(fbx::MediaPlayerService::playing());
 }
 
 // ── Unknown opcode must not reply (no crash, no spurious frame) ────────────────

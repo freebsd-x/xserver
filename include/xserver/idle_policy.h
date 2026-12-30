@@ -23,6 +23,7 @@ struct Settings {
 
 struct Now {
     uint32_t idle_secs = 0;         // since the last input
+    uint32_t work_secs = UINT32_MAX;   // since it was last at work by itself: music, files being copied (0: it is now)
     uint32_t locked_secs = 0;       // since it was locked (if it is)
     bool locked = false;
     bool held = false;              // something (a video) holds idle off
@@ -45,7 +46,8 @@ inline Decision decide(const Settings& s, const Now& n) noexcept {
     // Once per quiet spell: woken by something other than a key (the power button, the
     // network), the time without input is still long past, and it would sleep again at once.
     // Not at the login screen: nobody there has asked for it.
-    d.sleep = s.sleep_secs != 0 && n.idle_secs >= s.sleep_secs && !n.held && !n.slept && !n.at_greeter;
+    // (Nor in the middle of a song or of copying files: from the end of that.)
+    d.sleep = s.sleep_secs != 0 && std::min(n.idle_secs, n.work_secs) >= s.sleep_secs && !n.held && !n.slept && !n.at_greeter;
     // Lid closed: dark at once, whatever holds it on; locked too where it would lock
     // by itself (auto-lock on), as when walking away.
     if (n.lid_closed) {

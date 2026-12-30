@@ -91,6 +91,11 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
     BroadcastXBusMessage(out);
 }
 
+bool MediaPlayerService::playing() noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return std::any_of(players_.begin(), players_.end(), [](const Player& p) { return p.state.is_playing_ && !p.by.expired(); });
+}
+
 void MediaPlayerService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
     MediaPlayerState now{};
     {
