@@ -1791,6 +1791,44 @@ TEST_F(ServiceRoundtrip, NightLightComputeMatrix) {
     EXPECT_GT(mM[8], mW[8]) << "warmer temp = less blue";
 }
 
+// Switched off by hand within its hours, it's still off after a restart; new hours count at once.
+TEST_F(ServiceRoundtrip, NightLightStaysAsSwitchedByHand) {
+    using fbx::xserver::NightLightService;
+    const auto clock = [](int minutes) {
+        const std::time_t t = std::time(nullptr) + minutes * 60;
+        std::tm l{};
+        ::localtime_r(&t, &l);
+        char s[8];
+        std::strftime(s, sizeof(s), "%H:%M", &l);
+        return std::string(s);
+    };
+    const auto say = [&](NightLightOpcode op, const auto& req) {
+        auto p = makePipe();
+        NightLightService::handleMessage(makeReq("com.freebsdx.NightLight", static_cast<uint32_t>(op), 0x4E000501, &req, sizeof(req)), p.svc);
+    };
+    NightLightService::init(nullptr);
+    NightLightScheduleRequest hours{};
+    hours.enabled_ = 1;
+    std::strncpy(hours.from_time_, clock(-60).c_str(), sizeof(hours.from_time_) - 1);
+    std::strncpy(hours.to_time_, clock(60).c_str(), sizeof(hours.to_time_) - 1);
+    say(NightLightOpcode::SetSchedule, hours);
+    EXPECT_EQ(NightLightService::state().enabled_, 1u);
+    NightLightEnableRequest off{};
+    say(NightLightOpcode::SetEnabled, off);
+    NightLightTempRequest warm{};
+    warm.temperature_k_ = 3000;
+    say(NightLightOpcode::SetTemperature, warm);
+    NightLightService::init(nullptr);                 // as the desktop starts
+    NightLightService::tick();
+    EXPECT_EQ(NightLightService::state().enabled_, 0u);
+    EXPECT_STREQ(NightLightService::state().to_time_, hours.to_time_);
+    say(NightLightOpcode::SetSchedule, hours);
+    EXPECT_EQ(NightLightService::state().enabled_, 1u);
+    hours.enabled_ = 0;
+    say(NightLightOpcode::SetSchedule, hours);
+    say(NightLightOpcode::SetEnabled, off);
+}
+
 TEST_F(ServiceRoundtrip, NightLightAppliesTintThroughHook) {
     std::array<double, 9> got{};
     bool fired = false;

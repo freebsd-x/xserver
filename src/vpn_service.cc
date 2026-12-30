@@ -59,6 +59,7 @@ static void parseWgShow(const std::string& out, shared::VpnStatus& st) noexcept 
                     if (us == "KiB") return static_cast<uint64_t>(v * 1024);
                     if (us == "MiB") return static_cast<uint64_t>(v * 1024 * 1024);
                     if (us == "GiB") return static_cast<uint64_t>(v * 1024 * 1024 * 1024);
+                    if (us == "TiB") return static_cast<uint64_t>(v * 1024 * 1024 * 1024 * 1024);
                     return static_cast<uint64_t>(v);
                 };
                 st.rx_bytes_ = toBytes(rx_val, rx_unit);
