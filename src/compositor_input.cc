@@ -367,7 +367,8 @@ static bool askedToClose(uint32_t id) {
 
 // As its title bar's close button: its app is asked, or it's told and the window goes.
 void closeWindow(uint32_t id) {
-    if (id == 0 || id == 999 || id == 998 || id == shared::kDesktopSurfaceId || !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
+    if (id == 0 || id == 999 || id == 998 || id == shared::kDesktopSurfaceId || id == shared::kSecondBarSurfaceId ||
+        !g_surface_clients.contains(id) || askedToClose(id)) return;   // (asked: its app closes it)
     // A Browser window: every tab of it goes, those behind too, and their processes are
     // seen to end, whatever their pages are doing.
     if (const auto front = g_surface_clients[id]; front && !g_subsurface_ids.contains(id) && peer::isOneOf(front->fd(), {"browser", "xwebview"})) {
@@ -546,6 +547,25 @@ void windowAsked(uint32_t id, shared::WindowAsk what) noexcept {
     g_scene_dirty = true;
 }
 
+// The buttons held down: one let go while another is held (a right click in the middle of a
+// drag) doesn't end what the other's doing.
+static std::unordered_set<int32_t> g_buttons_held;
+static void noteButton(const shared::InputMessage& msg) {
+    if (msg.type_ != InputEventType::MouseButton || msg.value_a_ < 272 /* BTN_LEFT, the first */) return;
+    if (msg.value_b_ != 0) g_buttons_held.insert(msg.value_a_);
+    else g_buttons_held.erase(msg.value_a_);
+    g_pointer_button_down = !g_buttons_held.empty();
+}
+// Locked, or the sign-in screen: the button's letting go is theirs to hear, so what was being
+// moved, sized or dragged ends here. (It stuck to the pointer after unlocking.)
+static void letGoOfAll() noexcept {
+    g_buttons_held.clear();
+    g_pointer_button_down = false;
+    if (window_stack.isDragging()) window_stack.endDrag();
+    if (window_stack.isResizing()) window_stack.endResize();
+    if (GetDnDState().active) cancelDrag();
+}
+
 static WindowSwitcher g_switcher;
 static SwipeGesture g_swipe;
 static std::array<DesktopShown, WindowStack::kDesks> g_desktops_shown;   // (each workspace its own)
@@ -651,7 +671,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     }
     const bool woke = IdleService::noteInput(why);
     if (msg.type_ == InputEventType::KeyPress && msg.value_b_ != 0) super_woke = woke && SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_));
-    if (woke) return;   // it woke a dark screen, no more
+    if (woke) {   // it woke a dark screen, no more
+        if (msg.value_b_ == 0) noteButton(msg);
+        return;
+    }
+    if (LoginService::isGreeterActive() || LockService::isLocked()) letGoOfAll();
     if (msg.value_b_ != 0 && msg.type_ == InputEventType::MouseButton) g_opened_something = std::chrono::steady_clock::now();
     if (msg.value_b_ != 0 && msg.type_ == InputEventType::KeyPress && !SuperTap::isSuper(static_cast<uint32_t>(msg.value_a_))) {
         const bool enter = msg.value_a_ == 28 || msg.value_a_ == 96;   // KEY_ENTER, KEY_KPENTER
@@ -1213,8 +1237,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
 
     // Track the implicit pointer grab: a held button keeps motion
     // on the surface that received the press.
-    if (msg.type_ == InputEventType::MouseButton)
-        g_pointer_button_down = (msg.value_b_ != 0);
+    noteButton(msg);
 
     if (!dnd_active && msg.type_ == InputEventType::MouseMove) {
         // Pointer focus: motion follows the surface under the cursor,

@@ -290,9 +290,10 @@ void acceptClient(CompositorContext& c) {
                     }
                     return;
                 }
-                // 998/999 are the lock screen's and the shell's: only an
+                // 998/999 are the lock screen's and the shell's (and two more the desktop's): only an
                 // approved shell surface may take them.
-                const bool shell_id = r->surface_id_ == 998u || r->surface_id_ == 999u || r->surface_id_ == shared::kDesktopSurfaceId;
+                const bool shell_id = r->surface_id_ == 998u || r->surface_id_ == 999u ||
+                                      r->surface_id_ == shared::kDesktopSurfaceId || r->surface_id_ == shared::kSecondBarSurfaceId;
                 const bool creating = r->status_ == RenderMessageStatus::SurfaceCreated ||
                                       r->status_ == RenderMessageStatus::SubsurfaceCreated ||
                                       r->status_ == RenderMessageStatus::LayerSurfaceCreated;

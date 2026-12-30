@@ -1,9 +1,11 @@
 #include "xserver/clock_service.h"
+#include "xkit/clock_text.h"
 #include "xkit/translator.h"
 #include "shared/app_data.h"
 
 #include "shared/logger.h"
 #include "xserver/clock_rules.h"
+#include "xserver/config_service.h"
 #include "xserver/idle_service.h"
 #include "xserver/notif_services.h"
 #include "xserver/notification_service.h"
@@ -61,8 +63,8 @@ void changed() {
 std::string called(const Item& i, int64_t when) {
     std::time_t t = when;
     std::tm tm{};
-    char at[16] = "";
-    if (::localtime_r(&t, &tm)) std::strftime(at, sizeof(at), "%H:%M", &tm);
+    std::string at;                                 // (as the taskbar's clock says it)
+    if (::localtime_r(&t, &tm)) at = xkit::clockText(tm.tm_hour * 60 + tm.tm_min, ConfigService::get("clock.hour12", "1") != "0");
     return at + (i.label.empty() ? std::string{} : " · " + i.label);
 }
 
