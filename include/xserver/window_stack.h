@@ -1034,22 +1034,23 @@ public:
         if (parent_id == 0) return;
         followDesk(child_id, parent_id);
 
-        // Center child on parent and z-order child above parent in active workspace
         auto& wins = workspaces_[active_workspace_].windows_;
-        for (auto& w : wins) {
-            if (w.surface_id_ != parent_id) continue;
-            float cx = w.position_.x_ + (w.size_.width_  - 0.0f) * 0.5f;
-            float cy = w.position_.y_ + (w.size_.height_ - 0.0f) * 0.5f;
-            for (auto& c : wins) {
-                if (c.surface_id_ == child_id) {
-                    cx -= c.size_.width_  * 0.5f;
-                    cy -= c.size_.height_ * 0.5f;
-                    c.position_        = {cx, cy};
-                    c.target_position_ = {cx, cy};
-                }
-            }
-            break;
+        const auto child = std::ranges::find(wins, child_id, &Window::surface_id_);
+        if (child != wins.end()) centreOnParent(*child, wins);
+    }
+
+    // A dialog in the middle of its window, with its title bar on the screen.
+    void centreOnParent(Window& c, const std::vector<Window>& wins) const noexcept {
+        const auto p = std::ranges::find(wins, c.toplevel_parent_id_, &Window::surface_id_);
+        if (p == wins.end() || &*p == &c) return;
+        float x = p->target_position_.x_ + (p->target_size_.width_  - c.target_size_.width_)  * 0.5f;
+        float y = p->target_position_.y_ + (p->target_size_.height_ - c.target_size_.height_) * 0.5f;
+        if (p->output_idx_ < outputs_.size()) {
+            const auto& o = outputs_[p->output_idx_];
+            x = std::max(o.x_offset_, std::min(x, o.x_offset_ + o.width_ - c.target_size_.width_));
+            y = std::max(c.barAbove(), std::min(y, usableHeight(o.height_) - c.target_size_.height_));
         }
+        c.position_ = c.target_position_ = {std::round(x), std::round(y)};
     }
 
     // Put a window just added where its app's last one was (`saved`, if anything's
@@ -1184,6 +1185,7 @@ public:
                         w.damage_pos_  = {std::min(w.damage_pos_.x_, dx), std::min(w.damage_pos_.y_, dy)};
                         w.damage_size_ = {x1 - w.damage_pos_.x_, y1 - w.damage_pos_.y_};
                     }
+                    const bool first = w.surface_image_ == VK_NULL_HANDLE;
                     w.surface_image_ = image;
                     w.frame_w_ = width;
                     w.frame_h_ = height;
@@ -1193,6 +1195,8 @@ public:
                     if (ws.layout_mode_ == LayoutMode::Floating && !w.resizes_ && !w.is_shell_) {
                         w.target_size_ = logical.width_ > 0 ? logical
                                                             : xkit::Size{(float)width / frame_scale, (float)height / frame_scale};
+                        // (Centred for the size it was offered, a small dialog was far up and left.)
+                        if (first && w.toplevel_parent_id_ != 0) { w.size_ = w.target_size_; centreOnParent(w, ws.windows_); }
                     }
                 }
             }

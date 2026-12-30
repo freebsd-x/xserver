@@ -2088,4 +2088,28 @@ TEST_F(WindowStackTest, TheSecondTaskbarIsAlongTheMonitorsBottom) {
     for (const Window* w : stack_.allWindows()) EXPECT_NE(kBar, w->surface_id_);
 }
 
+// A dialog of a Wayland program is offered a large size, and draws itself small.
+TEST_F(WindowStackTest, ADialogIsInTheMiddleOfItsWindowAtTheSizeItDraws) {
+    const auto image = [](uintptr_t n) { return reinterpret_cast<VkImage>(n); };
+    const auto at = [&](uint32_t id) { for (const Window& w : stack_.getWindows()) if (w.surface_id_ == id) return w.target_position_; return xkit::Offset{-1, -1}; };
+    OutputInfo a;
+    stack_.setOutputLayout({a});
+    stack_.addWindow(1, VK_NULL_HANDLE, 1200, 820);
+    stack_.updateSurface(1, image(1), 700, 500);
+    const auto win = at(1);
+    stack_.addWindow(2, VK_NULL_HANDLE, 1200, 820);
+    stack_.setToplevelParent(2, 1);
+    stack_.updateSurface(2, image(2), 300, 200);
+    EXPECT_FLOAT_EQ(at(2).x_, win.x_ + 200);
+    EXPECT_FLOAT_EQ(at(2).y_, win.y_ + 150);
+    // Only its first picture: it stays where it was moved to.
+    stack_.updateSurface(2, image(3), 400, 300);
+    EXPECT_FLOAT_EQ(at(2).x_, win.x_ + 200);
+    // One taller than the screen has its title bar on it.
+    stack_.addWindow(3, VK_NULL_HANDLE, 1200, 820);
+    stack_.setToplevelParent(3, 1);
+    stack_.updateSurface(3, image(4), 300, 2000);
+    EXPECT_FLOAT_EQ(at(3).y_, kTitleBarHeight);
+}
+
 }  // namespace fbx::xserver::testing

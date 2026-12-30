@@ -500,7 +500,10 @@ static bool isBridges(uint32_t surface) noexcept {
 void tellKeyboardOver() noexcept {
     static uint32_t with = 0;
     if (focused_surface == with) return;
-    tellBridge(InputEventType::KeyboardSurface, with, 0);
+    // (Between two of the same bridge's, only where it is now: told that no window had it for a
+    // moment, Chromium closed the drop-down a choice was being clicked in.)
+    const auto of = [](uint32_t id) { const auto it = g_surface_clients.find(id); return it == g_surface_clients.end() ? nullptr : it->second.get(); };
+    if (!of(with) || of(with) != of(focused_surface)) tellBridge(InputEventType::KeyboardSurface, with, 0);
     with = focused_surface;
     tellBridge(InputEventType::KeyboardSurface, with, with);
 }
