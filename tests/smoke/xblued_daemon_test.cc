@@ -162,6 +162,7 @@ int listenAt(const std::string& name) {
     ::unlink(a.sun_path);
     const int s = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     CHECK(::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && ::listen(s, 4) == 0);
+    CHECK(::chmod(a.sun_path, 0777) == 0);       // (as root: the device's process is nobody by then)
     return s;
 }
 bool readable(int fd, int ms) {
@@ -217,7 +218,8 @@ std::string got(int fd, int ms = 5000) {
 void keyboardsAndMice(const char* daemon, const std::string& me) {
     const BdAddr kIt = *BdAddr::parse("AC:DE:48:00:11:22"), kNobody = *BdAddr::parse("66:66:66:00:00:01");
     g_hid_dir = g_dir + "/hid";
-    CHECK(::mkdir(g_hid_dir.c_str(), 0700) == 0);
+    CHECK(::mkdir(g_hid_dir.c_str(), 0711) == 0 && ::chmod(g_hid_dir.c_str(), 0711) == 0);
+    if (::geteuid() == 0) ::chmod(g_dir.c_str(), 0711);
     ::unlink(g_db.c_str());
     int sp[2];
     CHECK(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) == 0);
@@ -235,6 +237,7 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
         f.write(reinterpret_cast<const char*>(head), sizeof(head));
         f.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
     }
+    ::chmod((g_hid_dir + "/sdp").c_str(), 0644);
     const int control = listenAt("device-17"), interrupt = listenAt("device-19"), keys = g_real ? -1 : listenAt("uinput-keyboard"), mouse = g_real ? -1 : listenAt("uinput-mouse");
     const auto keyboardThere = [&] { return g_real ? eventDevice("Desk Keys Keyboard") : accepted(keys); };
     const auto mouseThere = [&] { return g_real ? eventDevice("Desk Keys Mouse") : accepted(mouse); };
