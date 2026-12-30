@@ -333,6 +333,10 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(resp.payload_, &ack, sizeof(ack));
         (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
 
+        // (On a thread of its own. One after another: two of the same app would be in each other's way.)
+        static std::mutex& one = *new std::mutex;
+        const std::lock_guard turn(one);
+        const AtWork at_work;
         std::string identifier = "unknown";
 
         broadcastProgress(identifier, 5, 0, "Validating package…");
@@ -673,7 +677,7 @@ void AppManagerService::installRemote(
             return std::isalnum(c) || c == '.' || c == '_' || c == '-';
         });
     if (!id_ok) {
-        BroadcastInstallProgress(id, 0, 2, "Invalid app identifier");
+        BroadcastInstallProgress(id, 0, 2, "The app's name isn't one that can be used.");
         return;
     }
 
@@ -688,17 +692,22 @@ void AppManagerService::installRemote(
     // Through xfetch: the URL (from the catalog or the client) must be on a
     // host the compositor's fetch policy allows — no longer any host at all —
     // and nothing here goes through a shell.
-    std::string tmp = "/tmp/freebsdx-remote-" + id + ".xpkg";
-
-    aside([url, tmp, id, requester]() {
+    aside([url, id, requester]() {
         const AtWork at_work;
+        // A folder of our own: by one name in /tmp, another user's file could be in its way.
+        char folder[] = "/tmp/freebsdx-remote-XXXXXX";
+        if (!::mkdtemp(folder)) { BroadcastInstallProgress(id, 0, 2, "Failed to create temp dir"); return; }
+        const std::string tmp = std::string(folder) + "/" + id + ".xpkg";
+        struct Gone { std::string folder; ~Gone() { fsn::removeAll(folder); } } const gone{folder};
         try {
-            BroadcastInstallProgress(id, 10, 0, "Downloading...");
+            BroadcastInstallProgress(id, 10, 0, "Downloading the app…");
             if (!FetchBroker::fetchToFile(url, tmp, std::chrono::seconds(600)) || !fs::exists(tmp)) {
-                BroadcastInstallProgress(id, 0, 2, "Download failed");
+                BroadcastInstallProgress(id, 0, 2, "It couldn't be downloaded. Is this computer online?");
                 return;
             }
-            BroadcastInstallProgress(id, 50, 0, "Installing...");
+            // Who made it, if it says so. (Never fetched: with "signed ones only" set, none could be installed.)
+            (void)FetchBroker::fetchToFile(url + ".minisig", tmp + ".minisig", std::chrono::seconds(30));
+            BroadcastInstallProgress(id, 50, 0, "Installing the app…");
             shared::AppInstallRequest ireq{};
             std::strncpy(ireq.path_, tmp.c_str(), sizeof(ireq.path_)-1);
             shared::XBusMessage fake_msg{};
@@ -708,7 +717,6 @@ void AppManagerService::installRemote(
             fake_msg.opcode_ = static_cast<uint32_t>(shared::AppManagerOpcode::Install);
             std::memcpy(fake_msg.payload_, &ireq, sizeof(ireq));
             AppManagerService::ProcessMessage(requester, fake_msg);
-            fs::remove(tmp);
         } catch (...) {
             BroadcastInstallProgress(id, 0, 2, "Internal error");
         }

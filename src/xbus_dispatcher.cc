@@ -1331,6 +1331,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::ListAll))
             files_worker.post([m = *msg, client] { AppManagerService::ProcessMessage(client, m); });
+        // (Checked, unpacked and copied: minutes, for a big one, and the whole desktop stood still.)
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::Install))
+            aside([m = *msg, client] { AppManagerService::ProcessMessage(client, m); });
         else {
             AppManagerService::ProcessMessage(client, *msg);
         }
