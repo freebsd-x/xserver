@@ -229,7 +229,11 @@ std::string CameraService::timestampedPath(const std::string& dir,
     std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", std::localtime(&t));
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    return dir + "/" + prefix + "_" + ts + "." + ext;
+    // (Two within a second: ffmpeg doesn't write over a file, and the second photo failed.)
+    const std::string base = dir + "/" + prefix + "_" + ts;
+    std::string out = base + "." + ext;
+    for (int n = 2; n < 100 && std::filesystem::exists(out, ec); ++n) out = base + "_" + std::to_string(n) + "." + ext;
+    return out;
 }
 
 shared::CameraState CameraService::openDevice(const shared::CameraOpenRequest& req) noexcept {
