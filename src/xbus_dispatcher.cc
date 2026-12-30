@@ -1643,7 +1643,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         using O = shared::FileChooserOpcode;
         const auto op = static_cast<O>(msg->opcode_);
         if (op == O::OpenFile || op == O::OpenFiles || op == O::SaveFile ||
-            op == O::OpenFd || op == O::SaveFd) {
+            op == O::OpenFd || op == O::SaveFd || op == O::OpenFds) {
             shared::FileChooserRequest req{};
             std::memcpy(&req, msg->payload_, sizeof(req));
             FileChooserService::requestOpen(msg->opcode_, msg->transaction_id_, req, client);
@@ -1656,6 +1656,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             // client's 300B framing and never reach the Call callback.
             shared::XBusMessage ack = *msg;
             (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&ack), sizeof(ack)});
+        } else if (op == O::NextFd) {
+            shared::FileChooserResponse asked{};
+            std::memcpy(&asked, msg->payload_, sizeof(asked));
+            FileChooserService::handOver(asked.request_id_, msg->transaction_id_, client);
         }
         return {true, std::nullopt};
     }

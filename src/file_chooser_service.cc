@@ -19,6 +19,7 @@ bool SendToShell(const shared::XBusMessage&);   // xbus_dispatcher.cc
 std::mutex                              FileChooserService::mutex_;
 std::vector<FileChooserService::PendingRequest> FileChooserService::pending_;
 uint32_t                                FileChooserService::next_id_{1};
+std::vector<FileChooserService::Picked> FileChooserService::picked_;
 
 void FileChooserService::init() noexcept {
     LOG_INFO("FileChooserService: ready (com.freebsdx.FileChooser)");
@@ -59,9 +60,10 @@ void FileChooserService::requestOpen(
 {
     using O = shared::FileChooserOpcode;
 
-    bool multi    = (opcode == static_cast<uint32_t>(O::OpenFiles));
+    bool multi    = (opcode == static_cast<uint32_t>(O::OpenFiles) || opcode == static_cast<uint32_t>(O::OpenFds));
     bool save     = (opcode == static_cast<uint32_t>(O::SaveFile) || opcode == static_cast<uint32_t>(O::SaveFd));
-    bool wants_fd = (opcode == static_cast<uint32_t>(O::OpenFd)   || opcode == static_cast<uint32_t>(O::SaveFd));
+    bool wants_fd = (opcode == static_cast<uint32_t>(O::OpenFd)   || opcode == static_cast<uint32_t>(O::SaveFd) ||
+                     opcode == static_cast<uint32_t>(O::OpenFds));
 
     uint32_t id;
     {
@@ -169,6 +171,11 @@ void FileChooserService::handleRespond(
         auto it = std::find_if(pending_.begin(), pending_.end(),
                                [&](const PendingRequest& p){ return p.id == resp.request_id_; });
         if (it == pending_.end()) return;   // already answered, or never asked
+        if (it->multi_select && it->wants_fd && !resp.cancelled_) {   // one of several: until they're all here
+            const uint32_t all = std::clamp(resp.count_, 1u, shared::kMaxPicked);
+            it->several.emplace_back(resp.path_, strnlen(resp.path_, sizeof(resp.path_)));
+            if (it->several.size() < all) return;
+        }
         req = *it;
         pending_.erase(it);
     }
@@ -186,6 +193,15 @@ void FileChooserService::handleRespond(
     if (resp.cancelled_) {
         LOG_INFO("FileChooserService: request {} cancelled", resp.request_id_);
         sendResponse(*client, req.wants_fd ? req.tid : 0, out);
+        return;
+    }
+    if (!req.several.empty()) {
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            std::erase_if(picked_, [](const Picked& p) { return p.requester.expired(); });
+            picked_.push_back({resp.request_id_, req.requester, std::move(req.several)});
+        }
+        handOver(resp.request_id_, req.tid, client);
         return;
     }
     if (!req.wants_fd) {
@@ -206,6 +222,34 @@ void FileChooserService::handleRespond(
     out.count_ = 1;
     sendResponse(*client, req.tid, out, fd.get());   // the kernel dups it for the app
     LOG_INFO("FileChooserService: request {} resolved with a descriptor", resp.request_id_);
+}
+
+void FileChooserService::handOver(uint32_t id, uint32_t tid, const std::shared_ptr<IpcSocket>& client) noexcept {
+    if (!client) return;
+    shared::FileChooserResponse out{};
+    out.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Response);
+    out.request_id_ = id;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        const auto it = std::find_if(picked_.begin(), picked_.end(), [&](const Picked& p) { return p.id == id && p.requester.lock() == client; });
+        if (it != picked_.end()) {
+            out.count_ = static_cast<uint32_t>(it->paths.size());   // (with this one)
+            path = std::move(it->paths.front());
+            it->paths.erase(it->paths.begin());
+            if (it->paths.empty()) picked_.erase(it);
+        }
+    }
+    if (path.empty()) {
+        sendResponse(*client, tid, out);
+        return;
+    }
+    // (One that can't be opened says why in path_, with no descriptor; the others still come.)
+    std::string error;
+    const UniqueFd fd = openPicked(path.c_str(), false, error);
+    if (!fd) LOG_WARN("FileChooserService: request {}: {}", id, error);
+    std::strncpy(out.path_, fd ? path.c_str() : error.c_str(), sizeof(out.path_) - 1);
+    sendResponse(*client, tid, out, fd ? fd.get() : -1);
 }
 
 } // namespace fbx::xserver

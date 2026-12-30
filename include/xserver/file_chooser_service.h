@@ -47,6 +47,10 @@ public:
     // apps are refused before this) — answers the requester.
     static void handleRespond(const shared::FileChooserResponse& resp) noexcept;
 
+    // NextFd: the next of the files picked for `client`'s OpenFds. Anyone else's ask, or
+    // one too many, is answered with count_ 0.
+    static void handOver(uint32_t id, uint32_t tid, const std::shared_ptr<IpcSocket>& client) noexcept;
+
 private:
     // The shell asked for the compositor's own sake; `done` once answered. False: no shell.
     static bool askShell(const std::string& title, const std::string& start, bool folder, std::shared_ptr<IpcSocket> client,
@@ -60,7 +64,15 @@ private:
         uint32_t                 tid;        // ...to this Call
         std::function<void(bool, const std::string&)> done{};   // askForFolder's
         shared::FileChooserRequest shown{};                     // what the shell was told
+        std::vector<std::string> several{};                     // OpenFds: picked so far
     };
+    // Picked, and not all handed over yet.
+    struct Picked {
+        uint32_t                 id;
+        std::weak_ptr<IpcSocket> requester;
+        std::vector<std::string> paths;   // (the next first)
+    };
+    static std::vector<Picked> picked_;
     static void keep(uint32_t id, const shared::FileChooserRequest& req) noexcept;
 
     static std::mutex                    mutex_;
