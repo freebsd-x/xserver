@@ -199,6 +199,19 @@ void closeApp(const std::string& id) {
 
 }  // namespace
 
+static constexpr std::string_view kGone = ".removing-";
+
+// An app's folder is out of the way at once; what's in it, thousands of files it may be, is
+// deleted aside, not while the desktop waits.
+static void discard(const fs::path& bundle) {
+    std::string away = (bundle.parent_path() / (std::string(kGone) + "XXXXXX")).string();
+    if (!::mkdtemp(away.data())) return (void)fs::remove_all(bundle);
+    std::error_code ec;
+    fs::rename(bundle, fs::path(away) / bundle.filename(), ec);
+    if (ec) { fsn::removeAll(away); fs::remove_all(bundle); return; }
+    aside([away] { fsn::removeAll(away); });
+}
+
 void AppManagerService::onReset(const std::string& id, std::function<void()> reread) noexcept {
     rereads()[id].push_back(std::move(reread));
 }
@@ -236,6 +249,13 @@ int AppManagerService::wipe(const std::string& id) noexcept {
 
 void AppManagerService::setAppsDir(const std::string& dir) noexcept {
     apps_dir_ = dir;
+    aside([dir] {                                          // (what a desktop that ended just then left of one)
+        std::error_code ec;
+        std::vector<fs::path> left;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().filename().string().starts_with(kGone)) left.push_back(it->path());
+        for (const auto& p : left) fsn::removeAll(p);
+    });
 }
 
 const std::string& AppManagerService::appsDir() noexcept {
@@ -493,7 +513,7 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 const std::string name = c.app.name;
                 broadcastProgress(target_id, 50, 0, "Removing " + name + "…");
                 if (c.problem.empty()) closeApp(c.app.id);
-                fs::remove_all(at);
+                discard(at);
                 if (c.problem.empty()) {
                     MimeService::forget(c.app.id);         // (its files went on being given to it)
                     LoginItemsService::forget(c.app.id);

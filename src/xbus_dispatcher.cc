@@ -965,7 +965,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Storage") == 0) {
         // Untrusted apps may read but not write storage
         if (trusted || msg->opcode_ == 0x01 /* ReadFile */) {
-            StorageService::ProcessMessage(client, *msg);
+            aside([m = *msg, client] { StorageService::ProcessMessage(client, m); });
         } else {
             std::cerr << "[XBusDispatcher] DENIED: untrusted app attempted Storage write (opcode "
                       << msg->opcode_ << ")\n";
@@ -1717,7 +1717,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Smart") == 0) {
-        SmartService::handleMessage(*msg, client);
+        onWorker(&SmartService::handleMessage, *msg, client);   // (a drive that's asleep takes ten seconds to say how it is)
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.KernelModules") == 0) {
@@ -1758,7 +1758,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.BatteryHealth") == 0) {
-        BatteryHealthService::handleMessage(*msg, client);
+        files_worker.post([m = *msg, client] { BatteryHealthService::handleMessage(m, client); });
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Keymap") == 0) {
@@ -1783,7 +1783,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.DnsConfig") == 0) {
-        DnsConfigService::handleMessage(*msg, client);
+        network_worker.post([m = *msg, client] { DnsConfigService::handleMessage(m, client); });   // (the root service writes it)
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Firewall") == 0) {
