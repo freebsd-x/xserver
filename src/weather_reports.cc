@@ -66,12 +66,35 @@ void WeatherReports::keepFew() const {
 
 WeatherReports::Report WeatherReports::get(const std::string& wanted, int64_t now, int64_t max_age) {
     const std::string city = place(wanted), path = fileOf(city);
-    std::lock_guard lk(mu_);
-    Report kept = read(path, city);
-    if (!kept.json.empty() && kept.when <= now && now - kept.when < max_age) return kept;
+    std::unique_lock lk(mu_);
+    uint64_t waited = 0;                                  // the one of this place waited for
+    Report kept;
+    for (;;) {
+        kept = read(path, city);
+        if (!kept.json.empty() && kept.when <= now && now - kept.when < max_age) return kept;
+        const auto it = going_.find(city);
+        if (it == going_.end()) {
+            if (const auto f = failed_.find(city); waited && f != failed_.end() && f->second == waited) { kept.tried = true; return kept; }
+            if (going_.size() < kAtOnce) break;
+        } else {
+            waited = it->second;
+        }
+        done_.wait(lk);
+    }
+    const uint64_t mine = going_[city] = ++count_;
+    failed_.erase(city);
+    lk.unlock();
     // (wttr.in guesses the place itself when none is named.)
-    std::string body = fetch_ ? fetch_("https://wttr.in/" + (city == "auto" ? std::string{} : urlEncodeQuery(city)) + "?format=j1") : std::string{};
+    std::string body;
+    try {
+        if (fetch_) body = fetch_("https://wttr.in/" + (city == "auto" ? std::string{} : urlEncodeQuery(city)) + "?format=j1");
+    } catch (...) { body.clear(); }                       // (whatever happens, the next one isn't kept waiting)
+    lk.lock();
+    going_.erase(city);
+    done_.notify_all();                                   // (they look once this lock is let go)
     if (body.size() > kMostBytes || body.find("\"current_condition\"") == std::string::npos) {
+        if (failed_.size() >= 64) failed_.clear();
+        failed_[city] = mine;
         kept.tried = true;
         return kept;
     }

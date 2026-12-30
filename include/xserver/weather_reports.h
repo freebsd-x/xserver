@@ -2,8 +2,10 @@
 // wttr.in's reports, the last one of each place kept on disk (the Weather cache folder): what's
 // shown with no connection, and without asking twice within half an hour.
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -32,7 +34,15 @@ private:
     [[nodiscard]] std::string fileOf(const std::string& city) const;
     void keepFew() const;
 
-    std::mutex  mu_;               // one at a time: the second finds the first one's
+    // Each place is fetched once at a time (the second finds the first one's, or that it didn't
+    // come), and different ones beside each other: with wttr.in slow to answer, a list of places
+    // took half a minute for each.
+    static constexpr size_t kAtOnce = 4;
+    std::mutex              mu_;          // (not held while fetching)
+    std::condition_variable done_;
+    std::map<std::string, uint64_t> going_;    // a place being fetched: which one, of all
+    std::map<std::string, uint64_t> failed_;   // the last of a place's that didn't come
+    uint64_t                count_ = 0;
     std::string folder_;
     Fetch       fetch_;
 };

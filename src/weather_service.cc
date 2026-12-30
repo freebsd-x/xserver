@@ -260,7 +260,19 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         std::string city = req.city_;
         if (city.empty()) { std::lock_guard<std::mutex> lk(mutex_); city = city_; }
         static std::atomic<int> waiting{0};
-        if (waiting >= 24) return;                       // (each holds a thread)
+        if (waiting >= 24) {                             // (each holds a thread) Said, or it's waited for in vain.
+            WeatherReportReply r{};
+            r.old_ = 1;
+            const std::string of = xserver::WeatherReports::place(city);
+            std::memcpy(r.city_, of.data(), std::min(of.size(), sizeof(r.city_) - 1));
+            XBusMessage out{};
+            out.transaction_id_ = msg.transaction_id_;
+            out.opcode_ = static_cast<uint32_t>(WeatherOpcode::Report);
+            std::strncpy(out.service_name_, "com.freebsdx.Weather", sizeof(out.service_name_) - 1);
+            std::memcpy(out.payload_, &r, sizeof(r));
+            client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+            return;
+        }
         ++waiting;
         try {
             xserver::aside([client, city = xserver::WeatherReports::place(city), tid = msg.transaction_id_, fresh = req.fresh_ != 0] {
