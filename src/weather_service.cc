@@ -17,6 +17,7 @@ namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& ms
 using fbx::xserver::BroadcastXBusMessage;
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
@@ -34,7 +35,6 @@ using namespace shared;
 std::mutex                          WeatherService::mutex_;
 WeatherCondition                    WeatherService::current_{};
 std::vector<WeatherForecastDay>     WeatherService::forecast_;
-bool                                WeatherService::has_data_ = false;
 std::string                         WeatherService::city_     = "auto";
 std::string                         WeatherService::config_path_;
 
@@ -62,6 +62,17 @@ static int jsonInt(const std::string& json, const std::string& key) noexcept {
 }
 
 static std::atomic<bool> g_offline{false};
+// Another place was chosen: its weather is asked for now, not when the last one's was due.
+static uint32_t g_places = 0;                                                  // (under mutex_)
+static auto& g_chosen = *new std::condition_variable;                          // (never ends: its thread doesn't)
+
+static void broadcastWeather(const WeatherCondition& now) noexcept {
+    XBusMessage out{};
+    std::strncpy(out.service_name_, "com.freebsdx.Weather", sizeof(out.service_name_) - 1);
+    out.opcode_ = static_cast<uint32_t>(WeatherOpcode::WeatherChanged);
+    std::memcpy(out.payload_, &now, sizeof(now));
+    BroadcastXBusMessage(out);
+}
 
 // Through xfetch (fetch_policy.h allows the compositor wttr.in): no network in the
 // compositor itself.
@@ -138,16 +149,9 @@ bool WeatherService::fetchAndStore() noexcept {
         if (city_ != city) return true;   // (another place was chosen meanwhile: its own answer is on its way)
         current_  = cond;
         forecast_ = forecast;
-        has_data_ = true;
     }
 
-    // Broadcast to all connected clients
-    XBusMessage out{};
-    std::strncpy(out.service_name_, "com.freebsdx.Weather",
-                 sizeof(out.service_name_) - 1);
-    out.opcode_ = static_cast<uint32_t>(WeatherOpcode::WeatherChanged);
-    std::memcpy(out.payload_, &cond, sizeof(cond));
-    BroadcastXBusMessage(out);
+    broadcastWeather(cond);
 
     std::cout << "[WeatherService] " << area << ": "
               << cond.temp_c_ << "°C " << desc << "\n";
@@ -158,10 +162,13 @@ void WeatherService::backgroundThread() noexcept {
     // First fetch after a short delay (let the server finish init)
     sleep(5);
     for (int failed = 0;;) {
+        uint32_t place;
+        { std::lock_guard<std::mutex> lk(mutex_); place = g_places; }
         bool ok = false;
         try { ok = fetchAndStore(); } catch (...) { std::cerr << "[WeatherService] the fetch threw, will retry\n"; }
         failed = ok ? 0 : failed + 1;
-        sleep(static_cast<unsigned>(g_offline ? 30 * 60 : xserver::wttr::secondsToNext(failed)));
+        std::unique_lock<std::mutex> lk(mutex_);
+        if (g_chosen.wait_for(lk, std::chrono::seconds(g_offline ? 30 * 60 : xserver::wttr::secondsToNext(failed)), [&] { return g_places != place; })) failed = 0;
     }
 }
 
@@ -186,12 +193,21 @@ void WeatherService::init() noexcept {
     xserver::aside([]() { WeatherService::backgroundThread(); });
 }
 
-void WeatherService::forget() noexcept {
-    std::lock_guard lk(mutex_);
-    city_ = "auto";
-    has_data_ = false;
-    current_ = {};
-    forecast_.clear();
+void WeatherService::forget() noexcept { choose("auto"); }
+
+void WeatherService::choose(const std::string& city) noexcept {
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        const bool same = city_ == city;
+        city_ = city;
+        ++g_places;
+        g_chosen.notify_all();
+        if (same) return;
+        // (With no connection, the last place's weather stayed, as if it were this one's.)
+        current_ = {};
+        forecast_.clear();
+    }
+    broadcastWeather({});
 }
 
 void WeatherService::handleMessage(const XBusMessage& msg,
@@ -275,13 +291,8 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         new_city = xserver::WeatherReports::place(new_city);
         if (new_city.empty()) return;
 
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            city_ = new_city;
-        }
-
-        // Persist
         xserver::safestore::write(config_path_, new_city + "\n");
+        choose(new_city);
 
         // Acknowledge
         WeatherStatusResponse resp{};
@@ -294,9 +305,6 @@ void WeatherService::handleMessage(const XBusMessage& msg,
         out.opcode_ = static_cast<uint32_t>(WeatherOpcode::SetLocation);
         std::memcpy(out.payload_, &resp, sizeof(resp));
         client->sendMessage({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
-
-        // Re-fetch in background
-        xserver::aside([]() { try { WeatherService::fetchAndStore(); } catch (...) {} });
         return;
     }
 }

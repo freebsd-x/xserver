@@ -25,11 +25,11 @@ public:
 private:
     static bool          fetchAndStore() noexcept;
     static void          backgroundThread() noexcept;
+    static void          choose(const std::string& city) noexcept;
 
     static std::mutex                         mutex_;
     static shared::WeatherCondition           current_;
     static std::vector<shared::WeatherForecastDay> forecast_; // 3 entries
-    static bool                               has_data_;
     static std::string                        city_;
     static std::string                        config_path_;
 };
