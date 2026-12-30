@@ -145,6 +145,7 @@ void writeCache(const std::string& url, const std::string& body) {
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f.write(body.data(), static_cast<std::streamsize>(body.size()));
+        f.close();                                       // (only now is it known: a full disk kept half a tile for a week)
         if (!f) { std::error_code ec; fs::remove(tmp, ec); return; }
     }
     std::error_code ec;
