@@ -225,7 +225,8 @@ void ImeService::commitPending() noexcept {
         std::string s = hangul_.flush();
         if (!s.empty()) { sendCommit(s); sendPreedit(""); }
     } else if (!composition_.empty()) {
-        sendCommit(composition_);
+        // (An "n" with nothing after it is ん; other letters that made no kana stay letters.)
+        sendCommit(composition_ == "n" ? encodeUtf8(0x3093) : composition_);
         clearComposition();
     }
 }
@@ -360,6 +361,8 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
     if (msg.value_b_ == 0) return false; // key release
 
     uint32_t key = static_cast<uint32_t>(msg.value_a_);
+    // Shift alone, or Caps Lock, is only on the way to a letter: 있 is ㅇ, ㅣ, Shift, ㅆ.
+    if (key == 42 || key == 54 || key == 58) return false;
     const bool again = msg.value_b_ == 2;   // held down: it does what it does once
 
     // Ctrl+Space (Ctrl alone held): toggle, as 한/영 does (below). The only Ctrl key
@@ -390,7 +393,6 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
         case hanja::List::Key::Moved:  showChoices();  return true;
         case hanja::List::Key::Closed: closeChoices(); return true;
         case hanja::List::Key::Ignored:
-            if (key == 42 || key == 54) return false;   // Shift alone
             closeChoices();
         }
     } else if (hanja_key && active_client_) {
@@ -428,32 +430,23 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
         return false;
     }
 
-    // ── Enter: commit raw romaji as ASCII, then pass Enter through ────────────
+    // ── Enter: commit what was typed, then pass Enter through ─────────────────
     if (key == 28) {
-        if (!composition_.empty()) {
-            sendCommit(composition_);
-            clearComposition();
-        }
+        commitPending();
         return false; // let Enter through for newline / form submission
     }
 
     // ── Only intercept printable ASCII a-z (and x for small kana) ────────────
     if (msg.char_value_ == 0) {
         // Non-printable (arrows, F-keys, etc.) — commit pending if any, pass through
-        if (!composition_.empty()) {
-            sendCommit(composition_); // commit raw
-            clearComposition();
-        }
+        commitPending();
         return false;
     }
 
     char ch = static_cast<char>(msg.char_value_);
     if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) {
         // Digit, punctuation, space etc. — commit pending and pass through
-        if (!composition_.empty()) {
-            sendCommit(composition_); // raw romaji
-            clearComposition();
-        }
+        commitPending();
         return false;
     }
 

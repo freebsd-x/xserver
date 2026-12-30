@@ -3244,6 +3244,36 @@ TEST_F(ServiceRoundtrip, CtrlSpaceTogglesTheLanguage) {
     EXPECT_EQ(ImeService::currentLocale(), 0u);
 }
 
+// Shift's own press comes before the letter's, and doesn't end the syllable: 있, not 이ㅆ.
+TEST_F(ServiceRoundtrip, ShiftOnItsOwnDoesNotEndTheSyllable) {
+    auto p = makePipe();
+    activate(p.svc, 3);
+    for (const uint32_t shift : {42u, 54u}) {
+        EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(32, 'd')));
+        EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(38, 'l')));
+        EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(shift, 0, 1u)));     // (the app's too)
+        EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(20, 'T', 1u)));
+        EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ')));
+        EXPECT_EQ(drainCommits(p.peer), "있");
+    }
+    ImeService::ProcessMessage(p.svc, makeReq("com.freebsdx.IME", static_cast<uint32_t>(IMEOpcode::Deactivate), 0, nullptr, 0));   // (the next test starts in Latin)
+}
+
+// Japanese: an "n" that ends a word is ん, whatever comes after it.
+TEST_F(ServiceRoundtrip, AnNAtTheEndIsKana) {
+    auto p = makePipe();
+    activate(p.svc, 1);
+    for (const InputMessage& after : {key(57, ' '), key(28, 0), key(52, '.'), key(105, 0)}) {
+        for (char c : std::string("hon")) EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, c)));
+        EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, after));
+        EXPECT_EQ(drainCommits(p.peer), "ほん");
+    }
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, 'k')));               // no kana: as typed
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ')));
+    EXPECT_EQ(drainCommits(p.peer), "k");
+    ImeService::ProcessMessage(p.svc, makeReq("com.freebsdx.IME", static_cast<uint32_t>(IMEOpcode::Deactivate), 0, nullptr, 0));   // (the next test starts in Latin)
+}
+
 // With Caps Lock on a letter is what it is without: Shift alone doubles it.
 TEST_F(ServiceRoundtrip, CapsLockDoesNotDoubleKoreanLetters) {
     auto p = makePipe();
