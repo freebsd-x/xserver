@@ -145,6 +145,7 @@ struct KnownNet {
     std::string ssid;
     bool        current  = false;
     bool        disabled = false;   // not joined on its own
+    bool        refused  = false;   // tried, and let be for a while: the password is wrong, mostly
 };
 inline std::vector<KnownNet> parseListNetworks(std::string_view text) {
     std::vector<KnownNet> out;
@@ -165,6 +166,7 @@ inline std::vector<KnownNet> parseListNetworks(std::string_view text) {
         n.ssid     = unescape(line.substr(t1 + 1, t2 - t1 - 1));
         n.current  = flags.find("[CURRENT]") != std::string_view::npos;
         n.disabled = flags.find("[DISABLED]") != std::string_view::npos;
+        n.refused  = flags.find("[TEMP-DISABLED]") != std::string_view::npos;
         if (!n.ssid.empty()) out.push_back(std::move(n));
     }
     return out;

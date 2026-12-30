@@ -110,8 +110,12 @@ TEST(WifiSaved, TheSupplicantsList) {
                                "0\tHome\tany\t[CURRENT]\n"
                                "1\t\\xec\\xa7\\x91\tany\t[DISABLED]\n"
                                "2\tA \\\"b\\\" \\\\\tany\t\n"
+                               "4\tWrong\tany\t[TEMP-DISABLED]\n"
                                "junk\n3\n");
-    ASSERT_EQ(n.size(), 3u);
+    ASSERT_EQ(n.size(), 4u);
+    EXPECT_TRUE(n[3].refused);
+    EXPECT_FALSE(n[3].disabled);        // (joined on its own again, later)
+    EXPECT_FALSE(n[0].refused || n[1].refused || n[2].refused);
     EXPECT_EQ(n[0].ssid, "Home");
     EXPECT_TRUE(n[0].current);
     EXPECT_FALSE(n[0].disabled);

@@ -138,6 +138,19 @@ static std::string runCmd(std::vector<std::string> args) noexcept {
     return g_asyncShell.get(std::move(args), 4, std::chrono::seconds(5));
 }
 
+// Asked to join network `id`: true once it's connected; false when it was refused, or hasn't
+// been in 20 seconds (a scan and an answer from far away take longer than a moment).
+static bool waitJoined(const std::string& wlan, const std::string& id) {
+    for (int i = 0; i < 80; ++i) {
+        if (wifi::joined(wpa::request(wlan, "STATUS"), id)) return true;
+        // (Not at first: a saved one may still be marked from an earlier try.)
+        const auto all = i < 16 ? std::vector<wifi::KnownNet>{} : wifi::parseListNetworks(wpa::request(wlan, "LIST_NETWORKS"));
+        if (std::ranges::any_of(all, [&](const wifi::KnownNet& k) { return k.id == id && k.refused; })) return false;
+        ::usleep(250 * 1000);
+    }
+    return false;
+}
+
 static bool isJoined(const std::string& wlan) noexcept {
     return wpa::request(wlan, "STATUS").find("wpa_state=COMPLETED") != std::string::npos;
 }
@@ -334,17 +347,19 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         }
     }
 
-    // Give wpa_supplicant a moment then acquire IP
-    ::sleep(3);
-    (void)spawnArgvRun({"dhclient", wlan}, 30);
+    const bool joined = waitJoined(wlan, id);
+    if (joined && !HeadlessService::isHeadless()) (void)spawnArgvRun({"dhclient", wlan}, 30);   // its address
+    // One that couldn't be joined isn't kept: it was in the list of saved networks, and
+    // joining it again without typing the password used the wrong one.
+    if (!joined && !known) (void)wpa::request(wlan, "REMOVE_NETWORK " + id);
     for (const auto& o : others) (void)wpa::request(wlan, "SET_NETWORK " + o + " disabled 0");
+    if (!joined && !known && !others.empty()) (void)wpa::request(wlan, "REASSOCIATE");   // back to one of those
 
-
-    if (by_hand) (void)wpa::request(wlan, "SET_NETWORK " + id + " disabled 1");   // (it stays connected)
+    if (by_hand && (joined || known)) (void)wpa::request(wlan, "SET_NETWORK " + id + " disabled 1");   // (it stays connected)
 
     // Joined: kept in the system's own list, so it's joined again after a restart.
     // Not before, or a mistyped password would be kept too.
-    if (!wifi::joined(wpa::request(wlan, "STATUS"), id)) {
+    if (!joined) {
         svc::tellUser("Wi-Fi", {"Couldn't join {0}", ssid},
                       pass.empty() ? "It may be out of reach, or need a password." : "Check the password, or move closer.");
     } else if (!known && !HeadlessService::isHeadless()) {
@@ -366,7 +381,7 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
         BroadcastXBusMessage(saved);
     }
 
-    ConfigService::set("net.last_ssid", ssid);
+    if (joined) ConfigService::set("net.last_ssid", ssid);
 
     tellChanged();
 }
