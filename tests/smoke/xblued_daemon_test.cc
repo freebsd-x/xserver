@@ -268,6 +268,9 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     about(kIt, hci::ev::ConnectionComplete, {0, 0x2B, 0x00}, {0x01, 0x00});
     CHECK(nextCommand() == hci::op::AuthenticationRequested);
     status(hci::op::AuthenticationRequested);
+    about(kIt, hci::ev::UserPasskeyNotification, {}, {0x40, 0xE2, 0x01, 0x00});
+    const auto code = waitPush(*c, Reply::PairingCode);
+    CHECK(code && code->payload.size() == sizeof(CodeInfo) && std::strcmp(reinterpret_cast<const char*>(code->payload.data()) + 6, "123456") == 0);
     about(kIt, hci::ev::LinkKeyNotification, {}, std::vector<uint8_t>(17, 4));
     emit(event(hci::ev::AuthenticationComplete, {0, 0x2B, 0x00}));
     CHECK(nextCommand() == hci::op::SetConnectionEncryption);
