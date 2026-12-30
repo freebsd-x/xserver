@@ -342,6 +342,7 @@ void renderTick(CompositorContext& c) {
     }
     RebuildAndBroadcastWindowList(&window_stack);   // (if anything about them changed)
     tellWhoIsSeen(g_seat_active && !LockService::isLocked() && IdleService::phase() != idle::Phase::Off);
+    tellWhoIsInFront(g_seat_active && !LockService::isLocked() && IdleService::phase() != idle::Phase::Off);
     tellFullScreens(IdleService::phase() == idle::Phase::Off);
     if (!g_seat_active) return;   // seat handed to another VT — don't touch the GPU
     if (comp->frameBusy()) return;   // the last one's still being drawn

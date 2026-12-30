@@ -126,6 +126,9 @@ void tellSeen(uint32_t surface_id, bool seen) noexcept;
 // Each tick: those for whom that changed. `anyone`: false with the session switched away
 // from, the screen locked or dark.
 void tellWhoIsSeen(bool anyone) noexcept;
+// The window the person is at is told so, and the one that was that it isn't any more
+// (RenderMessageStatus::InFront). `anyone`: somebody can be at one at all.
+void tellWhoIsInFront(bool anyone) noexcept;
 // The sign-in and lock screens aren't windows: they're told when the display has been dark for two
 // seconds, and at once when it's lit again. (Two seconds: the first picture is drawn first, on a
 // laptop started with its lid shut too.)

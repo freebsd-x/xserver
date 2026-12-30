@@ -480,6 +480,38 @@ void tellWhoIsSeen(bool anyone) noexcept {
     }
 }
 
+void tellWhoIsInFront(bool anyone) noexcept {
+    static std::unordered_map<uint32_t, bool> told;        // (not in it: not in front, as all are at first)
+    std::erase_if(told, [](const auto& t) { return !g_surface_clients.contains(t.first); });
+    // The window the keyboard is in: itself, or the one a part of it belongs to.
+    uint32_t at = anyone ? focused_surface : 0;
+    const auto& all = window_stack.getWindows();
+    for (int deep = 0; deep < 8 && at; ++deep) {
+        const auto w = std::ranges::find(all, at, &Window::surface_id_);
+        if (w == all.end() || !w->is_subsurface_ || !w->parent_id_) break;
+        at = w->parent_id_;
+    }
+    const auto owner = g_surface_clients.find(at);
+    const auto whose = at && owner != g_surface_clients.end() ? owner->second : nullptr;
+    const auto seen = window_stack.seenWindows();
+    const bool a_window = std::ranges::any_of(seen, [&](const auto& s) { return s.first == at; });
+    for (const auto& [id, shown] : seen) {
+        const auto client = g_surface_clients.find(id);
+        if (client == g_surface_clients.end() || !client->second) continue;
+        // (A menu or a question of a program's own has the keyboard: the program's windows are still where the person is.)
+        const bool front = whose && shown && (a_window ? id == at : client->second == whose);
+        const auto was = told.find(id);
+        if ((was != told.end() && was->second) == front) continue;
+        RenderMessage m{};
+        m.surface_id_ = id;
+        m.status_ = RenderMessageStatus::InFront;
+        m.width_ = front ? 1u : 0u;
+        (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
+        told[id] = front;
+        std::cerr << "[WM] Surface " << id << (front ? " is in front" : " is no longer in front") << " (keyboard at " << focused_surface << ")\n";
+    }
+}
+
 void tellFullScreens(bool dark) noexcept {
     using Clock = std::chrono::steady_clock;
     struct Told {
