@@ -1004,7 +1004,9 @@ bool RemoteDesktopService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(&on, msg.payload_, sizeof(on));
         const bool was = encryptedOnly().exchange(on != 0);
         const uint32_t kept[1] = {on != 0 ? 1u : 0u};
-        try { toggle::saveInts("remote-desktop-encrypted", kept, 1); } catch (...) {}
+        bool stays = false;
+        try { stays = toggle::saveInts("remote-desktop-encrypted", kept, 1); } catch (...) {}
+        if (!stays) svc::tellUser("Remote Desktop", "Remote desktop", "The change couldn't be saved. Is the disk full?");
         std::cout << "[RemoteDesktop] Encryption " << (on ? "required" : "not required") << "\n";
         // Turned on: those connected now may not be encrypted, so all are put out and
         // come again (as when it's turned off and on).

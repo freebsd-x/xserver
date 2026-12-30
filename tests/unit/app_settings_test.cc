@@ -1,11 +1,15 @@
 // What apps remember: the store (app_settings.h) and where windows open (window_place.h).
 #include "xserver/app_settings.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/toggle_store.h"
 #include "xserver/window_place.h"
 #include <gtest/gtest.h>
+#include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -181,4 +185,40 @@ TEST(WindowPlace, BesideOneAlreadyThere) {
     }
     const place::Place full{0, 28, 1280, 692};                // nowhere to go
     EXPECT_EQ(full, place::beside(full, {full}, s));
+}
+
+// (Written in place, a full disk left it empty: read as off at the next start. Here no file
+// may grow, which fails a write the same way.)
+TEST(ToggleStore, AFullDiskLeavesWhatWasKept) {
+    Dir d;
+    const char* was = std::getenv("HOME");
+    const std::string home = was ? was : "";
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const std::string data = xdg ? xdg : "";
+    ::setenv("HOME", d.path.c_str(), 1);
+    ::unsetenv("XDG_DATA_HOME");
+    const uint32_t on[2] = {1, 7}, off[2] = {0, 0};
+    EXPECT_TRUE(toggle::saveInts("test-toggle", on, 2));
+
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    rlimit before{};
+    ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &before), 0);
+    rlimit none = before;
+    none.rlim_cur = 0;
+    ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &none), 0);
+    const bool said = toggle::saveInts("test-toggle", off, 2);
+    ::setrlimit(RLIMIT_FSIZE, &before);
+    std::signal(SIGXFSZ, handler);
+
+    EXPECT_FALSE(said);
+    uint32_t now[2] = {5, 5};
+    toggle::loadInts("test-toggle", now, 2);
+    EXPECT_EQ(now[0], 1u);
+    EXPECT_EQ(now[1], 7u);
+    EXPECT_TRUE(toggle::saveInts("test-toggle", off, 2));
+    toggle::loadInts("test-toggle", now, 2);
+    EXPECT_EQ(now[0], 0u);
+
+    if (was) ::setenv("HOME", home.c_str(), 1); else ::unsetenv("HOME");
+    if (xdg) ::setenv("XDG_DATA_HOME", data.c_str(), 1);
 }
