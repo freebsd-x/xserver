@@ -14,6 +14,10 @@
 
 namespace fs = std::filesystem;
 
+#include <optional>
+#include <set>
+#include <utility>
+
 namespace fbx::xserver {
 namespace {
 
@@ -82,6 +86,15 @@ std::vector<Rec> scan() {
     return out;
 }
 
+shared::CrashReport said(const Rec& r) {
+    shared::CrashReport e{};
+    std::strncpy(e.app_,    r.app.c_str(),    sizeof(e.app_) - 1);
+    std::strncpy(e.signal_, r.signal.c_str(), sizeof(e.signal_) - 1);
+    e.timestamp_ = r.ts;
+    e.report_id_ = r.id;
+    return e;
+}
+
 void sendPage(IpcSocket* client, uint32_t tid, uint32_t page) noexcept {
     const auto recs = scan();
     shared::CrashReportPage pg{};
@@ -91,12 +104,7 @@ void sendPage(IpcSocket* client, uint32_t tid, uint32_t page) noexcept {
     const uint32_t start = page * 3;
     uint32_t n = 0;
     for (uint32_t i = start; i < recs.size() && n < 3; ++i, ++n) {
-        const Rec& r = recs[i];
-        shared::CrashReport& e = pg.entries_[n];
-        std::strncpy(e.app_,    r.app.c_str(),    sizeof(e.app_) - 1);
-        std::strncpy(e.signal_, r.signal.c_str(), sizeof(e.signal_) - 1);
-        e.timestamp_ = r.ts;
-        e.report_id_ = r.id;
+        pg.entries_[n] = said(recs[i]);
     }
     pg.count_    = n;
     pg.has_more_ = (start + n < recs.size()) ? 1u : 0u;
@@ -129,6 +137,19 @@ void clearAll() noexcept {
 }
 
 }  // namespace
+
+std::optional<shared::CrashReport> CrashReporterService::news() noexcept try {
+    static std::optional<std::set<uint32_t>> seen;
+    std::set<uint32_t> now;                              // (by their names alone: no file is read but for news)
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(spoolDir(), ec))
+        if (e.path().extension() == ".crash") now.insert(idOf(e.path().filename().string()));
+    const auto before = std::exchange(seen, now);
+    if (!before || std::ranges::includes(*before, now)) return std::nullopt;
+    for (const Rec& r : scan())                          // (the newest first)
+        if (!before->contains(r.id)) return said(r);
+    return std::nullopt;
+} catch (...) { return std::nullopt; }
 
 void CrashReporterService::handleMessage(const shared::XBusMessage& msg,
                                          std::shared_ptr<IpcSocket> client) noexcept {

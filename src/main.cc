@@ -15,6 +15,7 @@
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
+#include "xserver/crash_reporter_service.h"
 #include "xserver/drm_device.h"
 #include "xserver/event_loop.h"
 #include "xserver/shell_keeper.h"
@@ -1133,6 +1134,7 @@ int main(int argc, char** argv) {
     });
     // Saved shortcut on/off switches (com.freebsdx.KeyboardShortcuts).
     KeyboardShortcutsService::init();
+    (void)CrashReporterService::news();   // (those from before aren't news)
     // App time limits notify through the normal notification path.
     AppTimeLimitService::init([](const std::string& title, const std::string& message) {
         shared::NotificationPayload n{};
@@ -2037,13 +2039,22 @@ int main(int argc, char** argv) {
             if (client != g_surface_clients.end()) (void)client->second->sendSurely({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
         }
     };
-    const auto drop_pad = [&pads, &to_player, lp = loop.get()](int fd) {
+    const auto pads_changed = [] {                   // Settings asks for the list again
+        shared::XBusMessage b{};
+        std::strncpy(b.service_name_, "com.freebsdx.GameController", sizeof(b.service_name_) - 1);
+        b.opcode_ = static_cast<uint32_t>(shared::GameControllerOpcode::ControllerChanged);
+        BroadcastXBusMessage(b);
+    };
+    const auto drop_pad = [&pads, &to_player, &pads_changed, lp = loop.get()](int fd) {
         lp->removeFd(fd);
         to_player(pads->drop(fd));
+        pads_changed();
     };
-    const auto look_for_pads = [&pads, &to_player, &drop_pad, lp = loop.get()] {
+    const auto look_for_pads = [&pads, &to_player, &drop_pad, &pads_changed, lp = loop.get()] {
         if (!pads || !g_seat_active) return;
-        for (const int fd : pads->look())
+        const auto fresh = pads->look();
+        if (!fresh.empty()) pads_changed();
+        for (const int fd : fresh)
             (void)lp->addFd(fd, [&pads, &to_player, &drop_pad, fd] {
                 const auto got = pads->read(fd);
                 to_player(got.messages);

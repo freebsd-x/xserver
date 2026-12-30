@@ -6,6 +6,8 @@
 // client's Call callback matches), paging over the CrashReportPage, and that
 // DeleteReport/ClearAll remove spool files.
 
+#include "shared/app_data.h"
+#include <utility>
 #include "xserver/crash_reporter_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/unique_fd.h"
@@ -113,6 +115,28 @@ TEST_F(CrashReporterTest, ListsCrashesWithMetadata) {
     EXPECT_NE(apps.find("firefox"), std::string::npos);
     EXPECT_NE(apps.find("mailer"),  std::string::npos);
     EXPECT_NE(pg.entries_[0].report_id_, 0u);
+}
+
+TEST_F(CrashReporterTest, OnlyANewReportIsNews) {
+    writeCrash("old", 1, "SIGSEGV");
+    (void)CrashReporterService::news();
+    EXPECT_FALSE(CrashReporterService::news());
+    const fs::path first = std::exchange(dir_, fbx::shared::appdata::desktop("crashes"));   // (it was moved there)
+    writeCrash("mailer", 200, "SIGABRT");
+    const auto one = CrashReporterService::news();
+    ASSERT_TRUE(one);
+    EXPECT_STREQ(one->app_, "mailer");
+    EXPECT_STREQ(one->signal_, "SIGABRT");
+    EXPECT_NE(one->report_id_, 0u);
+    EXPECT_FALSE(CrashReporterService::news());
+    fs::remove(dir_ / "mailer-200.crash");            // (one deleted isn't)
+    EXPECT_FALSE(CrashReporterService::news());
+    fs::remove_all(dir_);
+    EXPECT_FALSE(CrashReporterService::news());
+    fs::create_directories(dir_);
+    writeCrash("notes", 3, "SIGBUS");
+    EXPECT_TRUE(CrashReporterService::news());
+    dir_ = first;
 }
 
 TEST_F(CrashReporterTest, PaginatesThreePerPage) {

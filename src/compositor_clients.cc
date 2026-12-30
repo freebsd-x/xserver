@@ -14,6 +14,7 @@
 #include "xserver/fetch_broker.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
+#include "xserver/crash_reporter_service.h"
 #include "xserver/drm_device.h"
 #include "xserver/event_loop.h"
 #include "xserver/seat_manager.h"
@@ -191,6 +192,13 @@ void acceptClient(CompositorContext& c) {
                 for (const uint32_t id : to_remove) windowLeft(id);
                 AccessibilityService::OnClientDisconnected(c_sock);
                 SecurityContextService::OnClientDisconnected(c_sock);
+                if (const auto crash = CrashReporterService::news()) {   // (written before it went)
+                    XBusMessage b{};
+                    std::strncpy(b.service_name_, "com.freebsdx.CrashReporter", sizeof(b.service_name_) - 1);
+                    b.opcode_ = static_cast<uint32_t>(shared::CrashOpcode::ReportAdded);
+                    std::memcpy(b.payload_, &*crash, sizeof(*crash));
+                    BroadcastXBusMessage(b);
+                }
                 if (std::ranges::find(to_remove, 999u) != to_remove.end()) {
                     // The shell: its popups are gone, and the keys go back to the window.
                     shellregion::set({});
