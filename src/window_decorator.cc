@@ -113,7 +113,9 @@ std::expected<void, DecorationError> WindowDecorator::decorate(
     // Soft, and only around the window: this pass runs after its content is drawn.
     const float win_h  = window.barAbove() + std::max(h, 0.0f);
     const float corner = window.is_maximized_ ? 0.0f : kCornerRadius;
-    drawShadow(cmd, x, by, w, win_h, corner, is_focused ? 0.42f : 0.19f);
+    // (A maximized window fills its screen: there's nothing beside it for a shadow to fall on but the taskbar,
+    // whose top rows it darkened by a shade.)
+    if (!window.is_maximized_) drawShadow(cmd, x, by, w, win_h, corner, is_focused ? 0.42f : 0.19f);
 
     if (window.own_bar_ > 0.0f) {   // the rest of the bar is in its content
         drawButtons(cmd, x, by, w, window.own_bar_, window.is_maximized_, is_focused, window.bar_light_, hovered, stretch);
