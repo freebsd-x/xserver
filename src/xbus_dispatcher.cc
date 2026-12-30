@@ -394,6 +394,7 @@ static SerialWorker& camera_worker = *new SerialWorker;   // opening a camera, a
 static SerialWorker& disk_worker      = *new SerialWorker;   // geom, gpart, zpool (ListZpools: 0.7 s)
 static SerialWorker& network_worker   = *new SerialWorker;   // wpa_cli and ifconfig (GetStatus: 90 ms)
 static SerialWorker& bluetooth_worker = *new SerialWorker;   // xblued, or hccontrol (GetState: 70 ms)
+static SerialWorker& password_worker  = *new SerialWorker;   // the lock screen's (Unlock: 280 ms)
 static SerialWorker& install_worker   = *new SerialWorker;   // xinstalld lists the disks; its answers in order
 static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings a pool in, and checks a password
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
@@ -1074,6 +1075,12 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             msg->opcode_ == static_cast<uint32_t>(shared::LockOpcode::SetTimeout);
         if (!client->isTrusted() && is_write && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Lock write\n";
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::LockOpcode::Unlock)) {
+            // The password takes its time to check (0.3 s, or as long as the root service is busy):
+            // everything stood still for it. One after another, so that each wrong one counts.
+            const std::shared_ptr<shared::XBusMessage> m(new shared::XBusMessage(*msg),
+                [](shared::XBusMessage* p) { ::explicit_bzero(p, sizeof(*p)); delete p; });
+            password_worker.post([m, client] { LockService::ProcessMessage(client, *m); });
         } else {
             LockService::ProcessMessage(client, *msg);
         }

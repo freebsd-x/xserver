@@ -37,8 +37,9 @@ pid_t                 LockService::lockscreen_pid_{-1};
 // Whose session this is: the account the compositor (and all its apps) run as. Only
 // that account's password opens its screen, whatever name the lock screen sends.
 static std::string sessionUser() {
-    const passwd* pw = ::getpwuid(::geteuid());
-    return pw && pw->pw_name ? pw->pw_name : "";
+    passwd is{}, *pw = nullptr;
+    char room[2048];                                             // (not getpwuid: it's asked on the password's thread)
+    return ::getpwuid_r(::geteuid(), &is, room, sizeof(room), &pw) == 0 && pw && pw->pw_name ? pw->pw_name : "";
 }
 
 bool LockService::pamAuthenticate(const char* user, const char* password) noexcept {
@@ -199,7 +200,9 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
         LockState st{};
         st.timeout_secs_ = timeout_seconds_.load();
-        if (ok) {
+        // (On a thread of its own: the lock screen that asked may have ended meanwhile, and another
+        // has come. The password was typed on the one before.)
+        if (ok && client == lockscreenClient()) {
             unlock();
             st.locked_ = 0;
         } else {
@@ -208,8 +211,9 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             const auto next = gate.allowed ? throttle.check(req.username_, now) : gate;
             st.retry_after_s_ = next.allowed ? 0u : next.retry_after_s;
             st.locked_out_ = next.locked_out ? 1u : 0u;
-            fbx::event::warn(next.locked_out ? "Unlock refused: wrong password, locked out for a while"
-                                             : "Unlock refused: wrong password");
+            if (ok) std::cerr << "[LockService] the lock screen that asked is gone: still locked\n";
+            else fbx::event::warn(next.locked_out ? "Unlock refused: wrong password, locked out for a while"
+                                                  : "Unlock refused: wrong password");
         }
         std::memset(response.payload_, 0, sizeof(response.payload_));
         std::memcpy(response.payload_, &st, sizeof(st));
