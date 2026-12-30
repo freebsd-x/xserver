@@ -400,6 +400,24 @@ void acceptClient(CompositorContext& c) {
                     uint32_t full_w = static_cast<uint32_t>(screen_w / sc0);
                     uint32_t full_h = static_cast<uint32_t>(screen_h / sc0);
                     uint32_t win_w, win_h;
+                    // Which step held the desktop up, if a window's opening did (1.5 s once,
+                    // 2026-12-30, the Video Player's, 13 ms of it working): said, not guessed.
+                    const auto opened = std::chrono::steady_clock::now();
+                    auto step_at = opened;
+                    const char* slowest = nullptr;
+                    long slowest_ms = 0;
+                    const auto step = [&](const char* what) {
+                        const auto t = std::chrono::steady_clock::now();
+                        if (const long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t - step_at).count(); ms > slowest_ms) { slowest_ms = ms; slowest = what; }
+                        step_at = t;
+                    };
+                    struct Said {
+                        const std::chrono::steady_clock::time_point& from; const char*& what; long& ms; uint32_t id;
+                        ~Said() {
+                            const long all = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+                            if (all > 100) std::cerr << "[xserver] window " << id << " took " << all << " ms to open, " << ms << " of it " << (what ? what : "?") << "\n";
+                        }
+                    } said{opened, slowest, slowest_ms, r->surface_id_};
                     if (is_s) {
                         std::cout << "[xserver] Shell Surface CREATED (ID: " << r->surface_id_ << ")\n";
                         if (r->surface_id_ == 999u) g_shell_is_new = true;
@@ -424,17 +442,22 @@ void acceptClient(CompositorContext& c) {
                         win_h = std::min<uint32_t>(820u,  static_cast<uint32_t>(full_h * 0.80f));
                         window_stack.addWindow(r->surface_id_, VK_NULL_HANDLE,
                                                static_cast<float>(win_w), static_cast<float>(win_h));
+                        step("adding it");
                         if (peer::startedWith(c_sock->fd(), "xweb-handoff:") && !takeHandoffBeforeWindow(c_sock.get()))
                             holdForHandoff(r->surface_id_);
+                        step("asking how it was started");
                         const bool resizes = r->stride_ == shared::kResizes;
                         if (resizes) window_stack.setResizes(r->surface_id_);
                         if (r->stride_ == shared::kAsksSizes) window_stack.setAsks(r->surface_id_);
                         // Where the app's last window was, and that size.
                         const std::string app = AppSettingsService::appOf(c_sock);
+                        step("finding which app it is");
                         std::optional<place::Place> last;
                         if (!app.empty())
                             if (const auto kept = AppSettingsService::store().get(app, AppSettingsService::kWindow)) last = place::parse(*kept);
+                        step("reading where it was last");
                         const auto size = window_stack.placeWindow(r->surface_id_, app, last, resizes);
+                        step("placing it");
                         win_w = static_cast<uint32_t>(size.width_);
                         win_h = static_cast<uint32_t>(size.height_);
                     }
@@ -457,12 +480,14 @@ void acceptClient(CompositorContext& c) {
                     if (!is_s) {
                         focused_surface = r->surface_id_;
                         RebuildAndBroadcastWindowList(&window_stack);
+                        step("telling the others of it");
                     }
                     RenderMessage a{};
                     a.surface_id_ = r->surface_id_; a.status_ = RenderMessageStatus::SurfaceReady; a.width_ = win_w; a.height_ = win_h; a.stride_ = comp->getStride(); a.buffer_index_ = shared::kResizes;
                     if (scales) { a.geom_x_ = static_cast<int32_t>(shared::kScales); a.damage_x_ = sc0; }   // "draw at this scale"
                     if (own_bar) { a.geom_w_ = static_cast<int32_t>(shared::kDrawsBar); a.geom_h_ = static_cast<int32_t>(kButtonsWidth); }
                     (void)c_sock->sendSurely({reinterpret_cast<const uint8_t*>(&a), sizeof(a)});
+                    step("answering it");
                     if (r->buffer_index_ == shared::kReleases) {   // "I send releases" (protocol.h)
                         RenderMessage hello{};
                         hello.surface_id_ = r->surface_id_;
