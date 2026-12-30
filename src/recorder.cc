@@ -127,7 +127,8 @@ UniqueFd newCapture(const char* folder, const char* name, const char* end, std::
 
 Recorder::~Recorder() {
     AudioService::getInstance().setListener(nullptr);
-    if (pid_ > 0) { ::kill(pid_, SIGKILL); (void)::waitpid(pid_, nullptr, 0); }
+    if (starting_.joinable()) starting_.join();
+    if (const pid_t pid = pid_.load(); pid > 0) { ::kill(pid, SIGKILL); (void)::waitpid(pid, nullptr, 0); }
     if (slots_) ::munmap(slots_, static_cast<size_t>(plan_.slot_bytes) * record::kSlots);
 }
 
@@ -204,17 +205,23 @@ void Recorder::start(const CaptureWhat& what, VulkanCompositor& comp, const Wind
     plan_ = {size.w, size.h, slot, rate, microphone.isValid(), now()};
     // Past the numbers they get there, so that none is written over.
     const auto high = [](const UniqueFd& fd) { return UniqueFd(fd ? ::fcntl(fd.get(), F_DUPFD_CLOEXEC, 10) : -1); };
-    const UniqueFd a = high(file), b = high(theirs), c = high(memory), d = high(microphone);
-    spawn::Options o;
-    o.stdin_fd = a.get();
-    o.stdout_fd = b.get();
-    o.third_fd = c.get();
-    o.fourth_fd = d.get();
-    const pid_t pid = spawn::start(spawn::firstExecutable({peer::ownDirectory() + "xrecord", "/usr/local/bin/xrecord"}), "xrecord",
-                                   {std::to_string(plan_.w), std::to_string(plan_.h), std::to_string(slot), std::to_string(rate), plan_.mic ? "1" : "0", std::to_string(plan_.start_us)}, o);
-    if (pid < 0) { ::munmap(slots, all); ::unlink(path.c_str()); return refuse("The program that makes videos (xrecord) is missing."); }
+    const std::string program = spawn::firstExecutable({peer::ownDirectory() + "xrecord", "/usr/local/bin/xrecord"});
+    if (program.empty()) { ::munmap(slots, all); ::unlink(path.c_str()); return refuse("The program that makes videos (xrecord) is missing."); }
+    // Started on a thread of its own: its fds are closed there once it has them, so if it
+    // can't start, the socket ends, and it's over as if it had stopped (read()).
+    if (starting_.joinable()) starting_.join();
+    pid_ = -1;
+    starting_ = std::thread([this, program, a = high(file), b = high(theirs), c = high(memory), d = high(microphone),
+                             args = std::vector<std::string>{std::to_string(plan_.w), std::to_string(plan_.h), std::to_string(slot), std::to_string(rate),
+                                                             plan_.mic ? "1" : "0", std::to_string(plan_.start_us)}] {
+        spawn::Options o;
+        o.stdin_fd = a.get();
+        o.stdout_fd = b.get();
+        o.third_fd = c.get();
+        o.fourth_fd = d.get();
+        pid_ = spawn::start(program, "xrecord", args, o);
+    });
 
-    pid_ = pid;
     what_ = what;
     slots_ = static_cast<uint8_t*>(slots);
     path_ = path;
@@ -246,7 +253,8 @@ void Recorder::end(const std::string& why) {
 void Recorder::over(bool made) {
     AudioService::getInstance().setListener(nullptr);
     { std::lock_guard lock(socket_mutex_); socket_ = UniqueFd{}; }
-    spawn::endLater(std::exchange(pid_, -1));
+    if (starting_.joinable()) starting_.join();     // (done by now, all but always)
+    spawn::endLater(pid_.exchange(-1));
     ::munmap(slots_, static_cast<size_t>(plan_.slot_bytes) * record::kSlots);
     slots_ = nullptr;
     if (!made) {

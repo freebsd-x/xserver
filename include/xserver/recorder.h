@@ -1,7 +1,8 @@
 #pragma once
 // Records the screen, a window or an area: copies what's drawn as it's drawn, and has
 // xrecord (a process of its own) make the video. All on the compositor's thread, but for
-// the sounds.
+// the sounds and xrecord's start (a spawn waits for the new program, up to 0.2 s on a busy
+// machine: the desktop stood still each time a recording began).
 
 #include "shared/protocol.h"
 #include "xserver/ipc_socket.h"
@@ -9,6 +10,7 @@
 #include "xserver/vulkan_compositor.h"
 #include "xserver/window_stack.h"
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -16,6 +18,7 @@
 #include <span>
 #include <string>
 #include <sys/types.h>
+#include <thread>
 
 namespace fbx::xserver {
 
@@ -61,7 +64,8 @@ private:
     shared::CaptureWhat what_{};
     record::Plan plan_{};
     std::string path_, why_;
-    pid_t pid_ = -1;
+    std::atomic<pid_t> pid_{-1};                // xrecord's, once it's started
+    std::thread starting_;                      // starts it; joined before pid_ is wanted
     std::mutex socket_mutex_;                   // the sounds come on their own thread
     UniqueFd socket_;
     uint8_t* slots_ = nullptr;
