@@ -197,17 +197,22 @@ bool FontManagerService::installFont(const std::string& src_path) noexcept {
 
 // ── removeFont ────────────────────────────────────────────────────────────────
 
-bool FontManagerService::removeFont(const std::string& path) noexcept {
+bool FontManagerService::removeFont(const std::string& asked) noexcept {
+    std::string path = asked;
+    std::error_code ec;
+    // (A path too long for the list came from it cut short.)
+    if (const char* home = std::getenv("HOME"); home && !fs::exists(fs::symlink_status(path, ec)))
+        path = xserver::fontfiles::wholePath(std::string(home) + "/.fonts", asked, [](const std::string& s) {
+            return shared::personal::cut(s, sizeof(shared::FontInfo::path_) - 1);
+        });
     if (!isValidFontPath(path)) return false;
     if (!isUserFont(path)) {
         std::cerr << "[FontManager] removeFont denied: not a user font: " << path << "\n";
         return false;
     }
 
-    std::error_code ec;
-    fs::remove(path, ec);
-    if (ec) {
-        std::cerr << "[FontManager] remove failed: " << ec.message() << "\n";
+    if (!fs::remove(path, ec) || ec) {
+        std::cerr << "[FontManager] remove failed: " << (ec ? ec.message() : "it isn't there") << "\n";
         return false;
     }
 

@@ -37,4 +37,20 @@ inline std::string placeFor(const std::string& dir, const std::string& name,
     return "";
 }
 
+// The file in `dir` whose path was cut short to `cut` (a list's entry has room for so much), as
+// `shorten` cuts them. "" if there's none, or more than one: which was meant isn't known then.
+inline std::string wholePath(const std::string& dir, const std::string& cut, const std::function<std::string(const std::string&)>& shorten) {
+    namespace fs = std::filesystem;
+    std::string found;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string at = it->path().string();
+        std::error_code no;
+        if (at.size() <= cut.size() || !at.starts_with(cut) || !it->is_regular_file(no) || shorten(at) != cut) continue;
+        if (!found.empty()) return "";
+        found = at;
+    }
+    return found;
+}
+
 }  // namespace fbx::xserver::fontfiles

@@ -94,6 +94,7 @@
 #include <filesystem>
 #include "xserver/unique_fd.h"
 #include "shared/protocol.h"
+#include "shared/personal_data.h"
 #include <gtest/gtest.h>
 #include "xserver/audio_service.h"
 #include "xserver/bluetooth_audio.h"
@@ -1529,6 +1530,28 @@ TEST_F(ServiceRoundtrip, ASilentPortDoesntHideTheGpsReceiver) {
     ::close(silent);
     ::usleep(200'000);
     ::setenv("FREEBSDX_GPS_DEVICE", (home_ + "/no-receiver").c_str(), 1);
+}
+
+// The list has room for 127 bytes of a font's path, and Remove asks with what the list said.
+TEST_F(ServiceRoundtrip, AFontWithALongPathCanBeRemoved) {
+    using fbx::FontManagerService;
+    const std::string dir = home_ + "/.fonts/" + "가족이 함께 쓰는 아주 긴 이름의 글꼴 모음 폴더";
+    std::filesystem::create_directories(dir);
+    const auto font = [&](const std::string& name) { const std::string at = dir + "/" + name; std::ofstream(at) << "x"; return at; };
+    const auto listed = [](const std::string& path) { FontInfo fi{}; fbx::shared::personal::put(fi.path_, path); return std::string(fi.path_); };
+    const std::string one = font("하나밖에 없는 정말로 긴 이름을 가진 글꼴 파일 굵게.ttf");
+    const std::string near = font("하나.ttf");
+    ASSERT_LT(listed(one).size(), one.size());
+    EXPECT_TRUE(FontManagerService::removeFont(listed(one)));
+    EXPECT_FALSE(std::filesystem::exists(one));
+    EXPECT_TRUE(std::filesystem::exists(near));
+    EXPECT_FALSE(FontManagerService::removeFont(listed(one))) << "said to be removed, and it wasn't there";
+    EXPECT_FALSE(FontManagerService::removeFont(home_ + "/.fonts/gone.ttf"));
+    // Two that begin the same: which was meant isn't known, and neither goes.
+    const std::string bold = font("이름의 앞부분이 똑같은 정말로 긴 글꼴 파일의 이름 굵게.ttf"), light = font("이름의 앞부분이 똑같은 정말로 긴 글꼴 파일의 이름 얇게.ttf");
+    ASSERT_EQ(listed(bold), listed(light));
+    EXPECT_FALSE(FontManagerService::removeFont(listed(bold)));
+    EXPECT_TRUE(std::filesystem::exists(bold) && std::filesystem::exists(light));
 }
 
 // A receiver plugged in after the start is found when the place is asked for, and unplugged it no
