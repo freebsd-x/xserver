@@ -55,6 +55,20 @@ inline constexpr uint8_t kOpVolumeUp = 0x41, kOpVolumeDown = 0x42, kOpMute = 0x4
     return (volume * 100 + 63) / 127;
 }
 
+// What a key of its asks of the player, as MediaPlayerService has it: 0 play or pause, 1 stop,
+// 2 next, 3 previous, 4 pause; -1: nothing of the player's. (It isn't told whether something
+// plays, so "play" is also what one with a single button says to pause.)
+[[nodiscard]] constexpr int playerKey(int op) noexcept {
+    switch (op) {
+        case kOpPlay:     return 0;
+        case kOpStop:     return 1;
+        case kOpForward:  return 2;
+        case kOpBackward: return 3;
+        case kOpPause:    return 4;
+        default:          return -1;
+    }
+}
+
 struct Event {
     enum Kind {
         AbsoluteVolume,   // value 1: it took our volume and sets its own from now; 0: it doesn't

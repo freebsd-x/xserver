@@ -118,4 +118,11 @@ void MediaPlayerService::broadcastMediaKey(uint32_t key) noexcept {
     BroadcastXBusMessage(msg);
 }
 
+void MediaPlayerService::pause() noexcept {
+    XBusMessage msg{};
+    std::strncpy(msg.service_name_, "com.freebsdx.MediaPlayer", sizeof(msg.service_name_) - 1);
+    msg.opcode_ = static_cast<uint32_t>(MediaPlayerOpcode::Pause);
+    BroadcastXBusMessage(msg);
+}
+
 } // namespace fbx

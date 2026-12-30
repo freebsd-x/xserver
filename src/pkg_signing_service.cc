@@ -334,10 +334,17 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::string tdir = trustDir();
         try { fs::create_directories(tdir); } catch (...) {}
 
-        std::ofstream f(fs::path(tdir) / "policy");
-        if (f) {
-            f << "require_signed=" << policy.require_signed_ << "\n";
-            f << "allow_unknown=" << policy.allow_unknown_ << "\n";
+        // (Beside it first: a full disk left it empty, which asks for no signature, and it said
+        // it was done.)
+        const std::string to = tdir + "/policy", next = to + ".new";
+        std::ofstream f(next, std::ios::trunc);
+        f << "require_signed=" << policy.require_signed_ << "\n";
+        f << "allow_unknown=" << policy.allow_unknown_ << "\n";
+        f.close();
+        if (f.fail() || std::rename(next.c_str(), to.c_str()) != 0) {
+            (void)::unlink(next.c_str());
+            send_status(false, "The change couldn't be saved. Is the disk full?");
+            break;
         }
         std::cout << "[PkgSigning] Policy: require_signed=" << policy.require_signed_
                   << " allow_unknown=" << policy.allow_unknown_ << "\n";

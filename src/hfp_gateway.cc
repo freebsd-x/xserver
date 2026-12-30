@@ -107,11 +107,8 @@ bool Gateway::start() {
 }
 
 void Gateway::stop() {
-    if (!running_.exchange(false)) {
-        if (thread_.joinable()) thread_.join();
-        return;
-    }
-    wake();
+    // (Ended by itself, as with headphones that have no microphone: its pipe is still open.)
+    if (running_.exchange(false)) wake();
     if (thread_.joinable()) thread_.join();
     for (int& fd : wake_) if (fd >= 0) { ::close(fd); fd = -1; }
 }

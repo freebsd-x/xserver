@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -240,4 +241,19 @@ TEST(Gateway, NoChannelEnds) {
     ASSERT_TRUE(gw.start());
     ASSERT_TRUE(soon([&] { return ended.load() == 1; }));
     gw.stop();
+}
+
+// Headphones without a microphone: it ends by itself, and leaves nothing open. (Two
+// descriptors were, each time they connected.)
+TEST(HfpGateway, OneThatEndsByItselfLeavesNothingOpen) {
+    const auto next = [] { const int fd = ::dup(0); ::close(fd); return fd; };   // (the lowest free)
+    const int before = next();
+    for (int i = 0; i < 3; ++i) {
+        std::atomic<bool> ended{false};
+        Gateway g({[] { return -1; }, {}, {}, {}, {}, [&] { ended = true; }});
+        ASSERT_TRUE(g.start());
+        while (!ended) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        g.stop();
+    }
+    EXPECT_EQ(before, next());
 }

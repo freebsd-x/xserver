@@ -229,3 +229,13 @@ TEST(Avrcp, VolumesMapBothWays) {
     EXPECT_EQ(toPercent(0), 0);
     for (int p = 0; p <= 100; ++p) EXPECT_EQ(toPercent(toAvrcp(p)), p);
 }
+
+// (All but the volume's were only written in the log.)
+TEST(Avrcp, ItsKeysAreThePlayers) {
+    EXPECT_EQ(playerKey(kOpPlay), 0);
+    EXPECT_EQ(playerKey(kOpStop), 1);
+    EXPECT_EQ(playerKey(kOpForward), 2);
+    EXPECT_EQ(playerKey(kOpBackward), 3);
+    EXPECT_EQ(playerKey(kOpPause), 4);
+    for (int op : {int(kOpVolumeUp), int(kOpVolumeDown), int(kOpMute), 0}) EXPECT_EQ(playerKey(op), -1) << op;
+}

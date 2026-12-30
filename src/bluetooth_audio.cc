@@ -8,6 +8,7 @@
 #include "xserver/hci.h"
 #include "xserver/hfp_ag.h"
 #include "xserver/hfp_gateway.h"
+#include "xserver/media_player_service.h"
 #include "xserver/mic_input.h"
 #include "xserver/xblued_protocol.h"
 
@@ -210,6 +211,8 @@ void runRemote(const std::shared_ptr<RemoteLink>& link, hci::BdAddr a, std::stri
                 // only for one without.)
                 if ((e.value == avrcp::kOpVolumeUp || e.value == avrcp::kOpVolumeDown) && !link->own_volume)
                     audio.adjustVolume(e.value == avrcp::kOpVolumeUp ? 5 : -5);
+                else if (const int k = avrcp::playerKey(e.value); k == 4) MediaPlayerService::pause();
+                else if (k >= 0) MediaPlayerService::broadcastMediaKey(static_cast<uint32_t>(k));
                 std::cout << "[BluetoothAudio] " << path << ": its key 0x" << std::hex << e.value << std::dec << "\n";
             }
         }
