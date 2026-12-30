@@ -52,7 +52,7 @@ std::string aWrongPasswordThatLooksRight(const std::string& zip, const std::stri
         for (char c : p) update(static_cast<uint8_t>(c));
         uint8_t last = 0;
         for (size_t i = 0; i < 12; ++i) {
-            const uint16_t t = static_cast<uint16_t>(k2 | 2);
+            const uint32_t t = (k2 | 2) & 0xFFFF;
             last = static_cast<uint8_t>(u8(header + i) ^ static_cast<uint8_t>((t * (t ^ 1)) >> 8));
             update(last);
         }

@@ -343,8 +343,11 @@ int main(int argc, char** argv) {
         cap_rights_init(&r, CAP_READ, CAP_EVENT);
         if (::cap_rights_limit(kMic, &r) != 0) return 1;
     }
-    const struct rlimit mem{3ull << 30, 3ull << 30}, none{0, 0};
+    const struct rlimit none{0, 0};
+#if !__has_feature(address_sanitizer)        // (which takes terabytes of addresses for itself)
+    const struct rlimit mem{3ull << 30, 3ull << 30};
     (void)::setrlimit(RLIMIT_AS, &mem);
+#endif
     (void)::setrlimit(RLIMIT_CORE, &none);
     if (::cap_enter() != 0) return 1;
 

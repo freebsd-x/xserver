@@ -1494,7 +1494,7 @@ TEST_F(ServiceRoundtrip, GpsNoFixWhenUnconfigured) {
 TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {
     int receiver = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     ASSERT_GE(receiver, 0);
-    ASSERT_EQ(::grantpt(receiver) | ::unlockpt(receiver), 0);
+    ASSERT_EQ(::grantpt(receiver) | ::unlockpt(receiver) | ::fcntl(receiver, F_SETFL, O_NONBLOCK), 0);
     ::setenv("FREEBSDX_GPS_DEVICE", ::ptsname(receiver), 1);
     auto p = makePipe();
     GpsService::handleMessage(makeReq("com.freebsdx.GPS", GpsService::GetLocation, 0xABCD0101), p.svc);
@@ -1503,10 +1503,13 @@ TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {
         return GpsService::currentFix().valid == wanted;
     };
     EXPECT_FALSE(GpsService::currentFix().valid);
-    ::usleep(100'000);                                  // (its reader has opened it)
+    // (Said again and again, as receivers do: what's said before its reader has opened it is lost.)
     const std::string said = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
-    ASSERT_EQ(::write(receiver, said.data(), said.size()), static_cast<ssize_t>(said.size()));
-    EXPECT_TRUE(soon(true));
+    for (int i = 0; i < 100 && !GpsService::currentFix().valid; ++i) {
+        (void)::write(receiver, said.data(), said.size());
+        ::usleep(100'000);
+    }
+    EXPECT_TRUE(GpsService::currentFix().valid);
     EXPECT_NEAR(GpsService::currentFix().lat, 48.1173, 0.001);
     ::close(receiver);
     EXPECT_TRUE(soon(false)) << "unplugged, and still where it was";

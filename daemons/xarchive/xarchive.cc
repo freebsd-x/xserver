@@ -120,8 +120,11 @@ int main(int argc, char** argv) {
     if (::cap_rights_limit(1, &r) != 0) return 1;
     ::close(3);
     ::close(2);
-    const struct rlimit mem{1536u << 20, 1536u << 20}, none{0, 0};
+    const struct rlimit none{0, 0};
+#if !__has_feature(address_sanitizer)        // (which takes terabytes of addresses for itself)
+    const struct rlimit mem{1536u << 20, 1536u << 20};
     (void)::setrlimit(RLIMIT_AS, &mem);
+#endif
     (void)::setrlimit(RLIMIT_CORE, &none);
     if (::cap_enter() != 0) return 1;
 
