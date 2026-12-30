@@ -161,6 +161,25 @@ TEST_F(LocalAiTest, StartedAndEnded) {
     EXPECT_NE(::kill(pid, 0), 0);
 }
 
+// Started at sign-in, so not by this one: ended too when it's deleted, and nothing else is.
+TEST_F(LocalAiTest, OneStartedAtSignInEndsWhenDeleted) {
+    LocalAi ai(places(), big, small);
+    ASSERT_TRUE(ai.setUp(false));
+    fs::copy_file("/bin/sh", root / "llama-server");
+    const std::string run = (root / "llama-server").string() + " -c 'sleep 8; :' -m ", said = " >/dev/null 2>&1 & echo $! > ";
+    ASSERT_EQ(std::system((run + (root / "data/models/big.gguf").string() + said + (root / "ours").string()).c_str()), 0);
+    ASSERT_EQ(std::system((run + "/another/model.gguf" + said + (root / "other").string()).c_str()), 0);
+    const int ours = std::atoi(read(root / "ours").c_str()), other = std::atoi(read(root / "other").c_str());
+    ASSERT_GT(ours, 1);
+    ASSERT_GT(other, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    ASSERT_EQ(::kill(ours, 0), 0);
+    ASSERT_TRUE(ai.remove(false));
+    EXPECT_NE(::kill(ours, 0), 0);
+    EXPECT_EQ(::kill(other, 0), 0);
+    ::kill(other, SIGTERM);
+}
+
 TEST(LocalAiPieces, FromOneCommitWithASum) {
     for (const Piece& p : {model(), speech()}) {
         EXPECT_TRUE(p.url.starts_with("https://huggingface.co/")) << p.url;

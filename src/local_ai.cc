@@ -1,5 +1,6 @@
 #include "xserver/local_ai.h"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
@@ -12,8 +13,11 @@
 #include <sha256.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -62,6 +66,30 @@ pid_t launch(const std::vector<std::string>& args) {
     posix_spawnattr_destroy(&how);
     posix_spawn_file_actions_destroy(&fa);
     return rc == 0 ? pid : -1;
+}
+
+// The person's own processes that run one of `programs` with `file` among what they were
+// started with.
+std::vector<pid_t> running(const std::vector<std::string>& programs, const std::string& file) {
+    std::vector<pid_t> out;
+    int all[4] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, static_cast<int>(::getuid())};
+    size_t len = 0;
+    if (::sysctl(all, 4, nullptr, &len, nullptr, 0) != 0) return out;
+    std::vector<kinfo_proc> procs(len / sizeof(kinfo_proc) + 16);
+    len = procs.size() * sizeof(kinfo_proc);
+    if (::sysctl(all, 4, procs.data(), &len, nullptr, 0) != 0) return out;
+    procs.resize(len / sizeof(kinfo_proc));
+    for (const kinfo_proc& k : procs) {
+        int of[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, k.ki_pid};
+        char buf[4096];
+        size_t n = sizeof(buf);
+        if (k.ki_stat == SZOMB || ::sysctl(of, 4, buf, &n, nullptr, 0) != 0 || n == 0) continue;
+        std::vector<std::string> args;
+        for (size_t at = 0; at < n; at += args.back().size() + 1) args.emplace_back(buf + at, ::strnlen(buf + at, n - at));
+        if (std::find(programs.begin(), programs.end(), args.front()) != programs.end() &&
+            std::find(args.begin() + 1, args.end(), file) != args.end()) out.push_back(k.ki_pid);
+    }
+    return out;
 }
 
 }  // namespace
@@ -254,6 +282,8 @@ bool LocalAi::start() {
         return false;
     }
     std::lock_guard lk(m_);
+    int how = 0;
+    if (server_ > 0 && ::waitpid(server_, &how, WNOHANG) == server_) server_ = -1;   // (it ended since)
     if (server_ > 0) return true;
     status_ = {};
     server_ = launch(at_.helper);
@@ -271,6 +301,14 @@ bool LocalAi::remove(bool speech_too) {
             for (int i = 0; i < 50 && ::waitpid(server_, &how, WNOHANG) == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             server_ = -1;
         }
+    }
+    // The one started at sign-in isn't ours to wait for: it went on, with the deleted file's
+    // gigabyte, until the person signed out.
+    for (int i = 0; i < 50; ++i) {
+        const auto left = running(at_.programs, full(model_));
+        if (left.empty()) break;
+        if (i == 0) for (const pid_t p : left) ::kill(p, SIGTERM);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     bool ok = true;
     const auto gone = [&](const std::string& path) { ok &= ::unlink(path.c_str()) == 0 || errno == ENOENT; };

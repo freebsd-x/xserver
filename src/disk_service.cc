@@ -57,24 +57,6 @@ static std::string wire(const char* s, size_t max) { return std::string(s, strnl
 
 // ── Size helpers ──────────────────────────────────────────────────────────────
 
-// Parse "(200M)" / "(1.0G)" / "(32G)" → bytes
-static uint64_t parseHumanSize(const std::string& s) noexcept {
-    if (s.size() < 3) return 0;
-    std::string inner = (s[0] == '(') ? s.substr(1, s.size() - 2) : s;
-    if (inner.empty()) return 0;
-    char unit = inner.back();
-    double val = 0.0;
-    try { val = std::stod(inner.substr(0, inner.size() - 1)); }
-    catch (...) { return 0; }
-    switch (unit) {
-        case 'K': return static_cast<uint64_t>(val * 1024.0);
-        case 'M': return static_cast<uint64_t>(val * 1024.0 * 1024.0);
-        case 'G': return static_cast<uint64_t>(val * 1024.0 * 1024.0 * 1024.0);
-        case 'T': return static_cast<uint64_t>(val * 1024.0 * 1024.0 * 1024.0 * 1024.0);
-        default:  return static_cast<uint64_t>(val);
-    }
-}
-
 // ── Disk enumeration ──────────────────────────────────────────────────────────
 
 std::vector<DiskInfo> DiskService::enumerateDisks() noexcept {
@@ -270,7 +252,7 @@ std::vector<ZpoolInfo> DiskService::listZpools() noexcept {
     std::vector<ZpoolInfo> pools;
 
     // Bounded so a wedged/suspended pool can't hang the event loop.
-    std::istringstream zss(xserver::runCapped({"zpool", "list", "-H", "-o", "name,size,alloc,free,health"}));
+    std::istringstream zss(xserver::runCapped({"zpool", "list", "-H", "-p", "-o", "name,size,alloc,free,health"}));
     std::string line;
     while (std::getline(zss, line)) {
         std::istringstream iss(line);
@@ -280,9 +262,10 @@ std::vector<ZpoolInfo> DiskService::listZpools() noexcept {
         ZpoolInfo pi{};
         std::strncpy(pi.name_,   name.c_str(),   sizeof(pi.name_)   - 1);
         std::strncpy(pi.health_, health.c_str(), sizeof(pi.health_) - 1);
-        pi.size_bytes_ = parseHumanSize(size_s);
-        pi.used_bytes_ = parseHumanSize(alloc_s);
-        pi.free_bytes_ = parseHumanSize(free_s);
+        // (In bytes, "-" for a pool that's gone. As people read them, "8G" was taken for none.)
+        pi.size_bytes_ = std::strtoull(size_s.c_str(), nullptr, 10);
+        pi.used_bytes_ = std::strtoull(alloc_s.c_str(), nullptr, 10);
+        pi.free_bytes_ = std::strtoull(free_s.c_str(), nullptr, 10);
         pools.push_back(pi);
     }
     return pools;
