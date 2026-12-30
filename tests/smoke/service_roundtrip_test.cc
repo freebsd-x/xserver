@@ -1516,7 +1516,11 @@ TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {
         (void)::write(receiver, said.data(), said.size());
         ::usleep(100'000);
     }
-    EXPECT_TRUE(GpsService::currentFix().valid);
+    // (What a failure here says, to tell which it was: the service reads one receiver at a time, so one it
+    // found before this test — a serial port of the machine the tests run on — would keep it from ours.)
+    const auto there = [](const char* path) { return std::string(path) + (::access(path, R_OK) == 0 ? " can be read" : ::access(path, F_OK) == 0 ? " is there, unreadable" : " isn't there"); };
+    EXPECT_TRUE(GpsService::currentFix().valid) << "our receiver " << there(::ptsname(receiver)) << "; " << there("/dev/gps0") << ", " << there("/dev/cuau0") << ", "
+                                                << there("/dev/ttyU0") << "; run as user " << ::geteuid();
     EXPECT_NEAR(GpsService::currentFix().lat, 48.1173, 0.001);
     ::close(receiver);
     EXPECT_TRUE(soon(false)) << "unplugged, and still where it was";
