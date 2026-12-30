@@ -207,9 +207,10 @@ bool InputManager::setKeymap(const std::string& layout, const std::string& varia
     }
     xkb_state* st = xkb_state_new(km);
     if (!st) { xkb_keymap_unref(km); return false; }
+    carryLocks(xkb_state_.get(), st);
     xkb_state_.reset(st);
     xkb_keymap_.reset(km);
-    lightLamps();                                // (another layout begins with none on)
+    lightLamps();
     std::cout << "[xserver] Keyboard layout: " << layout << (variant.empty() ? "" : "(" + variant + ")") << "\n";
     return true;
 }

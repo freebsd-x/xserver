@@ -76,3 +76,21 @@ TEST(KeymapXkb, TheLampsAreWhatsLocked) {
         EXPECT_EQ(keyLamps(kb.st.get()), uint32_t{LIBINPUT_LED_NUM_LOCK}) << layout;
     }
 }
+
+// Another layout chosen with Caps Lock and Num Lock on: they stay on, and their keys turn them off.
+TEST(KeymapXkb, LocksGoOnInAnotherLayout) {
+    Kb a, b;
+    ASSERT_TRUE(a.load("us"));
+    ASSERT_TRUE(b.load("de"));
+    fbx::xserver::carryLocks(nullptr, a.st.get());          // (the first layout has none before it)
+    fbx::xserver::carryLocks(a.st.get(), b.st.get());
+    EXPECT_EQ(fbx::xserver::keyLamps(b.st.get()), 0u);
+    for (const uint32_t key : {58u, 69u}) { a.press(key); a.release(key); }
+    fbx::xserver::carryLocks(a.st.get(), b.st.get());
+    EXPECT_EQ(fbx::xserver::keyLamps(b.st.get()), static_cast<uint32_t>(LIBINPUT_LED_CAPS_LOCK | LIBINPUT_LED_NUM_LOCK));
+    EXPECT_EQ(b.press(21), U'Z'); b.release(21);
+    EXPECT_EQ(b.press(79), U'1'); b.release(79);            // the number pad's
+    b.press(58); b.release(58);
+    EXPECT_EQ(b.press(21), U'z'); b.release(21);
+    EXPECT_EQ(fbx::xserver::keyLamps(b.st.get()), static_cast<uint32_t>(LIBINPUT_LED_NUM_LOCK));
+}
