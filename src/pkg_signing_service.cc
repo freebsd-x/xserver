@@ -125,7 +125,7 @@ PkgSigningService::VerifyPackage(const std::string& xpkg_path) noexcept {
     std::string kdir = keysDir();
 
     if (has_minisig) {
-        if (spawn::firstExecutable({"/usr/local/bin/minisign", "/usr/bin/minisign"}).empty()) return {false, "it can't be checked: minisign isn't installed"};
+        if (spawn::firstExecutable({"/usr/local/bin/minisign", "/usr/bin/minisign"}).empty()) return {false, "it can't be checked: minisign isn't installed", true};
         // Try each trusted .pub key
         try {
             if (fs::exists(kdir)) {
@@ -139,17 +139,18 @@ PkgSigningService::VerifyPackage(const std::string& xpkg_path) noexcept {
                     if (fbx::xserver::spawnArgvRun({"minisign", "-V", "-q", "-p", e.path().string(),
                                                     "-m", xpkg_path, "-x", minisig}, 30) == 0) {
                         auto [fp, lbl] = parsePubKey(e.path());
-                        return {true, "verified by key: " + (lbl.empty() ? fp : lbl)};
+                        const std::string who = lbl.empty() ? fp : lbl;
+                        return {true, "verified by key: " + who, true, who};
                     }
                 }
             }
         } catch (...) {}
-        return {false, "minisign signature present but not trusted by any imported key"};
+        return {false, "minisign signature present but not trusted by any imported key", true};
     }
 
     // GPG detached signature fallback
-    if (gpgTrusted(kdir, gpgsig, xpkg_path)) return {true, "verified via GPG"};
-    return {false, "GPG signature not trusted by any imported key"};
+    if (gpgTrusted(kdir, gpgsig, xpkg_path)) return {true, "verified via GPG", true};
+    return {false, "GPG signature not trusted by any imported key", true};
 }
 
 // ── GetPolicy ─────────────────────────────────────────────────────────────────

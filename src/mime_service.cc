@@ -72,6 +72,7 @@ static constexpr std::pair<std::string_view, std::string_view> kExtMime[] = {
     {".iso",   "application/x-iso9660-image"},
     {".cab",   "application/vnd.ms-cab-compressed"},
     {".jar",   "application/java-archive"},
+    {".xpkg",  "application/x-xpkg"},         // an app: Settings shows what it is, and installs it
     {".mp3",   "audio/mpeg"},
     {".m4a",   "audio/mp4"},
     {".opus",  "audio/opus"},

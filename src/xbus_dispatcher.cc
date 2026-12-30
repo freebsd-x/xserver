@@ -239,10 +239,10 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
                (is(DesktopSessionOpcode::Leave) && from({"settings"})) ||
                ((is(DesktopSessionOpcode::SwitchUser) || is(DesktopSessionOpcode::Info)) && from({"lockscreen"}));
     if (svc == "com.freebsdx.AppManager")   // (Settings > Apps lists, resets and uninstalls)
-        return is(AppManagerOpcode::Install) ? from({"appmanager"})
+        return is(AppManagerOpcode::Install) || is(AppManagerOpcode::Inspect) ? from({"settings"})
              : is(AppManagerOpcode::Uninstall) || is(AppManagerOpcode::Reset) || is(AppManagerOpcode::ListAll) ||
                        is(AppManagerOpcode::OpenData)
-                   ? from({"appmanager", "settings"})
+                   ? from({"settings"})
                    : true;
     if (svc == "com.freebsdx.AppSettings")  // (its own: which app goes by its executable)
         return is(AppSettingsOpcode::Shown) ? false : !is(AppSettingsOpcode::ResetAll) || from({"settings"});
@@ -257,7 +257,7 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return from({"files", "diskmanager", "recovery"});      // (Recovery copies files to one)
     if (svc == "com.freebsdx.PackageSigning")  // a key decides which packages are trusted
         return is(PackageSigningOpcode::ListKeys) || is(PackageSigningOpcode::GetPolicy) ||
-               from({"appmanager"});
+               from({"settings"});
     if (svc == "com.freebsdx.Configuration")   // screen lock, firewall, location… settings
         return op == 0x01 /* GetValue */ || from({"settings"});
     // The compositor is outside every sandbox: what it opens because an app named
@@ -1338,7 +1338,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             respond(pg);
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerCatalogOpcode::InstallRemote)) {
-            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"appmanager"})) { respond_ok(); }
+            if (!client->isTrusted() && !peer::isOneOf(client->fd(), {"settings"})) { respond_ok(); }
             else {
                 shared::AppManagerRemoteInstallRequest req{};
                 std::memcpy(&req, msg->payload_, sizeof(req));
@@ -1349,7 +1349,8 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
         else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::ListAll))
             files_worker.post([m = *msg, client] { AppManagerService::ProcessMessage(client, m); });
         // (Checked, unpacked and copied: minutes, for a big one, and the whole desktop stood still.)
-        else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::Install))
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::Install) ||
+                 msg->opcode_ == static_cast<uint32_t>(shared::AppManagerOpcode::Inspect))
             aside([m = *msg, client] { AppManagerService::ProcessMessage(client, m); });
         else {
             AppManagerService::ProcessMessage(client, *msg);
@@ -1362,7 +1363,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             msg->opcode_ == static_cast<uint32_t>(shared::PackageSigningOpcode::RemoveKey) ||
             msg->opcode_ == static_cast<uint32_t>(shared::PackageSigningOpcode::SetPolicy);
 
-        if (!client->isTrusted() && is_mutating && !peer::isOneOf(client->fd(), {"appmanager"})) {
+        if (!client->isTrusted() && is_mutating && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: sandboxed app tried to mutate package trust store\n";
             // Send a failure response so the client doesn't hang
             shared::PkgSigningStatusResponse sr{};

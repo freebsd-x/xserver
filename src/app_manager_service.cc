@@ -22,7 +22,11 @@
 #include "xserver/desktop_services.h"
 #include "xserver/safe_store.h"
 #include "shared/event_log.h"
+#include "shared/personal_data.h"
+#include <sys/stat.h>
+#include <array>
 #include <csignal>
+#include <utility>
 #include <map>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -142,12 +146,8 @@ struct BundleMeta {
     bool valid{false};
 };
 
-static BundleMeta readManifest(const fs::path& bundle_dir) noexcept {
+static BundleMeta metaOf(const std::string& content) noexcept {
     BundleMeta m;
-    auto path = bundle_dir / "manifest.json";
-    std::ifstream f(path);
-    if (!f) return m;
-    std::string content((std::istreambuf_iterator<char>(f)), {});
     m.name       = mini_json::value(content, "name");
     m.version    = mini_json::value(content, "version");
     m.identifier = mini_json::value(content, "identifier");
@@ -156,6 +156,12 @@ static BundleMeta readManifest(const fs::path& bundle_dir) noexcept {
     m.mime_types = mini_json::array(content, "mime_types");
     m.valid      = !m.name.empty() && !m.identifier.empty();
     return m;
+}
+
+static BundleMeta readManifest(const fs::path& bundle_dir) noexcept {
+    std::ifstream f(bundle_dir / "manifest.json");
+    if (!f) return {};
+    return metaOf(std::string((std::istreambuf_iterator<char>(f)), {}));
 }
 
 static std::string idIn(const fs::path& bundle_dir) { return readManifest(bundle_dir).identifier; }
@@ -227,6 +233,67 @@ uint64_t AppManagerService::bytesOf(const std::string& path) noexcept {
     for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
         if (it->is_regular_file(ec) && !it->is_symlink(ec)) total += it->file_size(ec);
     return total;
+}
+
+namespace {
+// What was looked at last (Inspect), and said yes to by the person: the same file, not one put in
+// its place while the question was there.
+struct Seen {
+    std::string path, identifier, name;
+    std::array<int64_t, 7> file{};
+    bool trusted = false;
+};
+std::mutex g_seen_mutex;
+Seen       g_seen;
+
+std::array<int64_t, 7> whichFile(const std::string& path) noexcept {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) return {};
+    return {static_cast<int64_t>(st.st_dev), static_cast<int64_t>(st.st_ino), static_cast<int64_t>(st.st_size),
+            static_cast<int64_t>(st.st_mtim.tv_sec), static_cast<int64_t>(st.st_mtim.tv_nsec),
+            static_cast<int64_t>(st.st_ctim.tv_sec), static_cast<int64_t>(st.st_ctim.tv_nsec)};
+}
+bool isPackage(const std::string& path) noexcept { return path.size() > 5 && path.ends_with(".xpkg"); }
+}  // namespace
+
+shared::AppPackageInfo AppManagerService::inspect(const std::string& path) noexcept try {
+    using shared::personal::put;
+    shared::AppPackageInfo r{};
+    { std::lock_guard lk(g_seen_mutex); g_seen = {}; }
+    struct stat st{};
+    r.state_ = shared::AppPackageState::Gone;
+    if (path.empty() || path[0] != '/' || ::stat(path.c_str(), &st) != 0) return r;
+    r.state_ = shared::AppPackageState::NotAnApp;
+    Seen now{.path = path, .file = whichFile(path)};
+    BundleMeta meta;
+    if (S_ISREG(st.st_mode) && isPackage(path)) {
+        r.bytes_ = static_cast<uint64_t>(st.st_size);
+        // (The one of the app itself, not of anything inside it. argv, no shell.)
+        meta = metaOf(runCapped({"tar", "-xOzf", path, "--exclude", "*.xapp/*/*", "--include", "*.xapp/manifest.json"}, 120));
+        const auto v = PkgSigningService::VerifyPackage(path);
+        now.trusted = v.ok;
+        r.signed_ = v.ok ? shared::AppPackageSigned::Trusted : v.has_signature ? shared::AppPackageSigned::Unknown : shared::AppPackageSigned::No;
+        put(r.signer_, v.signer);
+    } else if (S_ISDIR(st.st_mode) && fs::path(path).extension() == ".xapp") {
+        meta = readManifest(path);                         // (one being made: nobody signs a folder)
+    }
+    if (!meta.valid) return r;
+    r.state_ = meta.identifier.starts_with(kReservedIdPrefix) ? shared::AppPackageState::Ours : shared::AppPackageState::Fine;
+    r.only_signed_ = isPackage(path) && PkgSigningService::GetPolicy().require_signed_ ? 1 : 0;
+    put(r.name_, meta.name);
+    put(r.identifier_, meta.identifier);
+    put(r.version_, meta.version);
+    for (const auto& c : checkedApps())
+        if (c.problem.empty() && c.app.id == meta.identifier) put(r.there_, readManifest(c.folder).version);
+    now.identifier = meta.identifier;
+    now.name = meta.name;
+    std::lock_guard lk(g_seen_mutex);
+    g_seen = std::move(now);
+    return r;
+} catch (...) {
+    shared::AppPackageInfo r{};
+    r.state_ = shared::AppPackageState::NotAnApp;
+    return r;
 }
 
 int AppManagerService::wipe(const std::string& id) noexcept {
@@ -341,6 +408,16 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         break;
     }
 
+    case AppManagerOpcode::Inspect: {
+        AppInstallRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        const AppPackageInfo info = inspect(wireString(req.path_));
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        std::memcpy(resp.payload_, &info, sizeof(info));
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        break;
+    }
+
     // ── Install ─────────────────────────────────────────────────────────────
     case AppManagerOpcode::Install: {
         AppInstallRequest req{};
@@ -360,6 +437,16 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::string identifier = "unknown";
 
         broadcastProgress(identifier, 5, 0, "Validating package…");
+        Seen seen;
+        {
+            std::lock_guard lk(g_seen_mutex);
+            if (g_seen.path == src_path) seen = std::exchange(g_seen, {});
+        }
+        static constexpr const char* kOther = "The file has changed since you opened it. Open it again.";
+        if (!seen.path.empty() && whichFile(src_path) != seen.file) {
+            broadcastProgress(identifier, 0, 2, kOther);
+            break;
+        }
 
         // ── Case 1: .xpkg archive ──────────────────────────────────────────
         if (src_path.size() > 5 &&
@@ -376,6 +463,10 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             {
                 auto policy = PkgSigningService::GetPolicy();
                 auto vr     = PkgSigningService::VerifyPackage(src_path);
+                if (seen.trusted && !vr.ok) {             // (said to be signed when it was asked about)
+                    broadcastProgress(identifier, 0, 2, kOther);
+                    break;
+                }
                 if (vr.ok) {
                     broadcastProgress(identifier, 12, 0,
                         "Signature OK — " + vr.message);
@@ -437,6 +528,11 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                 break;
             }
             identifier = meta.identifier;
+            if (!seen.path.empty() && (meta.identifier != seen.identifier || meta.name != seen.name || whichFile(src_path) != seen.file)) {
+                broadcastProgress(identifier, 0, 2, kOther);
+                fsn::removeAll(tmp_dir);
+                break;
+            }
 
             broadcastProgress(identifier, 50, 0, "Installing " + meta.name + "…");
 

@@ -19,8 +19,10 @@ class IpcSocket;
 class PkgSigningService {
 public:
     struct VerifyResult {
-        bool        ok;
-        std::string message;
+        bool        ok = false;
+        std::string message = {};
+        bool        has_signature = false;   // somebody signed it, whoever that was
+        std::string signer = {};             // ok: the key's name, or the key ("": it isn't known which)
     };
 
     // Verify a .xpkg file against the trust store.

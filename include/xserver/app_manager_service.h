@@ -40,6 +40,10 @@ public:
     // How big a file, or a folder and all in it, is (0 if it isn't there).
     [[nodiscard]] static uint64_t bytesOf(const std::string& path) noexcept;
 
+    // What the package at `path` (an .xpkg, or an .xapp folder) says it is and who signed it,
+    // nothing of it unpacked to the disk. Install of that path then takes only what was seen here.
+    [[nodiscard]] static shared::AppPackageInfo inspect(const std::string& path) noexcept;
+
     // Handle a com.freebsdx.AppManager XBus message.
     static void ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
