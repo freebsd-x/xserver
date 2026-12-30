@@ -1468,6 +1468,30 @@ TEST_F(ServiceRoundtrip, GpsNoFixWhenUnconfigured) {
     EXPECT_EQ(r.has_fix_, 0) << "no device + no manual config ⇒ no fix";
 }
 
+// A receiver plugged in after the start is found when the place is asked for, and unplugged it no
+// longer says where the computer is.
+TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {
+    int receiver = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    ASSERT_GE(receiver, 0);
+    ASSERT_EQ(::grantpt(receiver) | ::unlockpt(receiver), 0);
+    ::setenv("FREEBSDX_GPS_DEVICE", ::ptsname(receiver), 1);
+    auto p = makePipe();
+    GpsService::handleMessage(makeReq("com.freebsdx.GPS", GpsService::GetLocation, 0xABCD0101), p.svc);
+    const auto soon = [](bool wanted) {
+        for (int i = 0; i < 300 && GpsService::currentFix().valid != wanted; ++i) ::usleep(10'000);
+        return GpsService::currentFix().valid == wanted;
+    };
+    EXPECT_FALSE(GpsService::currentFix().valid);
+    ::usleep(100'000);                                  // (its reader has opened it)
+    const std::string said = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
+    ASSERT_EQ(::write(receiver, said.data(), said.size()), static_cast<ssize_t>(said.size()));
+    EXPECT_TRUE(soon(true));
+    EXPECT_NEAR(GpsService::currentFix().lat, 48.1173, 0.001);
+    ::close(receiver);
+    EXPECT_TRUE(soon(false)) << "unplugged, and still where it was";
+    ::unsetenv("FREEBSDX_GPS_DEVICE");
+}
+
 TEST_F(ServiceRoundtrip, GpsManualLocationReported) {
     ConfigService::set("gps.lat", "48.1173");
     ConfigService::set("gps.lon", "11.5167");
