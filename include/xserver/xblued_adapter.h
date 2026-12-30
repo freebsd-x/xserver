@@ -67,6 +67,8 @@ struct Callbacks {
     // -ETIMEDOUT, -ECONNRESET the link dropped, -ENODEV the adapter went, -EBUSY a
     // link to it that never went away).
     std::function<void(const hci::BdAddr&, int32_t)> pairing_done = nullptr;
+    // To be typed on the device being paired, a keyboard: digits, then Enter.
+    std::function<void(const hci::BdAddr&, const std::string&)> pairing_code = nullptr;
     std::function<void(const Device&)> link_changed = nullptr;     // up, down, or its encryption
 };
 
@@ -76,6 +78,7 @@ public:
     static constexpr int64_t kNameTimeoutMs    = 10000;
     static constexpr uint8_t kInquiryUnits     = 8;       // × 1.28 s ≈ 10 s
     static constexpr int64_t kPairTimeoutMs    = 40000;   // connect, pair, keys
+    static constexpr int64_t kTypeTimeoutMs    = 60000;   // for the user to type the code
     static constexpr int64_t kConnectRetryMs   = 1000;    // after "a connection already exists"
     static constexpr int     kConnectTries     = 5;
     // Major class computer, minor laptop.
@@ -295,6 +298,7 @@ public:
         case hci::ev::IoCapabilityRequest:
         case hci::ev::UserConfirmationRequest:
         case hci::ev::UserPasskeyRequest:
+        case hci::ev::UserPasskeyNotification:
         case hci::ev::SimplePairingComplete:
             if (auto a = hci::eventAddr(*e)) onPairingQuestion(e->code, *a, e->params, now);
             break;
@@ -598,6 +602,14 @@ private:
         if (it->second.paired) deviceChanged(it->second);     // (its new key to keep)
     }
 
+    // (Class: peripheral, with keys.)
+    [[nodiscard]] static bool hasKeys(const Device& d) { return (d.cod >> 8 & 0x1f) == 0x05 && (d.cod & 0x40); }
+
+    void tellCode(const hci::BdAddr& a, const std::string& code, int64_t now) {
+        pairing_->deadline = now + kTypeTimeoutMs;
+        if (cb_.pairing_code) cb_.pairing_code(a, code);
+    }
+
     void onPairingQuestion(uint8_t code, const hci::BdAddr& a, std::span<const uint8_t> params, int64_t now) {
         const bool asked = pairingWith(a);
         const auto it = devices_.find(a);
@@ -607,11 +619,20 @@ private:
             else enqueue(hci::linkKeyRequestNegativeReply(a));
             break;
         case hci::ev::PinCodeRequest:
-            if (asked) enqueue(hci::pinCodeRequestReply(a, "0000"));
+            // One with no keys has 0000 built in; on a keyboard, what we say is typed.
+            if (asked && it != devices_.end() && hasKeys(it->second)) {
+                std::string code;
+                for (int i = 0; i < 6; ++i) code += static_cast<char>('0' + ::arc4random_uniform(10));
+                enqueue(hci::pinCodeRequestReply(a, code));
+                tellCode(a, code, now);
+            } else if (asked) enqueue(hci::pinCodeRequestReply(a, "0000"));
             else enqueue(hci::pinCodeRequestNegativeReply(a));
             break;
         case hci::ev::IoCapabilityRequest:
-            if (asked) enqueue(hci::ioCapabilityRequestReply(a, 0x03, 0x02));   // no input or output; dedicated bonding
+            // Dedicated bonding. To a keyboard, we've a screen: the code typed on it proves that
+            // nobody is in between. To the rest, no input or output.
+            if (asked && it != devices_.end() && hasKeys(it->second)) enqueue(hci::ioCapabilityRequestReply(a, 0x00, 0x03));
+            else if (asked) enqueue(hci::ioCapabilityRequestReply(a, 0x03, 0x02));
             else enqueue(hci::ioCapabilityRequestNegativeReply(a));
             break;
         case hci::ev::UserConfirmationRequest:
@@ -621,6 +642,12 @@ private:
         case hci::ev::UserPasskeyRequest:
             enqueue(hci::userPasskeyRequestNegativeReply(a));                  // (we said we've no keys)
             break;
+        case hci::ev::UserPasskeyNotification:
+            if (const auto n = hci::parsePasskey({code, params}); asked && n) {
+                const std::string digits = std::to_string(*n);
+                tellCode(a, std::string(6 - digits.size(), '0') + digits, now);
+            }
+            return;                                                            // (it isn't a question)
         case hci::ev::SimplePairingComplete:
             if (asked && !params.empty() && params[0] != 0) finishPairing(-EACCES);
             return;

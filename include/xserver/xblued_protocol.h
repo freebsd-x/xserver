@@ -43,6 +43,7 @@ enum class Reply : uint16_t {
     DiscoveryDone  = 0x83,   // no payload
     DeviceChanged  = 0x84,   // payload DeviceInfo (paired / connected changed)
     PairingDone    = 0x85,   // payload uint8[6] addr; result = 0 or a negative errno
+    PairingCode    = 0x86,   // payload CodeInfo: to be typed on the device being paired
     Error     = 0xFFFF,      // result = negative errno
 };
 
@@ -80,7 +81,13 @@ struct DeviceInfo {
     char     name[64];    // UTF-8, NUL terminated ("" if not known yet)
 };
 
+struct CodeInfo {
+    uint8_t addr[6];
+    char    code[10];     // digits, NUL terminated
+};
+
 static_assert(sizeof(Header) == 20);
+static_assert(sizeof(CodeInfo) == 16);
 static_assert(sizeof(AdapterInfo) == 74);
 static_assert(sizeof(DeviceInfo) == 76);
 inline constexpr uint32_t kMaxDevicesPerReply = (kMaxMessage - sizeof(Header)) / sizeof(DeviceInfo);

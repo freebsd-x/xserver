@@ -118,6 +118,21 @@ void startXbluedEvents() {
                             b.opcode_ = static_cast<uint32_t>(shared::BluetoothOpcode::StateChanged);
                             std::memcpy(b.payload_, &st, sizeof(st));
                             BroadcastXBusMessage(b);
+                        } else if (kind == xblued::Reply::PairingCode && m->payload.size() == sizeof(xblued::CodeInfo)) {
+                            // (Said by who asked for the pairing: Settings, or the panel.)
+                            xblued::CodeInfo c{};
+                            std::memcpy(&c, m->payload.data(), sizeof(c));
+                            hci::BdAddr a;
+                            std::memcpy(a.b.data(), c.addr, 6);
+                            shared::BluetoothPairingCode code{};
+                            std::strncpy(code.addr_.str_, a.str().c_str(), sizeof(code.addr_.str_) - 1);
+                            std::memcpy(code.code_, c.code, std::min(sizeof(code.code_), sizeof(c.code)) - 1);
+                            shared::XBusMessage b{};
+                            b.magic_ = shared::XBUS_MAGIC;
+                            std::strncpy(b.service_name_, "com.freebsdx.Bluetooth", sizeof(b.service_name_) - 1);
+                            b.opcode_ = static_cast<uint32_t>(shared::BluetoothOpcode::PairingCode);
+                            std::memcpy(b.payload_, &code, sizeof(code));
+                            BroadcastXBusMessage(b);
                         } else if (kind == xblued::Reply::PairingDone && m->payload.size() == 6) {
                             hci::BdAddr a;
                             std::memcpy(a.b.data(), m->payload.data(), 6);

@@ -111,6 +111,7 @@ inline constexpr uint8_t IoCapabilityRequest       = 0x31;
 inline constexpr uint8_t UserConfirmationRequest   = 0x33;
 inline constexpr uint8_t UserPasskeyRequest        = 0x34;
 inline constexpr uint8_t SimplePairingComplete     = 0x36;
+inline constexpr uint8_t UserPasskeyNotification   = 0x3B;
 }  // namespace ev
 
 using Packet = std::vector<uint8_t>;
@@ -412,6 +413,13 @@ inline std::optional<BdAddr> eventAddr(const Event& e) {
     const size_t at = e.code == ev::SimplePairingComplete ? 1 : 0;
     if (e.params.size() < at + 6) return std::nullopt;
     return readAddr(e.params.subspan(at));
+}
+// The six digits to type on a keyboard (it's told as a number: they start with zeros too).
+inline std::optional<uint32_t> parsePasskey(const Event& e) {
+    if (e.code != ev::UserPasskeyNotification || e.params.size() < 10) return std::nullopt;
+    const auto& p = e.params;
+    const uint32_t n = p[6] | p[7] << 8 | p[8] << 16 | static_cast<uint32_t>(p[9]) << 24;
+    return n <= 999999 ? std::optional{n} : std::nullopt;
 }
 struct LinkKeyNote { BdAddr addr; LinkKey key; uint8_t type; };
 inline std::optional<LinkKeyNote> parseLinkKeyNotification(const Event& e) {

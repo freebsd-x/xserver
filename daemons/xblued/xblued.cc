@@ -423,6 +423,13 @@ int main(int argc, char** argv) {
             for (const auto& [fd, c] : g_clients)
                 if (c.peer_ok) send_msg(fd, Reply::PairingDone, kPushSerial, result, a.b.data(), 6);
         },
+        [&](const hci::BdAddr& a, const std::string& code) {
+            CodeInfo c{};
+            std::memcpy(c.addr, a.b.data(), 6);
+            std::memcpy(c.code, code.data(), std::min(code.size(), sizeof(c.code) - 1));
+            for (const auto& [fd, cl] : g_clients)
+                if (cl.peer_ok) send_msg(fd, Reply::PairingCode, kPushSerial, 0, &c, sizeof(c));
+        },
         [&](const Device& d) { if (g_hid) g_hid->onLink(d); },
     });
     HidHost hid(ad, g_db_path.substr(0, g_db_path.rfind('/')), g_fake_hid);

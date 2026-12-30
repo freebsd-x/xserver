@@ -88,12 +88,14 @@ struct Harness {
     int changed = 0, done = 0;
     std::vector<Device> found, device_changes;
     std::vector<std::pair<BdAddr, int32_t>> pairings;
+    std::vector<std::string> codes;
     std::vector<std::tuple<bool, bool, bool>> links;       // connected, encrypted, ours
     Adapter ad{io, Callbacks{[this] { ++changed; },
                              [this](const Device& d) { found.push_back(d); },
                              [this] { ++done; },
                              [this](const Device& d) { device_changes.push_back(d); },
                              [this](const BdAddr& a, int32_t r) { pairings.emplace_back(a, r); },
+                             [this](const BdAddr&, const std::string& c) { codes.push_back(c); },
                              [this](const Device& d) { links.emplace_back(d.connected, d.encrypted, d.ours); }}};
 
     // Attach and answer the whole bring-up.
@@ -658,6 +660,56 @@ TEST(XbluedPairing, OneThatConnectsByItselfProvesItsKey) {
         h.ad.onPacket(handleEvent(hci::ev::DisconnectionComplete, 5), 0);
         EXPECT_EQ(h.links.back(), std::make_tuple(false, false, false));
     }
+}
+
+// A keyboard: a code is shown, to be typed on it, new or old kind; a mouse isn't asked.
+TEST(XbluedPairing, AKeyboardIsToldACode) {
+    for (const uint32_t cod : {0x002540u, 0x0025C0u, 0x002580u}) {
+        const bool keys = cod & 0x40;
+        Harness h;
+        Device seen;
+        seen.addr = kA;
+        seen.cod = cod;
+        h.ad.addKnown(seen);
+        h.up();
+        ASSERT_EQ(h.ad.pair(kA, 0), 0);
+        ack(h);
+        h.ad.onPacket(connComplete(kA, 3), 0);
+        ack(h);
+        h.ad.onPacket(addrEvent(hci::ev::IoCapabilityRequest, kA), 0);
+        ASSERT_EQ(opcodeOf(h.io.sent.back()), hci::op::IoCapabilityRequestReply);
+        const auto& p = h.io.sent.back();
+        EXPECT_EQ(p[p.size() - 3], keys ? 0x00 : 0x03);
+        EXPECT_EQ(p.back(), keys ? 0x03 : 0x02);
+        ack(h);
+        std::vector<uint8_t> say(kA.b.begin(), kA.b.end());
+        for (const uint8_t b : {0x39, 0x30, 0x00, 0x00}) say.push_back(b);       // 12345
+        h.ad.onPacket(event(hci::ev::UserPasskeyNotification, say), 30000);
+        ASSERT_EQ(h.codes.size(), 1u);
+        EXPECT_EQ(h.codes.back(), "012345");
+        h.ad.onTick(Adapter::kPairTimeoutMs + 1);
+        EXPECT_TRUE(h.pairings.empty());                                         // (time to type it)
+        say[9] = 0xFF;                                                           // no such number
+        h.ad.onPacket(event(hci::ev::UserPasskeyNotification, say), 30000);
+        EXPECT_EQ(h.codes.size(), 1u);
+        h.ad.onPacket(addrEvent(hci::ev::PinCodeRequest, kA), 30000);
+        const auto& pin = h.io.sent.back();
+        ASSERT_EQ(opcodeOf(pin), hci::op::PinCodeRequestReply);
+        const size_t at = pin.size() - 17;
+        const std::string sent(pin.begin() + static_cast<long>(at) + 1, pin.begin() + static_cast<long>(at) + 1 + pin[at]);
+        EXPECT_EQ(sent, keys ? h.codes.back() : "0000");
+        EXPECT_EQ(sent.size(), keys ? 6u : 4u);
+        h.ad.onTick(30000 + Adapter::kTypeTimeoutMs);
+        ASSERT_EQ(h.pairings.size(), 1u);
+        EXPECT_EQ(h.pairings[0].second, -ETIMEDOUT);
+    }
+    // One nobody asked for shows nothing.
+    Harness h;
+    h.up();
+    std::vector<uint8_t> say(kA.b.begin(), kA.b.end());
+    say.resize(10);
+    h.ad.onPacket(event(hci::ev::UserPasskeyNotification, say), 0);
+    EXPECT_TRUE(h.codes.empty());
 }
 
 TEST(XbluedPairing, LegacyPin) {
