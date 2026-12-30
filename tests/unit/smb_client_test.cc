@@ -62,18 +62,25 @@ public:
         while (receive(m)) {
             bool sealed = false;
             if (m[0] == 0xFD) {
-                const auto d = decrypt(keys_.encrypt, session_, m.data(), m.size());   // (the client's sending key)
+                const auto d = decrypt(keys_.encrypt, session_, m.data(), m.size(), cipher());   // (the client's sending key)
                 if (!d) return;
                 m = *d;
                 sealed = true;
             }
             const auto h = readHeader(m.data(), m.size());
             if (!h) return;
+            // Message ids as credits say: each request's id after the last one's charge.
+            if (h->message != next_id_) { std::fprintf(stderr, "id %llu, wanted %llu\n", (unsigned long long)h->message, (unsigned long long)next_id_); return; }
+            next_id_ += std::max<uint16_t>(1, h->credit_charge);
+            if (h->command == kRead) ++reads_;
+            if (h->command == kWrite) ++writes_;
             if (signed_in_ && !sealed && !signedRight(signing_, keys_.signing, m)) { fail(*h, kStatusAccessDenied); continue; }
             handle(*h, m, sealed);
         }
     }
     std::map<std::string, std::pair<bool, Bytes>> files_;   // path → (folder, bytes)
+    int reads_ = 0, writes_ = 0;
+    uint64_t next_id_ = 0;
 
 private:
     void handle(const Header& h, const Bytes& m, bool sealed) {
@@ -385,7 +392,7 @@ private:
         h.signature = {};
         Bytes msg = request(h, body);
         if (before_sign_in) { if (h.command == kNegotiate || status == kStatusMoreProcessing) pre_.add(msg); }
-        else if (sealed) msg = encrypt(keys_.decrypt, session_, msg);     // (the client's receiving key)
+        else if (sealed) msg = encrypt(keys_.decrypt, session_, msg, nullptr, cipher());     // (the client's receiving key)
         else if (signed_in_) {
             sign(signing_, keys_.signing, msg);
             if (c_.tamper && h.command != kSessionSetup) msg.back() ^= 1;
@@ -402,6 +409,7 @@ private:
         return ::recv(fd_, out.data(), len, MSG_WAITALL) == static_cast<ssize_t>(len);
     }
 
+    Cipher cipher() const { return c_.dialect == k311 ? c_.cipher : kAes128Ccm; }
     struct Handle { std::string path; bool remove = false; bool listed = false; };
     int fd_;
     Config c_;
@@ -521,7 +529,7 @@ TEST(SmbClient, SignedAndChanged) {
     }
 }
 
-// Older servers: 2.1 signs with HMAC-SHA256, 3.0.2 with AES-CMAC; neither seals here.
+// Older servers: 2.1 signs with HMAC-SHA256 and can't seal; 3.0.2 seals with AES-128-CCM.
 TEST(SmbClient, OlderDialects) {
     for (const uint16_t d : {k210, k302}) {
         Config cfg;
@@ -530,7 +538,7 @@ TEST(SmbClient, OlderDialects) {
         Client c(p.fds[0], 3000);
         ASSERT_EQ(c.signIn("nas", "anna", "바다 2026"), 0) << std::hex << d;
         EXPECT_EQ(c.dialect(), d);
-        EXPECT_FALSE(c.sealed());
+        EXPECT_EQ(c.sealed(), d == k302);
         ASSERT_EQ(c.share("사진"), 0);
         Bytes back;
         ASSERT_EQ(c.download("old/note.txt", [&](const uint8_t* x, size_t n) { back.insert(back.end(), x, x + n); return true; }), 0);
@@ -538,11 +546,28 @@ TEST(SmbClient, OlderDialects) {
     }
 }
 
-// A server that insists on sealing, with a cipher we don't have (3.0's AES-CCM): said, not
-// quietly sent in the open.
+// A server that insists on sealing: 3.0.2 with AES-128-CCM, and 3.1.1 choosing CCM over GCM.
+TEST(SmbClient, SealedWithCcm) {
+    for (const uint16_t d : {k302, k311}) {
+        Config cfg;
+        cfg.dialect = d;
+        cfg.cipher = kAes128Ccm;
+        cfg.must_seal = true;
+        Pair p(cfg);
+        Client c(p.fds[0], 3000);
+        ASSERT_EQ(c.signIn("nas", "anna", "바다 2026"), 0);
+        EXPECT_TRUE(c.sealed());
+        ASSERT_EQ(c.share("사진"), 0);
+        Bytes back;
+        ASSERT_EQ(c.download("old/note.txt", [&](const uint8_t* x, size_t n) { back.insert(back.end(), x, x + n); return true; }), 0);
+        EXPECT_EQ(back, Bytes({'h', 'i'}));
+    }
+}
+
+// A server that insists on sealing that 2.1 can't do: said, not quietly sent in the open.
 TEST(SmbClient, SealingWeCantDo) {
     Config cfg;
-    cfg.dialect = k302;
+    cfg.dialect = k210;
     cfg.must_seal = true;
     Pair p(cfg);
     Client c(p.fds[0], 3000);
@@ -599,4 +624,26 @@ TEST(SmbClient, SharesAnswerRead) {
         Pdus pd;
         pd.add(b.data(), b.size());
     }
+}
+
+// Large MTU: a 3 MB file goes in pieces of 1 MB each way, ids following the credits charged.
+TEST(SmbClient, BigPieces) {
+    Pair p({});
+    Client c(p.fds[0], 3000);
+    ASSERT_EQ(c.signIn("nas", "anna", "바다 2026"), 0);
+    ASSERT_EQ(c.share("사진"), 0);
+    Bytes data(3 * 1024 * 1024 + 5);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i * 7 + (i >> 16));
+    size_t given = 0;
+    ASSERT_EQ(c.makeFile("big.bin", [&](uint8_t* to, size_t room) {
+        const size_t n = std::min(room, data.size() - given);
+        std::memcpy(to, data.data() + given, n);
+        given += n;
+        return n;
+    }), 0);
+    EXPECT_EQ(p.server->writes_, 4);
+    Bytes back;
+    ASSERT_EQ(c.download("big.bin", [&](const uint8_t* d, size_t n) { back.insert(back.end(), d, d + n); return true; }), 0);
+    EXPECT_EQ(back, data);
+    EXPECT_EQ(p.server->reads_, 5);   // (four with bytes, one at the end)
 }

@@ -473,6 +473,18 @@ void AccountsService::handleMessage(const shared::XBusMessage& msg,
         reply(msg, client, kAccountsName, msg.opcode_, &res);                   // (no account has changed)
         break;
     }
+    case O::SharingPassword: {
+        shared::AccountPasswordRequest r{};
+        std::memcpy(&r, msg.payload_, sizeof(r));
+        std::string arg = field(r.current_) + "\n" + field(r.next_);
+        ::explicit_bzero(&r, sizeof(r));
+        if (arg.size() == 1) arg.clear();         // (is there one?)
+        shared::AccountResult res{};
+        res.result_ = privops::validateOp(privops::kAccountSharing, arg) ? broker(privops::kAccountSharing, arg) : -EINVAL;
+        ::explicit_bzero(arg.data(), arg.size());
+        reply(msg, client, kAccountsName, msg.opcode_, &res);   // (no account has changed)
+        break;
+    }
     case O::ResetSettings: {
         shared::AccountResetRequest r{};
         std::memcpy(&r, msg.payload_, sizeof(r));

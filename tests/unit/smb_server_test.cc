@@ -1,0 +1,188 @@
+// Our SMB server, spoken to by our own client over a socket pair: signing in, the share list,
+// files in and out, and the walls (wrong password, read-only, paths and links that would leave
+// the folder).
+#include "xserver/smb/smb_server.h"
+#include "xserver/smb/smb_client.h"
+
+#include <gtest/gtest.h>
+
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace fbx::xserver::smb;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Folder {
+    fs::path root;
+    Folder() {
+        char t[] = "/tmp/smbsrvXXXXXX";
+        root = ::mkdtemp(t);
+        fs::create_directory(root / "share");
+    }
+    ~Folder() { std::error_code e; fs::remove_all(root, e); }
+    fs::path share() const { return root / "share"; }
+    void put(const std::string& rel, const std::string& text) const { std::ofstream(share() / rel, std::ios::binary) << text; }
+    std::string get(const std::string& rel) const {
+        std::ifstream f(share() / rel, std::ios::binary);
+        return {std::istreambuf_iterator<char>(f), {}};
+    }
+};
+
+struct Pair {
+    Folder folder;
+    int fds[2]{-1, -1};
+    int dir = -1;
+    std::thread server;
+    int server_said = -1;
+    Client* client = nullptr;
+
+    explicit Pair(bool writable = true) {
+        EXPECT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+        dir = ::open(folder.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        server = std::thread([this, writable] {
+            Server s(fds[1], {"Papers", dir, writable}, {{"anna", ntHash("right horse")}});
+            server_said = s.run();
+            ::shutdown(fds[1], SHUT_RDWR);
+        });
+        client = new Client(fds[0], 5000);
+    }
+    ~Pair() {
+        delete client;
+        ::shutdown(fds[0], SHUT_RDWR);
+        server.join();
+        ::close(fds[0]); ::close(fds[1]); ::close(dir);
+    }
+};
+
+std::string readAll(Client& c, const std::string& path, int* e = nullptr) {
+    std::string out;
+    const int r = c.download(path, [&](const uint8_t* p, size_t n) { out.append(reinterpret_cast<const char*>(p), n); return true; });
+    if (e) *e = r;
+    return out;
+}
+
+int writeAll(Client& c, const std::string& path, const std::string& data) {
+    size_t at = 0;
+    return c.makeFile(path, [&](uint8_t* p, size_t n) { const size_t k = std::min(n, data.size() - at); std::memcpy(p, data.data() + at, k); at += k; return k; });
+}
+
+}  // namespace
+
+TEST(SmbServer, SignsInAndListsShares) {
+    Pair p;
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    std::vector<std::string> shares;
+    ASSERT_EQ(p.client->shares(shares), 0);
+    EXPECT_EQ(shares, std::vector<std::string>{"Papers"});
+    EXPECT_EQ(p.client->share("papers"), 0);   // (any case, as Windows)
+}
+
+TEST(SmbServer, WrongPasswordOrPersonIsRefused) {
+    {
+        Pair p;
+        EXPECT_NE(p.client->signIn("FREEBSDX", "anna", "wrong horse"), 0);
+    }
+    {
+        Pair p;
+        EXPECT_NE(p.client->signIn("FREEBSDX", "bob", "right horse"), 0);
+    }
+}
+
+TEST(SmbServer, UnknownShareIsNotThere) {
+    Pair p;
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    EXPECT_NE(p.client->share("Secret"), 0);
+}
+
+TEST(SmbServer, FilesInAndOut) {
+    Pair p;
+    p.folder.put("hello.txt", "hello there");
+    fs::create_directory(p.folder.share() / "sub");
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+
+    std::vector<Entry> list;
+    ASSERT_EQ(p.client->list("", list), 0);
+    std::vector<std::string> names;
+    for (const auto& e : list) names.push_back(e.name + (e.info.folder() ? "/" : ""));
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"hello.txt", "sub/"}));
+
+    EXPECT_EQ(readAll(*p.client, "hello.txt"), "hello there");
+    Info info;
+    ASSERT_EQ(p.client->stat("hello.txt", info), 0);
+    EXPECT_EQ(info.size, 11u);
+    EXPECT_FALSE(info.folder());
+
+    ASSERT_EQ(writeAll(*p.client, "sub/new.txt", "made by the client"), 0);
+    EXPECT_EQ(p.folder.get("sub/new.txt"), "made by the client");
+    ASSERT_EQ(p.client->makeFolder("sub/deeper"), 0);
+    EXPECT_TRUE(fs::is_directory(p.folder.share() / "sub/deeper"));
+    ASSERT_EQ(p.client->rename("sub/new.txt", "sub/deeper/moved.txt", false), 0);
+    EXPECT_EQ(p.folder.get("sub/deeper/moved.txt"), "made by the client");
+    EXPECT_EQ(p.client->rename("hello.txt", "sub/deeper/moved.txt", false), EEXIST);
+    ASSERT_EQ(p.client->remove("sub/deeper/moved.txt"), 0);
+    EXPECT_FALSE(fs::exists(p.folder.share() / "sub/deeper/moved.txt"));
+    ASSERT_EQ(p.client->remove("sub/deeper"), 0);
+    EXPECT_NE(p.client->remove("sub/nothing"), 0);
+
+    Room room;
+    ASSERT_EQ(p.client->space("", room), 0);
+    EXPECT_GT(room.total, 0u);
+    EXPECT_LE(room.free, room.total);
+}
+
+TEST(SmbServer, BigFileBothWays) {
+    Pair p;
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+    std::string big(3 * 1024 * 1024 + 5, '\0');
+    for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>(i * 7 + (i >> 9));
+    ASSERT_EQ(writeAll(*p.client, "big.bin", big), 0);
+    EXPECT_EQ(p.folder.get("big.bin"), big);
+    EXPECT_EQ(readAll(*p.client, "big.bin"), big);
+}
+
+TEST(SmbServer, ReadOnlyShare) {
+    Pair p(false);
+    p.folder.put("keep.txt", "keep");
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+    EXPECT_EQ(readAll(*p.client, "keep.txt"), "keep");
+    EXPECT_EQ(writeAll(*p.client, "new.txt", "no"), EACCES);
+    EXPECT_EQ(p.client->remove("keep.txt"), EACCES);
+    EXPECT_EQ(p.client->makeFolder("dir"), EACCES);
+    EXPECT_NE(p.client->rename("keep.txt", "other.txt", false), 0);
+    EXPECT_TRUE(fs::exists(p.folder.share() / "keep.txt"));
+    EXPECT_FALSE(fs::exists(p.folder.share() / "new.txt"));
+}
+
+TEST(SmbServer, NothingOutsideTheFolder) {
+    Pair p;
+    std::ofstream(p.folder.root / "outside.txt") << "private";
+    fs::create_symlink(p.folder.root / "outside.txt", p.folder.share() / "link-out");
+    fs::create_symlink(p.folder.root, p.folder.share() / "dir-out");
+    p.folder.put("inside.txt", "fine");
+    fs::create_symlink("inside.txt", p.folder.share() / "link-in");
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+    int e = 0;
+    EXPECT_EQ(readAll(*p.client, "../outside.txt", &e), ""); EXPECT_NE(e, 0);
+    EXPECT_EQ(readAll(*p.client, "link-out", &e), ""); EXPECT_NE(e, 0);
+    EXPECT_EQ(readAll(*p.client, "dir-out/outside.txt", &e), ""); EXPECT_NE(e, 0);
+    EXPECT_NE(writeAll(*p.client, "dir-out/planted.txt", "x"), 0);
+    EXPECT_FALSE(fs::exists(p.folder.root / "planted.txt"));
+    EXPECT_EQ(readAll(*p.client, "link-in"), "fine");   // (a link that stays inside is followed)
+    std::vector<Entry> list;
+    ASSERT_EQ(p.client->list("", list), 0);
+    for (const auto& x : list) { EXPECT_NE(x.name, "link-out"); EXPECT_NE(x.name, "dir-out"); }
+    EXPECT_NE(p.client->rename("inside.txt", "../escaped.txt", false), 0);
+    EXPECT_FALSE(fs::exists(p.folder.root / "escaped.txt"));
+    EXPECT_NE(p.client->remove(""), 0);   // (never the share itself)
+}

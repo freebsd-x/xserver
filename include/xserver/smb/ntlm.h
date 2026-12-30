@@ -141,6 +141,11 @@ inline Key ntowfv2(std::string_view password, std::string_view user, std::string
     return hmacMd5(h.data(), h.size(), utf16(upper(std::string(user)) + std::string(domain)));
 }
 
+// The same from the password's hash, as a server keeps it (never the password itself).
+inline Key ntowfv2FromHash(const Key& nt_hash, std::string_view user, std::string_view domain) {
+    return hmacMd5(nt_hash.data(), 16, utf16(upper(std::string(user)) + std::string(domain)));
+}
+
 // ── NTLMSSP messages ─────────────────────────────────────────────────────────────────────────────
 
 enum : uint32_t {
@@ -152,7 +157,7 @@ enum : uint32_t {
 constexpr uint32_t kOurFlags = kUnicode | kRequestTarget | kSign | kSeal | kNtlm | kAlwaysSign |
                                kExtendedSecurity | kTargetInfo | k128 | kKeyExchange | k56;
 
-enum : uint16_t { kAvEol = 0, kAvNbComputer = 1, kAvNbDomain = 2, kAvFlags = 6, kAvTimestamp = 7, kAvTargetName = 9 };
+enum : uint16_t { kAvEol = 0, kAvNbComputer = 1, kAvNbDomain = 2, kAvFlags = 6, kAvTimestamp = 7, kAvTargetName = 9, kAvChannelBindings = 10 };
 
 namespace detail {
 inline void le16(Bytes& b, uint16_t v) { b.push_back(static_cast<uint8_t>(v)); b.push_back(static_cast<uint8_t>(v >> 8)); }
@@ -211,6 +216,7 @@ inline std::optional<Challenge> ntlmChallenge(const uint8_t* p, size_t n) {
 
 struct Who {
     std::string user, domain, password, workstation;
+    std::string target;         // the service it's for, "cifs/nas": said to the server, which may check it
 };
 
 struct Signin {
@@ -273,6 +279,15 @@ inline Signin ntlmAuthenticate(const Challenge& c, const Who& who, const Bytes& 
         at += 4 + len;
     }
     if (c.timestamp && !flags_said) { le16(ti, kAvFlags); le16(ti, 4); le32(ti, 2); }
+    // As Windows' own clients send them (MS-NLMP 3.1.5.1.2): no channel to bind to (16 zeros, on
+    // plain TCP), and the service the sign-in is meant for, so it can't be taken elsewhere.
+    if (c.timestamp) {
+        le16(ti, kAvChannelBindings); le16(ti, 16); ti.insert(ti.end(), 16, 0);
+        if (!who.target.empty()) {
+            const Bytes t = utf16(who.target);
+            le16(ti, kAvTargetName); le16(ti, static_cast<uint16_t>(t.size())); ti.insert(ti.end(), t.begin(), t.end());
+        }
+    }
     le16(ti, kAvEol); le16(ti, 0);
     const uint64_t when = time ? *time : c.timestamp.value_or(0);
     V2 v = ntlmv2(c, who, when, client, ti);
@@ -369,7 +384,7 @@ inline Bytes spnegoMechList() { using namespace detail; return der(0x30, kNtlmOi
 
 // NTLM's signature of a message (MS-NLMP 3.4.4.2: extended session security, with key exchange),
 // the client's first (sequence 0): what SPNEGO's mechListMIC is, over the mechanism list.
-inline Bytes ntlmSign(const Key& exported, const Bytes& message, uint32_t seq = 0) {
+inline Bytes ntlmSign(const Key& exported, const Bytes& message, uint32_t seq = 0, bool from_client = true) {
     const auto derive = [&](const char* magic) {
         Bytes in(exported.begin(), exported.end());
         in.insert(in.end(), magic, magic + std::strlen(magic) + 1);   // (its NUL too)
@@ -378,8 +393,10 @@ inline Bytes ntlmSign(const Key& exported, const Bytes& message, uint32_t seq = 
         EVP_Digest(in.data(), in.size(), k.data(), &n, EVP_md5(), nullptr);
         return k;
     };
-    const Key sign_key = derive("session key to client-to-server signing key magic constant");
-    const Key seal_key = derive("session key to client-to-server sealing key magic constant");
+    const Key sign_key = derive(from_client ? "session key to client-to-server signing key magic constant"
+                                            : "session key to server-to-client signing key magic constant");
+    const Key seal_key = derive(from_client ? "session key to client-to-server sealing key magic constant"
+                                            : "session key to server-to-client sealing key magic constant");
     Bytes in;
     for (int i = 0; i < 4; ++i) in.push_back(static_cast<uint8_t>(seq >> (8 * i)));
     in.insert(in.end(), message.begin(), message.end());
@@ -393,10 +410,10 @@ inline Bytes ntlmSign(const Key& exported, const Bytes& message, uint32_t seq = 
 
 // The NTLM message inside a server's SPNEGO answer (NegTokenResp's responseToken), or the
 // bytes themselves if they're NTLMSSP already. `accepted` says negState 0 (accept-completed).
-struct FromServer { Bytes ntlm; std::optional<int> state; };
+struct FromServer { Bytes ntlm; std::optional<int> state; Bytes mic; };
 inline std::optional<FromServer> spnegoRead(const uint8_t* p, size_t n) {
     using namespace detail;
-    if (n >= 8 && std::memcmp(p, kSignature, 8) == 0) return FromServer{Bytes(p, p + n), std::nullopt};
+    if (n >= 8 && std::memcmp(p, kSignature, 8) == 0) return FromServer{Bytes(p, p + n), std::nullopt, {}};
     auto outer = tlv(p, n);
     if (!outer || outer->tag != 0xa1) return std::nullopt;
     auto seq = tlv(outer->v, outer->n);
@@ -408,9 +425,65 @@ inline std::optional<FromServer> spnegoRead(const uint8_t* p, size_t n) {
         auto inner = tlv(f->v, f->n);
         if (f->tag == 0xa0 && inner && inner->tag == 0x0a && inner->n == 1) out.state = inner->v[0];
         if (f->tag == 0xa2 && inner && inner->tag == 0x04) out.ntlm.assign(inner->v, inner->v + inner->n);
+        if (f->tag == 0xa3 && inner && inner->tag == 0x04) out.mic.assign(inner->v, inner->v + inner->n);
         at += f->whole;
     }
     return out;
+}
+
+// A client's first SPNEGO token (NegTokenInit, RFC 4178 4.2.1): its NTLM message, and the
+// mechanism list exactly as sent (what the mechListMIC is over). Bare NTLMSSP is taken too.
+struct FromClient { Bytes ntlm, mechs; bool ntlm_offered = false; };
+inline std::optional<FromClient> spnegoInitRead(const uint8_t* p, size_t n) {
+    using namespace detail;
+    if (n >= 8 && std::memcmp(p, kSignature, 8) == 0) return FromClient{Bytes(p, p + n), {}, true};
+    auto app = tlv(p, n);
+    if (!app || app->tag != 0x60) return std::nullopt;
+    auto oid = tlv(app->v, app->n);
+    if (!oid || oid->tag != 0x06) return std::nullopt;
+    auto init = tlv(app->v + oid->whole, app->n - oid->whole);
+    if (!init || init->tag != 0xa0) return std::nullopt;
+    auto seq = tlv(init->v, init->n);
+    if (!seq || seq->tag != 0x30) return std::nullopt;
+    FromClient out;
+    for (size_t at = 0; at < seq->n;) {
+        auto f = tlv(seq->v + at, seq->n - at);
+        if (!f) return std::nullopt;
+        auto inner = tlv(f->v, f->n);
+        if (f->tag == 0xa0 && inner && inner->tag == 0x30) {
+            out.mechs.assign(f->v, f->v + inner->whole);
+            for (size_t m = 0; m < inner->n;) {
+                auto o = tlv(inner->v + m, inner->n - m);
+                if (!o) return std::nullopt;
+                if (o->whole == kNtlmOid.size() && std::memcmp(inner->v + m, kNtlmOid.data(), o->whole) == 0) out.ntlm_offered = true;
+                m += o->whole;
+            }
+        }
+        if (f->tag == 0xa2 && inner && inner->tag == 0x04) out.ntlm.assign(inner->v, inner->v + inner->n);
+        at += f->whole;
+    }
+    return out;
+}
+
+// What a server says back: NegTokenResp with negState, NTLM as the mechanism chosen (first
+// time), its token, and its mechListMIC.
+inline Bytes spnegoServerResponse(int state, const Bytes& ntlm, bool say_mech, const Bytes& mic = {}) {
+    using namespace detail;
+    Bytes inner = der(0xa0, Bytes{0x0a, 0x01, static_cast<uint8_t>(state)});
+    const auto add = [&](const Bytes& b) { inner.insert(inner.end(), b.begin(), b.end()); };
+    if (say_mech) add(der(0xa1, kNtlmOid));
+    if (!ntlm.empty()) add(der(0xa2, der(0x04, ntlm)));
+    if (!mic.empty()) add(der(0xa3, der(0x04, mic)));
+    return der(0xa1, der(0x30, inner));
+}
+
+// The hint a server gives in NEGOTIATE: SPNEGO, offering NTLM (NegTokenInit, no token).
+inline Bytes spnegoHint() {
+    using namespace detail;
+    Bytes inner = kSpnegoOid;
+    const Bytes neg = der(0xa0, der(0x30, der(0xa0, der(0x30, kNtlmOid))));
+    inner.insert(inner.end(), neg.begin(), neg.end());
+    return der(0x60, inner);
 }
 
 }  // namespace fbx::xserver::smb

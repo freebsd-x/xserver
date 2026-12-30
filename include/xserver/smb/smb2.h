@@ -8,10 +8,10 @@
 //   the running hash of what's said before signing in (3.1.1);
 //   the session's keys (SP800-108 counter KDF, HMAC-SHA256), as each dialect names them;
 //   signing a message and checking one (HMAC-SHA256 for 2.1, AES-CMAC for 3.x);
-//   encrypting (the transform header, AES-128-GCM) and decrypting;
+//   encrypting (the transform header, AES-128-GCM or AES-128-CCM) and decrypting;
 //   the 4-byte length before each message on TCP port 445.
 //
-// Not here (yet): AES-CCM (3.0 servers that demand encryption), AES-GMAC signing, AES-256,
+// Not here (yet): AES-GMAC signing, AES-256,
 // compression, several channels.
 
 #include <openssl/core_names.h>
@@ -147,7 +147,7 @@ inline Bytes negotiateRequest(const Offer& o) {
     pre.insert(pre.end(), o.salt.begin(), o.salt.end());
     context(kCtxPreauth, pre, false);
     Bytes enc;
-    put16(enc, 1); put16(enc, kAes128Gcm);
+    put16(enc, 2); put16(enc, kAes128Gcm); put16(enc, kAes128Ccm);
     context(kCtxEncryption, enc, false);
     Bytes sig;
     put16(sig, 2); put16(sig, kAesCmac); put16(sig, kHmacSha256);
@@ -162,7 +162,7 @@ struct Agreed {
     Bytes security;               // the server's first SPNEGO token (its mechanisms)
     Cipher cipher = kNoCipher;
     Signing signing = kHmacSha256;
-    bool encrypt_possible() const { return cipher == kAes128Gcm; }
+    bool encrypt_possible() const { return cipher == kAes128Gcm || cipher == kAes128Ccm; }
     bool signing_required() const { return security_mode & kSigningRequired; }
 };
 
@@ -192,7 +192,7 @@ inline std::optional<Agreed> negotiateResponse(const uint8_t* p, size_t n) {
     }
     if (a.dialect == k300 || a.dialect == k302) {
         a.signing = kAesCmac;
-        // (3.0's cipher is AES-128-CCM, which we don't do yet: no encryption with those.)
+        // (3.0's cipher is AES-128-CCM.)
         a.cipher = (a.capabilities & kCapEncryption) ? kAes128Ccm : kNoCipher;
     }
     if (a.dialect == k311) {
@@ -318,15 +318,18 @@ inline bool signedRight(Signing how, const Key& key, const Bytes& msg) {
 
 constexpr size_t kTransform = 52;
 
-// One message sealed for `session`; `nonce` given only by tests (else random, 12 bytes).
-inline Bytes encrypt(const Key& key, uint64_t session, const Bytes& msg, const std::array<uint8_t, 12>* nonce = nullptr) {
+// One message sealed for `session` with `cipher` (AES-128-GCM, 12 bytes of nonce, or AES-128-CCM,
+// 11); `nonce` given only by tests (else random).
+inline Bytes encrypt(const Key& key, uint64_t session, const Bytes& msg, const std::array<uint8_t, 12>* nonce = nullptr,
+                     Cipher cipher = kAes128Gcm) {
     using namespace wire;
+    const bool ccm = cipher == kAes128Ccm;
+    const int iv_len = ccm ? 11 : 12;
     Bytes t = {0xFD, 'S', 'M', 'B'};
-    t.resize(20, 0);   // (the signature: the GCM tag, written below)
-    std::array<uint8_t, 12> iv{};
-    if (nonce) iv = *nonce; else RAND_bytes(iv.data(), 12);
-    t.insert(t.end(), iv.begin(), iv.end());
-    t.insert(t.end(), 4, 0);   // (the nonce field is 16 bytes; GCM uses 12)
+    t.resize(20, 0);   // (the signature: the tag, written below)
+    std::array<uint8_t, 16> iv{};
+    if (nonce) std::copy(nonce->begin(), nonce->begin() + iv_len, iv.begin()); else RAND_bytes(iv.data(), iv_len);
+    t.insert(t.end(), iv.begin(), iv.end());   // (the nonce field is 16 bytes: the rest stays zero)
     put32(t, static_cast<uint32_t>(msg.size()));
     put16(t, 0);
     put16(t, 1);               // Flags: encrypted
@@ -335,36 +338,49 @@ inline Bytes encrypt(const Key& key, uint64_t session, const Bytes& msg, const s
     out.resize(kTransform + msg.size());
     EVP_CIPHER_CTX* c = EVP_CIPHER_CTX_new();
     int len = 0;
-    bool ok = c && EVP_EncryptInit_ex(c, EVP_aes_128_gcm(), nullptr, nullptr, nullptr) &&
-              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) &&
+    const int n = static_cast<int>(msg.size());
+    bool ok = c && EVP_EncryptInit_ex(c, ccm ? EVP_aes_128_ccm() : EVP_aes_128_gcm(), nullptr, nullptr, nullptr) &&
+              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_IVLEN, iv_len, nullptr) &&
+              (!ccm || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, nullptr)) &&
               EVP_EncryptInit_ex(c, nullptr, nullptr, key.data(), iv.data()) &&
+              (!ccm || EVP_EncryptUpdate(c, nullptr, &len, nullptr, n)) &&   // (CCM: the length first)
               EVP_EncryptUpdate(c, nullptr, &len, t.data() + 20, 32) &&
-              EVP_EncryptUpdate(c, out.data() + kTransform, &len, msg.data(), static_cast<int>(msg.size())) &&
+              EVP_EncryptUpdate(c, out.data() + kTransform, &len, msg.data(), n) &&
               EVP_EncryptFinal_ex(c, out.data() + kTransform + len, &len) &&
-              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_GET_TAG, 16, out.data() + 4);
+              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, out.data() + 4);
     EVP_CIPHER_CTX_free(c);
     if (!ok) return {};
     return out;
 }
 
 // The message inside, if the tag says it's untouched and it's for `session`.
-inline std::optional<Bytes> decrypt(const Key& key, uint64_t session, const uint8_t* p, size_t n) {
+inline std::optional<Bytes> decrypt(const Key& key, uint64_t session, const uint8_t* p, size_t n, Cipher cipher = kAes128Gcm) {
     using namespace wire;
     if (n < kTransform || std::memcmp(p, "\xFDSMB", 4) != 0) return std::nullopt;
     const uint32_t size = get32(p + 36);
     if (size != n - kTransform || get16(p + 42) != 1 || get64(p + 44) != session) return std::nullopt;
+    const bool ccm = cipher == kAes128Ccm;
     Bytes out(size);
     EVP_CIPHER_CTX* c = EVP_CIPHER_CTX_new();
     int len = 0;
     uint8_t tag[16];
     std::memcpy(tag, p + 4, 16);
-    bool ok = c && EVP_DecryptInit_ex(c, EVP_aes_128_gcm(), nullptr, nullptr, nullptr) &&
-              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) &&
-              EVP_DecryptInit_ex(c, nullptr, nullptr, key.data(), p + 20) &&
-              EVP_DecryptUpdate(c, nullptr, &len, p + 20, 32) &&
-              (size == 0 || EVP_DecryptUpdate(c, out.data(), &len, p + kTransform, static_cast<int>(size))) &&
-              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_TAG, 16, tag) &&
-              EVP_DecryptFinal_ex(c, out.data() + (size ? len : 0), &len) > 0;
+    const int m = static_cast<int>(size);
+    bool ok = c && EVP_DecryptInit_ex(c, ccm ? EVP_aes_128_ccm() : EVP_aes_128_gcm(), nullptr, nullptr, nullptr) &&
+              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_IVLEN, ccm ? 11 : 12, nullptr);
+    if (ok && ccm) {   // (CCM: the tag before, and the tag's check is the last update's answer)
+        ok = EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) &&
+             EVP_DecryptInit_ex(c, nullptr, nullptr, key.data(), p + 20) &&
+             EVP_DecryptUpdate(c, nullptr, &len, nullptr, m) &&
+             EVP_DecryptUpdate(c, nullptr, &len, p + 20, 32) &&
+             EVP_DecryptUpdate(c, out.data(), &len, p + kTransform, m) > 0;
+    } else if (ok) {
+        ok = EVP_DecryptInit_ex(c, nullptr, nullptr, key.data(), p + 20) &&
+             EVP_DecryptUpdate(c, nullptr, &len, p + 20, 32) &&
+             (size == 0 || EVP_DecryptUpdate(c, out.data(), &len, p + kTransform, m)) &&
+             EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) &&
+             EVP_DecryptFinal_ex(c, out.data() + (size ? len : 0), &len) > 0;
+    }
     EVP_CIPHER_CTX_free(c);
     if (!ok) return std::nullopt;
     return out;

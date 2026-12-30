@@ -52,7 +52,7 @@ TEST(Ntlm, TheSpecificationsExample) {
     av(kAvNbComputer, "Server");
     ti.insert(ti.end(), {0, 0, 0, 0});
     const std::array<uint8_t, 8> cc = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
-    const V2 v = ntlmv2(c, {"User", "Domain", "Password", "COMPUTER"}, 0, cc, ti);
+    const V2 v = ntlmv2(c, {"User", "Domain", "Password", "COMPUTER", ""}, 0, cc, ti);
     EXPECT_EQ(hex(v.nt_response.data(), 16), "68cd0ab851e51c96aabc927bebef6a1c");
     EXPECT_EQ(hex(v.lm_response), "86c35097ac9cec102554764a57cccc19aaaaaaaaaaaaaaaa");
     EXPECT_EQ(hex(v.session_base), "8de40ccadbc14a82f15cb0ad0de95ca3");
@@ -109,7 +109,7 @@ TEST(Ntlm, TheAnswer) {
     ASSERT_TRUE(c);
     Key random;
     random.fill(0x55);
-    const Who who{"anna", "WORKGROUP", "비밀 번호", "XBOOK"};
+    const Who who{"anna", "WORKGROUP", "비밀 번호", "XBOOK", ""};
     const Signin s = ntlmAuthenticate(*c, who, neg, std::nullopt, std::nullopt, random);
     EXPECT_EQ(hex(s.session_key), hex(random));
     const Bytes& a = s.message;
@@ -143,13 +143,20 @@ TEST(Ntlm, TheAnswer) {
     // The blob says a MIC is there (MsvAvFlags 2).
     const std::string blob = hex(nt);
     EXPECT_NE(blob.find("0600040002000000"), std::string::npos);
+    // No target given: no target name; channel bindings always, with a MIC.
+    EXPECT_NE(blob.find("0a001000" + std::string(32, '0')), std::string::npos);
+    EXPECT_EQ(blob.find("0900"), blob.find("09000"));   // (nothing to find, or not an AV id)
+    Who named = who;
+    named.target = "cifs/nas";
+    const Signin s2 = ntlmAuthenticate(*c, named, neg);
+    EXPECT_NE(hex(s2.message).find("0900" "1000" + hex(utf16("cifs/nas"))), std::string::npos);
 }
 
 TEST(Ntlm, NoTimeNoMic) {
     const Bytes m = challengeMessage(false);
     const auto c = ntlmChallenge(m.data(), m.size());
     ASSERT_TRUE(c);
-    const Signin s = ntlmAuthenticate(*c, {"anna", "WORKGROUP", "pw", "XBOOK"}, ntlmNegotiate());
+    const Signin s = ntlmAuthenticate(*c, {"anna", "WORKGROUP", "pw", "XBOOK", ""}, ntlmNegotiate());
     const uint32_t lm_at = s.message[16];
     EXPECT_EQ(lm_at, 72u);   // (fields start right after the version: no MIC)
     EXPECT_EQ(s.message[12], 24);

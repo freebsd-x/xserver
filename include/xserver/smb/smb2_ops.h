@@ -5,7 +5,7 @@
 // A request is header + body: request(h, body). An answer is read from the whole message, the
 // header included, and is nothing if it isn't what was asked for or points outside itself.
 
-#include "xserver/smb/smb2.h"
+#include "smb2.h"
 
 #include <cerrno>
 #include <cstdint>

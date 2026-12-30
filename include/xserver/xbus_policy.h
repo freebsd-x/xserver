@@ -52,7 +52,7 @@ inline constexpr std::string_view kAppServices[] = {
         "FileChooser", "Files", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "LocalAi", "Locale",
         "Lock", "MIME", "MediaFolder", "MicMute", "Sticks", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",
-        "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Shell", "System", "Terminal",
+        "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Sharing", "Shell", "System", "Terminal",
         "Theme", "Timezone", "Update", "VPN", "Wallpaper", "Weather", "WebData", "Window",
 };
 

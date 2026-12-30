@@ -40,6 +40,8 @@
 #include "xserver/vpn_conf.h"
 #include "xserver/wifi_saved.h"
 #include "xserver/account_ops.h"
+#include "xserver/share_listener.h"
+#include "xserver/smb/ntlm.h"
 
 #include <filesystem>
 #include <security/pam_appl.h>
@@ -1377,6 +1379,34 @@ int32_t accountOp(const std::string& verb, const std::string& arg, uid_t caller)
     const auto admins = acc::admins(slurp(etcDir() + "/group"), all);
     if (verb == kAccountName)
         return runPw(acc::nameArgv(where(), me->login, arg)) == 0 ? 0 : -EIO;
+    if (verb == kAccountSharing) {
+        // What's kept is the NT hash other computers' SMB sign-ins are checked against, never
+        // the password; root's alone (xsessiond gives each xsmbd what it needs, on a pipe).
+        namespace sh = fbx::xserver::sharing;
+        const std::string file = g_accounts_test.empty() ? std::string(sh::kPasswordsFile) : g_accounts_test + "/sharing-passwords";
+        int32_t err = 0;
+        const std::string text = readOwn(file, 65536, err);
+        if (err && err != -ENOENT) return err;
+        if (arg.empty()) return sh::hasPassword(text, me->login) ? 0 : -ENOENT;
+        const size_t nl = arg.find('\n');
+        if (nl == std::string::npos) return -EINVAL;
+        if (!passwordRight(me->login, std::string_view(arg).substr(0, nl))) return -EACCES;
+        std::string hex;
+        if (nl + 1 < arg.size()) {
+            auto k = fbx::xserver::smb::ntHash(std::string_view(arg).substr(nl + 1));
+            hex = sh::hexOf(k.data(), k.size());
+            ::explicit_bzero(k.data(), k.size());
+        } else if (err == -ENOENT) {
+            return 0;                                          // (none, and none was there)
+        }
+        const std::string dir = file.substr(0, file.rfind('/'));
+        if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return -errno;
+        std::string next = sh::withPassword(text, me->login, hex);
+        const int32_t e = writeOwn(file, next);
+        ::explicit_bzero(hex.data(), hex.size());
+        ::explicit_bzero(next.data(), next.size());
+        return e;
+    }
     if (verb == kAccountPassword) {
         const auto c = acc::parsePasswordChange(arg);
         if (!c) return -EINVAL;
@@ -1467,8 +1497,48 @@ int32_t firstPerson(const std::string& arg, uid_t caller) {
     return 0;
 }
 
+// The listener on port 445 (main's), told when the list changes.
+fbx::xserver::sharing::Listener* g_sharing = nullptr;
+
+// sharing.set: the caller's folders, all of them, shared with other computers (or, none, not any
+// more). Each is a real folder of theirs in their home: its path as it is (no link on the way),
+// theirs, not hidden. One person's at a time.
+int32_t setSharing(const std::string& arg, uid_t caller) {
+    namespace sh = fbx::xserver::sharing;
+    const auto shares = sh::readShares(arg);
+    if (!shares || caller == 0 || caller == static_cast<uid_t>(-1)) return -EINVAL;
+    const auto all = everyone();                       // (the made-up accounts' in tests)
+    const acc::Person* me = acc::byUid(all, caller);
+    char real_home[PATH_MAX];
+    if (!me || me->home.empty() || !::realpath(me->home.c_str(), real_home)) return -ENOENT;
+    const std::string home = real_home;   // (/home may be a link to /usr/home)
+    for (const auto& s : *shares) {
+        if (!sh::shareablePath(s.path, home)) return -EINVAL;
+        char real[PATH_MAX];
+        struct stat st{};
+        if (!::realpath(s.path.c_str(), real) || s.path != real) return -EINVAL;
+        if (::lstat(s.path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != caller) return -EINVAL;
+    }
+    const std::string file = g_sharing ? g_sharing->paths().sharing : std::string(sh::kSharingFile);
+    int32_t err = 0;
+    const std::string text = readOwn(file, 1 << 20, err);
+    if (err && err != -ENOENT) return err;
+    sh::Config next;
+    if (const int e = sh::changeFor(sh::parseConfig(text), caller, *shares, next)) return -e;
+    const std::string dir = file.substr(0, file.rfind('/'));
+    if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return -errno;
+    if (const int32_t e = writeOwn(file, sh::on(next) ? sh::configText(next) : std::string{})) return e;
+    if (::chmod(file.c_str(), 0644) != 0) return -errno;
+    if (g_sharing) {
+        if (const int e = g_sharing->reload()) return -e;      // (the port wasn't to be had)
+        g_sharing->stopAll();      // (a connection keeps the folders it opened: each starts again with the new list)
+    }
+    return 0;
+}
+
 int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_t caller_uid) {
     using namespace fbx::xserver::privops;
+    if (verb == kSharingSet) return setSharing(arg, caller_uid);
     if (verb == kAdBlockApply) {
         // Only a regular session user's own list (never root's).
         if (caller_uid == 0 || caller_uid == static_cast<uid_t>(-1)) return -EPERM;
@@ -1713,8 +1783,9 @@ int g_sig_pipe[2] = {-1, -1};   // [0] read in the poll loop, [1] written by han
 
 void on_vt_signal(int sig) {
     const int saved = errno;
-    // R = release the VT, A = it's ours again, C = a child ended, T = stop (SIGTERM/SIGINT).
-    const char c = sig == SIGUSR1 ? 'R' : sig == SIGUSR2 ? 'A' : sig == SIGCHLD ? 'C' : 'T';
+    // R = release the VT, A = it's ours again, C = a child ended, H = read the sharing file
+    // again (SIGHUP), T = stop (SIGTERM/SIGINT).
+    const char c = sig == SIGUSR1 ? 'R' : sig == SIGUSR2 ? 'A' : sig == SIGCHLD ? 'C' : sig == SIGHUP ? 'H' : 'T';
     (void)!::write(g_sig_pipe[1], &c, 1);
     errno = saved;
 }
@@ -2894,6 +2965,17 @@ int main() {
     }
     std::string autologin;
     if (const char* p = ::getenv("XSESSIOND_AUTOLOGIN"); p) autologin = p;
+    // Folders shared with other computers (SMB): port 445 while something is shared, each
+    // connection its own xsmbd as the folders' owner. (Tests: their own files, port and server,
+    // on this computer's own addresses only.)
+    fbx::xserver::sharing::Listener::Paths sharing_paths;
+    if (const char* p = ::getenv("XSESSIOND_SHARING"); p && p[0] == '/') {
+        sharing_paths.sharing = p;
+        sharing_paths.loopback = true;
+        if (const char* w = ::getenv("XSESSIOND_SHARING_PASSWORDS"); w && w[0] == '/') sharing_paths.passwords = w;
+        if (const char* x = ::getenv("XSESSIOND_XSMBD"); x && x[0] == '/') sharing_paths.server = x;
+        if (const char* n = ::getenv("XSESSIOND_SHARING_PORT"); n) sharing_paths.port = static_cast<uint16_t>(std::atoi(n));
+    }
     load_allowed_compositors();
     scrub_environment();
 
@@ -2920,6 +3002,7 @@ int main() {
         // loop too, so the console is handed back instead of left raw.
         ::sigaction(SIGTERM, &sa, nullptr);
         ::sigaction(SIGINT, &sa, nullptr);
+        ::sigaction(SIGHUP, &sa, nullptr);
         // The sign-in screen and desktops it starts (§17) are collected in the loop.
         sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
         ::sigaction(SIGCHLD, &sa, nullptr);
@@ -2949,6 +3032,11 @@ int main() {
     if (::listen(lfd, 16) != 0) { std::perror("xsessiond: listen"); return 1; }
     if (g_desktop_on && !autologin.empty() && signInUnasked(autologin)) g_desktop.startSignedIn(autologin, now_ms());
     else if (g_desktop_on) g_desktop.start(now_ms());
+
+    fbx::xserver::sharing::Listener sharing(sharing_paths);
+    g_sharing = &sharing;
+    if (const int e = sharing.reload())
+        std::fprintf(stderr, "xsessiond: sharing: port %u: %s\n", static_cast<unsigned>(sharing_paths.port), std::strerror(e));
 
     // fd → per-connection Session. unordered_map keeps element *addresses* stable
     // across insert/rehash, which matters: session_authenticate() stashes
@@ -2980,6 +3068,8 @@ int main() {
         pfds.push_back(pollfd{ lfd, POLLIN, 0 });
         pfds.push_back(pollfd{ g_sig_pipe[0], POLLIN, 0 });
         for (const auto& [cfd, s] : sessions) pfds.push_back(pollfd{ cfd, POLLIN, 0 });
+        const size_t conns_end = pfds.size();
+        for (const int fd : sharing.fds()) pfds.push_back(pollfd{ fd, POLLIN, 0 });
 
         // Sleep until something happens — or until a switch away that's
         // waiting for the compositor's DisableAck runs out of patience.
@@ -3012,10 +3102,14 @@ int main() {
                     if (sig[j] == 'R')      g_seat.onReleaseRequest(now_ms());
                     else if (sig[j] == 'A') g_seat.onAcquire();
                     else if (sig[j] == 'C') {}            // (reapDesktop, below)
+                    else if (sig[j] == 'H') {
+                        if (const int e = sharing.reload()) std::fprintf(stderr, "xsessiond: sharing: %s\n", std::strerror(e));
+                    }
                     else                    stopping = true;
                 }
         }
         reapDesktop();
+        sharing.reap();
         g_desktop.tick(now_ms());
         if (stopping) {
             // End every session (PAM, utmpx logout, our device copies — the
@@ -3026,6 +3120,8 @@ int main() {
             for (auto& [cfd, s] : sessions) { session_teardown(s); ::close(cfd); }
             sessions.clear();
             g_seat.shutdown();
+            sharing.close();
+            sharing.stopAll();
             ::unlink(path.c_str());
             return 0;
         }
@@ -3052,7 +3148,10 @@ int main() {
         // so a drop() mid-pass is safe; indices below first_conn are the listen
         // fd and the signal pipe, handled above. A connection accepted
         // this pass isn't in the snapshot — it waits for the next poll, fine.
-        for (size_t i = first_conn; i < pfds.size(); ++i) {
+        for (size_t i = conns_end; i < pfds.size(); ++i)
+            if (pfds[i].revents & POLLIN) sharing.accept(pfds[i].fd);
+
+        for (size_t i = first_conn; i < conns_end; ++i) {
             const short re = pfds[i].revents;
             if (re == 0) continue;
             const int cfd = pfds[i].fd;

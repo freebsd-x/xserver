@@ -11,8 +11,8 @@
 //
 // IOCTL (MS-SMB2 2.2.31) carries a write and its answer in one go: FSCTL_PIPE_TRANSCEIVE.
 
-#include "xserver/smb/smb2.h"
-#include "xserver/smb/smb2_ops.h"
+#include "smb2.h"
+#include "smb2_ops.h"
 
 #include <optional>
 #include <string>

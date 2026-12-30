@@ -10,6 +10,7 @@
 #include "xserver/recovery_plan.h"
 #include "xserver/first_person.h"
 #include "xserver/printer_ops.h"
+#include "xserver/share_listener.h"
 #include <string_view>
 
 // The privilege broker's allowlist + argument validator — the security boundary
@@ -57,6 +58,7 @@ inline constexpr const char* kZfsSnapshot      = "zfs.snapshot";       // arg = 
 inline constexpr const char* kDiskName         = "disk.name";          // arg = a partition: what it's formatted as, and (1) its XTFS volume's name in kNamesFolder; 0: none
 inline constexpr const char* kDiskPassword     = "disk.password";      // arg = current + "\n" + new: the encrypted system disk's; none: is it encrypted?
 inline constexpr const char* kPrinterRemove    = "printer.remove";     // arg = a printer's name in the printers file
+inline constexpr const char* kSharingSet       = "sharing.set";        // arg = the caller's "share" lines (share_listener.h), all of them; none: nothing shared
 inline constexpr const char* kPrinterAdd       = "printer.add";        // arg = printerops::write()'s lines: a printer on the network, to print to
 // Phones and cameras (usb_media.h): the device handed to the user, whose xmtp talks to it.
 inline constexpr const char* kMediaGrant       = "media.grant";        // arg = "bus.address": a phone (2) or camera (3) → the caller's
@@ -75,6 +77,7 @@ inline constexpr const char* kRecoveryCancel   = "recovery.cancel";    // arg = 
 inline constexpr const char* kAccountPicture   = "account.picture";    // arg = "1" (the caller's chosen picture) / "0" (none)
 inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
 inline constexpr const char* kAccountPassword  = "account.password";   // arg = current + "\n" + new: the caller's own
+inline constexpr const char* kAccountSharing   = "account.sharing";    // arg = sign-in password + "\n" + sharing one (none: removed); no arg: is there one?
 inline constexpr const char* kAccountAdd       = "account.add";        // arg = "login:0|1:full name" + "\n" + password
 inline constexpr const char* kAccountRemove    = "account.remove";     // arg = "login:0|1" (1: their files go too)
 
@@ -90,17 +93,17 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kPowerOff        || v == kPowerRestart ||
            v == kDiskMount       || v == kDiskUnmount || v == kDiskFormat || v == kDiskErase || v == kDiskName || v == kDiskPassword ||
            v == kPowerProfile    || v == kVpnImport || v == kVpnUp || v == kVpnDown ||
-           v == kZfsSnapshot     || v == kPrinterAdd || v == kPrinterRemove ||
+           v == kZfsSnapshot     || v == kPrinterAdd || v == kPrinterRemove || v == kSharingSet ||
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
            v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kFirstPerson     ||
-           v == kAccountPicture  || v == kAccountName || v == kAccountPassword ||
+           v == kAccountPicture  || v == kAccountName || v == kAccountPassword || v == kAccountSharing ||
            v == kAccountAdd      || v == kAccountRemove;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
+    return v == kAccountPassword || v == kAccountSharing || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
            v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
@@ -192,6 +195,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kVpnImport,       "add a VPN"},
         {kDiskPassword,    "change the disk's password"},
         {kPrinterAdd,      "add a printer"},
+        {kSharingSet,      "share folders with other computers"},
         {kPrinterRemove,   "remove a printer"},
         {kAccountAdd,      "add an account"},
         {kAccountRemove,   "remove an account"},
@@ -205,6 +209,12 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == kAccountPicture)  return accounts::validPictureArg(arg);
     if (verb == kAccountName)     return accounts::validFullName(arg);
     if (verb == kAccountPassword) return accounts::parsePasswordChange(arg).has_value();
+    if (verb == kAccountSharing) {
+        if (arg.empty()) return true;
+        const auto nl = arg.find('\n');
+        if (nl == std::string_view::npos || !accounts::validPassword(arg.substr(0, nl))) return false;
+        return nl + 1 == arg.size() || accounts::validPassword(arg.substr(nl + 1));
+    }
     if (verb == kAccountAdd)      return accounts::parseAdd(arg).has_value();
     if (verb == kAccountRemove)   return accounts::parseRemove(arg).has_value();
     if (verb == kFirstPerson)     return firstperson::read(arg).has_value();
@@ -326,6 +336,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         return usbmedia::parseAddress(arg, bus, addr);
     }
     if (verb == kPrinterAdd) return printerops::read(arg).has_value();
+    if (verb == kSharingSet) return sharing::readShares(arg).has_value();
     if (verb == kPrinterRemove) return printerops::queueName(arg);
     if (verb == kPowerProfile) return arg == "performance" || arg == "balanced" || arg == "saver";
     if (verb == kVpnUp || verb == kVpnDown) return arg.empty() || vpn::ifaceName(arg);

@@ -10,17 +10,18 @@
 //   c.remove / c.space
 //
 // Every call answers 0 or an errno. Once signed in (not as a guest), what's sent is signed, and
-// sealed with AES-128-GCM where the server can (3.1.1); what comes back must be the same, or
+// sealed with AES-128-GCM or AES-128-CCM where the server can; what comes back must be the same, or
 // it's refused (EACCES): nobody between can change it unseen.
 //
-// Not yet: AES-CCM (3.0 servers that insist on sealing), reads and writes past 64 KB a message
-// (large MTU credits), a computer's list of shares (a DCE/RPC call over a pipe), reconnecting.
+// Reads and writes go in pieces of up to 1 MB where the server allows it (large MTU, paid for
+// with the credits it grants). Not yet: several requests in flight, reconnecting.
 
-#include "xserver/smb/ntlm.h"
-#include "xserver/smb/smb2.h"
-#include "xserver/smb/smb2_ops.h"
-#include "xserver/smb/srvsvc.h"
+#include "ntlm.h"
+#include "smb2.h"
+#include "smb2_ops.h"
+#include "srvsvc.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <functional>
@@ -35,7 +36,8 @@ class Client {
 public:
     using Sink = std::function<bool(const uint8_t*, size_t)>;
     using Source = std::function<size_t(uint8_t*, size_t)>;
-    static constexpr uint32_t kPiece = 64 * 1024;
+    static constexpr uint32_t kPiece = 64 * 1024;          // (one credit's worth)
+    static constexpr uint32_t kBigPiece = 1024 * 1024;
 
     explicit Client(int fd, int timeout_ms = 15000) : fd_(fd), timeout_(timeout_ms) {}
     ~Client() { ::explicit_bzero(session_key_.data(), 16); ::explicit_bzero(&keys_, sizeof(keys_)); }
@@ -66,6 +68,7 @@ public:
         who.domain = cut == std::string::npos ? "" : user.substr(0, cut);
         who.password = password;
         who.workstation = "FREEBSDX";
+        who.target = "cifs/" + computer;
         const Bytes ntlm1 = ntlmNegotiate();
         h = Header{};
         h.command = kSessionSetup;
@@ -181,7 +184,7 @@ public:
         int e = 0;
         for (uint64_t off = 0;;) {
             Bytes in;
-            if ((e = exchange(request(at(kRead), readRequest(o.id, off, kPiece)), in, true, {kStatusEndOfFile}))) break;
+            if ((e = exchange(request(at(kRead), readRequest(o.id, off, piece(agreed_.max_read))), in, true, {kStatusEndOfFile}))) break;
             const auto got = readAnswer(in.data(), in.size());
             if (!got) { e = EPROTO; break; }
             if (got->empty()) break;
@@ -196,7 +199,7 @@ public:
     int makeFile(const std::string& path, const Source& source, uint64_t* written = nullptr) {
         Opened o;
         if (int e = open(path, kWriteData | kReadAttributes | kSynchronize, kCreateNew, kNonDirectoryFile, o)) return e;
-        std::vector<uint8_t> buf(kPiece);
+        std::vector<uint8_t> buf(piece(agreed_.max_write));
         uint64_t off = 0;
         int e = 0;
         while (e == 0) {
@@ -280,6 +283,14 @@ private:
         return 0;
     }
 
+    // How much one read or write may carry: 64 KB, or up to 1 MB with large MTU, as the server's
+    // most and the credits held allow.
+    uint32_t piece(uint32_t servers_most) const {
+        if (!(agreed_.capabilities & kCapLargeMtu)) return kPiece;
+        const uint32_t by_credits = std::max<uint32_t>(1, credits_) * kPiece;
+        return std::max<uint32_t>(4096, std::min({kBigPiece, servers_most ? servers_most : kPiece, by_credits}));
+    }
+
     Header at(uint16_t command) const {
         Header h;
         h.command = command;
@@ -309,13 +320,22 @@ private:
     // sealing are put in here. Statuses other than OK and `also` come back as their errno.
     int exchange(Bytes msg, Bytes& in, bool in_session, std::initializer_list<uint32_t> also = {}) {
         using namespace wire;
-        const uint64_t id = next_++;
+        // Each 64 KB of a read or write costs a credit (2.1 on, large MTU); the server grants more
+        // with each answer.
+        uint16_t charge = 1;
+        const uint16_t command = get16(&msg[12]);
+        if ((command == kRead || command == kWrite) && msg.size() >= kHeader + 8)
+            charge = static_cast<uint16_t>(std::max<uint32_t>(1, (get32(&msg[kHeader + 4]) + kPiece - 1) / kPiece));
+        set16(msg, 6, charge);
+        const uint64_t id = next_;
+        next_ += charge;
+        credits_ -= std::min<uint32_t>(charge, credits_);
         for (int i = 0; i < 8; ++i) msg[24 + i] = static_cast<uint8_t>(id >> (8 * i));
-        set16(msg, 14, 32);                                    // credits asked for
+        set16(msg, 14, 128);                                   // credits asked for
         for (int i = 0; i < 8; ++i) msg[40 + i] = static_cast<uint8_t>(session_ >> (8 * i));
         if (in_session) set32(msg, 36, tree_);
         Bytes out = msg;
-        if (in_session && seal_) out = encrypt(keys_.encrypt, session_, msg);
+        if (in_session && seal_) out = encrypt(keys_.encrypt, session_, msg, nullptr, agreed_.cipher);
         else if (in_session && signing_) sign(agreed_.signing, keys_.signing, out);
         if (out.empty()) return EIO;
         sent_ = msg;
@@ -326,7 +346,7 @@ private:
             bool was_sealed = false;
             if (raw.size() >= 4 && raw[0] == 0xFD) {
                 if (!seal_) return EPROTO;
-                const auto d = decrypt(keys_.decrypt, session_, raw.data(), raw.size());
+                const auto d = decrypt(keys_.decrypt, session_, raw.data(), raw.size(), agreed_.cipher);
                 if (!d) return EACCES;
                 raw = std::move(*d);
                 was_sealed = true;
@@ -334,6 +354,7 @@ private:
             const auto h = readHeader(raw.data(), raw.size());
             if (!h || !(h->flags & kFlagResponse)) return EPROTO;
             if (h->message != id) return EPROTO;                // (one request at a time: nothing else is due)
+            credits_ += h->credits;
             if (h->status == kStatusPending && (h->flags & kFlagAsync)) continue;   // (still working: the answer follows)
             if (in_session && !was_sealed) {
                 if (seal_) return EACCES;                       // (sealed both ways, or nothing)
@@ -341,6 +362,9 @@ private:
             }
             bool ok = h->status == kStatusOk;
             for (const uint32_t s : also) ok = ok || h->status == s;
+#ifdef SMB_DEBUG
+            if (!ok) std::fprintf(stderr, "[smb] command %u status %08x\n", h->command, h->status);
+#endif
             if (!ok) return errnoOf(h->status);
             in = std::move(raw);
             return 0;
@@ -389,6 +413,7 @@ private:
     Key session_key_{};
     SessionKeys keys_{};
     uint64_t next_ = 0, session_ = 0;
+    uint32_t credits_ = 1;
     uint32_t tree_ = 0;
     bool signing_ = false, seal_ = false, guest_ = false;
 };

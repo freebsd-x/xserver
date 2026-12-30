@@ -45,6 +45,7 @@
 #include "xserver/notification_service.h"
 #include "xserver/portal_service.h"
 #include "xserver/print_service.h"
+#include "xserver/sharing_service.h"
 #include "xserver/hardware_service.h"
 #include "xserver/power_service.h"
 #include "xserver/backlight_service.h"
@@ -289,6 +290,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.Wallpaper")       // decodes the file it's given, and changes the desktop
         return is(WallpaperOpcode::GetWallpaper) || is(WallpaperOpcode::GetWorkspaceWallpaper) ||
                from({"settings"});
+    if (svc == "com.freebsdx.Sharing")         // this computer's folders, for other computers to open
+        return from({"files", "settings"});
     if (svc == "com.freebsdx.Print")           // (Answer is the user's, in the shell's print window)
         return is(PrintSpoolerOpcode::ListPrinters) || is(PrintSpoolerOpcode::Ask) || is(PrintSpoolerOpcode::Submit) ||
                ((is(PrintSpoolerOpcode::Find) || is(PrintSpoolerOpcode::Add) || is(PrintSpoolerOpcode::Remove) ||
@@ -1115,6 +1118,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Portal") == 0) {
         PortalService::ProcessMessage(client, *msg); // path validation is inside PortalService
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Sharing") == 0) {
+        SharingService::ProcessMessage(client, *msg);
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Print") == 0) {
         std::string name;

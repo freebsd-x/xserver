@@ -244,6 +244,18 @@ TEST(Smb2, SealedAndOpened) {
     // checked indirectly, by the same nonce giving the same bytes.
     const std::array<uint8_t, 12> iv{};
     EXPECT_EQ(encrypt(k, 42, m, &iv), encrypt(k, 42, m, &iv));
+    // AES-128-CCM: the same both ways, 11 bytes of nonce (the 12th left zero), and refused changed.
+    const Bytes c = encrypt(k, 42, m, nullptr, kAes128Ccm);
+    ASSERT_EQ(c.size(), kTransform + m.size());
+    EXPECT_EQ(c[20 + 11], 0);
+    EXPECT_EQ(decrypt(k, 42, c.data(), c.size(), kAes128Ccm), m);
+    EXPECT_FALSE(decrypt(k, 42, c.data(), c.size()));               // (read as GCM: refused)
+    Bytes cc = c;
+    cc[kTransform + 7] ^= 1;
+    EXPECT_FALSE(decrypt(k, 42, cc.data(), cc.size(), kAes128Ccm));
+    cc = c;
+    cc[40] ^= 1;
+    EXPECT_FALSE(decrypt(k, 42, cc.data(), cc.size(), kAes128Ccm));
 }
 
 TEST(Smb2, Frames) {
