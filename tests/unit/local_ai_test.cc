@@ -1,6 +1,7 @@
 // The AI on this computer, set up and removed: with made-up models from a made-up fetcher,
 // in a folder of the test's own.
 #include "xserver/local_ai.h"
+#include "shared/autostart.h"
 
 #include <gtest/gtest.h>
 
@@ -18,6 +19,7 @@
 
 using namespace fbx::xserver::localai;
 namespace fs = std::filesystem;
+namespace shared = fbx::shared;
 
 namespace {
 
@@ -62,6 +64,22 @@ struct LocalAiTest : testing::Test {
         return at;
     }
 };
+
+// The app in a folder with anything in its name: what's started at sign-in is still it.
+TEST_F(LocalAiTest, ItsStartedFromAFolderOfAnyName) {
+    const fs::path odd = root / "My $HOME \"100%\" `x` \\apps";
+    fs::create_directories(odd);
+    Places at = places();
+    at.helper = {"/bin/sh", (odd / "helper").string()};
+    write(odd / "helper", "echo here > " + (root / "ran").string() + "\n");
+    LocalAi ai(at, big, small);
+    ASSERT_TRUE(ai.setUp(false)) << ai.status().why;
+    shared::autostart::Entry e;
+    ASSERT_TRUE(shared::autostart::parse(read(root / "autostart/freebsdx-local-model.desktop"), e));
+    const std::string line = shared::autostart::commandLine(e.exec);
+    EXPECT_EQ(std::system(line.c_str()), 0) << line;
+    EXPECT_EQ(read(root / "ran"), "here\n") << line;
+}
 
 TEST_F(LocalAiTest, SetUpAndRemoved) {
     LocalAi ai(places(), big, small);

@@ -7,6 +7,7 @@
 
 #include "xserver/aside.h"
 #include "xserver/wire_string.h"
+#include "xserver/font_files.h"
 #include "xserver/font_manager_service.h"
 
 #include <cstdio>
@@ -72,14 +73,16 @@ std::string FontManagerService::detectFormat(const std::string& path) noexcept {
     if (ext == "ttc")  return "TTC";
     if (ext == "pfa" || ext == "pfb") return "Type1";
     if (ext == "bdf")  return "BDF";
-    if (ext == "pcf" || (ext == "gz" && path.size() > 7 && path[ext_pos - 4] == '.')) return "PCF";   // (.pcf.gz)
+    if (ext == "pcf" || xserver::fontfiles::packedPcf(path)) return "PCF";
     if (ext == "woff") return "WOFF";
     if (ext == "woff2") return "WOFF2";
     return "?";
 }
 
+using xserver::fontfiles::kBetween;
+
 // ── enumerateFonts ────────────────────────────────────────────────────────────
-// Runs fc-list and parses "family|style|file" lines.
+// Runs fc-list and parses its lines: family, style, file.
 
 std::vector<shared::FontInfo> FontManagerService::enumerateFonts() noexcept {
     std::vector<shared::FontInfo> result;
@@ -91,7 +94,7 @@ std::vector<shared::FontInfo> FontManagerService::enumerateFonts() noexcept {
 
     // argv, no shell; sorted and de-duplicated here rather than by `| sort -u`.
     std::istringstream raw(xserver::runCapped(
-        {"fc-list", "--format", "%{family[0]}|%{style[0]}|%{file}\n"}));
+        {"fc-list", "--format", std::string("%{family[0]}") + kBetween + "%{style[0]}" + kBetween + "%{file}\n"}));
     std::vector<std::string> lines;
     for (std::string l; std::getline(raw, l);) lines.push_back(std::move(l));
     std::sort(lines.begin(), lines.end());
@@ -101,10 +104,9 @@ std::vector<shared::FontInfo> FontManagerService::enumerateFonts() noexcept {
         if (!line.empty() && line.back() == '\n') line.pop_back();
         if (line.empty()) continue;
 
-        // Split on '|'
-        auto p1 = line.find('|');
+        auto p1 = line.find(kBetween);
         if (p1 == std::string::npos) continue;
-        auto p2 = line.find('|', p1 + 1);
+        auto p2 = line.find(kBetween, p1 + 1);
         if (p2 == std::string::npos) continue;
 
         std::string family = line.substr(0, p1);
@@ -157,12 +159,22 @@ bool FontManagerService::installFont(const std::string& src_path) noexcept {
     std::string fname = src_path.substr(src_path.rfind('/') + 1);
     if (fname.empty()) return false;
 
-    std::string dest = fonts_dir + "/" + fname;
+    if (!fs::is_regular_file(src_path, ec)) return false;       // (a pipe would never end)
+    static std::mutex one;                                      // (two of one name, asked for at once)
+    std::lock_guard<std::mutex> lk(one);
+    // (By what the files say they are: the same family and style is the same font.)
+    const auto is = [](const std::string& file) {
+        return xserver::runCapped({"fc-scan", "--format", std::string("%{family[0]}") + kBetween + "%{style[0]}\n", file});
+    };
+    const std::string ours = is(src_path);
+    if (ours.empty()) return false;                             // no font, whatever it's called
+    const std::string dest = xserver::fontfiles::placeFor(fonts_dir, fname, [&](const std::string& there) {
+        std::error_code no;
+        return fs::equivalent(src_path, there, no) || is(there) == ours;
+    });
 
     // Validate dest path
     if (!isValidFontPath(dest)) return false;
-
-    if (!fs::is_regular_file(src_path, ec)) return false;       // (a pipe would never end)
     if (fs::equivalent(src_path, dest, ec)) return true;        // (it's there already)
 
     // Beside it and then in its place: written over, it changed under the apps that have it open.

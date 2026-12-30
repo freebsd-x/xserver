@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <chrono>
@@ -90,6 +91,20 @@ std::vector<pid_t> running(const std::vector<std::string>& programs, const std::
             std::find(args.begin() + 1, args.end(), file) != args.end()) out.push_back(k.ki_pid);
     }
     return out;
+}
+
+// One word of an Exec= line, which goes through /bin/sh: quoted if it has anything in it
+// that means something there (the app's in a folder with a space), and "%" as "%%".
+std::string execWord(const std::string& w) {
+    const bool plain = !w.empty() && std::ranges::all_of(w, [](unsigned char c) { return std::isalnum(c) || c >= 0x80 || std::strchr("/._-+=:,@", c); });
+    if (plain) return w;
+    std::string out = "\"";
+    for (const char c : w) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`') out += '\\';
+        out += c;
+        if (c == '%') out += '%';
+    }
+    return out + '"';
 }
 
 }  // namespace
@@ -259,7 +274,7 @@ bool LocalAi::setUp(bool with_speech) {
         if (ok) {
             std::ofstream f(next, std::ios::trunc);
             f << "[Desktop Entry]\nType=Application\nName=Assistant's AI on this computer\nExec=";
-            for (size_t i = 0; i < at_.helper.size(); ++i) f << (i ? " " : "") << at_.helper[i];
+            for (size_t i = 0; i < at_.helper.size(); ++i) f << (i ? " " : "") << execWord(at_.helper[i]);
             f << "\nOnlyShowIn=FreeBSD-X;\n";
             f.close();
             ok = !f.fail() && ::rename(next.c_str(), to.c_str()) == 0;
