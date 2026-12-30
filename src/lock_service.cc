@@ -7,6 +7,8 @@
 #include "xserver/config_service.h"
 #include "xserver/peer_identity.h"
 #include "xserver/auth_throttle.h"
+#include "xserver/aside.h"
+#include "xserver/pin.h"
 #include "xserver/security_events_service.h"
 #include "shared/event_log.h"
 #include <chrono>
@@ -219,6 +221,62 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         std::memcpy(response.payload_, &st, sizeof(st));
         (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+        break;
+    }
+
+    case LockOpcode::UnlockPin: {
+        // The PIN in place of the password (pin.h): xsessiond keeps it and says whether it may
+        // be tried (not after a restart, 5 wrong ones or a week without the password). Its hash
+        // takes ~0.14 s, so the answer comes from a worker, never the loop.
+        LockState no{};
+        no.locked_ = locked_.load() ? 1u : 0u;
+        no.timeout_secs_ = timeout_seconds_.load();
+        no.pin_ = fbx::xserver::pin::answer({fbx::xserver::pin::May::NotSet, 0});
+        if (!client || client != lockscreenClient()) {
+            std::cerr << "[LockService] DENIED: UnlockPin from something that isn't the lock screen\n";
+            std::memset(response.payload_, 0, sizeof(response.payload_));
+            std::memcpy(response.payload_, &no, sizeof(no));
+            if (client) (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
+            break;
+        }
+        LockAuthRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.password_[sizeof(req.password_) - 1] = '\0';
+        std::string pin = req.password_;
+        ::explicit_bzero(&req, sizeof(req));
+        const std::string user = sessionUser();
+        const auto answer = [client, response, user, no](std::string p) {
+            namespace pn = fbx::xserver::pin;
+            const int32_t r = user.empty() ? no.pin_ : pinViaXsessiond(user.c_str(), p.c_str());
+            const bool tried = !p.empty();
+            ::explicit_bzero(p.data(), p.size());
+            if (tried && r == pn::kRight && client != lockscreenClient()) {
+                // (as with the password: the lock screen that asked has gone meanwhile)
+                std::cerr << "[LockService] the lock screen that asked is gone: still locked\n";
+            } else if (tried && r == pn::kRight) {
+                SecurityEventsService::record("unlock", user, "local-pin", true);
+                unlock("PIN");
+            } else if (tried && pn::digitsOf(r) == 0) {
+                const auto v = pn::fromAnswer(r);
+                SecurityEventsService::record(v.may == pn::May::TooManyWrong ? "lockout" : "fail", user, "local-pin", false);
+                if (r == pn::kWrong || v.may == pn::May::Wait || v.may == pn::May::TooManyWrong)
+                    fbx::event::warn(v.may == pn::May::TooManyWrong ? "Unlock refused: wrong PIN, the password is needed now"
+                                                                    : "Unlock refused: wrong PIN");
+            }
+            LockState st = no;
+            st.locked_ = locked_.load() ? 1u : 0u;
+            st.pin_ = r;
+            XBusMessage out = response;
+            std::memset(out.payload_, 0, sizeof(out.payload_));
+            std::memcpy(out.payload_, &st, sizeof(st));
+            (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&out), sizeof(out)});
+        };
+        try {
+            aside([answer, p = pin]() mutable { answer(std::move(p)); });
+        } catch (...) {
+            answer(pin);                          // (no thread to be had: here, then)
+        }
+        ::explicit_bzero(pin.data(), pin.size());
         break;
     }
 

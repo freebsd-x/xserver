@@ -109,7 +109,10 @@ enum class Opcode : uint16_t {
     Sessions     = 15,  // no fields                  → Sessions
     // Others: how many other people have a desktop open, for a desktop to warn
     // before shutting down. Only from a desktop. → SeatResult: the count, or -EPERM.
-    Others       = 16,  // no fields                  → SeatResult
+    Others       = 16,
+    // A PIN in place of the password (pin.h): field1=user, field2=PIN, or none to ask whether
+    // one may be tried now. Like Authenticate, it sets the connection's user when right.
+    AuthenticatePin = 17, // field1=user, field2=PIN  → AuthResult (pin::answer's numbers)
 };
 
 enum class Reply : uint16_t {

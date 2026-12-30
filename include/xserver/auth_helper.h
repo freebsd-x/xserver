@@ -11,12 +11,19 @@ namespace fbx::xserver {
 // reachable (caller falls back to in-process PAM). Definition in
 // xsessiond_client.cc.
 int authViaXsessiond(const char* user, const char* password) noexcept;
+// A PIN in place of the password (pin.h), or none to ask whether one may be tried: xsessiond's
+// answer (pin::kRight, kWrong, kMayTry, or pin::answer() of why not). xsessiond not reachable:
+// as for no PIN, so the password's asked. Takes about 0.14 s (the hash): not on the loop.
+int32_t pinViaXsessiond(const char* user, const char* pin) noexcept;
 
 // The sign-in screen xsessiond started (--sign-in-only, design §17): check the
 // password and, if it's right, ask xsessiond to start that person's desktop as
 // them (LaunchSession) once this compositor has ended. 1 handed over, 0 the
 // password is wrong or xsessiond refused, -1 xsessiond isn't reachable.
 int launchViaXsessiond(const char* user, const char* password) noexcept;
+// The same with a PIN in place of the password (pin.h): `answer` gets xsessiond's answer to it
+// (pin::kRight, or why not). 1, 0, -1 and kTooManySignedIn as above.
+int launchViaXsessiondPin(const char* user, const char* pin, int32_t& answer) noexcept;
 // launchViaXsessiond's answer when the password was right but as many people
 // are signed in as may be (xsessiond_desktops): nobody's desktop started.
 inline constexpr int kTooManySignedIn = 2;

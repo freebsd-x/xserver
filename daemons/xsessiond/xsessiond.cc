@@ -33,6 +33,7 @@
 #include "xserver/system_mark.h"
 #include "xserver/adblock_apply.h"
 #include "xserver/peer_identity.h"
+#include "xserver/pin.h"
 #include "xserver/disk_password.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
@@ -490,24 +491,36 @@ int32_t ejectUsb(const std::string& arg, uid_t caller_uid) {
 // long: the daemon goes on serving the seat (a console switch can't wait for a USB
 // drive). One at a time.
 pid_t g_beside_pid = -1;
+// The person who asked for what runs beside, and whether their own password was found right
+// there (pin.h's gate is this process's, so the one beside says so by how it ends).
+std::string g_beside_login;
+std::string g_beside_next;               // (the caller's, taken by runBeside as it starts one)
+std::string g_password_right_for;
+constexpr int kBesidePasswordGiven = 42;
+void besideEnded(int status);
 
 void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
     int status = 0;
     // The last one answers just before it ends: one asked for right after that isn't early.
     for (int i = 0; g_beside_pid > 0 && i < 20; ++i) {
-        if (::waitpid(g_beside_pid, &status, WNOHANG) != 0) { g_beside_pid = -1; break; }
+        if (::waitpid(g_beside_pid, &status, WNOHANG) != 0) { besideEnded(status); break; }
         ::usleep(5000);
     }
     if (g_beside_pid > 0) {
+        g_beside_next.clear();
         send_reply(fd, serial, Reply::PrivilegedResult, -EAGAIN);
         return;
     }
+    g_beside_login = std::move(g_beside_next);
+    g_beside_next.clear();
     const pid_t pid = ::fork();
     if (pid < 0) {
+        g_beside_login.clear();
         send_reply(fd, serial, Reply::PrivilegedResult, -errno);
         return;
     }
     if (pid > 0) { g_beside_pid = pid; return; }
+    g_password_right_for.clear();
     // Only this client's socket is kept: the seat's devices and the other clients
     // are the daemon's. Signals as in any program.
     for (int s : {SIGUSR1, SIGUSR2, SIGIO, SIGTERM, SIGINT, SIGHUP}) ::signal(s, SIG_DFL);
@@ -515,7 +528,7 @@ void runBeside(int fd, uint32_t serial, const std::function<int32_t()>& work) {
     (void)::fcntl(3, F_SETFD, FD_CLOEXEC);   // (not for what's run here: a service started would keep it)
     ::closefrom(4);
     send_reply(3, serial, Reply::PrivilegedResult, work());
-    ::_exit(0);
+    ::_exit(!g_beside_login.empty() && g_password_right_for == g_beside_login ? kBesidePasswordGiven : 0);
 }
 
 // wifi.forget / wifi.autoconnect: one network's entry in the system's own list.
@@ -1259,7 +1272,15 @@ bool isAdministrator(uid_t uid) {
     return me && acc::isAdmin(me->login, acc::admins(slurp(etcDir() + "/group"), all));
 }
 
+// The PINs' file (pin.h): root's. (Tests, XSESSIOND_ACCOUNTS: <folder>/pins.)
+std::string pinsFile() {
+    return g_accounts_test.empty() ? std::string(fbx::xserver::pin::kPinsFile) : g_accounts_test + "/pins";
+}
+
 // Is this the caller's password? PAM, or crypt(3) on the made-up accounts.
+// Each person's PIN gate (pin.h), in memory alone: after a restart, the password first.
+fbx::xserver::pin::Gates g_pins;
+
 bool passwordRight(const std::string& login, std::string_view password) {
     std::string pw(password);
     bool ok = false;
@@ -1279,7 +1300,24 @@ bool passwordRight(const std::string& login, std::string_view password) {
     }
     ::explicit_bzero(pw.data(), pw.size());
     if (!ok) ::sleep(2);                  // (a wrong one costs time: no quick guessing)
+    else {
+        g_pins.of(login).passwordGiven(::time(nullptr));
+        g_password_right_for = login;     // (beside: told to the daemon as it ends, besideEnded)
+    }
     return ok;
+}
+
+// What ran beside has ended: a password found right there renews its person's PIN gate here.
+void besideEnded(int status) {
+    if (WIFEXITED(status) && WEXITSTATUS(status) == kBesidePasswordGiven && !g_beside_login.empty())
+        g_pins.of(g_beside_login).passwordGiven(::time(nullptr));
+    g_beside_pid = -1;
+    g_beside_login.clear();
+}
+
+void reapBeside() {
+    int status = 0;
+    if (g_beside_pid > 0 && ::waitpid(g_beside_pid, &status, WNOHANG) == g_beside_pid) besideEnded(status);
 }
 
 // disk.password: of the encrypted (GELI) partition the running system is on (disk_password.h).
@@ -1407,6 +1445,33 @@ int32_t accountOp(const std::string& verb, const std::string& arg, uid_t caller)
         ::explicit_bzero(next.data(), next.size());
         return e;
     }
+    if (verb == kAccountPin) {
+        // A PIN for this computer alone (pin.h): its slow hash, in a file only root reads.
+        namespace pn = fbx::xserver::pin;
+        if (!pn::fitLogin(me->login)) return -EINVAL;
+        const std::string file = pinsFile();
+        int32_t err = 0;
+        const std::string text = readOwn(file, 65536, err);
+        if (err && err != -ENOENT) return err;
+        if (arg.empty()) return pn::of(text, me->login) ? 0 : -ENOENT;
+        const size_t nl = arg.find('\n');
+        if (nl == std::string::npos) return -EINVAL;
+        if (!passwordRight(me->login, std::string_view(arg).substr(0, nl))) return -EACCES;
+        std::string h;
+        if (nl + 1 < arg.size()) {
+            const std::string_view pin = std::string_view(arg).substr(nl + 1);
+            h = pn::hash(pin);
+            if (h.empty()) return -EINVAL;
+            h = pn::entry(pin, h);
+        } else if (!pn::of(text, me->login)) {
+            return 0;                                          // (none, and none was there)
+        }
+        const std::string dir = file.substr(0, file.rfind('/'));
+        if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return -errno;
+        const int32_t e = writeOwn(file, pn::with(text, me->login, h));
+        std::fprintf(stderr, "xsessiond: %s's PIN %s\n", me->login.c_str(), e ? "couldn't be kept" : h.empty() ? "removed" : "set");
+        return e;
+    }
     if (verb == kAccountPassword) {
         const auto c = acc::parsePasswordChange(arg);
         if (!c) return -EINVAL;
@@ -1443,6 +1508,13 @@ int32_t accountOp(const std::string& verb, const std::string& arg, uid_t caller)
             std::filesystem::remove_all(g_accounts_test + "/home/" + std::string(r->login), ec);
         }
         (void)::unlink((facesDir() + "/" + std::string(r->login)).c_str());
+        {
+            int32_t err = 0;
+            const std::string pins = readOwn(pinsFile(), 65536, err);
+            if (!err && fbx::xserver::pin::of(pins, r->login))
+                (void)writeOwn(pinsFile(), fbx::xserver::pin::with(pins, r->login, ""));
+            g_pins.forget(std::string(r->login));
+        }
         return 0;
     }
     return -EINVAL;
@@ -2571,6 +2643,46 @@ int32_t showSignIn(int fd) {
     return g_desktop.showSignIn(front, now_ms()) ? 1 : -EAGAIN;
 }
 
+// AuthenticatePin: a PIN tried for `user` (none: may one be tried now?). Right, the connection
+// is that person's as after Authenticate; with PAM, its account is checked (pam_acct_mgmt: a
+// locked or expired one stays out) and a handle kept for StartSession, no password asked.
+int32_t pinTry(Session& s, const std::string& user, const std::string& pin) {
+    namespace pn = fbx::xserver::pin;
+    if (!pn::fitLogin(user)) return pn::answer({pn::May::NotSet, 0});
+    // A password just given in Settings (beside): counted before the question is answered.
+    for (int i = 0; g_beside_pid > 0 && i < 100; ++i) {
+        reapBeside();
+        if (g_beside_pid > 0) ::usleep(10000);
+    }
+    int32_t err = 0;
+    const auto kept = pn::of(readOwn(pinsFile(), 65536, err), user);
+    pn::Gate& gate = g_pins.of(user);
+    const time_t now = ::time(nullptr);
+    const pn::Verdict v = gate.ask(kept.has_value(), now);
+    if (v.may != pn::May::Yes || pin.empty()) return pn::answer(v, kept ? kept->digits : 0);
+    bool ok = pn::matches(pin, kept->hash);
+    if (ok && g_accounts_test.empty()) {
+        if (s.pamh) { pam_end(s.pamh, PAM_SUCCESS); s.pamh = nullptr; s.authed = false; }
+        struct pam_conv conv{conv_fn, &s};
+        ok = pam_start("freebsdx", user.c_str(), &conv, &s.pamh) == PAM_SUCCESS;
+        const int ret = ok ? pam_acct_mgmt(s.pamh, 0) : PAM_SYSTEM_ERR;
+        if (ok && ret != PAM_SUCCESS) { pam_end(s.pamh, ret); s.pamh = nullptr; ok = false; }
+        if (!ok) {
+            std::fprintf(stderr, "xsessiond: %s's PIN was right but the account may not sign in\n", user.c_str());
+            return pn::answer({pn::May::NotSet, 0});            // (not counted as a wrong one)
+        }
+    }
+    gate.tried(ok, now);
+    if (ok) {
+        s.user = user;
+        s.authed = true;
+        return pn::kRight;
+    }
+    std::fprintf(stderr, "xsessiond: a wrong PIN for %s (%u in a row)\n", user.c_str(), gate.wrong());
+    const pn::Verdict after = gate.ask(true, now);
+    return after.may == pn::May::Yes ? pn::kWrong : pn::answer(after);
+}
+
 bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
     if (n < sizeof(RequestHeader)) return false;
 
@@ -2610,7 +2722,10 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         std::string pass(reinterpret_cast<const char*>(p + hdr.field1_len),
                          hdr.field2_len);
         bool ok = false;
-        if (g_accounts_test.empty()) ok = !user.empty() && session_authenticate(s, user, pass);
+        if (g_accounts_test.empty()) {
+            ok = !user.empty() && session_authenticate(s, user, pass);
+            if (ok) g_pins.of(user).passwordGiven(::time(nullptr));
+        }
         else if (!user.empty() && passwordRight(user, pass)) {   // (tests: crypt(3), made-up accounts)
             s.user = user;
             s.authed = ok = true;
@@ -2618,6 +2733,21 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         // Scrub the secret from our scratch buffer promptly.
         std::memset(pass.data(), 0, pass.size());
         send_reply(fd, hdr.serial, Reply::AuthResult, ok ? 1 : 0);
+        break;
+    }
+
+    case Opcode::AuthenticatePin: {
+        if (hdr.field1_len > kMaxField || hdr.field2_len > kMaxField ||
+            sizeof(RequestHeader) + static_cast<size_t>(hdr.field1_len) + hdr.field2_len > n) {
+            send_reply(fd, hdr.serial, Reply::Error, -EINVAL);
+            break;
+        }
+        const unsigned char* p = buf + sizeof(RequestHeader);
+        const std::string user(reinterpret_cast<const char*>(p), hdr.field1_len);
+        std::string pin(reinterpret_cast<const char*>(p + hdr.field1_len), hdr.field2_len);
+        const int32_t r = pinTry(s, user, pin);
+        ::explicit_bzero(pin.data(), pin.size());
+        send_reply(fd, hdr.serial, Reply::AuthResult, r);
         break;
     }
 
@@ -2822,6 +2952,7 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
         {   // What may take long: a disk, a name to look up, a snapshot of a busy pool, a service.
             using namespace fbx::xserver::privops;
             if (verb.starts_with("account.")) {   // pw, PAM, a wrong password's wait
+                if (const struct passwd* pw = ::getpwuid(peer_uid); pw && pw->pw_name) g_beside_next = pw->pw_name;
                 runBeside(fd, hdr.serial, [&] { return accountOp(verb, arg, peer_uid); });
                 ::explicit_bzero(arg.data(), arg.size());   // (a password, maybe: the process beside has its own)
                 break;
@@ -3143,6 +3274,7 @@ int main() {
                 }
         }
         reapDesktop();
+        reapBeside();
         sharing.reap();
         g_desktop.tick(now_ms());
         if (stopping) {

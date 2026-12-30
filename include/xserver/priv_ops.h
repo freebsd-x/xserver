@@ -1,5 +1,6 @@
 #pragma once
 
+#include "xserver/pin.h"
 #include "xserver/dns_resolver.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
@@ -79,6 +80,7 @@ inline constexpr const char* kAccountPicture   = "account.picture";    // arg = 
 inline constexpr const char* kAccountName      = "account.name";       // arg = the caller's new full name
 inline constexpr const char* kAccountPassword  = "account.password";   // arg = current + "\n" + new: the caller's own
 inline constexpr const char* kAccountSharing   = "account.sharing";    // arg = sign-in password + "\n" + sharing one (none: removed); no arg: is there one?
+inline constexpr const char* kAccountPin       = "account.pin";        // arg = sign-in password + "\n" + PIN (none: removed); no arg: is there one?
 inline constexpr const char* kAccountAdd       = "account.add";        // arg = "login:0|1:full name" + "\n" + password
 inline constexpr const char* kAccountRemove    = "account.remove";     // arg = "login:0|1" (1: their files go too)
 
@@ -98,13 +100,13 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kMediaGrant      || v == kInstallStart || v == kInstallCancel ||
            v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kFirstPerson     ||
-           v == kAccountPicture  || v == kAccountName || v == kAccountPassword || v == kAccountSharing ||
+           v == kAccountPicture  || v == kAccountName || v == kAccountPassword || v == kAccountSharing || v == kAccountPin ||
            v == kAccountAdd      || v == kAccountRemove;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
-    return v == kAccountPassword || v == kAccountSharing || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
+    return v == kAccountPassword || v == kAccountSharing || v == kAccountPin || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
            v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
 }
 
@@ -216,6 +218,12 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         const auto nl = arg.find('\n');
         if (nl == std::string_view::npos || !accounts::validPassword(arg.substr(0, nl))) return false;
         return nl + 1 == arg.size() || accounts::validPassword(arg.substr(nl + 1));
+    }
+    if (verb == kAccountPin) {
+        if (arg.empty()) return true;
+        const auto nl = arg.find('\n');
+        if (nl == std::string_view::npos || !accounts::validPassword(arg.substr(0, nl))) return false;
+        return nl + 1 == arg.size() || pin::valid(arg.substr(nl + 1));
     }
     if (verb == kAccountAdd)      return accounts::parseAdd(arg).has_value();
     if (verb == kAccountRemove)   return accounts::parseRemove(arg).has_value();

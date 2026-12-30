@@ -4,6 +4,7 @@
 // compositor; the daemon does the PAM/utmpx work as root. See
 // docs/xsessiond-design.md and xserver/xsessiond_protocol.h.
 
+#include "xserver/pin.h"
 #include "xserver/auth_helper.h"
 #include "xserver/priv_broker.h"
 #include "xserver/xsessiond_session.h"
@@ -85,6 +86,8 @@ int32_t xsessiond_recv(int fd, Reply expect) noexcept {
 
 } // namespace
 
+static int launchSigned(int fd, const char* user) noexcept;
+
 int authViaXsessiond(const char* user, const char* password) noexcept {
     if (!user || !*user) return -1;
     const std::string user_s = user;
@@ -99,6 +102,23 @@ int authViaXsessiond(const char* user, const char* password) noexcept {
     int32_t res = xsessiond_recv(fd, Reply::AuthResult);
     if (res == kReplyError) return -1;
     return res == 1 ? 1 : 0;
+}
+
+int32_t pinViaXsessiond(const char* user, const char* pin) noexcept {
+    namespace pn = fbx::xserver::pin;
+    const int32_t none = pn::answer({pn::May::NotSet, 0});
+    if (!user || !*user) return none;
+    const std::string user_s = user;
+    std::string pin_s = pin ? pin : "";
+    if (user_s.size() > kMaxField || pin_s.size() > kMaxField) return none;
+    int fd = xsessiond_connect();
+    if (fd < 0) return none;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+    const bool sent = xsessiond_send(fd, Opcode::AuthenticatePin, 1, user_s, pin_s);
+    ::explicit_bzero(pin_s.data(), pin_s.size());
+    if (!sent) return none;
+    const int32_t r = xsessiond_recv(fd, Reply::AuthResult);
+    return r == kReplyError ? none : r;
 }
 
 int launchViaXsessiond(const char* user, const char* password) noexcept {
@@ -117,6 +137,32 @@ int launchViaXsessiond(const char* user, const char* password) noexcept {
     const int32_t auth = xsessiond_recv(fd, Reply::AuthResult);
     if (auth == kReplyError) return -1;
     if (auth != 1) return 0;
+    return launchSigned(fd, user);
+}
+
+int launchViaXsessiondPin(const char* user, const char* pin, int32_t& answer) noexcept {
+    namespace pn = fbx::xserver::pin;
+    answer = pn::answer({pn::May::NotSet, 0});
+    if (!user || !*user || !pin || !*pin) return 0;
+    const std::string user_s = user;
+    std::string pin_s = pin;
+    if (user_s.size() > kMaxField || pin_s.size() > kMaxField) return 0;
+    int fd = xsessiond_connect();
+    if (fd < 0) return -1;
+    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{fd};
+    const bool sent = xsessiond_send(fd, Opcode::AuthenticatePin, 1, user_s, pin_s);
+    ::explicit_bzero(pin_s.data(), pin_s.size());
+    if (!sent) return -1;
+    const int32_t r = xsessiond_recv(fd, Reply::AuthResult);
+    if (r == kReplyError) return -1;
+    answer = r;
+    if (r != pn::kRight) return 0;
+    return launchSigned(fd, user);
+}
+
+// After a right password or PIN on `fd`: that person's desktop started, or theirs behind
+// brought back.
+static int launchSigned(int fd, const char* user) noexcept {
     if (!xsessiond_send(fd, Opcode::LaunchSession, 2, {}, {})) return -1;
     int32_t r = xsessiond_recv(fd, Reply::SessionResult);
     if (r == -EEXIST) {                 // theirs is open, behind: that one comes back

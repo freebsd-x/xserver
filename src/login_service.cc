@@ -1,3 +1,4 @@
+#include "xserver/pin.h"
 #include "xserver/peer_identity.h"
 #include "xserver/xbus_socket_path.h"
 #include "xserver/login_service.h"
@@ -309,6 +310,47 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case LoginOpcode::ListUsers:
         listUsers(client);
         break;
+
+    case LoginOpcode::AuthenticatePin: {
+        // A PIN in place of the password (pin.h), on xsessiond's sign-in screen only: xsessiond
+        // checks it (and says when it may not be tried: after a restart, 5 wrong, a week) and
+        // starts the desktop. Its own wait after wrong ones is xsessiond's, not the throttle's.
+        namespace pn = fbx::xserver::pin;
+        LoginAuthRequest req{};
+        std::memcpy(&req, msg.payload_, sizeof(req));
+        req.username_[sizeof(req.username_) - 1] = req.password_[sizeof(req.password_) - 1] = '\0';
+        const std::string user = req.username_;
+        std::string pin = req.password_;
+        ::explicit_bzero(&req, sizeof(req));
+        LoginAuthResult result{};
+        result.pin_ = pn::answer({pn::May::NotSet, 0});
+        int launched = 0;
+        if (hand_over_ && client == greeterClient() && pn::fitLogin(user)) {
+            if (pin.empty()) result.pin_ = pinViaXsessiond(user.c_str(), "");
+            else launched = launchViaXsessiondPin(user.c_str(), pin.c_str(), result.pin_);
+        }
+        const bool tried = !pin.empty();
+        ::explicit_bzero(pin.data(), pin.size());
+        const bool ok = launched == 1, too_many = launched == kTooManySignedIn;
+        if (tried) {
+            SecurityEventsService::record(ok ? "login" : "fail", user, "local-pin", ok);
+            if (too_many) fbx::event::warn("No desktop for " + user + ": as many are signed in as may be");
+            else if (!ok && result.pin_ != pn::kRight) fbx::event::warn("Sign-in refused for " + user + ": wrong PIN, or the password is needed");
+        }
+        result.success_ = ok ? 1u : 0u;
+        result.too_many_ = too_many ? 1u : 0u;
+        if (ok) std::strncpy(result.username_, user.c_str(), sizeof(result.username_) - 1);
+        std::memset(resp.payload_, 0, sizeof(resp.payload_));
+        resp.opcode_ = static_cast<uint32_t>(LoginOpcode::AuthResult);
+        std::memcpy(resp.payload_, &result, sizeof(result));
+        (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
+        if (ok) {
+            std::cout << "[LoginService] " << user << " signed in with their PIN: their desktop is xsessiond's to start\n";
+            fbx::event::info("Signed in: " + user + " (their own desktop, by PIN)");
+            hand_over_();
+        }
+        break;
+    }
 
     case LoginOpcode::Authenticate: {
         LoginAuthRequest req{};
