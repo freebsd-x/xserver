@@ -71,6 +71,13 @@ TEST(Backup, JobsDefaultAndParse) {
     EXPECT_EQ(desktop::jobId(j[0]).size(), 8u);
     EXPECT_EQ(desktop::slug("Home folder"), "home-folder");
     EXPECT_EQ(desktop::slug("  !!"), "backup");
+    EXPECT_EQ(desktop::slug("내 문서 (2)"), "내-문서-2");
+    // A folder written with a / at its end is the same folder, and still left out of its own copy.
+    j = desktop::parseBackupJobs("All\t~/\t~/Backups/\nDisk\t/\t/mnt/usb//\n", "/home/u");
+    ASSERT_EQ(j.size(), 2u);
+    EXPECT_EQ(desktop::relativeInside(j[0].source, j[0].destination), "Backups");
+    EXPECT_EQ(j[1].source, "/");
+    EXPECT_EQ(j[1].destination, "/mnt/usb");
     EXPECT_EQ(desktop::relativeInside("/home/u", "/home/u/Backups"), "Backups");
     EXPECT_EQ(desktop::relativeInside("/home/u", "/home/user2"), "");
     EXPECT_EQ(desktop::relativeInside("/home/u", "/mnt/usb"), "");

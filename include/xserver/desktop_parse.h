@@ -143,6 +143,7 @@ struct BackupJob {
 // "~" expands to `home`. Without any valid line: the home folder → ~/Backups.
 inline std::vector<BackupJob> parseBackupJobs(std::string_view text, const std::string& home) {
     auto expand = [&](std::string_view p) {
+        while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);     // (or it isn't seen to be inside the other)
         if (p == "~") return home;
         if (p.substr(0, 2) == "~/") return home + std::string(p.substr(1));
         return std::string(p);
@@ -176,7 +177,8 @@ inline std::string slug(std::string_view name) {
     std::string s;
     for (char c : name) {
         unsigned char u = static_cast<unsigned char>(c);
-        if (std::isalnum(u)) s += static_cast<char>(std::tolower(u));
+        if (u >= 0x80) s += c;                                          // (Korean, as it is)
+        else if (std::isalnum(u)) s += static_cast<char>(std::tolower(u));
         else if (!s.empty() && s.back() != '-') s += '-';
     }
     while (!s.empty() && s.back() == '-') s.pop_back();
