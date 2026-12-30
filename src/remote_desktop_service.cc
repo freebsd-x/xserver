@@ -2,6 +2,7 @@
 #include "xserver/aside.h"
 #include "xserver/headless_service.h"
 #include "xserver/remote_desktop_service.h"
+#include "xserver/sign_in_guard.h"
 #include "xserver/rfb_encode.h"
 #include "xserver/rfb_tls.h"
 #include "xserver/toggle_store.h"
@@ -100,6 +101,37 @@ static uint16_t testPort() noexcept {
 // This visitor's encrypted channel, once it has one (each visitor has a thread of its own):
 // what's read and written goes through it from then on.
 static thread_local SSL* t_tls = nullptr;
+
+// Who may try the password, and when (sign_in_guard.h): wrong tries lock an address out, and only
+// a few sign in at once. A viewer's thread knows its address and whether a password was given.
+static std::mutex g_guard_mutex;
+// (Four signing in from one address, eight in all: a viewer that reconnects while its old connection
+// still winds down isn't turned away, and wrong tries are counted across them all the same.)
+static SignInGuard g_guard([] { SignInGuard::Limits l; l.at_once_each = 4; l.at_once = 8; return l; }());
+static thread_local std::string t_who;
+static thread_local bool t_answered = false;
+static constexpr uint32_t kMostViewers = 8;
+static int64_t nowMs() noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// How a viewer's sign-in went, told once: when it's known, or when its thread leaves by any way.
+struct SigningIn {
+    SignInGuard::How how = SignInGuard::Gone;
+    bool told = false;
+    void tell() noexcept {
+        if (told) return;
+        told = true;
+        try {
+            std::lock_guard<std::mutex> lk(g_guard_mutex);
+            g_guard.done(t_who, how, nowMs());
+            if (how == SignInGuard::Wrong) {
+                if (const int64_t ms = g_guard.lockedFor(t_who, nowMs()); ms > 0)
+                    std::cerr << "[RemoteDesktop] Too many wrong passwords from " << t_who << ": not heard for " << (ms + 999) / 1000 << " s\n";
+            }
+        } catch (...) {}
+    }
+    ~SigningIn() { tell(); }
+};
 namespace {
 struct TlsEnd {   // (the socket isn't written to again: it's closed by then)
     ~TlsEnd() {
@@ -354,9 +386,25 @@ void RemoteDesktopService::acceptLoop() noexcept {
             std::this_thread::sleep_for(std::chrono::seconds(1));   // (out of descriptors, say: not over and over)
             continue;
         }
+        // Locked out after wrong passwords, too many signing in at once, or too many viewers: not heard.
+        char name[INET_ADDRSTRLEN] = "?";
+        (void)::inet_ntop(AF_INET, &client_addr.sin_addr, name, sizeof(name));
+        const std::string who = name;
+        bool heard = client_count_.load() < kMostViewers;
+        if (heard) {
+            try {
+                std::lock_guard<std::mutex> lk(g_guard_mutex);
+                heard = g_guard.begin(who, nowMs());
+            } catch (...) { heard = false; }
+        }
+        if (!heard) {
+            ::close(client_fd);
+            continue;
+        }
         const int to_end_it = ::fcntl(client_fd, F_DUPFD_CLOEXEC, 0);
         if (to_end_it < 0) {
             ::close(client_fd);
+            try { std::lock_guard<std::mutex> lk(g_guard_mutex); g_guard.done(who, SignInGuard::Gone, nowMs()); } catch (...) {}
             continue;
         }
         {
@@ -370,7 +418,9 @@ void RemoteDesktopService::acceptLoop() noexcept {
         broadcastStatus();
 
         // Detach a thread per client
-        aside([client_fd, to_end_it]() {
+        aside([client_fd, to_end_it, who]() {
+            t_who = who;
+            t_answered = false;
             try { clientLoop(client_fd); } catch (...) { ::close(client_fd); }
             std::lock_guard<std::mutex> lk(g_clients_mutex);
             g_clients.erase(to_end_it);
@@ -383,6 +433,7 @@ void RemoteDesktopService::acceptLoop() noexcept {
 
 void RemoteDesktopService::clientLoop(int fd) noexcept {
     const TlsEnd tls_end;
+    SigningIn signing_in;
     // Ten seconds to say something, until the password is right: it's anyone on the network till then.
     const timeval soon{10, 0};
     (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &soon, sizeof(soon));
@@ -453,6 +504,8 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
         }
 
         if (!doVncAuth(fd, password)) {
+            // (A viewer that left before giving a password didn't give a wrong one.)
+            if (t_answered) signing_in.how = SignInGuard::Wrong;
             std::cerr << "[RemoteDesktop] VNC auth failed — closing\n";
             std::this_thread::sleep_for(std::chrono::seconds(1));   // slow down guessing
             // SecurityResult: fail
@@ -464,6 +517,8 @@ void RemoteDesktopService::clientLoop(int fd) noexcept {
             return;
         }
 
+        signing_in.how = SignInGuard::Right;
+        signing_in.tell();   // (signed in: its place among those signing in is free)
         uint8_t ok[4] = {0, 0, 0, 0};
         if (!write_all(fd, ok, 4)) { ::close(fd); --client_count_; broadcastStatus(); return; }
     }
@@ -710,6 +765,7 @@ bool RemoteDesktopService::doVncAuth(int fd, const std::string& password) noexce
     // Read 16-byte response from client
     uint8_t response[16]{};
     if (!read_all(fd, response, 16)) return false;
+    t_answered = true;
 
     // The response must be the challenge DES-encrypted with the password.
     return vnc::verify(password, challenge, response);
