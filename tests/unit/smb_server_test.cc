@@ -285,3 +285,66 @@ TEST(SmbServer, ItWaitsOnlySoLong) {
     }
     ::close(dir);
 }
+
+TEST(SmbServer, AGuestOnlyWhereLetIn) {
+    // Three folders: for guests (read-only), read-only but not for guests, and one marked for
+    // guests that's writable (so not theirs after all).
+    Folder open, closed, wide;
+    open.put("menu.txt", "soup");
+    closed.put("diary.txt", "dear diary");
+    struct Got { int signed_in = -1, opened = -1, closed = -1, wide = -1; bool guest = false; std::string read; std::vector<std::string> listed; };
+    const auto as = [&](bool let_in, const std::string& who, const std::string& password) {
+        Got g;
+        int fds[2];
+        EXPECT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+        const int d1 = ::open(open.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const int d2 = ::open(closed.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const int d3 = ::open(wide.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        std::thread server([&] {
+            ShareSpec a{"Menu", d1, false, {}}, b{"Diary", d2, false, {}}, c{"Wide", d3, true, {}};
+            a.guest = true;
+            c.guest = true;
+            Server s(fds[1], std::vector<ShareSpec>{a, b, c}, {{"anna", ntHash("right horse")}});
+            s.allowGuest(let_in);
+            (void)s.run();
+            ::shutdown(fds[1], SHUT_RDWR);
+        });
+        {
+            Client cl(fds[0], 5000);
+            g.signed_in = cl.signIn("FREEBSDX", who, password);
+            if (g.signed_in == 0) {
+                g.guest = cl.guest();
+                (void)cl.shares(g.listed);
+                g.closed = cl.share("Diary");
+                g.wide = cl.share("Wide");
+                g.opened = cl.share("Menu");
+                if (g.opened == 0) g.read = readAll(cl, "menu.txt");
+            }
+        }
+        ::shutdown(fds[0], SHUT_RDWR);
+        server.join();
+        ::close(fds[0]); ::close(fds[1]); ::close(d1); ::close(d2); ::close(d3);
+        return g;
+    };
+
+    EXPECT_NE(as(false, "", "").signed_in, 0);                 // (no guests unless let in)
+
+    const Got guest = as(true, "", "");
+    ASSERT_EQ(guest.signed_in, 0);
+    EXPECT_TRUE(guest.guest);
+    EXPECT_EQ(guest.listed, std::vector<std::string>{"Menu"});
+    EXPECT_EQ(guest.opened, 0);
+    EXPECT_EQ(guest.read, "soup");
+    EXPECT_NE(guest.closed, 0);
+    EXPECT_NE(guest.wide, 0);                                    // (writable: never a guest's)
+
+    EXPECT_NE(as(true, "anna", "wrong horse").signed_in, 0);   // (hers, wrong: not a guest)
+    EXPECT_NE(as(true, "ANNA", "wrong horse").signed_in, 0);
+
+    const Got anna = as(true, "anna", "right horse");          // (still herself, signed)
+    ASSERT_EQ(anna.signed_in, 0);
+    EXPECT_FALSE(anna.guest);
+    EXPECT_EQ(anna.listed, (std::vector<std::string>{"Menu", "Diary", "Wide"}));
+    EXPECT_EQ(anna.closed, 0);
+    EXPECT_EQ(anna.read, "soup");
+}

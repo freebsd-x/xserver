@@ -64,6 +64,43 @@ TEST(Sharing, AFolderForItsOwnerAlone) {
     EXPECT_FALSE(sharing::readShares("share\tOdd\tro\t/home/anna/Odd\tyours\n"));
 }
 
+TEST(Sharing, AFolderForSomeChosenPeople) {
+    const auto c = sharing::parseConfig("owner\t1001\n"
+                                        "share\tTeam\trw\t/home/anna/Team\tonly:bob,cara\n"
+                                        "share\tTwice\tro\t/home/anna/T\tonly:bob,bob\n"     // (one twice)
+                                        "share\tEmpty\tro\t/home/anna/E\tonly:\n"
+                                        "share\tBad\tro\t/home/anna/B\tonly:bob,1x\n"         // (not a login)
+                                        "share\tComma\tro\t/home/anna/C\tonly:bob,\n");
+    ASSERT_EQ(c.shares.size(), 1u);
+    EXPECT_TRUE(c.shares[0].mine);
+    EXPECT_EQ(c.shares[0].people, (std::vector<std::string>{"bob", "cara"}));
+    EXPECT_EQ(sharing::configText(c), "owner\t1001\nshare\tTeam\trw\t/home/anna/Team\tonly:bob,cara\n");
+    EXPECT_EQ(sharing::parseConfig(sharing::configText(c)).shares, c.shares);
+    EXPECT_FALSE(sharing::readShares("share\tBad\tro\t/home/anna/B\tonly:bob,1x\n"));
+    std::string many = "only:";
+    for (int i = 0; i <= 11; ++i) many += (i ? ",p" : "p") + std::to_string(i);
+    EXPECT_FALSE(sharing::readShares("share\tMany\tro\t/home/anna/M\t" + many + "\n"));   // (12: one too many)
+
+    // The owner, then each of them (the owner named among them isn't said twice).
+    auto two = sharing::parseConfig("share\tTeam\tro\t/home/anna/Team\tonly:bob,anna\n");
+    const auto a = sharing::serverArgs(two, "/x/xsmbd", "OSX", 3, "anna");
+    EXPECT_EQ(a, (std::vector<std::string>{"/x/xsmbd", "--name", "OSX", "--passwords-fd", "3", "--share", "Team", "--folder", "/home/anna/Team",
+                                           "--read-only", "--only", "anna", "--only", "bob"}));
+}
+
+TEST(Sharing, AFolderForGuestsToo) {
+    const auto c = sharing::parseConfig("share\tMenu\tro\t/home/anna/Menu\tguest\n"
+                                        "share\tWide\trw\t/home/anna/Wide\tguest\n");   // (writable: left out)
+    ASSERT_EQ(c.shares.size(), 1u);
+    EXPECT_TRUE(c.shares[0].guest);
+    EXPECT_FALSE(c.shares[0].mine);
+    EXPECT_EQ(sharing::sharesText(c.shares), "share\tMenu\tro\t/home/anna/Menu\tguest\n");
+    EXPECT_FALSE(sharing::readShares("share\tWide\trw\t/home/anna/Wide\tguest\n"));
+    const auto a = sharing::serverArgs(c, "/x/xsmbd", "OSX", 3, "anna");
+    EXPECT_EQ(a, (std::vector<std::string>{"/x/xsmbd", "--name", "OSX", "--passwords-fd", "3", "--share", "Menu", "--folder", "/home/anna/Menu",
+                                           "--read-only", "--guest"}));
+}
+
 TEST(Sharing, PasswordLines) {
     const std::string h1(32, 'a'), h2(32, 'b');
     std::string f = sharing::withPassword("", "anna", h1);
@@ -174,7 +211,7 @@ TEST(Sharing, AConnectionIsServed) {
     fs::create_directories(root / "work");
     std::ofstream(root / "photos/cat.txt") << "a cat";
     std::ofstream(root / "sharing") << "owner\t" << ::getuid() << "\n"
-                                    << "share\tPhotos\tro\t" << (root / "photos").string() << "\n"
+                                    << "share\tPhotos\tro\t" << (root / "photos").string() << "\tguest\n"
                                     << "share\tWork\trw\t" << (root / "work").string() << "\n";
     {
         const auto k = smb::ntHash("right horse");
@@ -196,6 +233,7 @@ TEST(Sharing, AConnectionIsServed) {
     p.wsd_port = static_cast<uint16_t>(p.port + 2);
     p.http_port = static_cast<uint16_t>(p.port + 3);
     p.llmnr_port = static_cast<uint16_t>(p.port + 4);
+    p.netbios_port = static_cast<uint16_t>(p.port + 5);
     sharing::Listener l(p);
     ASSERT_EQ(l.reload(), 0);
     ASSERT_FALSE(l.fds().empty());
@@ -223,7 +261,12 @@ TEST(Sharing, AConnectionIsServed) {
 
     // The listener's side, as xsessiond's loop does it.
     std::atomic<bool> done{false};
-    std::thread loop([&] {
+    // (Stopped and joined however the test ends: a failed ASSERT returns from here, and a thread
+    // still running then aborts the program, leaving its announcer behind.)
+    struct Joined { std::atomic<bool>& done; std::thread& t; ~Joined() { done = true; if (t.joinable()) t.join(); } };
+    std::thread loop;
+    Joined joined{done, loop};
+    loop = std::thread([&] {
         while (!done) {
             std::vector<pollfd> fds;
             for (const int fd : l.fds()) fds.push_back({fd, POLLIN, 0});
@@ -254,13 +297,32 @@ TEST(Sharing, AConnectionIsServed) {
         EXPECT_EQ(c.makeFolder("yes"), 0);
     }
     ::close(fd);
+    // A guest (no account, no password): Photos alone, read only; Work isn't theirs.
+    const int gfd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    ASSERT_EQ(::connect(gfd, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+    {
+        smb::Client c(gfd, 10000);
+        ASSERT_EQ(c.signIn("BOOK", "", ""), 0);
+        EXPECT_TRUE(c.guest());
+        std::vector<std::string> names;
+        ASSERT_EQ(c.shares(names), 0);
+        EXPECT_EQ(names, std::vector<std::string>{"Photos"});
+        EXPECT_NE(c.share("Work"), 0);
+        ASSERT_EQ(c.share("Photos"), 0);
+        std::string got;
+        ASSERT_EQ(c.download("cat.txt", [&](const uint8_t* b, size_t n) { got.append(reinterpret_cast<const char*>(b), n); return true; }), 0);
+        EXPECT_EQ(got, "a cat");
+        EXPECT_NE(c.makeFolder("guests"), 0);
+    }
+    ::close(gfd);
+    EXPECT_FALSE(fs::exists(root / "photos/guests"));
     EXPECT_TRUE(fs::is_directory(root / "work/yes"));
     EXPECT_FALSE(fs::exists(root / "photos/no"));
 
     // Nothing shared any more: no listening, and a new connection is refused.
     std::ofstream(root / "sharing") << "owner\t" << ::getuid() << "\n";
     done = true;
-    loop.join();
+    if (loop.joinable()) loop.join();
     ASSERT_EQ(l.reload(), 0);
     EXPECT_TRUE(l.fds().empty());
     EXPECT_FALSE(l.announced());

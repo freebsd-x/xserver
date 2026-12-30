@@ -3001,6 +3001,7 @@ int main() {
             sharing_paths.wsd_port = static_cast<uint16_t>(sharing_paths.mdns_port + 1);
             sharing_paths.http_port = static_cast<uint16_t>(sharing_paths.mdns_port + 2);
             sharing_paths.llmnr_port = static_cast<uint16_t>(sharing_paths.mdns_port + 3);
+            sharing_paths.netbios_port = static_cast<uint16_t>(sharing_paths.mdns_port + 4);
         }
     }
     load_allowed_compositors();

@@ -7,6 +7,7 @@
 #include "xserver/share_listener.h"
 #include "xserver/wire_string.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -120,14 +121,66 @@ int32_t change(const shared::XBusMessage& msg, bool stop) {
         const auto at = std::find_if(shares.begin(), shares.end(), [&](const sh::Shared& s) { return s.path == path; });
         if (std::any_of(shares.begin(), shares.end(), [&](const sh::Shared& s) { return same_name(s) && s.path != path; }))
             return -EEXIST;
-        if (at != shares.end()) { at->name = name; at->writable = f.writable_ != 0; at->mine = f.mine_ != 0; }
+        if (at != shares.end()) {
+            at->name = name;
+            at->writable = f.writable_ != 0;
+            at->mine = f.mine_ != 0;
+            if (!at->mine) at->people.clear();    // (open to everyone again; else the chosen are kept)
+            if (f.guest_) at->guest = f.guest_ == 2;
+            if (at->writable || at->mine) at->guest = false;
+        }
         else if (shares.size() >= sh::kMostShares) return -ENOSPC;
-        else shares.push_back({name, path, f.writable_ != 0, f.mine_ != 0});
+        else shares.push_back({name, path, f.writable_ != 0, f.mine_ != 0, {}, f.guest_ == 2 && f.writable_ == 0 && f.mine_ == 0});
     }
     const int32_t r = runPrivilegedOp(privops::kSharingSet, sh::sharesText(shares));
     LOG_INFO("SharingService: {} {} shared folder(s): {}", stop ? "stop," : "share,", shares.size(), r);
     return r;
 }
+
+// Who beside the caller may open one of their folders (People), or set that (SetPeople).
+void people(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg) {
+    shared::SharingPeople asked{};
+    std::memcpy(&asked, msg.payload_, sizeof(asked));
+    const std::string name = wireString(asked.name_);
+    const auto shares = mine(now());
+    shared::SharingPeople r{};
+    put(r.name_, name);
+    r.result_ = -ENOENT;
+    for (const sh::Shared& s : shares)
+        if (::strcasecmp(s.name.c_str(), name.c_str()) == 0) {
+            r.result_ = 0;
+            r.guest_ = s.guest;
+            for (const std::string& who : s.people)
+                if (r.count_ < shared::kSharingMostPeople) put(r.logins_[r.count_++], who);
+        }
+    reply(*client, msg.transaction_id_, Op::People, r);
+}
+
+int32_t setPeople(const shared::XBusMessage& msg) {
+    shared::SharingPeople asked{};
+    std::memcpy(&asked, msg.payload_, sizeof(asked));
+    const std::string name = wireString(asked.name_);
+    if (asked.count_ > shared::kSharingMostPeople) return -EINVAL;
+    std::vector<std::string> who;
+    for (size_t i = 0; i < asked.count_; ++i) {
+        std::string one = wireString(asked.logins_[i]);
+        if (!sh::goodLogin(one) || std::find(who.begin(), who.end(), one) != who.end()) return -EINVAL;
+        who.push_back(std::move(one));
+    }
+    const sh::Config c = now();
+    if (sh::on(c) && c.owner != ::getuid()) return -EBUSY;
+    auto shares = mine(c);
+    const auto at = std::find_if(shares.begin(), shares.end(), [&](const sh::Shared& s) { return ::strcasecmp(s.name.c_str(), name.c_str()) == 0; });
+    if (at == shares.end()) return -ENOENT;
+    at->mine = true;                                       // (chosen people: never everyone's)
+    at->guest = false;
+    at->people = std::move(who);
+    const int32_t r = runPrivilegedOp(privops::kSharingSet, sh::sharesText(shares));
+    LOG_INFO("SharingService: {} chosen for {}: {}", at->people.size(), at->name, r);
+    return r;
+}
+
+std::mutex g_one_change;   // (Share, Stop, SetPeople: each writes the whole list again)
 
 }  // namespace
 
@@ -143,11 +196,19 @@ void SharingService::ProcessMessage(std::shared_ptr<IpcSocket> client, const sha
         case Op::Share:
         case Op::Stop:
             aside([client, msg] {
-                static std::mutex one;
-                std::lock_guard lk(one);
+                std::lock_guard lk(g_one_change);
                 shared::SharingResult r{};
                 r.result_ = change(msg, static_cast<Op>(msg.opcode_) == Op::Stop);
                 reply(*client, msg.transaction_id_, static_cast<Op>(msg.opcode_), r);
+            });
+            break;
+        case Op::People: aside([client, msg] { people(client, msg); }); break;
+        case Op::SetPeople:
+            aside([client, msg] {
+                std::lock_guard lk(g_one_change);
+                shared::SharingResult r{};
+                r.result_ = setPeople(msg);
+                reply(*client, msg.transaction_id_, Op::SetPeople, r);
             });
             break;
         default: LOG_WARN("SharingService: unknown request {}", msg.opcode_); break;

@@ -8,7 +8,10 @@
 //
 // Signing in is NTLMv2 inside SPNEGO, checked against the password's hash (never the password).
 // Everything after it is signed, and sealed (AES-128-GCM or -CCM) wherever the client can: it's
-// required, not offered. No SMB 1, no guest (yet). Paths can't leave the folder: every one is
+// required, not offered. No SMB 1. A guest (no account: anonymous, or a name nobody here has)
+// only if allowGuest(): never signed or sealed, as there's no key; it opens only the folders
+// marked for guests, which are read-only and for everyone. A known name with a wrong password
+// is refused, never let in as a guest. Paths can't leave the folder: every one is
 // opened beneath its descriptor (O_RESOLVE_BENEATH), so a link inside pointing out leads nowhere,
 // and the program can run in a sandbox that has only that descriptor and the socket.
 
@@ -43,6 +46,8 @@ struct ShareSpec {
     int dir = -1;
     bool writable = false;
     std::vector<std::string> only;   // who may open it, by name (empty: everyone who can sign in)
+    bool guest = false;              // a guest may open it too (only if read-only and for everyone)
+    [[nodiscard]] bool opensForGuest() const { return guest && !writable && only.empty(); }
     [[nodiscard]] bool opens(std::string_view user) const {
         if (only.empty()) return true;
         for (const std::string& u : only) if (u.size() == user.size() && ::strncasecmp(u.c_str(), user.data(), u.size()) == 0) return true;
@@ -59,6 +64,9 @@ public:
     }
     Server(int fd, ShareSpec share, std::vector<Account> accounts, std::string name = "FREEBSDX")
         : Server(fd, std::vector<ShareSpec>{std::move(share)}, std::move(accounts), std::move(name)) {}
+    // Guests let in (to the folders marked so). Off by default. Signing is then offered, not
+    // required, in what's negotiated: a guest can't sign; everyone else is still made to.
+    void allowGuest(bool on) { guest_allowed_ = on; }
     // The time limits (tests: shorter): to sign in, idle once signed in, for one message.
     void limits(std::chrono::seconds sign_in, std::chrono::seconds idle, std::chrono::seconds message) {
         sign_in_time_ = sign_in;
@@ -76,7 +84,7 @@ public:
         while (receive(m)) {
             bool sealed = false;
             if (m.size() >= 4 && m[0] == 0xFD) {
-                if (!signed_in_) return EPROTO;
+                if (!signed_in_ || guest_) return EPROTO;   // (a guest has no key to seal with)
                 const auto d = decrypt(keys_.encrypt, session_, m.data(), m.size(), cipher_);   // (the client's sending key)
                 if (!d) return EACCES;
                 m = std::move(*d);
@@ -105,7 +113,7 @@ private:
             Bytes one(m.begin() + at, m.begin() + end);
             // After signing in: signed, or inside a sealed message, or it's refused.
             Out o;
-            if (signed_in_ && !sealed && h->command != kNegotiate &&
+            if (signed_in_ && !guest_ && !sealed && h->command != kNegotiate &&
                 (!(h->flags & kFlagSigned) || !signedRight(signing_, keys_.signing, one))) o.status = kStatusAccessDenied;
             else if (seal_ && !sealed && signed_in_ && h->command != kSessionSetup && h->command != kNegotiate) o.status = kStatusAccessDenied;
             else {
@@ -133,7 +141,7 @@ private:
                 while (a.size() % 8) a.push_back(0);
                 wire::set32(a, 20, static_cast<uint32_t>(a.size()));
             }
-            if (signed_in_ && !sealed && !(wire::get16(&a[12]) == kSessionSetup && wire::get32(&a[8]) != kStatusOk))
+            if (signed_in_ && !guest_ && !sealed && !(wire::get16(&a[12]) == kSessionSetup && wire::get32(&a[8]) != kStatusOk))
                 sign(signing_, keys_.signing, a);
             all.insert(all.end(), a.begin(), a.end());
         }
@@ -250,7 +258,7 @@ private:
         Out o;
         Bytes& b = o.body;
         put16(b, 65);
-        put16(b, kSigningEnabled | kSigningRequired);
+        put16(b, guest_allowed_ ? kSigningEnabled : kSigningEnabled | kSigningRequired);
         put16(b, dialect_);
         const size_t count_at = b.size();
         put16(b, 0);
@@ -317,7 +325,19 @@ private:
         const auto resp = spnegoRead(m.data() + at, len);
         if (!resp || resp->ntlm.size() < 64) return fail(kStatusLogonFailure);
         Key exported{};
-        if (!check(resp->ntlm, exported)) return wrongPassword();
+        const Who who = check(resp->ntlm, exported);
+        if (who == Who::Nobody) return wrongPassword();
+        if (who != Who::Person) {
+            // A guest: no keys, nothing signed or sealed; IS_GUEST, or IS_NULL for one anonymous.
+            signed_in_ = guest_ = true;
+            user_.clear();
+            Out o;
+            const Bytes token = spnegoServerResponse(0, {}, false, {});
+            put16(o.body, 9); put16(o.body, who == Who::Anonymous ? kSessionNull : kSessionGuest); put16(o.body, kHeader + 8);
+            put16(o.body, static_cast<uint16_t>(token.size()));
+            o.body.insert(o.body.end(), token.begin(), token.end());
+            return o;
+        }
         // SPNEGO's check that the list of ways offered wasn't changed, when the client sent one.
         Bytes our_mic;
         if (!resp->mic.empty()) {
@@ -363,8 +383,27 @@ private:
 
     static const uint8_t* kSignature() { static const uint8_t s[8] = {'N', 'T', 'L', 'M', 'S', 'S', 'P', 0}; return s; }
 
-    // The NTLMv2 answer: who, the proof, the key, the MIC. False for anything not right.
-    bool check(const Bytes& a, Key& exported) {
+    // The NTLMv2 answer: who, the proof, the key, the MIC. Nobody for anything not right; a guest
+    // only when they're let in and have no account here (anonymous: no name, no answer).
+    enum class Who { Nobody, Person, Guest, Anonymous };
+    Who check(const Bytes& a, Key& exported) {
+        if (!a.empty() && checkPerson(a, exported)) return Who::Person;
+        if (!guest_allowed_ || a.size() < 64 || std::memcmp(a.data(), kSignature(), 8) != 0 || wire::get32(&a[8]) != 3) return Who::Nobody;
+        const auto len = [&](int i) { return wire::get16(&a[12 + 8 * i]); };
+        const auto field = [&](int i) -> Bytes {
+            const uint16_t l = len(i);
+            const uint32_t o = wire::get32(&a[16 + 8 * i]);
+            return o <= a.size() && l <= a.size() - o ? Bytes(a.begin() + o, a.begin() + o + l) : Bytes{};
+        };
+        const Bytes user = field(3);
+        const std::string name = utf8(user.data(), user.size());
+        if (name.empty() && len(1) == 0 && len(0) <= 1) return Who::Anonymous;
+        for (const Account& x : accounts_)
+            if (::strcasecmp(x.user.c_str(), name.c_str()) == 0) return Who::Nobody;   // (theirs, with a wrong password)
+        return Who::Guest;
+    }
+
+    bool checkPerson(const Bytes& a, Key& exported) {
         using namespace wire;
         if (std::memcmp(a.data(), kSignature(), 8) != 0 || get32(&a[8]) != 3) return false;
         const auto field = [&](int i, Bytes& out) {
@@ -432,7 +471,7 @@ private:
         size_t which = 0;
         while (!ipc && which < shares_.size() && ::strcasecmp(name.c_str(), shares_[which].name.c_str()) != 0) ++which;
         if (!ipc && which == shares_.size()) return fail(kStatusBadShare);
-        if (!ipc && !shares_[which].opens(user_)) return fail(kStatusAccessDenied);   // (a folder for some people only)
+        if (!ipc && !mayOpen(shares_[which])) return fail(kStatusAccessDenied);   // (a folder for some people only, or not for guests)
         share_ = ipc ? nullptr : &shares_[which];
         o.tree = ipc ? kPipeTree : static_cast<uint32_t>(which + 1);
         put16(o.body, 16);
@@ -990,7 +1029,7 @@ private:
             if ((dialect_ == k300 || dialect_ == k302) && cipher_) caps |= kCapEncryption;
             put32(output, caps);
             output.insert(output.end(), guid_.begin(), guid_.end());
-            put16(output, kSigningEnabled | kSigningRequired);
+            put16(output, guest_allowed_ ? kSigningEnabled : kSigningEnabled | kSigningRequired);
             put16(output, dialect_);
         } else if (code == 0x00060194 || code == 0x000601B0) {
             return fail(0xC0000225);   // DFS referrals: not found (no DFS here)
@@ -1049,7 +1088,7 @@ private:
             Bytes stub;
             std::vector<std::pair<std::string, uint32_t>> shares;
             for (const ShareSpec& sh : shares_)
-                if (sh.opens(user_)) shares.emplace_back(sh.name, 0);   // (and only those this person may open)
+                if (mayOpen(sh)) shares.emplace_back(sh.name, 0);   // (and only those this person may open)
             shares.emplace_back("IPC$", 0x80000003);
             put32(stub, 1); put32(stub, 1); put32(stub, 0x20000);
             put32(stub, static_cast<uint32_t>(shares.size())); put32(stub, 0x20004);
@@ -1133,6 +1172,8 @@ private:
     Preauth pre_;
     SessionKeys keys_{};
     bool negotiated_ = false, challenged_ = false, signed_in_ = false, seal_ = false;
+    bool guest_allowed_ = false, guest_ = false;   // guests let in; this session is one
+    [[nodiscard]] bool mayOpen(const ShareSpec& sh) const { return guest_ ? sh.opensForGuest() : sh.opens(user_); }
     std::string user_, checked_user_;   // who signed in (as their account has it); whose proof was checked
     // Wrong passwords on this connection: each waits longer, and the third ends it.
     static constexpr int kMostWrong = 3;

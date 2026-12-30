@@ -5,6 +5,7 @@
 // Our own SMB client (xserver/smb/, MIT, written from Microsoft's published specifications), no
 // longer Samba's libsmbclient (GPL version 3).
 
+#include "xserver/bare_name.h"
 #include "xserver/share_serve.h"
 #include "xserver/smb/smb_client.h"
 
@@ -48,16 +49,29 @@ int why(int e) {
 }
 
 // A TCP connection to the computer, within the time allowed. EHOSTUNREACH for a name nobody
-// knows or a computer that doesn't answer.
+// knows or a computer that doesn't answer. A bare name DNS doesn't know ("NAS") is asked on the
+// local network as Windows asks it: LLMNR, then NetBIOS.
 int dial(const std::string& computer, uint16_t port, int& out) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* found = nullptr;
     const std::string service = std::to_string(port);
-    if (::getaddrinfo(computer.c_str(), service.c_str(), &hints, &found) != 0 || !found) return EHOSTUNREACH;
+    addrinfo near{};
+    sockaddr_in near_at{};
+    if (::getaddrinfo(computer.c_str(), service.c_str(), &hints, &found) != 0 || !found) {
+        found = nullptr;
+        const auto at = fbx::xserver::bare::lookup(computer);
+        if (!at) return EHOSTUNREACH;
+        near_at = *at;
+        near_at.sin_port = htons(port);
+        near.ai_family = AF_INET;
+        near.ai_socktype = SOCK_STREAM;
+        near.ai_addr = reinterpret_cast<sockaddr*>(&near_at);
+        near.ai_addrlen = sizeof near_at;
+    }
     int e = EHOSTUNREACH;
-    for (addrinfo* a = found; a; a = a->ai_next) {
+    for (addrinfo* a = found ? found : &near; a; a = a->ai_next) {
         const int fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
         if (fd < 0) continue;
         if (::connect(fd, a->ai_addr, a->ai_addrlen) != 0 && errno != EINPROGRESS) { ::close(fd); continue; }
@@ -76,7 +90,7 @@ int dial(const std::string& computer, uint16_t port, int& out) {
         }
         ::close(fd);
     }
-    ::freeaddrinfo(found);
+    if (found) ::freeaddrinfo(found);
     return e;
 }
 

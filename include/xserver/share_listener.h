@@ -54,6 +54,11 @@ struct Shared {
     std::string name, path;
     bool writable = false;
     bool mine = false;   // for its owner alone (the line ends "\tmine"); else for everyone with a sharing password
+    // And for these people beside the owner (the line ends "\tonly:anna,bob"; `mine` set too).
+    std::vector<std::string> people;
+    // A guest (no account here) may open it too: the line ends "\tguest"; only a read-only
+    // folder for everyone (a line saying so of another is left out).
+    bool guest = false;
     bool operator==(const Shared&) const = default;
 };
 struct Config {
@@ -61,9 +66,45 @@ struct Config {
     std::vector<Shared> shares;
 };
 
+inline constexpr size_t kMostPeople = 11;   // beside the owner, on one folder (what a message holds)
+
+// A login as the system takes them: a letter or '_' first, then letters, digits, '_', '-', '.';
+// 32 at most.
+inline bool goodLogin(std::string_view s) {
+    if (s.empty() || s.size() > 32) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        if (!(letter || (i > 0 && ((c >= '0' && c <= '9') || c == '-' || c == '.')))) return false;
+    }
+    return true;
+}
+
+// "only:anna,bob": the people, or nullopt if it doesn't read right (empty, one twice, too many).
+inline std::optional<std::vector<std::string>> parsePeople(std::string_view f) {
+    if (!f.starts_with("only:")) return std::nullopt;
+    f.remove_prefix(5);
+    std::vector<std::string> out;
+    for (size_t at = 0; at <= f.size();) {
+        size_t end = f.find(',', at);
+        if (end == std::string_view::npos) end = f.size();
+        const std::string_view one = f.substr(at, end - at);
+        if (!goodLogin(one) || out.size() >= kMostPeople || std::find(out.begin(), out.end(), one) != out.end()) return std::nullopt;
+        out.emplace_back(one);
+        at = end + 1;
+    }
+    return out;
+}
+
+inline std::string peopleField(const std::vector<std::string>& people) {
+    std::string out = "only:";
+    for (size_t i = 0; i < people.size(); ++i) out += (i ? "," : "") + people[i];
+    return out;
+}
+
 inline std::string sharesText(const std::vector<Shared>& shares) {
     std::string out;
-    for (const Shared& s : shares) out += "share\t" + s.name + "\t" + (s.writable ? "rw" : "ro") + "\t" + s.path + (s.mine ? "\tmine" : "") + "\n";
+    for (const Shared& s : shares) out += "share\t" + s.name + "\t" + (s.writable ? "rw" : "ro") + "\t" + s.path + (!s.people.empty() ? "\t" + peopleField(s.people) : s.mine ? "\tmine" : s.guest ? "\tguest" : "") + "\n";
     return out;
 }
 
@@ -111,10 +152,15 @@ inline Config parseConfig(std::string_view text) {
             bool digits = !f[1].empty() && f[1].size() <= 10;
             for (const char ch : f[1]) { digits = digits && ch >= '0' && ch <= '9'; uid = uid * 10 + static_cast<uid_t>(ch - '0'); }
             if (digits) c.owner = uid;
-        } else if ((f.size() == 4 || (f.size() == 5 && f[4] == "mine")) && f[0] == "share" && goodShareName(f[1]) && (f[2] == "ro" || f[2] == "rw") && goodPath(f[3])) {
+        } else if (f.size() >= 4 && f.size() <= 5 && f[0] == "share" && goodShareName(f[1]) && (f[2] == "ro" || f[2] == "rw") && goodPath(f[3])) {
+            std::optional<std::vector<std::string>> people;
+            const bool guest = f.size() == 5 && f[4] == "guest";
+            if (guest && f[2] != "ro") continue;                  // (never a writable one for a guest)
+            if (f.size() == 5 && f[4] != "mine" && !guest && !(people = parsePeople(f[4]))) continue;
             const bool twice = std::any_of(c.shares.begin(), c.shares.end(),
                 [&](const Shared& s) { return ::strcasecmp(s.name.c_str(), std::string(f[1]).c_str()) == 0; });
-            if (!twice && c.shares.size() < kMostShares) c.shares.push_back({std::string(f[1]), std::string(f[3]), f[2] == "rw", f.size() == 5});
+            if (!twice && c.shares.size() < kMostShares)
+                c.shares.push_back({std::string(f[1]), std::string(f[3]), f[2] == "rw", f.size() == 5 && !guest, people.value_or(std::vector<std::string>{}), guest});
         }
     }
     return c;
@@ -239,13 +285,16 @@ inline std::string computerName(std::string_view host) {
 }
 
 // The xsmbd command line for a config (argv[0] first); `owner`: the owner's login, for the
-// folders that are theirs alone.
+// folders that are theirs alone or theirs and some chosen people's.
 inline std::vector<std::string> serverArgs(const Config& c, const std::string& server, const std::string& name, int passwords_fd, const std::string& owner) {
     std::vector<std::string> a = {server, "--name", name, "--passwords-fd", std::to_string(passwords_fd)};
     for (const Shared& s : c.shares) {
         a.insert(a.end(), {"--share", s.name, "--folder", s.path});
         if (!s.writable) a.push_back("--read-only");
         if (s.mine) a.insert(a.end(), {"--only", owner});
+        for (const std::string& p : s.people)
+            if (p != owner) a.insert(a.end(), {"--only", p});
+        if (s.guest && !s.writable && !s.mine) a.push_back("--guest");
     }
     return a;
 }
@@ -257,6 +306,7 @@ struct ListenerPaths {
     // none: the system's, getpwuid).
     std::function<std::string(uid_t)> login;
     uint16_t port = 445, mdns_port = 5353, wsd_port = 3702, http_port = 5357, llmnr_port = 5355;
+    uint16_t netbios_port = 137;   // (root's: opened here, handed to xannounce)
     bool loopback = false;     // (tests: 127.0.0.1 and ::1 only)
 };
 
@@ -457,16 +507,34 @@ private:
                                          "--wsd-port", std::to_string(paths_.wsd_port), "--http-port", std::to_string(paths_.http_port),
                                          "--llmnr-port", std::to_string(paths_.llmnr_port)};
         if (paths_.loopback) args.push_back("--loopback");
+        // NetBIOS names (UDP 137): the port is root's, so it's opened here and handed over as
+        // descriptor 3. Taken already (Samba's nmbd, say): it goes without.
+        const int nb = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        bool have_nb = false;
+        if (nb >= 0) {
+            const int one = 1;
+            ::setsockopt(nb, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(paths_.netbios_port);
+            a.sin_addr.s_addr = htonl(paths_.loopback ? INADDR_LOOPBACK : INADDR_ANY);
+            have_nb = ::bind(nb, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+        }
+        if (have_nb) args.insert(args.end(), {"--netbios-fd", "3"});
         const pid_t pid = ::fork();
-        if (pid < 0) return;
-        if (pid > 0) { announcer_ = pid; return; }
+        if (pid < 0) { if (nb >= 0) ::close(nb); return; }
+        if (pid > 0) { if (nb >= 0) ::close(nb); announcer_ = pid; return; }
         for (const int sig : {SIGPIPE, SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2}) ::signal(sig, SIG_DFL);
         sigset_t none;
         sigemptyset(&none);
         ::sigprocmask(SIG_SETMASK, &none, nullptr);
         const int null = ::open("/dev/null", O_RDWR);
-        if (null >= 0) { ::dup2(null, 0); ::dup2(null, 1); if (null > 2) ::close(null); }
-        ::closefrom(3);
+        if (null >= 0) { ::dup2(null, 0); ::dup2(null, 1); if (null > 2 && null != nb) ::close(null); }
+        if (have_nb) {
+            if (::dup2(nb, 3) < 0) ::_exit(127);
+            ::fcntl(3, F_SETFD, 0);                // (dup2 onto itself keeps close-on-exec)
+        }
+        ::closefrom(have_nb ? 4 : 3);
         std::vector<char*> argv;
         for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
         argv.push_back(nullptr);

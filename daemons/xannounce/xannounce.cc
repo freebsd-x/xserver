@@ -2,18 +2,23 @@
 // others list it: by mDNS / DNS-SD ("_smb._tcp", and its name "osx.local") for macOS's Finder
 // and our own Files, and by WS-Discovery (UDP 3702, its name over HTTP on 5357) for Windows'
 // Network list; and answers LLMNR (UDP 5355) for its bare name, which Windows asks when
-// "\\OSX\" is typed. xsessiond starts it while a folder is shared and stops it after.
+// "\\OSX\" is typed; and NetBIOS name queries (UDP 137) for Windows with LLMNR switched off, on
+// a socket xsessiond opened (the port is root's) and handed over as --netbios-fd. xsessiond starts it while a folder is shared and stops it after.
 //
 // It never runs as root: none of those ports needs privilege, so before reading anything from
 // the network it becomes "nobody". It holds no file and no password; what it knows is in its
 // arguments and this computer's addresses. Each network is told only its own address of ours.
 //
 //   xannounce --name OSX --host osx --port 445 [--mdns-port 5353] [--wsd-port 3702]
-//             [--http-port 5357] [--llmnr-port 5355] [--loopback]
+//             [--http-port 5357] [--llmnr-port 5355] [--netbios-fd N | --netbios-port N] [--loopback]
+//             [--only-interface NAME]
 //
 // --loopback (tests): 127.0.0.1 only, no multicast; it answers only questions sent to it.
+// --only-interface (tests): that interface alone, multicast and all, even a loopback one (lo0:
+// IPv6 without a network that has it).
 #include "xserver/mdns_answer.h"
 #include "xserver/wsd_answer.h"
+#include "xserver/netbios.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -49,8 +54,11 @@ volatile sig_atomic_t g_stop = 0;
 struct Options {
     std::string name, host;
     uint16_t port = 445, mdns_port = 5353, wsd_port = 3702, http_port = 5357, llmnr_port = 5355;
+    int netbios_fd = -1;             // UDP 137, opened by xsessiond (root's port)
+    uint16_t netbios_port = 0;       // (tests: one of its own, opened here)
     std::string shown, host_now;   // the names used by mDNS: these, or "OSX (2)", "osx-2" if taken
     bool loopback = false;
+    std::string only_interface;
 };
 
 // An address of ours, and its network (to tell who's on the link).
@@ -62,7 +70,7 @@ struct Iface {
 
 constexpr size_t kMostAddresses = 8;
 
-std::vector<Iface> interfaces(bool loopback) {
+std::vector<Iface> interfaces(bool loopback, const std::string& only = {}) {
     std::vector<Iface> out;
     if (loopback) {
         Iface i;
@@ -75,7 +83,8 @@ std::vector<Iface> interfaces(bool loopback) {
     ifaddrs* all = nullptr;
     if (::getifaddrs(&all) != 0) return out;
     for (ifaddrs* a = all; a; a = a->ifa_next) {
-        if (!a->ifa_addr || !a->ifa_netmask || !(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK) || !(a->ifa_flags & IFF_MULTICAST)) continue;
+        if (!a->ifa_addr || !a->ifa_netmask || !(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_MULTICAST)) continue;
+        if (only.empty() ? (a->ifa_flags & IFF_LOOPBACK) != 0 : only != a->ifa_name) continue;
         Iface i;
         i.index = ::if_nametoindex(a->ifa_name);
         if (a->ifa_addr->sa_family == AF_INET) {
@@ -312,6 +321,38 @@ int openHttp(const Options& o) {
     return fd;
 }
 
+// And over IPv6: ff02::c on each interface that has IPv6. (What's given there is the link's
+// IPv4 address, which the HTTP side serves: Windows asks over both and takes either; a link
+// without IPv4 isn't answered.)
+void joinWsd6(int fd, const std::vector<Iface>& ifs) {
+    std::vector<unsigned> joined;
+    for (const Iface& i : ifs) {
+        if (!i.six || std::find(joined.begin(), joined.end(), i.index) != joined.end()) continue;
+        ipv6_mreq m{};
+        ::inet_pton(AF_INET6, "ff02::c", &m.ipv6mr_multiaddr);
+        m.ipv6mr_interface = i.index;
+        if (::setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof m) == 0 || errno == EADDRINUSE) joined.push_back(i.index);
+    }
+}
+
+int openWsd6(const Options& o, const std::vector<Iface>& ifs) {
+    if (o.loopback) return -1;
+    const int fd = ::socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    const int one = 1, hops = 1;   // (SOAP-over-UDP: the link alone)
+    ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(o.wsd_port);
+    a.sin6_addr = in6addr_any;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(fd); return -1; }
+    ::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof hops);
+    joinWsd6(fd, ifs);
+    return fd;
+}
+
 // To everyone on one interface's link, twice (SOAP-over-UDP: a datagram may be lost).
 void multicastWsd(int fd, const std::vector<Iface>& ifs, unsigned index, uint16_t port, const std::string& text) {
     if (fd < 0 || text.empty()) return;
@@ -327,6 +368,19 @@ void multicastWsd(int fd, const std::vector<Iface>& ifs, unsigned index, uint16_
         for (int k = 0; k < 2; ++k) ::sendto(fd, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to);
         return;
     }
+}
+// The same over IPv6, if that interface has it.
+void multicastWsd6(int fd, const std::vector<Iface>& ifs, unsigned index, uint16_t port, const std::string& text) {
+    if (fd < 0 || text.empty()) return;
+    if (std::none_of(ifs.begin(), ifs.end(), [&](const Iface& i) { return i.index == index && i.six; })) return;
+    unsigned via = index;
+    ::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &via, sizeof via);
+    sockaddr_in6 to{};
+    to.sin6_family = AF_INET6;
+    to.sin6_port = htons(port);
+    ::inet_pton(AF_INET6, "ff02::c", &to.sin6_addr);
+    to.sin6_scope_id = index;
+    for (int k = 0; k < 2; ++k) ::sendto(fd, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to);
 }
 
 // ── LLMNR ──────────────────────────────────────────────────────────────────
@@ -355,6 +409,35 @@ int openLlmnr(const Options& o, const std::vector<Iface>& ifs) {
     a.sin_addr.s_addr = htonl(o.loopback ? INADDR_LOOPBACK : INADDR_ANY);
     if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(fd); return -1; }
     if (!o.loopback) joinLlmnr(fd, ifs);
+    return fd;
+}
+
+// And over IPv6 (ff02::1:3 on each interface), as Windows asks too.
+void joinLlmnr6(int fd, const std::vector<Iface>& ifs) {
+    std::vector<unsigned> joined;
+    for (const Iface& i : ifs) {
+        if (!i.six || std::find(joined.begin(), joined.end(), i.index) != joined.end()) continue;
+        ipv6_mreq m{};
+        ::inet_pton(AF_INET6, "ff02::1:3", &m.ipv6mr_multiaddr);
+        m.ipv6mr_interface = i.index;
+        if (::setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof m) == 0 || errno == EADDRINUSE) joined.push_back(i.index);
+    }
+}
+
+int openLlmnr6(const Options& o, const std::vector<Iface>& ifs) {
+    if (o.loopback) return -1;
+    const int fd = ::socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    const int one = 1;
+    ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(o.llmnr_port);
+    a.sin6_addr = in6addr_any;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(fd); return -1; }
+    joinLlmnr6(fd, ifs);
     return fd;
 }
 
@@ -387,8 +470,15 @@ int main(int argc, char** argv) {
         else if (a == "--wsd-port" && more && number(argv[++i], o.wsd_port)) {}
         else if (a == "--http-port" && more && number(argv[++i], o.http_port)) {}
         else if (a == "--llmnr-port" && more && number(argv[++i], o.llmnr_port)) {}
+        else if (a == "--netbios-port" && more && number(argv[++i], o.netbios_port)) {}
+        else if (a == "--netbios-fd" && more) {
+            uint16_t fd = 0;
+            if (!number(argv[++i], fd) || fd < 3 || fd > 255) { std::fprintf(stderr, "xannounce: --netbios-fd: a descriptor from 3\n"); return 2; }
+            o.netbios_fd = fd;
+        }
         else if (a == "--loopback") o.loopback = true;
-        else { std::fprintf(stderr, "xannounce: usage: xannounce --name NAME --host HOST --port N [--mdns-port N] [--wsd-port N] [--http-port N] [--llmnr-port N] [--loopback]\n"); return 2; }
+        else if (a == "--only-interface" && more) o.only_interface = argv[++i];
+        else { std::fprintf(stderr, "xannounce: usage: xannounce --name NAME --host HOST --port N [--mdns-port N] [--wsd-port N] [--http-port N] [--llmnr-port N] [--netbios-fd N | --netbios-port N] [--loopback] [--only-interface NAME]\n"); return 2; }
     }
     if (o.name.empty() || o.name.size() > 63 || o.name.find('.') != std::string::npos) { std::fprintf(stderr, "xannounce: a name, of at most 63 letters, without dots\n"); return 2; }
     if (o.host.empty()) o.host = mdns::hostLabel(o.name);
@@ -414,13 +504,28 @@ int main(int argc, char** argv) {
     for (const int sig : {SIGTERM, SIGINT, SIGHUP}) ::sigaction(sig, &sa, nullptr);
     ::signal(SIGPIPE, SIG_IGN);
 
-    std::vector<Iface> ifs = interfaces(o.loopback);
+    std::vector<Iface> ifs = interfaces(o.loopback, o.only_interface);
     const int fd4 = open4(o, ifs), fd6 = open6(o, ifs);
     if (fd4 < 0 && fd6 < 0) { std::fprintf(stderr, "xannounce: port %u: %s\n", o.mdns_port, std::strerror(errno)); return 1; }
     // (WS-Discovery is Windows' alone: without it, mDNS goes on.)
-    const int wfd = openWsd(o, ifs), hfd = wfd >= 0 ? openHttp(o) : -1;
+    const int wfd = openWsd(o, ifs), hfd = wfd >= 0 ? openHttp(o) : -1, wfd6 = hfd >= 0 ? openWsd6(o, ifs) : -1;
     if (wfd < 0 || hfd < 0) std::fprintf(stderr, "xannounce: WS-Discovery (ports %u, %u): %s\n", o.wsd_port, o.http_port, std::strerror(errno));
-    const int lfd = openLlmnr(o, ifs);
+    const int lfd = openLlmnr(o, ifs), lfd6 = openLlmnr6(o, ifs);
+    // NetBIOS: the socket handed over (a datagram one, or it isn't used), or a test's own.
+    int nfd = o.netbios_fd;
+    if (nfd >= 0) {
+        int type = 0;
+        socklen_t tl = sizeof type;
+        if (::getsockopt(nfd, SOL_SOCKET, SO_TYPE, &type, &tl) != 0 || type != SOCK_DGRAM) nfd = -1;
+        else ::fcntl(nfd, F_SETFD, FD_CLOEXEC);
+    } else if (o.netbios_port) {
+        nfd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(o.netbios_port);
+        a.sin_addr.s_addr = htonl(o.loopback ? INADDR_LOOPBACK : INADDR_ANY);
+        if (nfd >= 0 && ::bind(nfd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(nfd); nfd = -1; }
+    }
     if (lfd < 0) std::fprintf(stderr, "xannounce: LLMNR (port %u): %s\n", o.llmnr_port, std::strerror(errno));
     wsd::Me wme;
     wme.id = wsd::idFor(o.name);
@@ -462,14 +567,17 @@ int main(int argc, char** argv) {
             for (const unsigned at : indexes(ifs)) {
                 multicast(fd4, fd6, ifs, at, o.mdns_port, mdns::announcement(me(o, ifs, at)));
                 if (announced == 0 && hfd >= 0)
-                    if (const std::string a4 = address4(ifs, at); !a4.empty()) multicastWsd(wfd, ifs, at, o.wsd_port, wsd::hello(wme, a4, newId(), ++wsd_number));
+                    if (const std::string a4 = address4(ifs, at); !a4.empty()) {
+                        multicastWsd(wfd, ifs, at, o.wsd_port, wsd::hello(wme, a4, newId(), ++wsd_number));
+                        multicastWsd6(wfd6, ifs, at, o.wsd_port, wsd::hello(wme, a4, newId(), ++wsd_number));
+                    }
             }
             ++announced;
             next_announce = now + std::chrono::seconds(1);
         }
         if (!o.loopback && now - looked > std::chrono::seconds(15)) {   // (Wi-Fi joined, or left)
             looked = now;
-            auto fresh = interfaces(false);
+            auto fresh = interfaces(false, o.only_interface);
             if (!sameAddresses(fresh, ifs)) {
                 ifs = std::move(fresh);
                 // (New interfaces: joined as they come. The sockets themselves stay.)
@@ -482,21 +590,25 @@ int main(int argc, char** argv) {
                             ::setsockopt(fd4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
                         }
                 if (wfd >= 0) joinWsd(wfd, ifs);
+                if (wfd6 >= 0) joinWsd6(wfd6, ifs);
                 if (lfd >= 0) joinLlmnr(lfd, ifs);
+                if (lfd6 >= 0) joinLlmnr6(lfd6, ifs);
                 announced = 0;
                 next_announce = now;
             }
         }
         // Those asking our name too slowly: gone.
         std::erase_if(asks, [&](const HttpAsk& k) { if (now < k.until) return false; ::close(k.fd); return true; });
-        std::vector<pollfd> p = {{fd4, POLLIN, 0}, {fd6, POLLIN, 0}, {wfd, POLLIN, 0}, {hfd, POLLIN, 0}, {lfd, POLLIN, 0}};
+        std::vector<pollfd> p = {{fd4, POLLIN, 0}, {fd6, POLLIN, 0}, {wfd, POLLIN, 0}, {hfd, POLLIN, 0}, {lfd, POLLIN, 0}, {nfd, POLLIN, 0}, {lfd6, POLLIN, 0}, {wfd6, POLLIN, 0}};
         for (const HttpAsk& k : asks) p.push_back({k.fd, POLLIN, 0});
         if (::poll(p.data(), static_cast<nfds_t>(p.size()), 500) <= 0) continue;
-        // WS-Discovery: a Probe or a Resolve, answered to whoever asked, with our address there.
-        if (wfd >= 0 && (p[2].revents & POLLIN)) {
+        // WS-Discovery: a Probe or a Resolve, answered to whoever asked, with our address there;
+        // over IPv4 and IPv6 (asked over both, under one MessageID: answered once).
+        for (const size_t k : {size_t{2}, size_t{7}}) {
+            if (p[k].fd < 0 || !(p[k].revents & POLLIN)) continue;
             sockaddr_storage from{};
             socklen_t len = sizeof from;
-            const ssize_t n = ::recvfrom(wfd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
+            const ssize_t n = ::recvfrom(p[k].fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
             const auto link = n > 0 ? linkOf(from, ifs) : std::nullopt;
             const auto asked = link ? wsd::readAsked({reinterpret_cast<const char*>(buf), static_cast<size_t>(n)}) : std::nullopt;
             const std::string a4 = link ? address4(ifs, *link) : "";
@@ -504,7 +616,7 @@ int main(int argc, char** argv) {
                 wsd_seen.push_back(asked->message_id);
                 if (wsd_seen.size() > 32) wsd_seen.pop_front();
                 const std::string out = wsd::answerUdp(wme, *asked, a4, newId(), ++wsd_number);
-                if (!out.empty()) ::sendto(wfd, out.data(), out.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
+                if (!out.empty()) ::sendto(p[k].fd, out.data(), out.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
             }
         }
         // Its name over HTTP: one Get each, from this computer's own links only.
@@ -518,16 +630,32 @@ int main(int argc, char** argv) {
             }
         }
         // LLMNR: our bare name ("OSX", "osx"), answered to whoever asked, our address on their network.
-        if (lfd >= 0 && (p[4].revents & POLLIN)) {
+        for (const size_t k : {size_t{4}, size_t{6}}) {   // (over IPv4, and IPv6)
+            if (p[k].fd < 0 || !(p[k].revents & POLLIN)) continue;
             sockaddr_storage from{};
             socklen_t len = sizeof from;
-            const ssize_t n = ::recvfrom(lfd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
+            const ssize_t n = ::recvfrom(p[k].fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
             if (const auto link = n > 0 ? linkOf(from, ifs) : std::nullopt) {
                 const auto out = mdns::llmnrAnswer(me(o, ifs, *link), {o.name, o.host}, buf, static_cast<size_t>(n));
-                if (!out.empty()) ::sendto(lfd, out.data(), out.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
+                if (!out.empty()) ::sendto(p[k].fd, out.data(), out.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
             }
         }
-        for (size_t k = 5; k < p.size(); ++k) {
+        // NetBIOS: a query for our Windows name, answered to whoever asked (their port: 137 itself,
+        // or another for a single asker), with our address on their network.
+        if (nfd >= 0 && (p[5].revents & POLLIN)) {
+            sockaddr_storage from{};
+            socklen_t len = sizeof from;
+            const ssize_t n = ::recvfrom(nfd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
+            const auto link = n > 0 ? linkOf(from, ifs) : std::nullopt;
+            if (link) {
+                const auto m = me(o, ifs, *link);
+                if (!m.v4.empty()) {
+                    const auto out = fbx::xserver::netbios::answer(o.name, m.v4[0], buf, static_cast<size_t>(n));
+                    if (!out.empty()) ::sendto(nfd, out.data(), out.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
+                }
+            }
+        }
+        for (size_t k = 8; k < p.size(); ++k) {
             if (!(p[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             auto it = std::find_if(asks.begin(), asks.end(), [&](const HttpAsk& a) { return a.fd == p[k].fd; });
             if (it == asks.end()) continue;
@@ -618,7 +746,10 @@ int main(int argc, char** argv) {
     if (!o.loopback)   // goodbye
         for (const unsigned at : indexes(ifs)) {
             multicast(fd4, fd6, ifs, at, o.mdns_port, mdns::announcement(me(o, ifs, at), true));
-            if (hfd >= 0) multicastWsd(wfd, ifs, at, o.wsd_port, wsd::bye(wme, newId(), ++wsd_number));
+            if (hfd >= 0) {
+                multicastWsd(wfd, ifs, at, o.wsd_port, wsd::bye(wme, newId(), ++wsd_number));
+                multicastWsd6(wfd6, ifs, at, o.wsd_port, wsd::bye(wme, newId(), ++wsd_number));
+            }
         }
     for (const HttpAsk& k : asks) ::close(k.fd);
     return 0;

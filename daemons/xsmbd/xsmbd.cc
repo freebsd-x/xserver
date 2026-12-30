@@ -1,7 +1,9 @@
 // xsmbd: one SMB connection to one shared folder of this computer (MIT, ours).
 //
-//   xsmbd [--share NAME --folder PATH [--read-only] [--only USER]...]... (--passwords FILE | --passwords-fd N)
-//   (--only: that folder is for those people alone; without it, for everyone who can sign in)
+//   xsmbd [--share NAME --folder PATH [--read-only] [--only USER]... [--guest]]... (--passwords FILE | --passwords-fd N)
+//   (--only: that folder is for those people alone; without it, for everyone who can sign in.
+//   --guest: a guest, with no account here, may open it too: only a --read-only folder for
+//   everyone; guests are let in at all only when some folder is so.)
 //         [--name COMPUTER]
 //
 // The connection is standard input (as from inetd, or xsessiond's listener on port 445). The
@@ -32,7 +34,7 @@ using namespace fbx::xserver::smb;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: xsmbd [--share NAME --folder PATH [--read-only] [--only USER]...]... (--passwords FILE | --passwords-fd N) [--name COMPUTER]\n");
+    std::fprintf(stderr, "usage: xsmbd [--share NAME --folder PATH [--read-only] [--only USER]... [--guest]]... (--passwords FILE | --passwords-fd N) [--name COMPUTER]\n");
     return 2;
 }
 
@@ -125,7 +127,7 @@ bool limit(int fd, const cap_rights_t& rights) {
 constexpr int kWrongPasswords = 3;
 
 int main(int argc, char** argv) {
-    struct Asked { std::string share, folder; bool read_only = false; std::vector<std::string> only; };
+    struct Asked { std::string share, folder; bool read_only = false, guest = false; std::vector<std::string> only; };
     std::vector<Asked> asked;
     std::string passwords, name = "FREEBSDX", fd_text;
     for (int i = 1; i < argc; ++i) {
@@ -135,6 +137,7 @@ int main(int argc, char** argv) {
         else if (a == "--folder") { if (asked.empty() || !asked.back().folder.empty() || !value(asked.back().folder)) return usage(); }
         else if (a == "--read-only") { if (asked.empty()) return usage(); asked.back().read_only = true; }
         else if (a == "--only") { if (asked.empty() || asked.back().only.size() >= 64) return usage(); asked.back().only.emplace_back(); if (!value(asked.back().only.back()) || asked.back().only.back().empty()) return usage(); }
+        else if (a == "--guest") { if (asked.empty()) return usage(); asked.back().guest = true; }
         else if (a == "--passwords") { if (!value(passwords)) return usage(); }
         else if (a == "--passwords-fd") { if (!value(fd_text)) return usage(); }
         else if (a == "--name") { if (!value(name)) return usage(); }
@@ -148,8 +151,13 @@ int main(int argc, char** argv) {
         passwords_fd = static_cast<int>(v);
     }
     if (asked.empty() || asked.size() > 64 || passwords.empty() == (passwords_fd < 0) || name.empty() || name.size() > 15) return usage();
-    for (const Asked& s : asked)
+    for (const Asked& s : asked) {
         if (!goodShareName(s.share) || s.folder.empty()) return usage();
+        if (s.guest && (!s.read_only || !s.only.empty())) {   // (never a writable or someone's own for a guest)
+            std::fprintf(stderr, "xsmbd: --guest: only on a --read-only folder for everyone\n");
+            return 2;
+        }
+    }
 
     int type = 0;
     socklen_t len = sizeof type;
@@ -162,7 +170,7 @@ int main(int argc, char** argv) {
     for (const Asked& s : asked) {
         const int dir = ::open(s.folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dir < 0) { std::fprintf(stderr, "xsmbd: %s: %s\n", s.folder.c_str(), std::strerror(errno)); continue; }
-        shares.push_back({s.share, dir, !s.read_only, s.only});
+        shares.push_back({s.share, dir, !s.read_only, s.only, s.guest});
     }
     if (shares.empty()) return 1;
     std::vector<Account> accounts;
@@ -190,7 +198,9 @@ int main(int argc, char** argv) {
     }
     if (::cap_enter() != 0 && errno != ENOSYS) { std::perror("xsmbd: capability mode"); return 1; }
 
+    const bool guests = std::any_of(shares.begin(), shares.end(), [](const ShareSpec& s) { return s.opensForGuest(); });
     Server server(0, std::move(shares), std::move(accounts), name);
+    server.allowGuest(guests);
     const int e = server.run();
     ::shutdown(0, SHUT_RDWR);
     return e == 0 ? 0 : e == EAUTH ? kWrongPasswords : 1;
