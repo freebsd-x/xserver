@@ -1,3 +1,4 @@
+#include "xserver/at_work.h"
 #include "xserver/aside.h"
 #include "xserver/pkgupdates_service.h"
 #include "xserver/desktop_update.h"
@@ -102,6 +103,7 @@ shared::DesktopUpdateState start(const char* verb, shared::DesktopUpdate doing) 
     if (rc != 0 && rc != -EBUSY) return failed("The updater couldn't be started. Install FreeBSD-X from its package.");
     if (!following.exchange(true))
         aside([] {
+            const AtWork at_work;
             shared::DesktopUpdateState last{};
             const int64_t began = ::time(nullptr);
             for (int second = 0; second < 3600; ++second) {

@@ -1,3 +1,4 @@
+#include "xserver/at_work.h"
 #include "xserver/idle_policy.h"
 #include <gtest/gtest.h>
 
@@ -175,4 +176,15 @@ TEST(IdleTremor, AMouseThatsMovedWakesIt) {
     EXPECT_TRUE(t.ignore(2, 0, now += 2s));
     EXPECT_TRUE(t.ignore(2, 0, now += 2s));
     EXPECT_TRUE(t.ignore(2, 0, now += 2s));
+}
+
+TEST(AtWork, UntilTheLastOfThemHasEnded) {
+    using fbx::xserver::AtWork;
+    EXPECT_FALSE(AtWork::any());
+    {
+        const AtWork backup;
+        { const AtWork install; EXPECT_TRUE(AtWork::any()); }
+        EXPECT_TRUE(AtWork::any());
+    }
+    EXPECT_FALSE(AtWork::any());
 }

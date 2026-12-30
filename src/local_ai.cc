@@ -1,3 +1,4 @@
+#include "xserver/at_work.h"
 #include "xserver/local_ai.h"
 
 #include <algorithm>
@@ -261,6 +262,7 @@ bool LocalAi::get(const Piece& p) {
 
 bool LocalAi::setUp(bool with_speech) {
     if (busy_.exchange(true)) return false;
+    const AtWork at_work;                                     // (gigabytes: an hour, it may be)
     {
         std::lock_guard lk(m_);
         stopped_ = false;

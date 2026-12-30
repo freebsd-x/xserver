@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "xserver/at_work.h"
 #include "shared/app_data.h"
 #include "xserver/security_context_service.h"
 #include "xserver/aside.h"
@@ -13,6 +14,7 @@
 #include "xserver/key_repeat.h"
 #include "xserver/lid_state.h"
 #include "xserver/fetch_broker.h"
+#include "xserver/install_service.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
 #include "xserver/crash_reporter_service.h"
@@ -1452,7 +1454,10 @@ int main(int argc, char** argv) {
         .held = [] { return WakeLockService::isActive() || GameModeService::isOn(); },
         .at_greeter = [] { return LoginService::isGreeterActive(); },
         // (Files that wait for an answer aren't being copied.)
-        .working = [] { return MediaPlayerService::playing() || (FilesService::busy() && !FilesService::asking()); },
+        .working = [] {
+            return MediaPlayerService::playing() || (FilesService::busy() && !FilesService::asking()) || AtWork::any() ||
+                   FetchBroker::downloading() || InstallService::going();
+        },
     });
     // (Starts the backlight worker now, so it knows whether there's one by the first dim.)
     if (!HeadlessService::isHeadless()) BacklightService::setIdle(BacklightService::Idle::Active);

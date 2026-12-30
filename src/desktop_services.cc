@@ -1,3 +1,4 @@
+#include "xserver/at_work.h"
 #include "xserver/aside.h"
 #include "xkit/translator.h"
 #include "xserver/fetch_policy.h"
@@ -136,6 +137,7 @@ int tarOf(const std::string& source, const std::string& into, const std::vector<
 
 void runBackup(desktop::BackupJob job, std::string id) {
     aside([job = std::move(job), id] {
+        const AtWork at_work;
         std::error_code ec;
         std::filesystem::create_directories(job.destination, ec);
         std::time_t now = std::time(nullptr);

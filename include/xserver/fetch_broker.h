@@ -70,6 +70,8 @@ public:
     };
     static Result fetchBlocking(const std::string& url,
                                 std::chrono::seconds timeout = std::chrono::seconds(60)) noexcept;
+    // Is any of the Browser's downloads coming in?
+    [[nodiscard]] static bool downloading() noexcept;
     // fetchBlocking, then write the body to `path` (atomically: a temp file
     // renamed into place). False if the fetch or the write failed.
     static bool fetchToFile(const std::string& url, const std::string& path,

@@ -4,6 +4,7 @@
 #include "xserver/priv_ops.h"
 #include "xserver/async_shell.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -23,6 +24,7 @@ const char* or_(const char* env, const char* usual) { const char* v = std::geten
 
 std::weak_ptr<IpcSocket> g_from;        // whose answers those are
 std::string g_answers;
+std::atomic<Clock::rep> g_going{0};     // when it was last seen going on (0: it isn't)
 Clock::time_point g_started{};          // the last one this desktop started
 
 template <size_t N> void put(char (&to)[N], std::string_view s) noexcept {
@@ -89,6 +91,7 @@ shared::InstallProgress progress() {
         p.state_ = static_cast<uint32_t>(shared::InstallState::Failed);
         put(p.error_, "The installer was interrupted.");
     }
+    g_going = p.state_ == static_cast<uint32_t>(shared::InstallState::Running) ? Clock::now().time_since_epoch().count() : 0;
     return p;
 }
 
@@ -125,6 +128,11 @@ const char* whyNotStarted(int rc) noexcept {
 }
 
 }  // namespace
+
+bool InstallService::going() noexcept {
+    const auto at = g_going.load();
+    return at != 0 && Clock::now().time_since_epoch() - Clock::duration(at) < std::chrono::seconds(30);
+}
 
 void InstallService::handleMessage(const shared::XBusMessage& msg, std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::InstallOpcode;

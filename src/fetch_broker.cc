@@ -511,6 +511,11 @@ bool FetchBroker::closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id)
     return closeTabLocked(shown, id);
 }
 
+bool FetchBroker::downloading() noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return std::ranges::any_of(g_downloads, [](const Download& d) { return d.state == shared::DownloadState::Active; });
+}
+
 uint32_t FetchBroker::tabId(const std::shared_ptr<IpcSocket>& tab) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     return tabIdLocked(tab);

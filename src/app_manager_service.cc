@@ -1,3 +1,4 @@
+#include "xserver/at_work.h"
 #include "xserver/aside.h"
 #include "shared/letter_case.h"
 #include "xserver/wire_string.h"
@@ -690,6 +691,7 @@ void AppManagerService::installRemote(
     std::string tmp = "/tmp/freebsdx-remote-" + id + ".xpkg";
 
     aside([url, tmp, id, requester]() {
+        const AtWork at_work;
         try {
             BroadcastInstallProgress(id, 10, 0, "Downloading...");
             if (!FetchBroker::fetchToFile(url, tmp, std::chrono::seconds(600)) || !fs::exists(tmp)) {
