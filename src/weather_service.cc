@@ -159,8 +159,11 @@ bool WeatherService::fetchAndStore() noexcept {
 }
 
 void WeatherService::backgroundThread() noexcept {
-    // First fetch after a short delay (let the server finish init)
-    sleep(5);
+    // First fetch after a short delay (let the server finish init), or once a place is chosen.
+    {
+        std::unique_lock<std::mutex> lk(mutex_);
+        (void)g_chosen.wait_for(lk, std::chrono::seconds(5), [] { return g_places != 0; });
+    }
     for (int failed = 0;;) {
         uint32_t place;
         { std::lock_guard<std::mutex> lk(mutex_); place = g_places; }
