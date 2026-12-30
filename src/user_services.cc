@@ -122,7 +122,7 @@ void CronJobsService::handleMessage(const shared::XBusMessage& msg,
             [](shared::CronEntry& e, const userdata::CronJob& j) {
                 std::strncpy(e.schedule_, j.schedule.c_str(), sizeof(e.schedule_) - 1);
                 std::strncpy(e.command_, j.command.c_str(), sizeof(e.command_) - 1);
-                e.job_id_  = j.line;
+                e.job_id_  = j.id;
                 e.enabled_ = j.enabled ? 1u : 0u;
             });
         reply(msg, client, kCronName, msg.opcode_, &pg);
@@ -142,26 +142,33 @@ void CronJobsService::handleMessage(const shared::XBusMessage& msg,
                 svc::tellUser("System", "The timed command wasn't changed", "Your list of them (crontab) couldn't be saved.");
             }
         } else {
-            LOG_WARN("CronJobsService: no job at line {}", req.job_id_);
+            LOG_WARN("CronJobsService: no job {:#x}", req.job_id_);
             svc::tellUser("System", "The timed command wasn't changed", "It isn't in your list (crontab) any more.");
         }
         ack(msg, client, kCronName);
         // Broadcast either way so a failed toggle snaps the switch back.
         broadcast<char>(kCronName, static_cast<uint32_t>(O::JobChanged), nullptr);
-        if (ok) LOG_INFO("CronJobsService: job {} {}", req.job_id_, req.enabled_ ? "enabled" : "disabled");
+        if (ok) LOG_INFO("CronJobsService: job {:#x} {}", req.job_id_, req.enabled_ ? "enabled" : "disabled");
         break;
     }
     case O::RunNow: {
         shared::CronRunRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
+        bool there = false;
         for (const auto& j : userdata::parseCrontab(readCrontab().value_or(""))) {
-            if (j.line != req.job_id_) continue;
+            if (j.id != req.job_id_) continue;
+            there = true;
             std::string cmd = userdata::cronRunnableCommand(j.command);
             // daemon(8) detaches (and nulls stdio) so a long job never ties
             // up the compositor; the user's own uid, same as cron would.
             int rc = spawnArgvStatus({"/usr/sbin/daemon", "-f", "/bin/sh", "-c", cmd});
             LOG_INFO("CronJobsService: run job {} '{}' ({})", j.line, cmd, rc);
             break;
+        }
+        if (!there) {
+            LOG_WARN("CronJobsService: no job {:#x} to run", req.job_id_);
+            svc::tellUser("System", "The timed command wasn't started", "It isn't in your list (crontab) any more.");
+            broadcast<char>(kCronName, static_cast<uint32_t>(O::JobChanged), nullptr);
         }
         ack(msg, client, kCronName);
         break;

@@ -49,12 +49,27 @@ inline std::vector<std::string> ownedLines(std::string_view s) {
     for (auto l : lines(s)) out.emplace_back(l);
     return out;
 }
+// What an entry is known by: what it says, not its line, which is another's once the file
+// has changed (and that one was removed, or run). The same twice: told apart by which it is.
+// Never 0.
+template <typename T>
+uint32_t entryId(const std::vector<T>& before, std::string_view says) {
+    for (uint32_t nth = 0;; ++nth) {
+        uint32_t h = 2166136261u;
+        for (char c : says) { h ^= static_cast<uint8_t>(c); h *= 16777619u; }
+        for (uint32_t n = nth; n; n >>= 8) { h ^= n & 0xff; h *= 16777619u; }
+        bool taken = h == 0;
+        for (const T& b : before) taken = taken || b.id == h;
+        if (!taken) return h;
+    }
+}
 }  // namespace detail
 
 // ── crontab(5) ───────────────────────────────────────────────────────────────
 
 struct CronJob {
-    uint32_t    line = 0;       // 1-based line in the crontab — the job id
+    uint32_t    id = 0;         // the same whether it's enabled or not
+    uint32_t    line = 0;       // 1-based line in the crontab
     std::string schedule;       // "*/5 * * * *" or "@daily"
     std::string command;
     bool        enabled = true; // false: the line is commented out
@@ -119,32 +134,29 @@ inline std::vector<CronJob> parseCrontab(std::string_view text) {
         ++n;
         CronJob j;
         j.line = n;
-        if (parseCronLine(line, j)) {
-            jobs.push_back(std::move(j));
-        } else if (auto body = uncomment(line); !body.empty() && parseCronLine(body, j)) {
+        if (!parseCronLine(line, j)) {
+            const auto body = uncomment(line);
+            if (body.empty() || !parseCronLine(body, j)) continue;
             j.enabled = false;
-            jobs.push_back(std::move(j));
         }
+        j.id = detail::entryId(jobs, j.schedule + "\n" + j.command);
+        jobs.push_back(std::move(j));
     }
     return jobs;
 }
 
-// Rewrite the crontab with job `line` enabled/disabled. False if that line
-// isn't a job (stale id).
-inline bool setCronEnabled(std::string_view text, uint32_t line, bool enabled, std::string& out) {
-    auto ls = detail::ownedLines(text);
-    if (line == 0 || line > ls.size()) return false;
-    std::string& l = ls[line - 1];
-    CronJob j;
-    if (parseCronLine(l, j)) {
-        if (!enabled) l = "#" + l;
-    } else if (auto body = uncomment(l); !body.empty() && parseCronLine(body, j)) {
-        if (enabled) l = std::string(body);
-    } else {
-        return false;
+// Rewrite the crontab with job `id` enabled/disabled. False if it isn't there any more.
+inline bool setCronEnabled(std::string_view text, uint32_t id, bool enabled, std::string& out) {
+    for (const CronJob& j : parseCrontab(text)) {
+        if (j.id != id) continue;
+        auto ls = detail::ownedLines(text);
+        std::string& l = ls[j.line - 1];
+        if (j.enabled && !enabled) l = "#" + l;
+        else if (!j.enabled && enabled) l = std::string(uncomment(l));
+        out = detail::join(ls);
+        return true;
     }
-    out = detail::join(ls);
-    return true;
+    return false;
 }
 
 // cron feeds text after the first unescaped `%` to stdin; RunNow runs only the
@@ -162,7 +174,8 @@ inline std::string cronRunnableCommand(std::string_view cmd) {
 // ── authorized_keys(5) ───────────────────────────────────────────────────────
 
 struct SshKey {
-    uint32_t    line = 0;   // 1-based line — the key id
+    uint32_t    id = 0;
+    uint32_t    line = 0;   // 1-based
     std::string algo;       // display name, ≤ 11 chars
     std::string comment;
 };
@@ -210,19 +223,23 @@ inline std::vector<SshKey> parseAuthorizedKeys(std::string_view text) {
         ++n;
         SshKey k;
         k.line = n;
-        if (parseAuthorizedKey(line, k)) keys.push_back(std::move(k));
+        if (!parseAuthorizedKey(line, k)) continue;
+        k.id = detail::entryId(keys, detail::trim(line));
+        keys.push_back(std::move(k));
     }
     return keys;
 }
 
-// Drop key `line`. False if that line isn't a key (stale id).
-inline bool removeAuthorizedKey(std::string_view text, uint32_t line, std::string& out) {
-    auto ls = detail::ownedLines(text);
-    SshKey k;
-    if (line == 0 || line > ls.size() || !parseAuthorizedKey(ls[line - 1], k)) return false;
-    ls.erase(ls.begin() + (line - 1));
-    out = detail::join(ls);
-    return true;
+// Drop key `id`. False if it isn't there any more.
+inline bool removeAuthorizedKey(std::string_view text, uint32_t id, std::string& out) {
+    for (const SshKey& k : parseAuthorizedKeys(text)) {
+        if (k.id != id) continue;
+        auto ls = detail::ownedLines(text);
+        ls.erase(ls.begin() + (k.line - 1));
+        out = detail::join(ls);
+        return true;
+    }
+    return false;
 }
 
 // known_hosts entries: non-blank, non-comment lines.

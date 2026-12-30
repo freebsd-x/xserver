@@ -113,7 +113,7 @@ void SshKeysService::handleMessage(const shared::XBusMessage& msg,
             [](shared::SshKeyEntry& e, const userdata::SshKey& k) {
                 std::strncpy(e.comment_, k.comment.c_str(), sizeof(e.comment_) - 1);
                 std::strncpy(e.algo_, k.algo.c_str(), sizeof(e.algo_) - 1);
-                e.key_id_ = k.line;
+                e.key_id_ = k.id;
             });
         pg.known_hosts_count_ = userdata::countKnownHosts(readFile(ssh + "/known_hosts").value_or(""));
         reply(msg, client, kName, msg.opcode_, &pg);
@@ -128,13 +128,13 @@ void SshKeysService::handleMessage(const shared::XBusMessage& msg,
         if (auto text = readFile(path);
             text && userdata::removeAuthorizedKey(*text, req.key_id_, updated)) {
             ok = writeFileAtomic(path, updated, 0600);   // sshd's StrictModes wants 0600
-            if (ok) LOG_INFO("SshKeysService: removed key at line {}", req.key_id_);
+            if (ok) LOG_INFO("SshKeysService: removed key {:#x}", req.key_id_);
             else {
                 LOG_WARN("SshKeysService: rewriting {} failed", path);
                 svc::tellUser("System", "The key wasn't removed", {"{0} couldn't be changed.", path});
             }
         } else {
-            LOG_WARN("SshKeysService: no key at line {}", req.key_id_);
+            LOG_WARN("SshKeysService: no key {:#x}", req.key_id_);
             svc::tellUser("System", "The key wasn't removed", "It isn't in the list any more.");
         }
         ack(msg, client, kName);

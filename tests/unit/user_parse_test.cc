@@ -47,14 +47,16 @@ TEST(UserCron, RejectsMalformedLines) {
 
 TEST(UserCron, ToggleRewritesOnlyThatLine) {
     std::string out;
-    ASSERT_TRUE(setCronEnabled(kCrontab, 3, false, out));
+    const auto was = parseCrontab(kCrontab);
+    ASSERT_TRUE(setCronEnabled(kCrontab, was[0].id, false, out));
     auto jobs = parseCrontab(out);
     ASSERT_EQ(jobs.size(), 4u);
     EXPECT_FALSE(jobs[0].enabled);
-    EXPECT_EQ(jobs[0].line, 3u);              // ids stay stable across toggles
+    EXPECT_EQ(jobs[0].line, 3u);
+    for (size_t i = 0; i < 4; ++i) EXPECT_EQ(jobs[i].id, was[i].id);   // ids stay stable across toggles
 
-    ASSERT_TRUE(setCronEnabled(out, 3, true, out));
-    ASSERT_TRUE(setCronEnabled(out, 4, true, out));
+    ASSERT_TRUE(setCronEnabled(out, was[0].id, true, out));
+    ASSERT_TRUE(setCronEnabled(out, was[1].id, true, out));
     jobs = parseCrontab(out);
     EXPECT_TRUE(jobs[0].enabled);
     EXPECT_TRUE(jobs[1].enabled);
@@ -63,16 +65,30 @@ TEST(UserCron, ToggleRewritesOnlyThatLine) {
 
     // Toggling to the state it's already in is a no-op success.
     std::string same;
-    ASSERT_TRUE(setCronEnabled(out, 3, true, same));
+    ASSERT_TRUE(setCronEnabled(out, was[0].id, true, same));
     EXPECT_EQ(same, out);
 }
 
 TEST(UserCron, ToggleRejectsStaleIds) {
     std::string out;
     EXPECT_FALSE(setCronEnabled(kCrontab, 0, true, out));
-    EXPECT_FALSE(setCronEnabled(kCrontab, 1, true, out));    // SHELL=
-    EXPECT_FALSE(setCronEnabled(kCrontab, 2, true, out));    // prose comment
     EXPECT_FALSE(setCronEnabled(kCrontab, 99, true, out));
+}
+
+// (An id was a line's number: the next one's, once a line was gone.)
+TEST(UserCron, AJobIsKnownByWhatItSaysNotByItsLine) {
+    const std::string one = "0 3 * * * backup\n", two = "0 4 * * * wipe\n", three = "0 5 * * * mail\n";
+    const auto jobs = parseCrontab(one + two + three);
+    std::string out;
+    ASSERT_TRUE(setCronEnabled(two + three, jobs[1].id, false, out));
+    EXPECT_EQ(out, "#" + two + three);
+    EXPECT_FALSE(setCronEnabled(two + three, jobs[0].id, false, out));
+    // The same command twice: two jobs.
+    const auto twice = parseCrontab(one + one);
+    ASSERT_EQ(twice.size(), 2u);
+    EXPECT_NE(twice[0].id, twice[1].id);
+    ASSERT_TRUE(setCronEnabled(one + one, twice[1].id, false, out));
+    EXPECT_EQ(out, one + "#" + one);
 }
 
 TEST(UserCron, RunnableCommandStopsAtPercent) {
@@ -107,14 +123,18 @@ TEST(UserSsh, ParsesKeysOptionsAndComments) {
 
 TEST(UserSsh, RemoveDropsOnlyThatKey) {
     std::string out;
-    ASSERT_TRUE(removeAuthorizedKey(kAuthKeys, 3, out));
+    const auto was = parseAuthorizedKeys(kAuthKeys);
+    ASSERT_TRUE(removeAuthorizedKey(kAuthKeys, was[1].id, out));
     auto keys = parseAuthorizedKeys(out);
     ASSERT_EQ(keys.size(), 3u);
+    EXPECT_EQ(keys[0].id, was[0].id);
+    EXPECT_EQ(keys[1].id, was[2].id);
     EXPECT_EQ(out.find("backup key"), std::string::npos);
     EXPECT_NE(out.find("# laptop\n"), std::string::npos);
-    EXPECT_FALSE(removeAuthorizedKey(kAuthKeys, 1, out));    // a comment
-    EXPECT_FALSE(removeAuthorizedKey(kAuthKeys, 6, out));    // garbage
-    EXPECT_FALSE(removeAuthorizedKey(kAuthKeys, 42, out));
+    // Removed already (pressed twice): the one that's in its line now stays.
+    const std::string now = out;
+    EXPECT_FALSE(removeAuthorizedKey(now, was[1].id, out));
+    EXPECT_FALSE(removeAuthorizedKey(kAuthKeys, 0, out));
 }
 
 TEST(UserSsh, CountsKnownHosts) {
