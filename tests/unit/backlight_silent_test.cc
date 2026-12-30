@@ -105,6 +105,39 @@ TEST(Backlight, SetWhileDimmedItComesBackToThat) {
     EXPECT_EQ(kept(), "70");
 }
 
+// Battery Saver's dimming isn't the user's choice: their own level stays kept, for the next
+// start and for when it's put back, also when it's plugged in meanwhile.
+TEST(Backlight, DimmedForNowItIsPutBack) {
+    BacklightService::setLevel(90);                 // plugged in
+    BacklightService::powerSourceChanged(true);
+    BacklightService::setLevel(60);                 // on battery
+    BacklightService::dimForNow(30);
+    EXPECT_EQ(g_light, 30);
+    EXPECT_EQ(ConfigService::get("backlight.level.battery"), "60");
+    BacklightService::putBack();
+    EXPECT_EQ(g_light, 60);
+
+    BacklightService::dimForNow(30);
+    BacklightService::powerSourceChanged(false);
+    EXPECT_EQ(g_light, 30);                         // (it's still on)
+    BacklightService::putBack();
+    EXPECT_EQ(g_light, 90);
+    EXPECT_EQ(kept(), "90");
+    EXPECT_EQ(ConfigService::get("backlight.level.battery"), "60");
+
+    // Darker already: left alone. Set by hand since: that stays.
+    BacklightService::setLevel(20);
+    BacklightService::dimForNow(30);
+    EXPECT_EQ(g_light, 20);
+    BacklightService::putBack();
+    EXPECT_EQ(g_light, 20);
+    BacklightService::setLevel(90);
+    BacklightService::dimForNow(30);
+    BacklightService::setLevel(50);
+    BacklightService::putBack();
+    EXPECT_EQ(g_light, 50);
+}
+
 TEST(Backlight, WithoutADeviceNothingIsSet) {
     BacklightService::setDevice({readNone, writeNone});
     ConfigService::set("backlight.level", "40");

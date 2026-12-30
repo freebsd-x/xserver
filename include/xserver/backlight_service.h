@@ -40,6 +40,9 @@ public:
     static void setSilent() noexcept;
     // Set it (0-100), as a client's SetBrightness does, and remember it.
     static void setLevel(uint32_t level) noexcept;
+    // Battery Saver's: no brighter than this until it's put back. Not kept.
+    static void dimForNow(uint32_t level) noexcept;
+    static void putBack() noexcept;
     // As it was left last time; untouched if it was never set here. Never quite dark.
     static void init() noexcept;
     // Plugged in or unplugged: the brightness last set for that (kept for each, as Settings

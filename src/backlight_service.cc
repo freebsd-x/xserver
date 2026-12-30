@@ -29,6 +29,9 @@ std::atomic<bool> g_silent{false};   // setSilent(): a pretend backlight
 
 std::atomic<uint32_t> g_saved{0};    // the level idle began at; 0 while not idle
 
+constexpr uint32_t kNone = 0xFFu;
+std::atomic<uint32_t> g_before{kNone};   // the level before dimForNow(); kNone while it isn't
+
 constexpr const char* kLevelKey = "backlight.level";   // plugged in (and a desktop)
 constexpr const char* kBatteryLevelKey = "backlight.level.battery";
 std::atomic<bool> g_on_battery{false};
@@ -100,12 +103,43 @@ void BacklightService::writeLevel(uint32_t level) noexcept {
     else std::cerr << "[BacklightService] no backlight device or ACPI video — not applied\n";
 }
 
+namespace {
+// The level chosen for this (plugged in, or on battery); kNone if it never was.
+uint32_t keptLevel() noexcept {
+    const std::string kept = ConfigService::get(levelKey());
+    uint32_t level = 0;
+    const auto [end, err] = std::from_chars(kept.data(), kept.data() + kept.size(), level);
+    if (kept.empty() || err != std::errc{} || end != kept.data() + kept.size()) return kNone;
+    return std::clamp(level, kLowestAtStart, 100u);
+}
+// Dimmed or dark (idle): where it comes back to. True if it was.
+bool afterIdle(uint32_t level) noexcept {
+    for (uint32_t was = g_saved; was;) if (g_saved.compare_exchange_weak(was, std::max(1u, level))) return true;
+    return false;
+}
+}  // namespace
+
+void BacklightService::dimForNow(uint32_t level) noexcept {
+    const uint32_t now = g_saved ? g_saved.load() : getLevel();
+    if (g_none || now <= level) return;
+    uint32_t none = kNone;
+    (void)g_before.compare_exchange_strong(none, now);
+    if (!afterIdle(level)) writeLevel(level);
+}
+
+void BacklightService::putBack() noexcept {
+    const uint32_t before = g_before.exchange(kNone);
+    if (before == kNone) return;                   // (it wasn't dimmed, or was set by hand since)
+    const uint32_t kept = keptLevel(), level = kept == kNone ? before : kept;
+    if (!afterIdle(level)) writeLevel(level);
+}
+
 // The user's choice, kept for the next start: the firmware begins each at its own.
 // (Idle dimming isn't one: it uses writeLevel.)
 void BacklightService::setLevel(uint32_t level) noexcept {
     level = std::min(level, 100u);
-    // Set while idle: what it comes back to. (Unless idle has just ended.)
-    for (uint32_t was = g_saved; was && !g_saved.compare_exchange_weak(was, std::max(1u, level));) {}
+    g_before = kNone;
+    (void)afterIdle(level);
     writeLevel(level);
     const std::string kept = std::to_string(level);
     if (ConfigService::get(levelKey()) != kept) ConfigService::set(levelKey(), kept);
@@ -114,20 +148,16 @@ void BacklightService::setLevel(uint32_t level) noexcept {
 void BacklightService::powerSourceChanged(bool on_battery) noexcept {
     if (g_on_battery.exchange(on_battery) == on_battery) return;
     if (g_none) return;
-    const std::string kept = ConfigService::get(levelKey());
-    uint32_t level = 0;
-    const auto [end, err] = std::from_chars(kept.data(), kept.data() + kept.size(), level);
-    if (kept.empty() || err != std::errc{} || end != kept.data() + kept.size()) {
-        // Never set for this: as it is now, from here on.
-        const uint32_t now = g_saved ? g_saved.load() : getLevel();
+    const uint32_t level = keptLevel(), before = g_before;
+    if (level == kNone) {
+        // Never set for this: as it is now, from here on. (Without Battery Saver, that is.)
+        const uint32_t now = before != kNone ? before : g_saved ? g_saved.load() : getLevel();
         if (now <= 100) ConfigService::set(levelKey(), std::to_string(now));
         return;
     }
-    level = std::clamp(level, kLowestAtStart, 100u);
+    if (before != kNone) return;                   // (putBack() sets it)
     std::cout << "[BacklightService] " << (on_battery ? "On battery" : "Plugged in") << ": brightness " << level << "%\n";
-    // Dimmed or dark (idle): where it comes back to.
-    for (uint32_t was = g_saved; was && !g_saved.compare_exchange_weak(was, level);) {}
-    if (!g_saved) writeLevel(level);
+    if (!afterIdle(level)) writeLevel(level);
 }
 
 void BacklightService::init() noexcept {
@@ -240,7 +270,9 @@ void BacklightService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case BacklightOpcode::SetBrightness: {
         BacklightState req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        setLevel(req.level_);
+        if (req.how_long_ == static_cast<uint32_t>(HowLong::Back)) putBack();
+        else if (req.how_long_ == static_cast<uint32_t>(HowLong::ForNow)) dimForNow(std::min(req.level_, 100u));
+        else setLevel(req.level_);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         BacklightState st{};
         st.level_ = current_level_;
