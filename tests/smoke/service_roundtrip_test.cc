@@ -204,6 +204,10 @@ protected:
         ASSERT_NE(dir, nullptr) << strerror(errno);
         home_ = dir;
         setenv("HOME", home_.c_str(), 1);
+        // No test listens on a serial port of the machine it runs on: the location service takes the first it
+        // can read (CI's machine has /dev/cuau0, which says nothing), and reads one at a time, so the test
+        // with a receiver of its own never got to it there.
+        setenv("FREEBSDX_GPS_DEVICE", (home_ + "/no-receiver").c_str(), 1);
     }
     void TearDown() override {
         // best-effort cleanup of everything the services wrote under HOME
@@ -1524,7 +1528,7 @@ TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {
     EXPECT_NEAR(GpsService::currentFix().lat, 48.1173, 0.001);
     ::close(receiver);
     EXPECT_TRUE(soon(false)) << "unplugged, and still where it was";
-    ::unsetenv("FREEBSDX_GPS_DEVICE");
+    ::setenv("FREEBSDX_GPS_DEVICE", (home_ + "/no-receiver").c_str(), 1);
 }
 
 TEST_F(ServiceRoundtrip, GpsManualLocationReported) {
