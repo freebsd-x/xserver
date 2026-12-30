@@ -3044,6 +3044,12 @@ int main() {
     if (g_desktop_on && !autologin.empty() && signInUnasked(autologin)) g_desktop.startSignedIn(autologin, now_ms());
     else if (g_desktop_on) g_desktop.start(now_ms());
 
+    // (Logins as the sharing passwords are kept: this daemon's accounts, made-up ones in tests.)
+    sharing_paths.login = [](uid_t uid) {
+        const auto all = everyone();
+        const acc::Person* p = acc::byUid(all, uid);
+        return p ? p->login : std::string();
+    };
     fbx::xserver::sharing::Listener sharing(sharing_paths);
     g_sharing = &sharing;
     if (const int e = sharing.reload())

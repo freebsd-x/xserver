@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
+#include <functional>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -247,6 +248,9 @@ inline std::vector<std::string> serverArgs(const Config& c, const std::string& s
 struct ListenerPaths {
     std::string sharing = kSharingFile, passwords = kPasswordsFile, server = kServer;
     std::string announcer = kAnnouncer;   // (empty: not announced)
+    // The login of a uid, as the sharing passwords are kept by it (xsessiond's own accounts;
+    // none: the system's, getpwuid).
+    std::function<std::string(uid_t)> login;
     uint16_t port = 445, mdns_port = 5353, wsd_port = 3702, http_port = 5357, llmnr_port = 5355;
     bool loopback = false;     // (tests: 127.0.0.1 and ::1 only)
 };
@@ -380,7 +384,9 @@ private:
         const std::string passwords = goodPasswords(read(paths_.passwords, 65536));
         char host[256] = "";
         ::gethostname(host, sizeof host - 1);
-        const auto args = serverArgs(config_, paths_.server, computerName(host), 3, user);
+        std::string login = paths_.login ? paths_.login(config_.owner) : "";
+        if (login.empty()) login = user;
+        const auto args = serverArgs(config_, paths_.server, computerName(host), 3, login);
         int p[2];
         if (::pipe2(p, O_CLOEXEC) != 0) return -1;
         const pid_t pid = ::fork();
