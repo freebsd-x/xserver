@@ -1,4 +1,5 @@
 #include "xserver/aside.h"
+#include "shared/letter_case.h"
 #include "xserver/wire_string.h"
 #include "shared/app_data.h"
 #include "xserver/fs_noexcept.h"
@@ -641,17 +642,14 @@ shared::AppManagerRemotePage AppManagerService::searchRemote(
     const std::lock_guard lock(g_catalog_mutex);
     if (g_catalog.empty()) loadCatalogFromDisk();
 
-    std::string ql = wireString(req.query_);
-    std::transform(ql.begin(), ql.end(), ql.begin(), ::tolower);
+    using shared::lowerCase;
+    const std::string ql = lowerCase(wireString(req.query_));
 
     std::vector<CatalogEntry> matches;
     for (const auto& e : g_catalog) {
-        std::string nl = e.name; std::transform(nl.begin(), nl.end(), nl.begin(), ::tolower);
-        std::string dl = e.description; std::transform(dl.begin(), dl.end(), dl.begin(), ::tolower);
-        std::string il = e.identifier; std::transform(il.begin(), il.end(), il.begin(), ::tolower);
-        if (nl.find(ql) != std::string::npos ||
-            dl.find(ql) != std::string::npos ||
-            il.find(ql) != std::string::npos)
+        if (lowerCase(e.name).find(ql) != std::string::npos ||
+            lowerCase(e.description).find(ql) != std::string::npos ||
+            lowerCase(e.identifier).find(ql) != std::string::npos)
             matches.push_back(e);
     }
     return buildRemotePage(matches, req.page_);

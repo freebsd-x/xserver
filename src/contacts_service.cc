@@ -1,4 +1,6 @@
 #include "xserver/contacts_service.h"
+#include "shared/hangul_names.h"
+#include "shared/letter_case.h"
 #include "shared/app_data.h"
 #include "xserver/personal_formats.h"
 #include "xserver/safe_store.h"
@@ -32,9 +34,7 @@ namespace {
 constexpr size_t kMostContact = 2 * kMostDescription + 64 * 1024, kMostFile = 64 * 1024 * 1024;     // (cards can have photos)
 
 std::string lower(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
+    return shared::lowerCase(shared::wholeSyllables(s));
 }
 // A phone number is also found without its spaces and dashes.
 std::string digits(std::string_view s) {

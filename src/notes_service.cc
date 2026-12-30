@@ -1,5 +1,6 @@
 #include "xserver/notes_service.h"
 #include "shared/app_data.h"
+#include "shared/letter_case.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
 #include "xserver/user_files.h"
@@ -37,9 +38,7 @@ std::string pathOf(const std::string& dir, uint32_t id) { return dir + "/" + std
 
 // Where `words` are in `text`, whatever their case; npos if nowhere.
 size_t find(std::string_view text, std::string_view words) {
-    const auto low = [](char c) { return std::tolower(static_cast<unsigned char>(c)); };
-    const auto it = std::search(text.begin(), text.end(), words.begin(), words.end(), [&](char a, char b) { return low(a) == low(b); });
-    return it == text.end() && !words.empty() ? std::string_view::npos : static_cast<size_t>(it - text.begin());
+    return shared::lowerCase(text).find(shared::lowerCase(words));     // (as long as they were: the place is the same)
 }
 
 // The line of it to show in a list: the one found, else the first with something in it.
