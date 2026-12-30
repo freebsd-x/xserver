@@ -138,6 +138,9 @@ private:
     std::unique_ptr<xkb_keymap,  decltype(&xkb_keymap_unref)>  xkb_keymap_{nullptr, &xkb_keymap_unref};
     std::unique_ptr<xkb_state,   decltype(&xkb_state_unref)>   xkb_state_{nullptr, &xkb_state_unref};
 
+    uint32_t lamps_{0};               // Num, Caps and Scroll Lock's, as last lit (key_lamps.h)
+    void lightLamps() noexcept;
+
     // Screen dimensions used to transform touch/stylus absolute coordinates.
     std::function<std::pair<float, float>()> pointer_query_;
     uint32_t screen_w_{1920};

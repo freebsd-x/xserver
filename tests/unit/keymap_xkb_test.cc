@@ -1,6 +1,8 @@
 // The XKB rule names InputManager::setKeymap uses (evdev / pc105) produce
 // the layout's characters with this system's xkeyboard-config data.
 
+#include "xserver/key_lamps.h"
+
 #include <gtest/gtest.h>
 #include <xkbcommon/xkbcommon.h>
 #include <memory>
@@ -55,4 +57,22 @@ TEST(KeymapXkb, CapsLockAndBogusLayouts) {
     EXPECT_EQ(kb.press(30), U'A'); kb.release(30);
     Kb bad;
     EXPECT_FALSE(bad.load("no-such-layout"));
+}
+
+// (What the keyboards' lamps show: none was ever lit.)
+TEST(KeymapXkb, TheLampsAreWhatsLocked) {
+    using fbx::xserver::keyLamps;
+    EXPECT_EQ(keyLamps(nullptr), 0u);
+    for (const char* layout : {"us", "kr", "de"}) {
+        Kb kb;
+        ASSERT_TRUE(kb.load(layout)) << layout;
+        EXPECT_EQ(keyLamps(kb.st.get()), 0u) << layout;
+        kb.press(58); kb.release(58);               // Caps Lock
+        EXPECT_EQ(keyLamps(kb.st.get()), uint32_t{LIBINPUT_LED_CAPS_LOCK}) << layout;
+        kb.press(69); kb.release(69);               // Num Lock
+        EXPECT_EQ(keyLamps(kb.st.get()), uint32_t{LIBINPUT_LED_CAPS_LOCK} | LIBINPUT_LED_NUM_LOCK) << layout;
+        kb.press(30); kb.release(30);
+        kb.press(58); kb.release(58);
+        EXPECT_EQ(keyLamps(kb.st.get()), uint32_t{LIBINPUT_LED_NUM_LOCK}) << layout;
+    }
 }

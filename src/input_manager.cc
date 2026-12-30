@@ -1,6 +1,7 @@
 #include "xserver/input_manager.h"
 #include "xserver/gesture_service.h"
 #include "xserver/in_time.h"
+#include "xserver/key_lamps.h"
 #include "xserver/shortcuts.h"
 #include "shared/event_log.h"
 #include <chrono>
@@ -208,6 +209,7 @@ bool InputManager::setKeymap(const std::string& layout, const std::string& varia
     if (!st) { xkb_keymap_unref(km); return false; }
     xkb_state_.reset(st);
     xkb_keymap_.reset(km);
+    lightLamps();                                // (another layout begins with none on)
     std::cout << "[xserver] Keyboard layout: " << layout << (variant.empty() ? "" : "(" + variant + ")") << "\n";
     return true;
 }
@@ -330,6 +332,7 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
             libinput_device_ref(dev);
             devices_.push_back(dev);
             applyDeviceConfig(dev);
+            libinput_device_led_update(dev, static_cast<libinput_led>(lamps_));
             if (on_devices_changed_) on_devices_changed_();
         } else if (type == LIBINPUT_EVENT_DEVICE_REMOVED) {
             libinput_device* dev = libinput_event_get_device(event);
@@ -606,6 +609,13 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
 
 // One key, down or up, as the keyboard (after the key filters) gives it: the
 // modifiers and layout state, the compositor's own shortcuts, then a KeyPress.
+void InputManager::lightLamps() noexcept {
+    const uint32_t now = keyLamps(xkb_state_.get());
+    if (now == lamps_) return;
+    lamps_ = now;
+    for (libinput_device* d : devices_) libinput_device_led_update(d, static_cast<libinput_led>(now));   // (each keyboard's; no other has any)
+}
+
 void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept {
     const auto state = pressed ? LIBINPUT_KEY_STATE_PRESSED : LIBINPUT_KEY_STATE_RELEASED;
 
@@ -622,6 +632,7 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
     if (xkb_state_) {
         if (pressed) xkb_cp = xkb_state_key_get_utf32(xkb_state_.get(), key + 8);
         xkb_state_update_key(xkb_state_.get(), key + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+        lightLamps();
     }
 
     // APP LAUNCHER TOGGLE: Super on its own
