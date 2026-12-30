@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <expected>
 #include <array>
+#include <mutex>
+#include <atomic>
 #include <system_error>
 #include <functional>
 #include <xf86drm.h>
@@ -210,6 +212,10 @@ public:
     // were, so what was last shown comes back with them. No flips while off (they'd
     // fail): the caller stops drawing first. True if every connector took it.
     bool setDpms(bool on) noexcept;   // (off: not a television's, which stays on, black)
+    // setDpms(false), not waited for. A laptop's panel takes half a second and more to go
+    // off, by its own rules, and the desktop stood still for it each time the screen went
+    // dark. Turning one on again waits for one still going off, so that on comes last.
+    void displaysOff() noexcept;
     [[nodiscard]] bool isTelevision(uint32_t connector_id) const noexcept;
 
     [[nodiscard]] const std::vector<DrmObject>& connectors() const noexcept { return connectors_; }
@@ -286,6 +292,8 @@ private:
     DrmFlipCallback                        flip_callback_;
 
     UniqueFd fd_;
+    struct GoingOff { std::mutex busy; std::atomic<bool> wanted{false}; };   // displaysOff()'s
+    std::shared_ptr<GoingOff> going_off_ = std::make_shared<GoingOff>();
     ISeatManager* seat_manager_;
     int device_id_{-1};
     bool monitor_{false};

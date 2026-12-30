@@ -1,6 +1,8 @@
 // A monitor plugged in and pulled out while the desktop runs: the compositor's
 // DrmDevice on xdrm_intel, driving a simulated chip (kernel/xdrm/tests/xi_sim.c).
 #include <gtest/gtest.h>
+#include <thread>
+#include <chrono>
 
 #include <dlfcn.h>
 #include <sys/mman.h>
@@ -284,6 +286,42 @@ TEST_F(TwoMonitors, AMonitorIsSwitchedOffWhenTheScreenGoesDark) {
     EXPECT_FALSE(sim_two_lit());
     EXPECT_TRUE(drm->setDpms(true));
     EXPECT_TRUE(sim_two_lit());
+}
+
+// The same, not waited for; and turned on as it goes off, on is how it ends.
+TEST_F(TwoMonitors, GoingDarkIsNotWaitedFor) {
+    const auto until = [&](bool lit) {
+        for (int i = 0; i < 3000 && sim_two_lit() != lit; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return sim_two_lit() == lit;
+    };
+    tv = withExtension(tv, "DELL U2720Q");
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    drm->displaysOff();
+    EXPECT_TRUE(until(false));
+    EXPECT_TRUE(drm->setDpms(true));
+    EXPECT_TRUE(sim_two_lit());
+    for (int i = 0; i < 20; ++i) {
+        drm->displaysOff();
+        EXPECT_TRUE(drm->setDpms(true));
+        EXPECT_TRUE(sim_two_lit());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_TRUE(sim_two_lit());
+}
+
+TEST_F(TwoMonitors, ATelevisionIsKeptOnWhenThatIsNotWaitedFor) {
+    tv = withExtension(tv, "LG TV");
+    sim_plug('B', tv.data(), tv.size(), SIM_MON_OK);
+    start();
+    ASSERT_EQ(2u, drm->outputs().size());
+    EXPECT_TRUE(show(1, 0));
+    drm->displaysOff();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_TRUE(sim_two_lit());
+    EXPECT_EQ(0u, sim_two_pixel(5, 5));
+    EXPECT_TRUE(drm->setDpms(true));
 }
 
 // The next desktop starts the pointer where this one left it: what the pointer

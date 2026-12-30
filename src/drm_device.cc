@@ -1,4 +1,5 @@
 #include "xserver/drm_device.h"
+#include "xserver/aside.h"
 #include "xserver/refresh_rates.h"
 #include <poll.h>
 #include "xserver/console_screen.h"
@@ -1165,12 +1166,42 @@ bool DrmDevice::setConnectorDpms(uint32_t connector_id, bool on) noexcept {
     DrmObject conn; conn.id_ = connector_id; conn.type_ = DRM_MODE_OBJECT_CONNECTOR;
     fetchObjectProperties(conn);
     const uint32_t prop = getPropertyId(conn, "DPMS");
+    const std::lock_guard<std::mutex> lock(going_off_->busy);
     if (prop && drmModeConnectorSetProperty(fd_.get(), connector_id, prop, on ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF) == 0) return true;
     std::cerr << "[xserver] DPMS " << (on ? "on" : "off") << " failed on connector " << connector_id << ": " << std::strerror(errno) << "\n";
     return false;
 }
 
+void DrmDevice::displaysOff() noexcept {
+    // Which, and by which property: asked here, so that the thread has only to switch them
+    // off. A descriptor of its own: this device may be gone before it's done.
+    std::vector<std::pair<uint32_t, uint32_t>> off;
+    for (const auto& out : outputs_) {
+        if (isTelevision(out.connector_id)) {
+            std::cout << "[xserver] connector " << out.connector_id << " is a television: kept on, black\n";
+            continue;
+        }
+        DrmObject conn; conn.id_ = out.connector_id; conn.type_ = DRM_MODE_OBJECT_CONNECTOR;
+        fetchObjectProperties(conn);
+        if (const uint32_t prop = getPropertyId(conn, "DPMS")) off.emplace_back(out.connector_id, prop);
+    }
+    if (off.empty()) return;
+    auto fd = std::make_shared<UniqueFd>(::fcntl(fd_.get(), F_DUPFD_CLOEXEC, 0));
+    if (!*fd) {
+        (void)setDpms(false);
+        return;
+    }
+    going_off_->wanted = true;
+    aside([st = going_off_, fd, off = std::move(off)] {
+        const std::lock_guard<std::mutex> lock(st->busy);
+        for (const auto& [connector, prop] : off)
+            if (st->wanted && drmModeConnectorSetProperty(fd->get(), connector, prop, DRM_MODE_DPMS_OFF) != 0)
+                std::cerr << "[xserver] DPMS off failed on connector " << connector << ": " << std::strerror(errno) << "\n";
+    });
+}
+
 bool DrmDevice::setDpms(bool on) noexcept {
+    if (on) going_off_->wanted = false;   // (one still to go off doesn't)
     bool all = true;
     for (const auto& out : outputs_) {
         // A television keeps its (black) picture: switched off, it may switch

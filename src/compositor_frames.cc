@@ -470,7 +470,7 @@ void renderTick(CompositorContext& c) {
     // displays off, once.
     if (dark && dark_drawn && !must_render && !g_dpms_off && drm_ptr && !HeadlessService::isHeadless()) {
         g_dpms_off = true;   // (even if a connector refused: not retried every frame)
-        (void)drm_ptr->setDpms(false);
+        drm_ptr->displaysOff();
     }
     if (must_render && dark) dark_drawn = true;
     // Wrapped (not early-return) so the input drains further below always run.
