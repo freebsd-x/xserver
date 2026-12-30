@@ -4,18 +4,22 @@
 //   xrecord WIDTH HEIGHT SLOT-BYTES RATE MIC START-US
 //       0: the file   1: the desktop (record_wire.h)   3: the pictures   4: the microphone
 //
-// H.264 (OpenH264's) and AAC in an MP4 that can be played up to where it was written, should it be cut off.
+// H.264 (OpenH264's) and Opus (libopus's) in an MP4 that can be played up to where it was
+// written, should it be cut off. The colours, the scaling, the sound's rate and the file
+// itself are by our own media layer (xkit/media): no ffmpeg in it.
 
 #include "xserver/record_wire.h"
 #include "xserver/sound_line.h"
 
-extern "C" {
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libswscale/swscale.h>
-}
+#include "xkit/media/colour.h"
+#include "xkit/media/mp4_write.h"
+#include "xkit/media/resample.h"
+#include "xkit/media/scale.h"
+
+#include <opus.h>
 #include <wels/codec_api.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -64,7 +68,7 @@ public:
         WelsDestroySVCEncoder(codec_);
     }
 
-    bool open(uint32_t w, uint32_t h, AVCodecParameters* par) {
+    bool open(uint32_t w, uint32_t h) {
         if (WelsCreateSVCEncoder(&codec_) != 0 || !codec_) { codec_ = nullptr; return false; }
         int quiet = WELS_LOG_QUIET;
         (void)codec_->SetOption(ENCODER_OPTION_TRACE_LEVEL, &quiet);
@@ -100,38 +104,24 @@ public:
         l.uiColorMatrix = CM_BT709;
         if (codec_->InitializeExt(&p) != 0) return false;
 
-        // What a player needs before the first picture; the MP4's writer puts it its way.
+        // What a player needs before the first picture (in bytes(), till the first is added); the MP4's writer puts it its way.
         SFrameBSInfo head{};
         if (codec_->EncodeParameterSets(&head) != 0) return false;
         gather(head);
-        if (bytes_.empty()) return false;
-        par->extradata = static_cast<uint8_t*>(av_mallocz(bytes_.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-        if (!par->extradata) return false;
-        std::memcpy(par->extradata, bytes_.data(), bytes_.size());
-        par->extradata_size = static_cast<int>(bytes_.size());
-        par->codec_type = AVMEDIA_TYPE_VIDEO;
-        par->codec_id = AV_CODEC_ID_H264;
-        par->format = AV_PIX_FMT_YUV420P;
-        par->width = p.iPicWidth;
-        par->height = p.iPicHeight;
-        par->profile = AV_PROFILE_H264_MAIN;
-        par->color_space = AVCOL_SPC_BT709;
-        par->color_primaries = AVCOL_PRI_BT709;
-        par->color_trc = AVCOL_TRC_BT709;
-        par->color_range = AVCOL_RANGE_MPEG;
-        return true;
+        return !bytes_.empty();
     }
 
     // One picture, at `pts` (90000 a second): its bytes, till the next.
-    bool add(const AVFrame& f, int64_t pts) {
+    bool add(uint8_t* y, uint8_t* u, uint8_t* v, uint32_t w, uint32_t h, int64_t pts) {
         SSourcePicture in{};
         in.iColorFormat = videoFormatI420;
-        in.iPicWidth = f.width;
-        in.iPicHeight = f.height;
-        for (int i = 0; i < 3; ++i) {
-            in.pData[i] = f.data[i];
-            in.iStride[i] = f.linesize[i];
-        }
+        in.iPicWidth = static_cast<int>(w);
+        in.iPicHeight = static_cast<int>(h);
+        in.pData[0] = y;
+        in.pData[1] = u;
+        in.pData[2] = v;
+        in.iStride[0] = static_cast<int>(w);
+        in.iStride[1] = in.iStride[2] = static_cast<int>(w / 2);
         in.uiTimeStamp = pts / 90;
         SFrameBSInfo out{};
         if (codec_->EncodeFrame(&in, &out) != cmResultSuccess) return false;
@@ -159,149 +149,175 @@ private:
     bool key_ = false;
 };
 
+// The file, already open (descriptor 0): this process can open none.
+class Out : public fbx::media::Sink {
+public:
+    bool append(std::span<const uint8_t> b) override { if (!put(at_, b)) return false; at_ += b.size(); return true; }
+    bool overwrite(uint64_t at, std::span<const uint8_t> b) override { return at <= at_ && b.size() <= at_ - at && put(at, b); }
+    bool sync() override { return ::fsync(kFile) == 0; }
+
+private:
+    static bool put(uint64_t at, std::span<const uint8_t> b) {
+        for (size_t done = 0; done < b.size();) {
+            const ssize_t n = ::pwrite(kFile, b.data() + done, b.size() - done, static_cast<off_t>(at + done));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            done += static_cast<size_t>(n);
+        }
+        return true;
+    }
+    uint64_t at_ = 0;
+};
+
 struct Video {
+    // Opus runs at 48000 a second, whatever the desktop's sound does, 20 ms to a packet.
+    static constexpr int kOpusRate = 48000, kOpusFrames = 960;
+
     Plan plan;
     Encoder encoder;
-    AVFormatContext* file = nullptr;
-    AVCodecContext* sound = nullptr;
-    AVStream *picture_stream = nullptr, *sound_stream = nullptr;
-    AVFrame *picture = nullptr, *piece = nullptr;
-    AVPacket* packet = av_packet_alloc();
-    SwsContext* scaler = nullptr;
+    Out out;
+    fbx::media::Mp4Writer file{out};
+    int picture_track = -1, sound_track = -1;
+    std::vector<uint8_t> luma, blue, red;           // the picture, as the encoder takes it
+    std::vector<uint8_t> scaled, lengths;
+    fbx::media::FromBgra colours;
+    std::unique_ptr<fbx::media::Scaler> scaler;
     uint32_t from_w = 0, from_h = 0;
     int64_t last_pts = -1;
 
-    explicit Video(const Plan& p) : plan(p) {}
+    OpusEncoder* opus = nullptr;
+    std::unique_ptr<fbx::media::Resampler> rate;    // (if the desktop's sound isn't at Opus's rate)
+    std::vector<float> ready;                       // sound at Opus's rate, not yet in a packet
+    int64_t packed = 0;                             // frames of it that are
+    int ahead = 0;                                  // what a decoder gives before the first frame given
 
-    static int write(void*, const uint8_t* at, int n) {
-        for (int left = n; left > 0;) {
-            const ssize_t w = ::write(kFile, at, static_cast<size_t>(left));
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) return AVERROR(errno ? errno : EIO);
-            at += w;
-            left -= static_cast<int>(w);
-        }
-        return n;
-    }
-    static int64_t seek(void*, int64_t to, int whence) {
-        if (whence == AVSEEK_SIZE) { struct stat st{}; return ::fstat(kFile, &st) == 0 ? st.st_size : -1; }
-        return ::lseek(kFile, to, whence & ~AVSEEK_FORCE);
-    }
+    explicit Video(const Plan& p) : plan(p) {}
+    Video(const Video&) = delete;
+    Video& operator=(const Video&) = delete;
+    ~Video() { if (opus) opus_encoder_destroy(opus); }
 
     bool open() {
-        if (avformat_alloc_output_context2(&file, nullptr, "mp4", nullptr) < 0) return false;
-        constexpr int kBuffer = 1 << 16;
-        file->pb = avio_alloc_context(static_cast<uint8_t*>(av_malloc(kBuffer)), kBuffer, 1, nullptr, nullptr, &write, &seek);
-        if (!file->pb) return false;
-
-        picture_stream = avformat_new_stream(file, nullptr);
-        if (!picture_stream || !encoder.open(plan.w, plan.h, picture_stream->codecpar)) return false;
-        picture_stream->time_base = {1, 90000};
-        picture = av_frame_alloc();
-        if (!picture) return false;
-        picture->format = AV_PIX_FMT_YUV420P;
-        picture->width = static_cast<int>(plan.w);
-        picture->height = static_cast<int>(plan.h);
-        if (av_frame_get_buffer(picture, 0) < 0) return false;
+        if (!encoder.open(plan.w, plan.h)) return false;
+        fbx::media::Track picture;
+        picture.kind = fbx::media::Track::Video;
+        picture.codec = "h264";
+        picture.timescale = 90000;
+        picture.width = static_cast<int>(plan.w);
+        picture.height = static_cast<int>(plan.h);
+        picture.extra = fbx::media::h264Setup(encoder.bytes());
+        if (picture.extra.empty() || (picture_track = file.addTrack(picture)) < 0) return false;
+        luma.assign(static_cast<size_t>(plan.w) * plan.h, 16);
+        blue.assign(static_cast<size_t>(plan.w / 2) * (plan.h / 2), 128);
+        red = blue;
 
         if (plan.rate) {
-            const AVCodec* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
-            if (!aac || !(sound = avcodec_alloc_context3(aac))) return false;
-            sound->sample_fmt = AV_SAMPLE_FMT_FLTP;
-            sound->sample_rate = static_cast<int>(plan.rate);
-            av_channel_layout_default(&sound->ch_layout, 2);
-            sound->bit_rate = 160000;
-            sound->time_base = {1, sound->sample_rate};
-            sound->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-            if (avcodec_open2(sound, aac, nullptr) < 0) return false;
-            sound_stream = avformat_new_stream(file, nullptr);
-            if (!sound_stream || avcodec_parameters_from_context(sound_stream->codecpar, sound) < 0) return false;
-            sound_stream->time_base = sound->time_base;
-            piece = av_frame_alloc();
-            piece->format = sound->sample_fmt;
-            piece->nb_samples = sound->frame_size;
-            piece->sample_rate = sound->sample_rate;
-            (void)av_channel_layout_copy(&piece->ch_layout, &sound->ch_layout);
-            if (av_frame_get_buffer(piece, 0) < 0) return false;
+            int error = 0;
+            opus = opus_encoder_create(kOpusRate, 2, OPUS_APPLICATION_AUDIO, &error);
+            if (!opus || error != OPUS_OK) return false;
+            if (opus_encoder_ctl(opus, OPUS_SET_BITRATE(160000)) != OPUS_OK || opus_encoder_ctl(opus, OPUS_GET_LOOKAHEAD(&ahead)) != OPUS_OK) return false;
+            if (plan.rate != kOpusRate) {
+                rate = std::make_unique<fbx::media::Resampler>(static_cast<int>(plan.rate), kOpusRate, 2);
+                if (!rate->ok()) return false;
+            }
+            const uint8_t head[19] = {'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2, static_cast<uint8_t>(ahead), static_cast<uint8_t>(ahead >> 8),
+                                      0x80, 0xBB, 0, 0, 0, 0, 0};          // (version, channels, lead-in, 48000, no gain, left and right)
+            fbx::media::Track sound;
+            sound.kind = fbx::media::Track::Audio;
+            sound.codec = "opus";
+            sound.timescale = kOpusRate;
+            sound.sample_rate = kOpusRate;
+            sound.channels = 2;
+            sound.bits = 16;
+            sound.extra = fbx::media::opusSetup(head);
+            if (sound.extra.empty() || (sound_track = file.addTrack(sound)) < 0) return false;
         }
-        AVDictionary* how = nullptr;
-        av_dict_set(&how, "movflags", "+hybrid_fragmented+frag_keyframe", 0);
-        const int e = avformat_write_header(file, &how);
-        av_dict_free(&how);
-        return e >= 0;
+        return true;
     }
 
-    bool send(AVCodecContext* codec, AVStream* stream, const AVFrame* frame) {
-        if (avcodec_send_frame(codec, frame) < 0) return false;
-        for (;;) {
-            const int e = avcodec_receive_packet(codec, packet);
-            if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
-            if (e < 0) return false;
-            av_packet_rescale_ts(packet, codec->time_base, stream->time_base);
-            packet->stream_index = stream->index;
-            if (av_interleaved_write_frame(file, packet) < 0) return false;
-        }
-    }
-
-    // Into `picture`, its shape kept.
+    // Into the picture, its shape kept.
     bool take(const uint8_t* pixels, uint32_t w, uint32_t h) {
-        if (av_frame_make_writable(picture) < 0) return false;
         const Place to = placeIn({plan.w, plan.h}, w, h);
-        if (to.w != plan.w || to.h != plan.h)           // black around it
-            for (int p = 0; p < 3; ++p)
-                std::memset(picture->data[p], p ? 128 : 16, static_cast<size_t>(picture->linesize[p]) * (p ? plan.h / 2 : plan.h));
-        if (!scaler || w != from_w || h != from_h) {
-            sws_freeContext(scaler);
-            const bool same = to.w == (w & ~1u) && to.h == (h & ~1u);
-            scaler = sws_getContext(static_cast<int>(same ? to.w : w), static_cast<int>(same ? to.h : h), AV_PIX_FMT_BGR0, static_cast<int>(to.w), static_cast<int>(to.h),
-                                    AV_PIX_FMT_YUV420P, same ? SWS_FAST_BILINEAR : SWS_BICUBIC, nullptr, nullptr, nullptr);
-            if (!scaler) return false;
-            const int* k = sws_getCoefficients(SWS_CS_ITU709);
-            (void)sws_setColorspaceDetails(scaler, k, 1, k, 0, 0, 1 << 16, 1 << 16);
-            from_w = w;
-            from_h = h;
+        if (to.w != plan.w || to.h != plan.h) {         // black around it
+            std::fill(luma.begin(), luma.end(), uint8_t{16});
+            std::fill(blue.begin(), blue.end(), uint8_t{128});
+            std::fill(red.begin(), red.end(), uint8_t{128});
         }
-        const uint8_t* in[4] = {pixels, nullptr, nullptr, nullptr};
-        const int stride[4] = {static_cast<int>(w * 4), 0, 0, 0};
-        uint8_t* out[4] = {picture->data[0] + static_cast<size_t>(to.y) * static_cast<size_t>(picture->linesize[0]) + to.x,
-                           picture->data[1] + static_cast<size_t>(to.y / 2) * static_cast<size_t>(picture->linesize[1]) + to.x / 2,
-                           picture->data[2] + static_cast<size_t>(to.y / 2) * static_cast<size_t>(picture->linesize[2]) + to.x / 2, nullptr};
-        const bool same = to.h == (h & ~1u) && to.w == (w & ~1u);
-        return sws_scale(scaler, in, stride, 0, static_cast<int>(same ? to.h : h), out, picture->linesize) > 0;
+        // (An odd last row or column is left out; any other size is scaled to its place.)
+        const bool same = to.w == (w & ~1u) && to.h == (h & ~1u);
+        const uint8_t* from = pixels;
+        ptrdiff_t stride = static_cast<ptrdiff_t>(w) * 4;
+        if (!same) {
+            if (!scaler || w != from_w || h != from_h) {
+                scaler = std::make_unique<fbx::media::Scaler>(static_cast<int>(w), static_cast<int>(h), static_cast<int>(to.w), static_cast<int>(to.h), 4,
+                                                              fbx::media::Scaler::Filter::Cubic);
+                if (!scaler->ok()) { scaler.reset(); return false; }
+                from_w = w;
+                from_h = h;
+            }
+            stride = static_cast<ptrdiff_t>(to.w) * 4;
+            scaled.resize(static_cast<size_t>(stride) * to.h);
+            scaler->scale(pixels, static_cast<ptrdiff_t>(w) * 4, scaled.data(), stride);
+            from = scaled.data();
+        }
+        fbx::media::PlanesOut planes;                   // (BT.709, the narrow range: what the encoder says of it)
+        planes.y = luma.data() + static_cast<size_t>(to.y) * plan.w + to.x;
+        planes.u = blue.data() + static_cast<size_t>(to.y / 2) * (plan.w / 2) + to.x / 2;
+        planes.v = red.data() + static_cast<size_t>(to.y / 2) * (plan.w / 2) + to.x / 2;
+        planes.y_stride = plan.w;
+        planes.c_stride = plan.w / 2;
+        return colours.convert(from, stride, static_cast<int>(to.w), static_cast<int>(to.h), planes);
     }
     bool show(int64_t us) {
         const int64_t pts = std::max<int64_t>((us - plan.start_us) * 9 / 100, last_pts + 1);
         last_pts = std::max<int64_t>(pts, 0);
-        if (!encoder.add(*picture, last_pts)) return false;
-        const auto& bytes = encoder.bytes();
-        if (bytes.empty()) return true;
-        if (av_new_packet(packet, static_cast<int>(bytes.size())) < 0) return false;
-        std::memcpy(packet->data, bytes.data(), bytes.size());
-        packet->pts = packet->dts = last_pts;
-        if (encoder.key()) packet->flags |= AV_PKT_FLAG_KEY;
-        av_packet_rescale_ts(packet, {1, 90000}, picture_stream->time_base);
-        packet->stream_index = picture_stream->index;
-        return av_interleaved_write_frame(file, packet) >= 0;
+        if (!encoder.add(luma.data(), blue.data(), red.data(), plan.w, plan.h, last_pts)) return false;
+        if (encoder.bytes().empty()) return true;
+        fbx::media::h264ToLengths(encoder.bytes(), lengths);
+        if (lengths.empty()) return false;
+        return file.add(picture_track, last_pts, last_pts, encoder.key(), lengths);
+    }
+
+    // What of `ready` fills whole packets, into the file; at the end, the rest too.
+    bool pack(bool end) {
+        // (At the end a decoder still owes `ahead` frames: silence pushes them out, and the last packet is as long as the sound was.)
+        const int64_t all = packed + static_cast<int64_t>(ready.size() / 2);
+        if (end) ready.resize(ready.size() + static_cast<size_t>(ahead) * 2, 0.0f);
+        size_t at = 0;
+        while (ready.size() - at >= static_cast<size_t>(kOpusFrames) * 2 || (end && at < ready.size())) {
+            float last[kOpusFrames * 2] = {};
+            const size_t have = std::min(ready.size() - at, static_cast<size_t>(kOpusFrames) * 2);
+            std::copy_n(ready.begin() + static_cast<std::ptrdiff_t>(at), have, last);
+            uint8_t coded[4000];
+            const int n = opus_encode_float(opus, last, kOpusFrames, coded, static_cast<opus_int32>(sizeof(coded)));
+            if (n < 0) return false;
+            // What this packet decodes to began `ahead` frames before what was just given.
+            const int64_t from = packed - ahead;
+            const int64_t length = end ? std::clamp<int64_t>(all - from, 1, kOpusFrames) : kOpusFrames;
+            if (!file.add(sound_track, from, from, true, std::span<const uint8_t>(coded, static_cast<size_t>(n)), length)) return false;
+            packed += kOpusFrames;
+            at += have;
+            if (end && from + length >= all) { at = ready.size(); break; }
+        }
+        ready.erase(ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(at));
+        return true;
     }
     bool hear(SoundLine& line, int64_t us) {
-        std::vector<int16_t> pcm(static_cast<size_t>(piece->nb_samples) * 2);
-        while (true) {
-            const int64_t at = line.taken();
-            if (!line.take(us, pcm)) return true;
-            if (av_frame_make_writable(piece) < 0) return false;
-            for (int c = 0; c < 2; ++c) {
-                auto* out = reinterpret_cast<float*>(piece->data[c]);
-                for (int i = 0; i < piece->nb_samples; ++i) out[i] = static_cast<float>(pcm[static_cast<size_t>(i * 2 + c)]) / 32768.0f;
-            }
-            piece->pts = at;
-            if (!send(sound, sound_stream, piece)) return false;
+        std::vector<int16_t> pcm(static_cast<size_t>(plan.rate / 50) * 2);          // (20 ms)
+        std::vector<float> as_float(pcm.size());
+        while (line.take(us, pcm)) {
+            for (size_t i = 0; i < pcm.size(); ++i) as_float[i] = static_cast<float>(pcm[i]) / 32768.0f;
+            if (rate) rate->push(as_float, ready);
+            else ready.insert(ready.end(), as_float.begin(), as_float.end());
+            if (!pack(false)) return false;
         }
+        return true;
     }
     bool finish() {
-        if (sound && !send(sound, sound_stream, nullptr)) return false;
-        if (av_write_trailer(file) < 0) return false;
-        avio_flush(file->pb);
-        return file->pb->error == 0 && ::fsync(kFile) == 0;
+        if (opus) {
+            if (rate) rate->finish(ready);
+            if (!pack(true)) return false;
+        }
+        return file.finish();
     }
 };
 
@@ -331,7 +347,6 @@ int main(int argc, char** argv) {
     (void)::setrlimit(RLIMIT_AS, &mem);
     (void)::setrlimit(RLIMIT_CORE, &none);
     if (::cap_enter() != 0) return 1;
-    av_log_set_level(AV_LOG_QUIET);
 
     Video video(plan);
     if (!video.open()) failed();
