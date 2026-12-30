@@ -1,6 +1,7 @@
 #include "xserver/fs_noexcept.h"
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/safe_store.h"
 #include "shared/logger.h"
 #include <fstream>
 #include <filesystem>
@@ -53,18 +54,11 @@ void ConfigService::load() noexcept {
 
 void ConfigService::save() noexcept {
     std::lock_guard lk(mutex_);
-    const auto& path = configPath();
-    // Write a temp file and rename it over the config, so a crash mid-save
-    // can't leave a truncated settings file.
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream file(tmp, std::ios::trunc);
-        for (const auto& [key, val] : settings_) file << key << "=" << val << "\n";
-        if (!file) { LOG_WARN("Configuration: can't write {}", tmp); return; }
-    }
-    std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) LOG_WARN("Configuration: can't replace {}: {}", path, ec.message());
+    // Not here: the loop saves settings, once a minute how long each app was used among them, and
+    // with the disk busy the whole desktop stood still for it (up to 0.8 s, seen 2026-12-29).
+    std::string text;
+    for (const auto& [key, val] : settings_) text += key + "=" + val + "\n";
+    safestore::write(configPath(), std::move(text));
 }
 
 std::string ConfigService::get(const std::string& key, const std::string& default_val) noexcept {
