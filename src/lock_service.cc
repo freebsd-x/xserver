@@ -28,6 +28,7 @@ namespace fbx::xserver {
 
 std::atomic<bool>     LockService::locked_{false};
 std::atomic<uint32_t> LockService::timeout_seconds_{10 * 60}; // 10 min default
+std::atomic<bool>     LockService::for_now_{false};
 std::mutex            LockService::state_mutex_;
 std::weak_ptr<IpcSocket> LockService::lockscreen_client_;
 pid_t                 LockService::lockscreen_pid_{-1};
@@ -61,7 +62,15 @@ void LockService::spawn_lockscreen() noexcept {
 bool LockService::isLocked() noexcept { return locked_.load(); }
 
 uint32_t LockService::timeoutSeconds() noexcept { return timeout_seconds_.load(); }
-void LockService::setTimeoutSeconds(uint32_t seconds) noexcept { timeout_seconds_.store(seconds); }
+void LockService::setTimeoutSeconds(uint32_t seconds) noexcept {
+    for_now_ = false;
+    timeout_seconds_.store(seconds);
+}
+uint32_t LockService::keptTimeoutSeconds() noexcept {
+    if (!for_now_) return timeout_seconds_.load();
+    if (ConfigService::get("screenlock.enabled", "1") != "1") return 0;
+    return static_cast<uint32_t>(std::strtoul(ConfigService::get("screenlock.timeout", "600").c_str(), nullptr, 10));
+}
 
 std::shared_ptr<IpcSocket> LockService::lockscreenClient() noexcept {
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -216,11 +225,19 @@ bool LockService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     case LockOpcode::SetTimeout: {
         LockTimeoutRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
-        timeout_seconds_.store(req.seconds_);
-        // Kept, as ScreenLock's policy is.
-        ConfigService::set("screenlock.enabled", req.seconds_ ? "1" : "0");
-        if (req.seconds_) ConfigService::set("screenlock.timeout", std::to_string(req.seconds_));
-        std::cout << "[LockService] Idle timeout set to " << req.seconds_ << " s\n";
+        const uint32_t own = keptTimeoutSeconds();
+        if (req.how_long_ == static_cast<uint32_t>(HowLong::Back)) {
+            setTimeoutSeconds(own);
+        } else if (req.how_long_ == static_cast<uint32_t>(HowLong::ForNow)) {
+            timeout_seconds_.store(own && (!req.seconds_ || own < req.seconds_) ? own : req.seconds_);
+            for_now_ = true;
+        } else {
+            setTimeoutSeconds(req.seconds_);
+            // Kept, as ScreenLock's policy is.
+            ConfigService::set("screenlock.enabled", req.seconds_ ? "1" : "0");
+            if (req.seconds_) ConfigService::set("screenlock.timeout", std::to_string(req.seconds_));
+        }
+        std::cout << "[LockService] Idle timeout set to " << timeout_seconds_.load() << " s\n";
         (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
         break;

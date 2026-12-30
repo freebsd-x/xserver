@@ -46,7 +46,7 @@ constexpr uint32_t kDefaultLockTimeout = 10 * 60;
 
 shared::ScreenLockPolicy screenLockPolicy() {
     shared::ScreenLockPolicy p{};
-    uint32_t live = LockService::timeoutSeconds();
+    uint32_t live = LockService::keptTimeoutSeconds();
     p.enabled_          = live > 0 ? 1u : 0u;
     // The chosen timeout survives turning auto-lock off and on again.
     p.timeout_seconds_  = live > 0 ? live

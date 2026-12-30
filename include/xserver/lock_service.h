@@ -32,6 +32,8 @@ public:
     [[nodiscard]] static uint32_t timeoutSeconds() noexcept;
     // Idle auto-lock timeout; 0 disables it. (com.freebsdx.ScreenLock policy.)
     static void setTimeoutSeconds(uint32_t seconds) noexcept;
+    // The user's own, while Battery Saver has a shorter one in its place.
+    [[nodiscard]] static uint32_t keptTimeoutSeconds() noexcept;
 
     // Returns the IpcSocket of the registered lock screen app, or nullptr.
     [[nodiscard]] static std::shared_ptr<IpcSocket> lockscreenClient() noexcept;
@@ -46,6 +48,7 @@ private:
 
     static std::atomic<bool>     locked_;
     static std::atomic<uint32_t> timeout_seconds_; // 0 = never
+    static std::atomic<bool>     for_now_;         // it isn't the user's own: see HowLong
     static std::mutex            state_mutex_;
     static std::weak_ptr<IpcSocket> lockscreen_client_;
     static pid_t                 lockscreen_pid_;

@@ -17,10 +17,13 @@ public:
 private:
     static void applyProfile(shared::PowerProfileLevel level, bool chosen) noexcept;
     static shared::PowerProfileLevel chosen() noexcept;   // by the user, the last time
+    static void applyChosen() noexcept;                   // that one, or what the charger makes of it
     static shared::PowerProfileState getState() noexcept;
     static void readCpuFreqRange() noexcept;   // populate min_/max_ from sysctl
 
     static std::atomic<shared::PowerProfileLevel> current_;
+    static std::atomic<bool> for_now_;         // Battery Saver's: the charger doesn't change it
+    static std::atomic<bool> on_ac_;
     static uint32_t cpu_min_mhz_;
     static uint32_t cpu_max_mhz_;
     static uint32_t cpu_cur_mhz_;

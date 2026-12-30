@@ -23,6 +23,8 @@ namespace fbx::xserver {
 // ── Static state ─────────────────────────────────────────────────────────────
 
 std::atomic<shared::PowerProfileLevel> PowerProfileService::current_{shared::PowerProfileLevel::Balanced};
+std::atomic<bool>         PowerProfileService::for_now_{false};
+std::atomic<bool>         PowerProfileService::on_ac_{true};
 uint32_t                  PowerProfileService::cpu_min_mhz_ = 0;
 uint32_t                  PowerProfileService::cpu_max_mhz_ = 0;
 uint32_t                  PowerProfileService::cpu_cur_mhz_ = 0;
@@ -119,16 +121,22 @@ shared::PowerProfileState PowerProfileService::getState() noexcept {
     st.cpu_freq_mhz_ = cur > 0 ? static_cast<uint32_t>(cur) : cpu_cur_mhz_;
     st.cpu_max_mhz_  = cpu_max_mhz_;
     st.cpu_min_mhz_  = cpu_min_mhz_;
+    st.for_now_      = for_now_ ? 1u : 0u;
     return st;
 }
 
 // ── onAcChanged ──────────────────────────────────────────────────────────────
 
 void PowerProfileService::onAcChanged(bool on_ac) noexcept {
+    on_ac_ = on_ac;
+    if (!for_now_) applyChosen();
+}
+
+void PowerProfileService::applyChosen() noexcept {
     // On battery a balanced computer saves power; anything else was asked for, and stays.
     using L = shared::PowerProfileLevel;
     const L want = chosen();
-    applyProfile(!on_ac && want == L::Balanced ? L::PowerSaver : want, false);
+    applyProfile(!on_ac_ && want == L::Balanced ? L::PowerSaver : want, false);
 }
 
 // ── ProcessMessage ────────────────────────────────────────────────────────────
@@ -157,7 +165,13 @@ bool PowerProfileService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         PowerProfileRequest req{};
         std::memcpy(&req, msg.payload_, sizeof(req));
         auto level = static_cast<PowerProfileLevel>(req.profile_);
-        if (req.profile_ <= static_cast<uint32_t>(PowerProfileLevel::Emergency)) applyProfile(level, true);
+        const bool back = req.how_long_ == static_cast<uint32_t>(HowLong::Back), now = req.how_long_ == static_cast<uint32_t>(HowLong::ForNow);
+        if (back) {
+            if (for_now_.exchange(false)) applyChosen();
+        } else if (req.profile_ <= static_cast<uint32_t>(PowerProfileLevel::Emergency)) {
+            for_now_ = now;
+            applyProfile(level, !now);
+        }
         (void)client->sendSurely(
             {reinterpret_cast<const uint8_t*>(&resp), sizeof(resp)});
         return true;
