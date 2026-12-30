@@ -1871,7 +1871,10 @@ int main(int argc, char** argv) {
     // nearly empty is acted on there too. (Every second in a test with a made-up
     // battery, FBX_TEST_BATTERY.)
     const bool test_battery = g_headless && std::getenv("FBX_TEST_BATTERY");
-    (void)loop->addTimer(3, test_battery ? 1000 : 30000, []() {
+    // (Plugged in or out, devd says at once: not in a test, whose battery is made up.)
+    if (!g_headless) PowerService::watchCharger(*loop);
+    (void)loop->addTimer(3, test_battery ? 1000 : 30000, [&loop = *loop]() {
+        if (!g_headless) PowerService::watchCharger(loop);
         PowerService::pollAndBroadcast();
         NightLightService::tick();
     });

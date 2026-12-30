@@ -14,10 +14,13 @@
 #include "xserver/power_profile_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/battery_policy.h"
+#include "xserver/event_loop.h"
 #include "shared/event_log.h"
 #include <dev/acpica/acpiio.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <algorithm>
 #include <fstream>
@@ -142,6 +145,38 @@ void PowerService::batteryTick() noexcept {
         break;
     case battery::CriticalWatch::Do::Nothing: break;
     }
+}
+
+// ── The charger, as devd tells of it ─────────────────────────────────────────
+
+bool PowerService::chargerNews(std::string_view s) noexcept { return battery::chargerNews(s); }
+
+namespace { int g_charger = -1; }   // devd's socket, on the desktop's loop
+
+void PowerService::watchCharger(EventLoop& loop) noexcept {
+    if (g_charger >= 0) return;
+    const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return;
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::strncpy(a.sun_path, "/var/run/devd.seqpacket.pipe", sizeof(a.sun_path) - 1);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) != 0) { ::close(fd); return; }
+    const auto heard = [&loop, fd] {
+        bool news = false;
+        for (char b[4096];;) {
+            const ssize_t n = ::recv(fd, b, sizeof(b), 0);
+            if (n > 0) { news = news || chargerNews({b, static_cast<size_t>(n)}); continue; }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EAGAIN) break;
+            loop.removeFd(fd);                  // (devd stopped: looked for again at the poll)
+            ::close(fd);
+            g_charger = -1;
+            break;
+        }
+        if (news) pollAndBroadcast();
+    };
+    if (!loop.addFd(fd, heard)) { ::close(fd); return; }
+    g_charger = fd;
 }
 
 // ── Poll for AC/battery change and broadcast ──────────────────────────────────

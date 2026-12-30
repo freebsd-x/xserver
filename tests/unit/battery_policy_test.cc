@@ -82,3 +82,15 @@ TEST(DiskRoom, ToldOnceAndAgainWhenItsWorse) {
     EXPECT_EQ(full.look(10 * mb), Say::Full);
     EXPECT_EQ(full.look(10 * mb), Say::Nothing);
 }
+
+// devd's lines: only the charger's are, plugged in or pulled out; not a battery's, nor a
+// device that only names it.
+TEST(Battery, ChargerNewsFromDevd) {
+    EXPECT_TRUE(chargerNews("!system=ACPI subsystem=ACAD type=\\_SB_.AC0 notify=0x01\n"));
+    EXPECT_TRUE(chargerNews("!system=ACPI subsystem=ACAD type=\\_SB_.ADP1 notify=0x00\n"));
+    EXPECT_TRUE(chargerNews("+ugen0.3 vendor=0x8087\n!system=ACPI subsystem=ACAD type=AC notify=0x00\n"));
+    EXPECT_FALSE(chargerNews("!system=ACPI subsystem=CMBAT type=\\_SB_.BAT0 notify=0x80\n"));
+    EXPECT_FALSE(chargerNews("!system=ACPI subsystem=Lid type=\\_SB_.LID0 notify=0x00\n"));
+    EXPECT_FALSE(chargerNews("+da0 at bus=0 subsystem=ACAD system=ACPI \n"));
+    EXPECT_FALSE(chargerNews(""));
+}

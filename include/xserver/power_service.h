@@ -4,10 +4,12 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace fbx::xserver {
 
+class EventLoop;
 class IpcSocket;
 
 // com.freebsdx.Power — ACPI power management: suspend/hibernate/reboot,
@@ -20,6 +22,12 @@ public:
     // Called from the main event loop timer (~30 s) to detect AC↔battery
     // transitions and broadcast PowerChanged to all connected clients.
     static void pollAndBroadcast() noexcept;
+    // The charger plugged in or pulled out: devd says so at once, and it's read then, not
+    // at the next poll (up to 30 s later, the taskbar and the battery's settings with it).
+    // Called again from the poll: devd may have gone, or not be there yet.
+    static void watchCharger(EventLoop& loop) noexcept;
+    // Whether devd's news is the charger's (system=ACPI subsystem=ACAD).
+    [[nodiscard]] static bool chargerNews(std::string_view devd) noexcept;
     // The battery nearly empty: said, then locked and asleep (battery_policy.h).
     static void batteryTick() noexcept;
 

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace fbx::xserver::battery {
 
@@ -76,5 +77,20 @@ public:
 private:
     std::optional<Clock::time_point> since_;
 };
+
+// Whether devd's news is about the charger: "!system=ACPI subsystem=ACAD type=\_SB_.AC0
+// notify=0x01", plugged in (0x00 pulled out). One message may hold several lines.
+[[nodiscard]] inline bool chargerNews(std::string_view devd) noexcept {
+    for (size_t at = 0; at < devd.size();) {
+        size_t end = devd.find('\n', at);
+        if (end == devd.npos) end = devd.size();
+        const std::string_view line = devd.substr(at, end - at);
+        const std::string_view body = line.substr(line.starts_with('!') ? 1 : line.size());   // (a notice: "!", others not)
+        if ((body.starts_with("system=ACPI ") || body.find(" system=ACPI ") != body.npos) &&
+            (body.find(" subsystem=ACAD ") != body.npos || body.ends_with(" subsystem=ACAD"))) return true;
+        at = end + 1;
+    }
+    return false;
+}
 
 }  // namespace fbx::xserver::battery
