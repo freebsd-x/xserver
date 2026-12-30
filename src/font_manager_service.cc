@@ -242,7 +242,9 @@ bool FontManagerService::saveDesktopFont(shared::desktopfont::Font font, shared:
         const std::string tmp = to + ".new";
         {
             std::ofstream f(tmp, std::ios::trunc);
-            if (!(f << shared::desktopfont::line(font, style) << "\n")) return false;
+            f << shared::desktopfont::line(font, style) << "\n";
+            f.close();                                   // (only now is it known: a full disk left it empty)
+            if (!f) { std::remove(tmp.c_str()); return false; }
         }
         if (std::rename(tmp.c_str(), to.c_str()) != 0) { std::remove(tmp.c_str()); return false; }
         return true;

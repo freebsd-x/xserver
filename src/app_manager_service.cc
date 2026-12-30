@@ -233,13 +233,13 @@ int AppManagerService::wipe(const std::string& id) noexcept {
     namespace appdata = fbx::shared::appdata;
     if (!appdata::fits(id) || id == appdata::kDesktop) return -EINVAL;
     closeApp(id);
+    AppSettingsService::store().forget(id);
+    AppSettingsService::store().back(id);          // (it may keep settings again, as new)
     (void)DataHelper::flush(3000);
     (void)safestore::flush(3000);                  // (nothing of it still to be written after)
     std::error_code ec;
     fs::remove_all(appdata::dirOf(id, false), ec);
     fs::remove_all(appdata::dirOf(id, true), ec);
-    AppSettingsService::store().forget(id);
-    AppSettingsService::store().back(id);          // (it may keep settings again, as new)
     if (const auto it = rereads().find(id); it != rereads().end())
         for (const auto& f : it->second) f();
     return 0;

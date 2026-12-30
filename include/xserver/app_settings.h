@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shared/protocol.h"
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -40,12 +41,13 @@ public:
 private:
     using Values = std::map<std::string, std::string>;
     Values& load(const std::string& app);
-    bool save(const std::string& app, const Values& values);
+    void save(const std::string& app, const Values& values);   // (on the disk a little later: safe_store.h)
     [[nodiscard]] std::string file(const std::string& app) const { return dir_ + "/" + app; }
 
     std::string dir_;
     std::map<std::string, Values> loaded_;
     std::set<std::string> gone_;
+    std::shared_ptr<std::atomic<bool>> made_ = std::make_shared<std::atomic<bool>>(false);   // its folder
 };
 
 // com.freebsdx.AppSettings (protocol/app_settings.h).

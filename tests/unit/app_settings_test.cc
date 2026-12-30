@@ -1,6 +1,7 @@
 // What apps remember: the store (app_settings.h) and where windows open (window_place.h).
 #include "xserver/app_settings.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/safe_store.h"
 #include "xserver/toggle_store.h"
 #include "xserver/window_place.h"
 #include <gtest/gtest.h>
@@ -47,6 +48,7 @@ TEST(AppSettingsStore, KeepsEachAppsOwnAcrossStarts) {
         EXPECT_TRUE(s.set("com.a", "name", "a = b = c, 한글"));
         EXPECT_FALSE(s.get("com.b", "zoom"));
     }
+    ASSERT_TRUE(safestore::flush(5000));
     AppSettingsStore s(dir);
     EXPECT_EQ("125", s.get("com.a", "zoom"));
     EXPECT_EQ("a = b = c, 한글", s.get("com.a", "name"));
@@ -56,7 +58,14 @@ TEST(AppSettingsStore, KeepsEachAppsOwnAcrossStarts) {
     EXPECT_TRUE(s.set("com.a", "zoom", ""));                  // removed
     EXPECT_FALSE(s.get("com.a", "zoom"));
     EXPECT_TRUE(s.set("com.a", "name", ""));                  // and with the last, the file
+    ASSERT_TRUE(safestore::flush(5000));
     EXPECT_FALSE(fs::exists(dir + "/com.a"));
+    fs::remove_all(dir);                                      // its folder gone: the first is lost, then it's made anew
+    EXPECT_TRUE(s.set("com.a", "zoom", "1"));
+    ASSERT_TRUE(safestore::flush(5000));
+    EXPECT_TRUE(s.set("com.a", "zoom", "2"));
+    ASSERT_TRUE(safestore::flush(5000));
+    EXPECT_EQ("2", AppSettingsStore(dir).get("com.a", "zoom"));
 }
 
 TEST(AppSettingsStore, RefusesWhatCouldReachOutsideItsFile) {
@@ -77,6 +86,7 @@ TEST(AppSettingsStore, HoldsOnlySoMany) {
     EXPECT_FALSE(s.set("com.a", "more", "1"));
     EXPECT_TRUE(s.set("com.a", "n0", "2"));
     EXPECT_TRUE(s.set("com.a", "@window", "1 2 300 400 0"));  // (the compositor's own always fits)
+    ASSERT_TRUE(safestore::flush(5000));
     AppSettingsStore again(d.path + "/kept");
     EXPECT_EQ("1 2 300 400 0", again.get("com.a", "@window"));
     EXPECT_EQ("2", again.get("com.a", "n0"));
@@ -104,6 +114,7 @@ TEST(AppSettingsStore, ResetAndRemovingAnApp) {
     s.forget("com.a");
     EXPECT_FALSE(s.get("com.a", "zoom"));
     EXPECT_FALSE(s.set("com.a", "zoom", "4"));                // removed, though still running
+    ASSERT_TRUE(safestore::flush(5000));
     EXPECT_FALSE(fs::exists(d.path + "/kept/com.a"));
     s.back("com.a");
     EXPECT_TRUE(s.set("com.a", "zoom", "5"));

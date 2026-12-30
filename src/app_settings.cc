@@ -1,6 +1,7 @@
 #include "xserver/app_settings.h"
 #include "xserver/desktop_services.h"
 #include "xserver/ipc_socket.h"
+#include "xserver/safe_store.h"
 #include "shared/logger.h"
 #include <algorithm>
 #include <cstdlib>
@@ -53,26 +54,18 @@ AppSettingsStore::Values& AppSettingsStore::load(const std::string& app) {
     return values;
 }
 
-bool AppSettingsStore::save(const std::string& app, const Values& values) {
-    std::error_code ec;
-    const std::string path = file(app);
-    if (values.empty()) {
-        std::filesystem::remove(path, ec);
-        return !ec;
+void AppSettingsStore::save(const std::string& app, const Values& values) {
+    if (values.empty()) return safestore::remove(file(app));
+    if (!made_->exchange(true)) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir_, ec);
+        (void)::chmod(dir_.c_str(), 0700);
     }
-    std::filesystem::create_directories(dir_, ec);
-    (void)::chmod(dir_.c_str(), 0700);
-    // Written beside it and renamed over it: a crash leaves the old one whole.
-    const std::string tmp = dir_ + "/.new";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        for (const auto& [name, value] : values) out << name << '=' << value << '\n';
-        out.close();
-        if (!out) { LOG_WARN("AppSettings: can't write {}", tmp); return false; }
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) LOG_WARN("AppSettings: can't replace {}: {}", path, ec.message());
-    return !ec;
+    // Not here: every window closed saves where it was, and with the disk busy the whole desktop
+    // stood still for it (up to 143 ms, seen 2026-12-29).
+    std::string text;
+    for (const auto& [name, value] : values) text += name + '=' + value + '\n';
+    safestore::write(file(app), std::move(text), [made = made_](bool ok) { if (!ok) *made = false; });   // (its folder went, maybe)
 }
 
 std::optional<std::string> AppSettingsStore::get(const std::string& app, const std::string& name) {
@@ -91,19 +84,20 @@ bool AppSettingsStore::set(const std::string& app, const std::string& name, cons
     if (it == values.end() && !ours && values.size() >= shared::kMaxAppSettings) return false;
     if (value.empty()) values.erase(it);
     else values[name] = value;
-    return save(app, values);
+    save(app, values);
+    return true;
 }
 
 void AppSettingsStore::forget(const std::string& app) {
     if (!goodApp(app)) return;
     loaded_.erase(app);
     gone_.insert(app);
-    std::error_code ec;
-    std::filesystem::remove(file(app), ec);
+    safestore::remove(file(app));
 }
 
 uint32_t AppSettingsStore::reset() {
     loaded_.clear();
+    (void)safestore::flush(3000);                        // (what's still to be written would be there after)
     uint32_t apps = 0;
     std::error_code ec;
     std::vector<std::filesystem::path> files;
