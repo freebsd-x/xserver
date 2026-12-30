@@ -18,6 +18,8 @@
 #include "xserver/smb/srvsvc.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cerrno>
 #include <cstring>
 #include <strings.h>
@@ -57,6 +59,12 @@ public:
     }
     Server(int fd, ShareSpec share, std::vector<Account> accounts, std::string name = "FREEBSDX")
         : Server(fd, std::vector<ShareSpec>{std::move(share)}, std::move(accounts), std::move(name)) {}
+    // The time limits (tests: shorter): to sign in, idle once signed in, for one message.
+    void limits(std::chrono::seconds sign_in, std::chrono::seconds idle, std::chrono::seconds message) {
+        sign_in_time_ = sign_in;
+        idle_time_ = idle;
+        message_time_ = message;
+    }
     ~Server() {
         for (auto& [id, o] : opens_) if (o.fd >= 0) ::close(o.fd);
         ::explicit_bzero(&keys_, sizeof(keys_));
@@ -76,6 +84,7 @@ public:
             }
             if (m.size() < kHeader || std::memcmp(m.data(), "\xFESMB", 4) != 0) return EPROTO;   // (no SMB 1)
             if (!compound(m, sealed)) return EPROTO;
+            if (give_up_) return EAUTH;   // (too many wrong passwords: the listener counts it)
         }
         return 0;
     }
@@ -171,7 +180,7 @@ private:
         case kTreeDisconnect: { Out o; wire::put16(o.body, 4); wire::put16(o.body, 0); return o; }
         case kCreate: return h.tree == kPipeTree ? openPipe(m) : create(m);
         case kClose: return close(m);
-        case kFlush: { Open* o = find(r + 8); if (!o) return fail(kFileClosed); if (o->fd >= 0 && !o->dir) (void)::fsync(o->fd); Out a; wire::put16(a.body, 4); wire::put16(a.body, 0); return a; }
+        case kFlush: { if (n < 24) return fail(0xC000000D); Open* o = find(r + 8); if (!o) return fail(kFileClosed); if (o->fd >= 0 && !o->dir) (void)::fsync(o->fd); Out a; wire::put16(a.body, 4); wire::put16(a.body, 0); return a; }
         case kRead: return read(m);
         case kWrite: return write(m);
         case 0x0A: { Out o; wire::put16(o.body, 4); wire::put16(o.body, 0); return o; }   // LOCK: granted (no others share these files through us)
@@ -215,14 +224,18 @@ private:
                 if (type == kCtxPreauth && len >= 6)
                     for (uint16_t k = 0, nh = get16(d); k < nh && 6u + 2 * k + 2 <= len; ++k) hash_ok = hash_ok || get16(d + 4 + 2 * k) == kSha512;
                 if (type == kCtxEncryption && len >= 2) {
-                    bool gcm = false, ccm = false;
-                    for (uint16_t k = 0, nc = get16(d); k < nc && 2u + 2 * k + 2 <= len; ++k) { gcm |= get16(d + 2 + 2 * k) == kAes128Gcm; ccm |= get16(d + 2 + 2 * k) == kAes128Ccm; }
-                    cipher = gcm ? kAes128Gcm : ccm ? kAes128Ccm : kNoCipher;
+                    // (The first of the client's that we have: its order is its choice.)
+                    cipher = kNoCipher;
+                    for (uint16_t k = 0, nc = get16(d); k < nc && 2u + 2 * k + 2 <= len && cipher == kNoCipher; ++k)
+                        if (knownCipher(get16(d + 2 + 2 * k))) cipher = static_cast<Cipher>(get16(d + 2 + 2 * k));
                 }
                 if (type == kCtxSigning && len >= 2) {
-                    bool cmac = false;
-                    for (uint16_t k = 0, ns = get16(d); k < ns && 2u + 2 * k + 2 <= len; ++k) cmac |= get16(d + 2 + 2 * k) == kAesCmac;
-                    signing_ = cmac ? kAesCmac : kHmacSha256;
+                    bool gmac = false, cmac = false;
+                    for (uint16_t k = 0, ns = get16(d); k < ns && 2u + 2 * k + 2 <= len; ++k) {
+                        gmac |= get16(d + 2 + 2 * k) == kAesGmac;
+                        cmac |= get16(d + 2 + 2 * k) == kAesCmac;
+                    }
+                    signing_ = gmac ? kAesGmac : cmac ? kAesCmac : kHmacSha256;
                     signing_ctx = true;
                 }
                 at = (at + 8 + len + 7) & ~size_t{7};
@@ -304,14 +317,14 @@ private:
         const auto resp = spnegoRead(m.data() + at, len);
         if (!resp || resp->ntlm.size() < 64) return fail(kStatusLogonFailure);
         Key exported{};
-        if (!check(resp->ntlm, exported)) { challenged_ = false; return fail(kStatusLogonFailure); }
+        if (!check(resp->ntlm, exported)) return wrongPassword();
         // SPNEGO's check that the list of ways offered wasn't changed, when the client sent one.
         Bytes our_mic;
         if (!resp->mic.empty()) {
-            if (resp->mic != ntlmSign(exported, mechs_, 0, true)) { challenged_ = false; return fail(kStatusLogonFailure); }
+            if (resp->mic != ntlmSign(exported, mechs_, 0, true)) return wrongPassword();
             our_mic = ntlmSign(exported, mechs_, 0, false);
         }
-        keys_ = sessionKeys(dialect_, exported, pre_);
+        keys_ = sessionKeys(dialect_, exported, pre_, cipher_);
         ::explicit_bzero(exported.data(), 16);
         signed_in_ = true;
         user_ = checked_user_;
@@ -1060,16 +1073,31 @@ private:
 
     // ── the socket ───────────────────────────────────────────────────────────────────────────────
 
+    // Time limits, so that idle connections can't fill the listener's places: signing in done
+    // within 30 s of connecting; after it, 15 minutes with nothing asked; and a message, once
+    // begun, whole within 60 s.
+    std::chrono::seconds sign_in_time_{30}, idle_time_{15 * 60}, message_time_{60};
     bool receive(Bytes& out) {
+        using clock = std::chrono::steady_clock;
         uint8_t h[4];
-        if (!readAll(h, 4)) return false;
+        const auto first = signed_in_ ? clock::now() + idle_time_ : began_ + sign_in_time_;
+        if (!readAll(h, 1, first)) return false;
+        const auto whole = signed_in_ ? clock::now() + message_time_ : std::min(clock::now() + message_time_, began_ + sign_in_time_);
+        if (!readAll(h + 1, 3, whole)) return false;
         const auto len = frameLength(h);
         if (!len || *len < 4 || *len > kMost + 4096) return false;
         out.resize(*len);
-        return readAll(out.data(), out.size());
+        return readAll(out.data(), out.size(), whole);
     }
-    bool readAll(uint8_t* p, size_t n) {
+    bool readAll(uint8_t* p, size_t n, std::chrono::steady_clock::time_point until) {
         for (size_t done = 0; done < n;) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) return false;
+            pollfd w{fd_, POLLIN, 0};
+            const int ready = ::poll(&w, 1, static_cast<int>(std::min<long long>(left, 60000)));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) return false;
+            if (ready == 0) continue;   // (the time left is looked at again)
             const ssize_t got = ::read(fd_, p + done, n - done);
             if (got < 0 && errno == EINTR) continue;
             if (got <= 0) return false;
@@ -1106,6 +1134,17 @@ private:
     SessionKeys keys_{};
     bool negotiated_ = false, challenged_ = false, signed_in_ = false, seal_ = false;
     std::string user_, checked_user_;   // who signed in (as their account has it); whose proof was checked
+    // Wrong passwords on this connection: each waits longer, and the third ends it.
+    static constexpr int kMostWrong = 3;
+    int wrong_ = 0;
+    bool give_up_ = false;
+    std::chrono::steady_clock::time_point began_ = std::chrono::steady_clock::now();
+    Out wrongPassword() {
+        challenged_ = false;
+        std::this_thread::sleep_for(std::chrono::seconds(1 << std::min(wrong_, 2)));   // (1 s, 2 s, then 4)
+        if (++wrong_ >= kMostWrong) give_up_ = true;
+        return fail(kStatusLogonFailure);
+    }
     uint64_t session_ = 0;
     std::array<uint8_t, 8> challenge_{};
     Bytes negotiate_msg_, challenge_msg_, mechs_;

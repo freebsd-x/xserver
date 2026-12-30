@@ -96,7 +96,7 @@ public:
         if (!done || done->status != kStatusOk) return EPROTO;
         guest_ = done->flags & (kSessionGuest | kSessionNull);
         if (!user.empty() && guest_) return EPERM;   // (a wrong password isn't quietly a guest)
-        keys_ = sessionKeys(agreed_.dialect, session_key_, pre_);
+        keys_ = sessionKeys(agreed_.dialect, session_key_, pre_, agreed_.cipher);
         if (!guest_) {
             // The server signs its last answer with the keys only the right password gives.
             // (3.1.1 always signs it; older ones may not, and are checked from the next answer on.)

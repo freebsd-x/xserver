@@ -23,6 +23,7 @@
 #include <poll.h>
 #include <pwd.h>
 #include <sys/resource.h>
+#include <sys/procctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -395,6 +396,14 @@ int main(int argc, char** argv) {
     o.host_now = o.host;
 
     if (!dropRoot()) { std::fprintf(stderr, "xannounce: can't stop being root\n"); return 1; }
+    // Ended with the listener that started it, even if that one dies (xsessiond, a test): a
+    // computer that stopped sharing mustn't go on saying it's there. (Set after becoming
+    // "nobody": a change of who it is may clear it.)
+    {
+        int sig = SIGTERM;
+        (void)::procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig);
+        if (::getppid() == 1) return 0;   // (it went before that took hold)
+    }
     ::setsid();
     const rlimit none{0, 0};
     ::setrlimit(RLIMIT_NPROC, &none);   // (never a process of its own)

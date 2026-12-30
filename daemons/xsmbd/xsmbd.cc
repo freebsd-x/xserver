@@ -104,10 +104,11 @@ void warmUp() {
     for (const uint16_t d : {k210, k300, k311}) (void)sessionKeys(d, k, p);
     Bytes m(kHeader + 8, 0);
     std::memcpy(m.data(), "\xFESMB", 4);
-    for (const Signing s : {kHmacSha256, kAesCmac}) sign(s, k, m);
-    for (const Cipher c : {kAes128Gcm, kAes128Ccm}) {
-        const Bytes sealed = encrypt(k, 1, m, nullptr, c);
-        (void)decrypt(k, 1, sealed.data(), sealed.size(), c);
+    for (const Signing s : {kHmacSha256, kAesCmac, kAesGmac}) sign(s, k, m);
+    const CipherKey wide{};
+    for (const Cipher c : {kAes128Gcm, kAes128Ccm, kAes256Gcm, kAes256Ccm}) {
+        const Bytes sealed = encrypt(wide, 1, m, nullptr, c);
+        (void)decrypt(wide, 1, sealed.data(), sealed.size(), c);
     }
     uint8_t r[8];
     RAND_bytes(r, sizeof r);
@@ -119,6 +120,9 @@ bool limit(int fd, const cap_rights_t& rights) {
 }
 
 }  // namespace
+
+// The exit when a connection was ended for wrong passwords: the listener counts these.
+constexpr int kWrongPasswords = 3;
 
 int main(int argc, char** argv) {
     struct Asked { std::string share, folder; bool read_only = false; std::vector<std::string> only; };
@@ -189,5 +193,5 @@ int main(int argc, char** argv) {
     Server server(0, std::move(shares), std::move(accounts), name);
     const int e = server.run();
     ::shutdown(0, SHUT_RDWR);
-    return e == 0 ? 0 : 1;
+    return e == 0 ? 0 : e == EAUTH ? kWrongPasswords : 1;
 }

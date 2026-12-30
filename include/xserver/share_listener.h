@@ -15,6 +15,7 @@
 // hold), in Capsicum; at most kMostAtOnce at a time, kMostFromOne from one address.
 
 #include <algorithm>
+#include <chrono>
 #include <arpa/inet.h>
 #include <cctype>
 #include <functional>
@@ -44,6 +45,10 @@ inline constexpr const char* kServer = "/usr/local/libexec/xsmbd";
 // xannounce.cc.
 inline constexpr const char* kAnnouncer = "/usr/local/libexec/xannounce";
 inline constexpr size_t kMostShares = 64, kMostAtOnce = 16, kMostFromOne = 4;
+// An address whose connections ended for wrong passwords (xsmbd's exit 3) this often in
+// kWrongTime is refused until that time has gone by since the first of them.
+inline constexpr size_t kMostWrongEnds = 5;
+inline constexpr auto kWrongTime = std::chrono::minutes(10);
 
 struct Shared {
     std::string name, path;
@@ -306,6 +311,7 @@ public:
         const int c = ::accept4(lfd, reinterpret_cast<sockaddr*>(&from), &len, SOCK_CLOEXEC);
         if (c < 0) return;
         const std::string who = addressOf(from);
+        if (refused(who)) { ::close(c); return; }
         const size_t same = static_cast<size_t>(std::count_if(children_.begin(), children_.end(), [&](const auto& k) { return k.second == who; }));
         if (!on(config_) || children_.size() >= kMostAtOnce || same >= kMostFromOne) { ::close(c); return; }
         const pid_t pid = spawn(c);
@@ -319,8 +325,12 @@ public:
         if (int st = 0; announcer_ > 0 && ::waitpid(announcer_, &st, WNOHANG) == announcer_) announcer_ = 0;
         for (auto it = children_.begin(); it != children_.end();) {
             int st = 0;
-            if (::waitpid(it->first, &st, WNOHANG) == it->first) it = children_.erase(it);
-            else ++it;
+            if (::waitpid(it->first, &st, WNOHANG) == it->first) {
+                if (WIFEXITED(st) && WEXITSTATUS(st) == 3) wrongFrom(it->second);
+                it = children_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
@@ -331,7 +341,25 @@ public:
         children_.clear();
     }
 
+    // Whether connections from `who` are refused now (too many ended for wrong passwords).
+    bool refused(const std::string& who) {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = wrong_.begin(); it != wrong_.end();) {
+            std::erase_if(it->second, [&](auto t) { return now - t > kWrongTime; });
+            it = it->second.empty() ? wrong_.erase(it) : std::next(it);
+        }
+        const auto f = wrong_.find(who);
+        return f != wrong_.end() && f->second.size() >= kMostWrongEnds;
+    }
+
 private:
+    void wrongFrom(const std::string& who) {
+        if (wrong_.size() >= 1024 && !wrong_.count(who)) return;   // (kept small: the oldest go on their own)
+        auto& times = wrong_[who];
+        if (times.size() < kMostWrongEnds * 2) times.push_back(std::chrono::steady_clock::now());
+    }
+    std::map<std::string, std::vector<std::chrono::steady_clock::time_point>> wrong_;
+
     static std::string read(const std::string& path, size_t most) {
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) return {};

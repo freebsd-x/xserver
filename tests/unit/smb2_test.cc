@@ -40,7 +40,7 @@ TEST(Smb2, KdfAsOpenSsl) {
     const Key ki = key("7cd451825d0450d235424e44ba6e78cc");
     Preauth pre;
     pre.add(unhex("00112233"));
-    const auto theirs = [&](std::string_view label, const uint8_t* ctx, size_t ctx_n) {
+    const auto theirs = [&](std::string_view label, const uint8_t* ctx, size_t ctx_n, size_t bytes = 16) {
         EVP_KDF* kdf = EVP_KDF_fetch(nullptr, "KBKDF", nullptr);
         EVP_KDF_CTX* c = EVP_KDF_CTX_new(kdf);
         char mode[] = "counter", mac[] = "HMAC", digest[] = "SHA256";
@@ -52,19 +52,26 @@ TEST(Smb2, KdfAsOpenSsl) {
             OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<char*>(label.data()), label.size()),
             OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<uint8_t*>(ctx), ctx_n),
             OSSL_PARAM_construct_end()};
-        Key out{};
-        EXPECT_EQ(EVP_KDF_derive(c, out.data(), 16, p), 1);
+        CipherKey out{};                                   // (asked for 32 bytes, it says L = 256)
+        EXPECT_EQ(EVP_KDF_derive(c, out.data(), bytes, p), 1);
         EVP_KDF_CTX_free(c);
         EVP_KDF_free(kdf);
         return out;
     };
     using namespace std::string_view_literals;
     const SessionKeys k = sessionKeys(k311, ki, pre);
-    EXPECT_EQ(hex(k.signing), hex(theirs("SMBSigningKey\0"sv, pre.value.data(), 64)));
-    EXPECT_EQ(hex(k.encrypt), hex(theirs("SMBC2SCipherKey\0"sv, pre.value.data(), 64)));
+    const auto first16 = [](const auto& a) { return hex(Key{a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]}); };
+    EXPECT_EQ(hex(k.signing), first16(theirs("SMBSigningKey\0"sv, pre.value.data(), 64)));
+    EXPECT_EQ(hex(k.encrypt), hex(theirs("SMBC2SCipherKey\0"sv, pre.value.data(), 64)));   // (16, then zeros)
     EXPECT_EQ(hex(k.decrypt), hex(theirs("SMBS2CCipherKey\0"sv, pre.value.data(), 64)));
+    // AES-256's: all 32 bytes, made with L = 256 (so not the 128-bit key and more).
+    const SessionKeys k256 = sessionKeys(k311, ki, pre, kAes256Gcm);
+    EXPECT_EQ(hex(k256.encrypt), hex(theirs("SMBC2SCipherKey\0"sv, pre.value.data(), 64, 32)));
+    EXPECT_EQ(hex(k256.decrypt), hex(theirs("SMBS2CCipherKey\0"sv, pre.value.data(), 64, 32)));
+    EXPECT_NE(first16(k256.encrypt), first16(k.encrypt));
+    EXPECT_EQ(hex(k256.signing), hex(k.signing));
     const SessionKeys k3 = sessionKeys(k300, ki, pre);
-    EXPECT_EQ(hex(k3.signing), hex(theirs("SMB2AESCMAC\0"sv, reinterpret_cast<const uint8_t*>("SmbSign\0"), 8)));
+    EXPECT_EQ(hex(k3.signing), first16(theirs("SMB2AESCMAC\0"sv, reinterpret_cast<const uint8_t*>("SmbSign\0"), 8)));
     EXPECT_EQ(hex(k3.encrypt), hex(theirs("SMB2AESCCM\0"sv, reinterpret_cast<const uint8_t*>("ServerIn \0"), 10)));
     EXPECT_EQ(hex(sessionKeys(k210, ki, pre).signing), hex(ki));
 }
@@ -168,7 +175,8 @@ TEST(Smb2, TheServersAnswer) {
     EXPECT_EQ(hex(g->security), "6003060100");
     EXPECT_EQ(negotiateResponse(answer(k311, kAes128Gcm, kHmacSha256).data(), answer(k311, kAes128Gcm, kHmacSha256).size())->signing, kHmacSha256);
     EXPECT_EQ(negotiateResponse(answer(k311, kAes128Gcm, std::nullopt).data(), answer(k311, kAes128Gcm, std::nullopt).size())->signing, kAesCmac);
-    EXPECT_FALSE(negotiateResponse(answer(k311, kAes128Gcm, kAesGmac).data(), answer(k311, kAes128Gcm, kAesGmac).size()));   // not offered
+    EXPECT_EQ(negotiateResponse(answer(k311, kAes128Gcm, kAesGmac).data(), answer(k311, kAes128Gcm, kAesGmac).size())->signing, kAesGmac);
+    EXPECT_FALSE(negotiateResponse(answer(k311, kAes128Gcm, static_cast<Signing>(7)).data(), answer(k311, kAes128Gcm, static_cast<Signing>(7)).size()));   // not offered
     const Bytes old = answer(k210, 0, std::nullopt);
     const auto g2 = negotiateResponse(old.data(), old.size());
     ASSERT_TRUE(g2);
@@ -276,4 +284,53 @@ TEST(Smb2, RandomBytes) {
         (void)negotiateResponse(b.data(), b.size());
         (void)decrypt(k, 0, b.data(), b.size());
     }
+}
+
+TEST(Smb2, AesGmacSigning) {
+    // A signed message checks out; its id, whether it's an answer, or any byte changed doesn't.
+    Key key{};
+    for (size_t i = 0; i < 16; ++i) key[i] = static_cast<uint8_t>(i * 7 + 1);
+    Header h;
+    h.command = kRead;
+    h.message = 42;
+    h.session = 0x1122334455667788ull;
+    Bytes body = {17, 0, 0, 0, 1, 2, 3, 4};
+    Bytes m = header(h);
+    m.insert(m.end(), body.begin(), body.end());
+    sign(kAesGmac, key, m);
+    EXPECT_TRUE(wire::get32(&m[16]) & kFlagSigned);
+    EXPECT_TRUE(signedRight(kAesGmac, key, m));
+    EXPECT_FALSE(signedRight(kAesCmac, key, m));                   // (another way, another signature)
+    Bytes other_id = m;
+    other_id[24] ^= 1;
+    EXPECT_FALSE(signedRight(kAesGmac, key, other_id));
+    Bytes answered = m;
+    wire::set32(answered, 16, wire::get32(&answered[16]) | kFlagResponse);
+    EXPECT_FALSE(signedRight(kAesGmac, key, answered));
+    Bytes changed = m;
+    changed.back() ^= 0x80;
+    EXPECT_FALSE(signedRight(kAesGmac, key, changed));
+    Key wrong = key;
+    wrong[0] ^= 1;
+    EXPECT_FALSE(signedRight(kAesGmac, wrong, m));
+}
+
+TEST(Smb2, Aes256BothWays) {
+    // Each of the four sealed and opened again with its own key; a 128-bit key isn't taken for
+    // AES-256, and another cipher's opening fails.
+    CipherKey key{};
+    for (size_t i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(i * 13 + 5);
+    const Bytes msg(300, 0x5A);
+    for (const Cipher c : {kAes128Gcm, kAes128Ccm, kAes256Gcm, kAes256Ccm}) {
+        const Bytes sealed = encrypt(key, 77, msg, nullptr, c);
+        ASSERT_EQ(sealed.size(), kTransform + msg.size()) << c;
+        const auto opened = decrypt(key, 77, sealed.data(), sealed.size(), c);
+        ASSERT_TRUE(opened) << c;
+        EXPECT_EQ(*opened, msg) << c;
+        const Cipher other = c == kAes256Gcm ? kAes128Gcm : kAes256Gcm;
+        EXPECT_FALSE(decrypt(key, 77, sealed.data(), sealed.size(), other)) << c;
+    }
+    const Key short_key{};
+    EXPECT_TRUE(encrypt(short_key, 77, msg, nullptr, kAes256Gcm).empty());
+    EXPECT_FALSE(encrypt(short_key, 77, msg, nullptr, kAes128Gcm).empty());
 }

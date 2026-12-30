@@ -6,7 +6,9 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <fcntl.h>
+#include <poll.h>
 #include <filesystem>
 #include <fstream>
 #include <sys/socket.h>
@@ -224,4 +226,62 @@ TEST(SmbServer, AFolderForSomePeopleOnly) {
     EXPECT_EQ(listed, (std::vector<std::string>{"All", "Annas"}));
     EXPECT_EQ(hers_opened, 0);
     EXPECT_EQ(all_opened, 0);
+}
+
+TEST(SmbServer, ThreeWrongPasswordsEndTheConnection) {
+    // Each wrong one waits longer (1 s, 2 s, 4 s); the third ends it, so the listener can count.
+    Folder f;
+    int fds[2];
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    const int dir = ::open(f.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int said = -1;
+    std::thread server([&] {
+        Server s(fds[1], {"Papers", dir, false}, {{"anna", ntHash("right horse")}});
+        said = s.run();
+        ::shutdown(fds[1], SHUT_RDWR);
+    });
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 4; ++i) {                                // (the fourth finds it ended)
+        Client c(fds[0], 10000);
+        EXPECT_NE(c.signIn("FREEBSDX", "anna", "wrong horse"), 0);
+    }
+    const auto took = std::chrono::steady_clock::now() - began;
+    ::shutdown(fds[0], SHUT_RDWR);
+    server.join();
+    ::close(fds[0]); ::close(fds[1]); ::close(dir);
+    EXPECT_EQ(said, EAUTH);
+    EXPECT_GE(took, std::chrono::milliseconds(6900));             // (1 + 2 + 4 s)
+    EXPECT_LT(took, std::chrono::seconds(9));                      // (and no more: ended at the third)
+}
+
+TEST(SmbServer, ItWaitsOnlySoLong) {
+    // Nothing said after connecting: ended once the time to sign in is up. Signed in, then quiet:
+    // ended once the idle time is up.
+    Folder f;
+    const int dir = ::open(f.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (const bool sign_in : {false, true}) {
+        int fds[2];
+        ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+        int said = -1;
+        std::thread server([&] {
+            Server s(fds[1], {"Papers", dir, false}, {{"anna", ntHash("right horse")}});
+            s.limits(std::chrono::seconds(1), std::chrono::seconds(2), std::chrono::seconds(1));
+            said = s.run();
+            ::shutdown(fds[1], SHUT_RDWR);
+        });
+        const auto began = std::chrono::steady_clock::now();
+        {
+            Client c(fds[0], 5000);
+            if (sign_in) ASSERT_EQ(c.signIn("FREEBSDX", "anna", "right horse"), 0);
+            pollfd p{fds[0], POLLIN, 0};
+            ASSERT_EQ(::poll(&p, 1, 6000), 1) << sign_in;               // (the server's end, not ours)
+            const auto took = std::chrono::steady_clock::now() - began;
+            EXPECT_GE(took, std::chrono::milliseconds(sign_in ? 1900 : 900)) << sign_in;
+            EXPECT_LT(took, std::chrono::seconds(5)) << sign_in;
+        }
+        server.join();
+        ::close(fds[0]); ::close(fds[1]);
+        EXPECT_EQ(said, 0) << sign_in;
+    }
+    ::close(dir);
 }

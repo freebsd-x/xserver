@@ -113,6 +113,56 @@ TEST(Sharing, WhatMayBeShared) {
     EXPECT_EQ(sharing::changeFor(sharing::Config{}, 0, *two, out), EPERM);
 }
 
+TEST(Sharing, AnAddressGuessingIsRefused) {
+    // A stand-in for xsmbd that ends each connection as if for wrong passwords (exit 3).
+    if (::getuid() == 0) GTEST_SKIP() << "run as root";
+    char t[] = "/tmp/sharetestXXXXXX";
+    const fs::path root = ::mkdtemp(t);
+    fs::create_directories(root / "photos");
+    std::ofstream(root / "guesser") << "#!/bin/sh\nexit 3\n";
+    fs::permissions(root / "guesser", fs::perms::owner_all);
+    std::ofstream(root / "sharing") << "owner\t" << ::getuid() << "\nshare\tPhotos\tro\t" << (root / "photos").string() << "\n";
+    std::ofstream(root / "passwords") << "anna:00000000000000000000000000000000\n";
+    fs::permissions(root / "passwords", fs::perms::owner_read | fs::perms::owner_write);
+    sharing::Listener::Paths p;
+    p.sharing = root / "sharing";
+    p.passwords = root / "passwords";
+    p.server = root / "guesser";
+    p.announcer = "";
+    p.port = static_cast<uint16_t>(20000 + (::getpid() + 7) % 20000);
+    p.loopback = true;
+    sharing::Listener l(p);
+    ASSERT_EQ(l.reload(), 0);
+    ASSERT_FALSE(l.fds().empty());
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(p.port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    // Each one: connected, taken, its server ended and counted. Five, then the sixth is closed
+    // at once by the listener (no server started for it).
+    const auto once = [&] {
+        const int c = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        EXPECT_EQ(::connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+        for (int i = 0; i < 100; ++i) {
+            std::vector<pollfd> fds;
+            for (const int fd : l.fds()) fds.push_back({fd, POLLIN, 0});
+            if (::poll(fds.data(), fds.size(), 20) > 0) {
+                for (const auto& f : fds) if (f.revents & POLLIN) l.accept(f.fd);
+                break;
+            }
+        }
+        const size_t started = l.running();
+        for (int i = 0; i < 100 && l.running(); ++i) { l.reap(); ::usleep(10000); }
+        ::close(c);
+        return started;
+    };
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(once(), 1u) << i;
+    EXPECT_TRUE(l.refused("127.0.0.1"));
+    EXPECT_EQ(once(), 0u);                       // (refused: no server for it)
+    EXPECT_FALSE(l.refused("127.0.0.2"));        // (another address isn't)
+    fs::remove_all(root);
+}
+
 TEST(Sharing, AConnectionIsServed) {
     const char* server = std::getenv("XSMBD");
     if (!server) GTEST_SKIP() << "XSMBD not set";
