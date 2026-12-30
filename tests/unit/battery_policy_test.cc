@@ -1,4 +1,5 @@
 // The battery: FreeBSD's state bits, the times, and nearly empty → sleep.
+#include "xserver/disk_room.h"
 #include "xserver/battery_policy.h"
 #include <gtest/gtest.h>
 
@@ -56,4 +57,28 @@ TEST(Battery, CriticalBitCountsAboveFivePercent) {
     const auto t0 = CriticalWatch::Clock::time_point{} + 1000s;
     EXPECT_EQ(w.step(true, 9, true, t0), CriticalWatch::Do::Warn);   // a worn battery says critical at 9%
     EXPECT_EQ(w.step(true, 9, true, t0 + 60s), CriticalWatch::Do::Sleep);
+}
+
+// (The other thing that runs out, and is told of in time.)
+TEST(DiskRoom, ToldOnceAndAgainWhenItsWorse) {
+    using fbx::xserver::DiskRoom;
+    using Say = DiskRoom::Say;
+    constexpr uint64_t mb = 1ull << 20;
+    DiskRoom r;
+    EXPECT_EQ(r.look(5000 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(1000 * mb), Say::NearlyFull);
+    EXPECT_EQ(r.look(900 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(1100 * mb), Say::Nothing);              // about the line: not again
+    EXPECT_EQ(r.look(1000 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(50 * mb), Say::Full);
+    EXPECT_EQ(r.look(0), Say::Nothing);
+    EXPECT_EQ(r.look(150 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(50 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(300 * mb), Say::Nothing);               // some room, though little still
+    EXPECT_EQ(r.look(50 * mb), Say::Full);
+    EXPECT_EQ(r.look(2000 * mb), Say::Nothing);
+    EXPECT_EQ(r.look(1000 * mb), Say::NearlyFull);           // there was room in between
+    DiskRoom full;                                           // so from the start: one notice, not two
+    EXPECT_EQ(full.look(10 * mb), Say::Full);
+    EXPECT_EQ(full.look(10 * mb), Say::Nothing);
 }

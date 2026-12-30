@@ -1874,6 +1874,8 @@ int main(int argc, char** argv) {
     // App limits and old caches, every 10 seconds (timer id=4).
     (void)loop->addTimer(4, 10000, []() {
         OptStorageService::poll();   // ≤ hourly: old-cache measurement / cleanup
+        // (Tests: only with a made-up disk, FBX_TEST_ROOM, the bytes left on it.)
+        if (const char* pretend = g_headless ? std::getenv("FBX_TEST_ROOM") : nullptr; pretend || !g_headless) OptStorageService::watchRoom(pretend);
         // App time limits: credit 10 s to the app in the foreground (not the
         // shell or lock screen, and not while locked).
         if (!LockService::isLocked() && focused_surface != 999u && focused_surface != 998u) {

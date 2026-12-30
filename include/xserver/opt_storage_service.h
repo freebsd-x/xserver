@@ -22,6 +22,8 @@ public:
     static bool ProcessMessage(std::shared_ptr<IpcSocket> client,
                                const shared::XBusMessage& msg) noexcept;
     static void poll() noexcept;   // from a compositor timer
+    // Is the disk nearly full? Then the user is told. `pretend`: the bytes left, in a test.
+    static void watchRoom(const char* pretend) noexcept;
 
     // A cache file is reclaimable when untouched for 30 days.
     static constexpr std::time_t kMaxAge = 30 * 24 * 3600;

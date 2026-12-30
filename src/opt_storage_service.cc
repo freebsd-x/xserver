@@ -1,5 +1,6 @@
 #include "xserver/aside.h"
 #include "xserver/opt_storage_service.h"
+#include "xserver/disk_room.h"
 #include "xserver/config_service.h"
 #include "xserver/ipc_socket.h"
 #include "xserver/user_files.h"
@@ -17,6 +18,7 @@
 
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <cstdlib>
 #include <unistd.h>
 
 namespace fbx::xserver {
@@ -91,6 +93,22 @@ void OptStorageService::startScan(bool clean) noexcept {
             if (!clean_requested_ || busy_.exchange(true)) break;
         }
     });
+}
+
+// Nobody was told until something couldn't be saved, and of some things (an alarm, a bookmark)
+// not then either.
+void OptStorageService::watchRoom(const char* pretend) noexcept {
+    static DiskRoom room;
+    struct statvfs v{};
+    uint64_t left = 0;
+    if (pretend) left = std::strtoull(pretend, nullptr, 10);
+    else if (::statvfs(userfiles::homeDir().c_str(), &v) == 0 && v.f_blocks != 0) left = v.f_bavail > 0 ? static_cast<uint64_t>(v.f_bavail) * v.f_frsize : 0;
+    else return;
+    const auto say = room.look(left);
+    if (say == DiskRoom::Say::Nothing) return;
+    LOG_WARN("OptStorage: {} MB left in the home folder", left >> 20);
+    if (say == DiskRoom::Say::Full) svc::tell({"System", "The disk is full", "What you change now may not be saved. Empty the Trash, or delete what you don't need.", 15000, true});
+    else svc::tell({"System", "The disk is nearly full", {"{0} MB is left. Empty the Trash, or delete what you don't need.", std::to_string(left >> 20)}, 10000, true});
 }
 
 void OptStorageService::poll() noexcept {
