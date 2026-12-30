@@ -76,6 +76,7 @@ inline constexpr uint16_t ReadBufferSize      = opcode(0x04, 0x0005);
 // ng_hci.h for the Secure Simple Pairing ones.
 inline constexpr uint16_t CreateConnection             = opcode(0x01, 0x0005);
 inline constexpr uint16_t Disconnect                   = opcode(0x01, 0x0006);
+inline constexpr uint16_t CreateConnectionCancel       = opcode(0x01, 0x0008);
 inline constexpr uint16_t LinkKeyRequestReply          = opcode(0x01, 0x000B);
 inline constexpr uint16_t LinkKeyRequestNegativeReply  = opcode(0x01, 0x000C);
 inline constexpr uint16_t PinCodeRequestReply          = opcode(0x01, 0x000D);
@@ -195,6 +196,7 @@ inline Packet createConnection(const BdAddr& a, uint8_t page_scan_rep_mode, uint
     return detail::withAddr(op::CreateConnection, a, {0x18, 0xCC, page_scan_rep_mode, 0x00,
                             static_cast<uint8_t>(clock_offset), static_cast<uint8_t>(clock_offset >> 8), 0x01});
 }
+inline Packet createConnectionCancel(const BdAddr& a) { return detail::withAddr(op::CreateConnectionCancel, a, {}); }
 inline Packet disconnect(uint16_t handle, uint8_t reason = 0x13) {   // 0x13: the user ended it
     const uint8_t p[] = {static_cast<uint8_t>(handle), static_cast<uint8_t>(handle >> 8), reason};
     return command(op::Disconnect, p);

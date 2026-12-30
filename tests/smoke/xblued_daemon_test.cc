@@ -238,6 +238,8 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
         f.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
     }
     ::chmod((g_hid_dir + "/sdp").c_str(), 0644);
+    std::ofstream(g_hid_dir + "/sdp-starts", std::ios::binary).write("\x28\x00", 2);      // (it waits to be called)
+    ::chmod((g_hid_dir + "/sdp-starts").c_str(), 0644);
     const int control = listenAt("device-17"), interrupt = listenAt("device-19"), keys = g_real ? -1 : listenAt("uinput-keyboard"), mouse = g_real ? -1 : listenAt("uinput-mouse");
     const auto keyboardThere = [&] { return g_real ? eventDevice("Desk Keys Keyboard") : accepted(keys); };
     const auto mouseThere = [&] { return g_real ? eventDevice("Desk Keys Mouse") : accepted(mouse); };
@@ -307,7 +309,7 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     for (int fd : {k, m, ctl, in}) ::close(fd);
     const std::string kept = g_dir + "/hid-ACDE48001122";
     struct stat st{};
-    CHECK(::stat(kept.c_str(), &st) == 0 && st.st_size == static_cast<off_t>(d.size()) && (st.st_mode & 0777) == 0600);
+    CHECK(::stat(kept.c_str(), &st) == 0 && st.st_size == static_cast<off_t>(1 + d.size()) && (st.st_mode & 0777) == 0600);
 
     // It connects by itself, and says no more what it is. What it types before its link is
     // encrypted is nobody's; we ask it to prove its key.
@@ -356,6 +358,33 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     CHECK(closed(in));
     CHECK(!readable(keys, 200));
     for (int fd : {ctl, in}) ::close(fd);
+
+    // It waits to be called: it is, soon after it went, and used once its link is encrypted.
+    // Disconnected by the user, it's left alone.
+    ::unlink((g_hid_dir + "/sdp-starts").c_str());
+    CHECK(nextCommand(nullptr, 4000) == hci::op::CreateConnection);
+    status(hci::op::CreateConnection);
+    linked(kIt, 0x2F);
+    CHECK(nextCommand() == hci::op::AuthenticationRequested);
+    status(hci::op::AuthenticationRequested);
+    CHECK(!readable(control, 200));
+    emit(event(hci::ev::AuthenticationComplete, {0, 0x2F, 0x00}));
+    CHECK(nextCommand() == hci::op::SetConnectionEncryption);
+    status(hci::op::SetConnectionEncryption);
+    emit(event(hci::ev::EncryptionChange, {0, 0x2F, 0x00, 1}));
+    ctl = accepted(control);
+    in = accepted(interrupt);
+    k = keyboardThere();
+    m = mouseThere();
+    says(in, {0xA1, 2, 0x00, 1, 0, 0});
+    CHECK(got(m) == "2:0:1 0:0:0");
+    CHECK(c->disconnect(kIt.b.data()) == 0);
+    CHECK(nextCommand() == hci::op::Disconnect);
+    status(hci::op::Disconnect);
+    emit(event(hci::ev::DisconnectionComplete, {0, 0x2F, 0x00, 0x16}));
+    CHECK(closed(in));
+    for (int fd : {k, m, ctl, in}) ::close(fd);
+    CHECK(nextCommand(nullptr, 2500) == 0);
 
     CHECK(c->forget(kIt.b.data()) == 0);
     CHECK(::access(kept.c_str(), F_OK) != 0);

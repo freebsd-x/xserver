@@ -6,7 +6,7 @@
 // connection, and goes into capability mode before it reads the first report: from then on it
 // can only move what comes from this device to its own two input devices.
 //
-// Its descriptors: 3 xblued (its name and what's kept of it in; its report descriptor out),
+// Its descriptors: 3 xblued (its name and what's kept of it in; what it says it is out),
 // 4 and 5 the control and interrupt channels, if the device connected to us.
 
 #include "xserver/hci.h"
@@ -74,7 +74,8 @@ public:
         if (::geteuid() == 0 && (::setgroups(0, nullptr) != 0 || ::setgid(kNobody) != 0 || ::setuid(kNobody) != 0)) return said("can't stop being root");
 
         const bool known = !descriptor.empty();
-        if (!known) descriptor = askDescriptor();
+        std::vector<uint8_t> is;                      // whether it waits to be called, then its descriptor
+        if (!known && (is = askWhatItIs()).size() > 1) descriptor.assign(is.begin() + 1, is.end());
         if (came_) {
             control_ = kLinkControl;
             interrupt_ = kLinkInterrupt;
@@ -85,7 +86,7 @@ public:
 
         hid::Reader reader(descriptor);
         if (!reader.keyboard() && !reader.mouse()) { errno = 0; return said("it isn't a keyboard or a mouse we can read"); }
-        if (!known) (void)::send(kLinkChannel, descriptor.data(), descriptor.size(), MSG_EOR);
+        if (!known) (void)::send(kLinkChannel, is.data(), is.size(), MSG_EOR);
         if ((reader.keyboard() && !makeKeyboard(reader)) || (reader.mouse() && !makeMouse(reader))) return said("no input device");
         std::fprintf(stderr, "xblued: %s (%s): %s\n", addr_.str().c_str(), name_.c_str(),
                      reader.keyboard() && reader.mouse() ? "a keyboard and mouse" : reader.keyboard() ? "a keyboard" : "a mouse");
@@ -127,30 +128,42 @@ private:
     }
 
     // Its service record's answer, read in a process of its own too, in capability mode.
-    std::vector<uint8_t> askDescriptor() const {
+    std::vector<uint8_t> askWhatItIs() const {
         int p[2];
         if (::pipe2(p, O_CLOEXEC) != 0) return {};
         const pid_t pid = ::fork();
         if (pid == 0) {
             ::alarm(20);
             uint8_t buf[hid::Reader::kMaxDescriptor + 64];
-            size_t len = 0;
+            uint8_t other[sizeof(buf)];
+            std::span<const uint8_t> list, starts;
+            size_t len = 0, starts_len = 0;
             if (!fake_.empty()) {
-                const int f = ::open((fake_ + "/sdp").c_str(), O_RDONLY | O_CLOEXEC);
+                const int f = ::open((fake_ + "/sdp").c_str(), O_RDONLY | O_CLOEXEC), g = ::open((fake_ + "/sdp-starts").c_str(), O_RDONLY | O_CLOEXEC);
                 if (const ssize_t n = f >= 0 && ::cap_enter() == 0 ? ::read(f, buf, sizeof(buf)) : 0; n > 0) len = static_cast<size_t>(n);
+                if (const ssize_t n = g >= 0 ? ::read(g, other, sizeof(other)) : 0; n > 0) starts_len = static_cast<size_t>(n);
+                list = {buf, len};
+                starts = {other, starts_len};
             } else {
                 bdaddr_t any{}, it;
                 std::memcpy(&it, addr_.b.data(), 6);
                 void* sdp = ::sdp_open(&any, &it);
                 uint16_t service = SDP_SERVICE_CLASS_HUMAN_INTERFACE_DEVICE;
-                uint32_t attr = SDP_ATTR_RANGE(hid::kDescriptorList, hid::kDescriptorList);
-                sdp_attr_t v{SDP_ATTR_INVALID, 0, sizeof(buf), buf};
+                uint32_t attr = SDP_ATTR_RANGE(hid::kReconnectInitiate, hid::kDescriptorList);
+                sdp_attr_t v[2] = {{SDP_ATTR_INVALID, 0, sizeof(other), other}, {SDP_ATTR_INVALID, 0, sizeof(buf), buf}};
                 if (sdp && ::sdp_error(sdp) == 0 && (::cap_enter() == 0 || errno == ENOSYS) &&
-                    ::sdp_search(sdp, 1, &service, 1, &attr, 1, &v) == 0 && v.flags == SDP_ATTR_OK)
-                    len = std::min<size_t>(v.vlen, sizeof(buf));
+                    ::sdp_search(sdp, 1, &service, 1, &attr, 2, v) == 0)
+                    for (const auto& x : v) {          // (one that isn't there is left out: either can be the first)
+                        if (x.flags != SDP_ATTR_OK) continue;
+                        const std::span<const uint8_t> is(x.value, std::min<size_t>(x.vlen, sizeof(buf)));
+                        if (x.attr == hid::kReconnectInitiate) starts = is;
+                        else if (x.attr == hid::kDescriptorList) list = is;
+                    }
             }
-            const auto d = hid::reportDescriptor({buf, len});
-            if (!d.empty() && d.size() <= hid::Reader::kMaxDescriptor) (void)::write(p[1], d.data(), d.size());
+            auto d = hid::reportDescriptor(list);
+            const bool fits = !d.empty() && d.size() <= hid::Reader::kMaxDescriptor;
+            d.insert(d.begin(), !hid::connectsItself(starts));
+            if (fits) (void)::write(p[1], d.data(), d.size());
             ::_exit(0);
         }
         ::close(p[1]);

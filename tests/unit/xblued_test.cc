@@ -662,6 +662,74 @@ TEST(XbluedPairing, OneThatConnectsByItselfProvesItsKey) {
     }
 }
 
+// A mouse that waits to be called is, when nothing else is going on; it proves its key. What the
+// user asks for comes first, and one that isn't there is nobody's failure.
+TEST(XbluedPairing, OneThatWaitsIsCalled) {
+    Harness h;
+    for (const auto& a : {kA, kB}) {
+        Device known;
+        known.addr = a;
+        known.name = "x";
+        known.link_key = testKey();
+        h.ad.addKnown(known);
+    }
+    h.up();
+    const auto last = [&] { return opcodeOf(h.io.sent.back()); };
+    EXPECT_TRUE(h.ad.call(kA, 0));
+    EXPECT_FALSE(h.ad.call(kB, 0));
+    EXPECT_EQ(last(), hci::op::CreateConnection);
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 0, 0x04), 5000);              // not there
+    EXPECT_TRUE(h.pairings.empty() && h.links.empty());
+    EXPECT_TRUE(h.ad.devices().at(kA).paired);
+    EXPECT_EQ(h.ad.pollTimeoutMs(5000), -1);
+
+    EXPECT_TRUE(h.ad.call(kA, 6000));
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 7), 6000);
+    EXPECT_EQ(last(), hci::op::AuthenticationRequested);
+    ack(h);
+    h.ad.onPacket(event(hci::ev::AuthenticationComplete, {0, 7, 0}), 6000);
+    EXPECT_EQ(last(), hci::op::SetConnectionEncryption);
+    ack(h);
+    h.ad.onPacket(event(hci::ev::EncryptionChange, {0, 7, 0, 1}), 6000);
+    ASSERT_FALSE(h.links.empty());
+    EXPECT_EQ(h.links.back(), std::make_tuple(true, true, true));
+    EXPECT_FALSE(h.ad.call(kA, 6000));                           // (it's there)
+    h.ad.onPacket(handleEvent(hci::ev::DisconnectionComplete, 7), 7000);
+
+    // Another one is asked for meanwhile: the call is given up, then that one connected to.
+    EXPECT_TRUE(h.ad.call(kA, 8000));
+    ack(h);
+    EXPECT_EQ(h.ad.connect(kB, 8100), 0);
+    EXPECT_EQ(last(), hci::op::CreateConnectionCancel);
+    h.ad.onPacket(cmdComplete(hci::op::CreateConnectionCancel), 8100);
+    EXPECT_EQ(last(), hci::op::CreateConnectionCancel);
+    h.ad.onPacket(connComplete(kA, 0, 0x02), 8100);
+    EXPECT_EQ(last(), hci::op::CreateConnection);
+    EXPECT_EQ(h.io.sent.back()[4], kB.b[0]);
+    EXPECT_TRUE(h.pairings.empty());
+    ack(h);
+    h.ad.onPacket(connComplete(kB, 0, 0x04), 9000);
+    ASSERT_EQ(h.pairings.size(), 1u);
+    EXPECT_EQ(h.pairings[0].first, kB);
+
+    // The same one: the call goes on, for the user now. No answer at all: it ends by itself.
+    EXPECT_TRUE(h.ad.call(kA, 10000));
+    ack(h);
+    const size_t n = h.io.sent.size();
+    EXPECT_EQ(h.ad.connect(kA, 10000), 0);
+    EXPECT_EQ(h.io.sent.size(), n);
+    h.ad.onTick(10000 + Adapter::kCallTimeoutMs);
+    EXPECT_EQ(h.io.sent.size(), n + 1);
+    EXPECT_EQ(last(), hci::op::CreateConnection);
+    ack(h);
+    h.ad.onPacket(connComplete(kA, 0, 0x04), 30000);
+    // Off: nobody's called.
+    EXPECT_EQ(h.ad.setPowered(false, 30000), 0);
+    EXPECT_FALSE(h.ad.call(kA, 30000));
+}
+
 // A keyboard: a code is shown, to be typed on it, new or old kind; a mouse isn't asked.
 TEST(XbluedPairing, AKeyboardIsToldACode) {
     for (const uint32_t cod : {0x002540u, 0x0025C0u, 0x002580u}) {

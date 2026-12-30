@@ -113,6 +113,8 @@ TEST(HidSdp, TheDescriptorOfItsRecord) {
     EXPECT_EQ(reportDescriptor(Bytes{0x36, 0, 15, 0x35, 5, 0x08, 0x23, 0x25, 1, 1, 0x35, 6, 0x08, 0x22, 0x26, 0, 1, 5}), (Bytes{5}));
     for (const Bytes& b : {Bytes{}, Bytes{0x35}, Bytes{0x35, 200, 1}, Bytes{0x37, 0xFF, 0xFF, 0xFF, 0xFF}, Bytes{0x35, 4, 0x35, 2, 0x08, 0x22}})
         EXPECT_TRUE(reportDescriptor(b).empty());
+    EXPECT_FALSE(connectsItself(Bytes{0x28, 0}));
+    for (const Bytes& b : {Bytes{0x28, 1}, Bytes{}, Bytes{0x28}, Bytes{0x08, 0}}) EXPECT_TRUE(connectsItself(b));
     std::mt19937 rnd(3);
     for (int i = 0; i < 50000; ++i) {
         Bytes b(rnd() % 30);

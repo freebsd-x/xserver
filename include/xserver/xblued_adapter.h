@@ -79,6 +79,7 @@ public:
     static constexpr uint8_t kInquiryUnits     = 8;       // × 1.28 s ≈ 10 s
     static constexpr int64_t kPairTimeoutMs    = 40000;   // connect, pair, keys
     static constexpr int64_t kTypeTimeoutMs    = 60000;   // for the user to type the code
+    static constexpr int64_t kCallTimeoutMs    = 15000;   // (paging gives up after 5 s)
     static constexpr int64_t kConnectRetryMs   = 1000;    // after "a connection already exists"
     static constexpr int     kConnectTries     = 5;
     // Major class computer, minor laptop.
@@ -97,6 +98,7 @@ public:
         waiting_.reset();
         names_todo_.clear();
         name_in_flight_.reset();
+        calling_.reset();
         if (pairing_) finishPairing(-ENODEV);
         enqueue(hci::reset());
         enqueue(hci::readBdAddr());
@@ -127,6 +129,7 @@ public:
         waiting_.reset();
         names_todo_.clear();
         name_in_flight_.reset();
+        calling_.reset();
         for (auto& [a, d] : devices_) { d.connected = d.encrypted = d.ours = false; d.in_range = false; d.handle.reset(); }
         securing_.clear();
         if (pairing_) finishPairing(-ENODEV);
@@ -138,6 +141,7 @@ public:
         if (!present_) return -ENODEV;
         if (on == powered_) return 0;
         powered_ = on;
+        if (!on) stopCalling();
         if (!on && discovering_) enqueue(hci::inquiryCancel());
         names_todo_.clear();
         if (!on) {
@@ -176,6 +180,7 @@ public:
         if (discovering_) return 0;
         for (auto& [a, d] : devices_) d.in_range = false;
         discovering_ = true;
+        stopCalling();
         enqueue(hci::inquiry(kInquiryUnits));
         pump(now);
         changed();
@@ -205,10 +210,11 @@ public:
         if (fresh) d.link_key.reset();   // (asked again: a new key, not the old one)
         pairing_ = Pairing{a, now + kPairTimeoutMs, d.handle};
         if (discovering_) enqueue(hci::inquiryCancel());
+        if (calling_ && *calling_ != a) stopCalling();
         if (d.handle) enqueue(hci::authenticationRequested(*d.handle));
-        else if (!name_in_flight_) sendConnect(now);
+        else if (!name_in_flight_ && !calling_) sendConnect(now);
         // else: a name request holds a link of its own (to this device or another):
-        // connecting now gets "a connection already exists". After it, then.
+        // connecting now gets "a connection already exists". After it, then; so with a call().
         pump(now);
         return 0;
     }
@@ -217,6 +223,20 @@ public:
     int32_t connect(const hci::BdAddr& a, int64_t now) {
         if (const auto it = devices_.find(a); it != devices_.end() && it->second.connected && it->second.paired) return 0;
         return pair(a, now, false);
+    }
+
+    // Connect to a paired device nobody asked for just now: one that waits to be called. Whatever
+    // is asked for comes before it, and nothing is said when it isn't there. Once connected it
+    // proves its key, as one that came by itself does. false: not now.
+    bool call(const hci::BdAddr& a, int64_t now) {
+        const auto it = devices_.find(a);
+        if (!present_ || !powered_ || pairing_ || discovering_ || name_in_flight_ || calling_ || waiting_ || !names_todo_.empty()) return false;
+        if (it == devices_.end() || !it->second.paired || !it->second.link_key || it->second.handle) return false;
+        calling_ = a;
+        call_deadline_ = now + kCallTimeoutMs;
+        enqueueConnect(it->second);
+        pump(now);
+        return true;
     }
 
     // End the link to `a`. -ENOTCONN if there's none.
@@ -252,6 +272,7 @@ public:
     bool forget(const hci::BdAddr& a) {
         if (name_in_flight_ && *name_in_flight_ == a) name_in_flight_.reset();
         if (pairing_ && pairing_->addr == a) finishPairing(-ECANCELED);
+        if (calling_ == a) stopCalling();
         std::erase(names_todo_, a);
         return devices_.erase(a) > 0;
     }
@@ -318,6 +339,7 @@ public:
             name_in_flight_.reset();
             nextName(now);
         }
+        if (calling_ && now >= call_deadline_) { calling_.reset(); nextName(now); }
         if (pairing_ && now >= pairing_->deadline) finishPairing(-ETIMEDOUT);
         else if (pairing_ && pairing_->retry_at && now >= pairing_->retry_at) { pairing_->retry_at = 0; sendConnect(now); }
         if (namesWaiting()) nextName(now);              // (held back while pairing)
@@ -333,6 +355,7 @@ public:
         };
         if (waiting_) take(waiting_->second + kCommandTimeoutMs);
         if (name_in_flight_) take(name_deadline_);
+        if (calling_) take(call_deadline_);
         if (pairing_) take(pairing_->deadline);
         if (pairing_ && pairing_->retry_at) take(pairing_->retry_at);
         if (namesWaiting()) take(now);
@@ -382,6 +405,11 @@ private:
     }
 
     void onCommandStatus(const hci::CommandStatus& s, int64_t now) {
+        if (calling_ && s.opcode == hci::op::CreateConnection) {
+            settle(s.opcode, now);
+            if (s.status != 0) { calling_.reset(); nextName(now); }
+            return;
+        }
         if (pairing_ && s.opcode == hci::op::CreateConnection && s.status == 0x0B &&
             pairing_->tries < kConnectTries) {
             // A connection already exists (a name request's, ours or the device's
@@ -438,6 +466,7 @@ private:
     }
 
     void nextName(int64_t now) {
+        if (calling_) return;                          // (when it's over)
         if (pairing_ && !pairing_->connect_sent && !pairing_->handle) { sendConnect(now); return; }
         if (name_in_flight_ || discovering_ || !powered_ || !present_ || pairing_) return;
         while (!names_todo_.empty()) {
@@ -485,14 +514,18 @@ private:
         if (it == devices_.end()) return;
         pairing_->connect_sent = true;
         ++pairing_->tries;
-        const Device& d = it->second;
-        enqueue(hci::createConnection(d.addr, d.page_scan_rep_mode,
-                                      d.clock_offset ? static_cast<uint16_t>(d.clock_offset | 0x8000) : 0));
+        enqueueConnect(it->second);
         pump(now);
     }
+    void enqueueConnect(const Device& d) {
+        enqueue(hci::createConnection(d.addr, d.page_scan_rep_mode,
+                                      d.clock_offset ? static_cast<uint16_t>(d.clock_offset | 0x8000) : 0));
+    }
+    // (Over when the controller says so, as a connection that wasn't made.)
+    void stopCalling() { if (calling_) enqueue(hci::createConnectionCancel(*calling_)); }
 
     bool namesWaiting() const {
-        return !pairing_ && !name_in_flight_ && !discovering_ && powered_ && present_ && !names_todo_.empty();
+        return !pairing_ && !name_in_flight_ && !calling_ && !discovering_ && powered_ && present_ && !names_todo_.empty();
     }
 
     bool pairingWith(const hci::BdAddr& a) const { return pairing_ && pairing_->addr == a; }
@@ -511,7 +544,11 @@ private:
 
     void onConnected(const hci::ConnectionComplete& c, int64_t now) {
         if (c.link_type != 0x01) return;                       // ACL only (not SCO)
-        const bool asked = pairingWith(c.addr);
+        const bool asked = pairingWith(c.addr), called = calling_ == c.addr;
+        if (called) {
+            calling_.reset();
+            if (c.status != 0) { nextName(now); return; }      // (not there, or put off for something asked for)
+        }
         if (c.status == 0x0B && asked) {
             // A link to it is there already, or coming: earbuds connect to us by
             // themselves, as when the adapter comes back. Go on with that one:
@@ -532,7 +569,7 @@ private:
         d.addr = c.addr;
         d.connected = true;
         d.encrypted = false;
-        d.ours = asked;
+        d.ours = asked || called;
         d.handle = c.handle;
         securing_.erase(c.handle);
         deviceChanged(d);
@@ -540,6 +577,9 @@ private:
             pairing_->handle = c.handle;
             enqueue(hci::authenticationRequested(c.handle));
             pump(now);
+        } else if (called) {
+            secure(c.addr, now);
+            nextName(now);
         }
     }
 
@@ -669,6 +709,8 @@ private:
     std::deque<hci::BdAddr> names_todo_;
     std::optional<hci::BdAddr> name_in_flight_;
     int64_t name_deadline_ = 0;
+    std::optional<hci::BdAddr> calling_;         // by call(): not asked for by the user
+    int64_t call_deadline_ = 0;
     std::map<hci::BdAddr, Device> devices_;
     std::optional<Pairing> pairing_;
     std::set<uint16_t> securing_;               // links asked to prove their key, by secure()

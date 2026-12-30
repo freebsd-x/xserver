@@ -328,6 +328,7 @@ bool dispatch(int fd, Client& c, Adapter& ad, const uint8_t* buf, size_t n) {
                                                                                        : ad.disconnect(a, now);
         // (Paired anew, it's asked again what it is. Linked already, but not in use: now it is.)
         if (r == 0 && op == Opcode::Pair) g_hid->forget(a);
+        if (op == Opcode::Disconnect) g_hid->leave(a);
         if (const auto it = ad.devices().find(a); r == 0 && op == Opcode::Connect && it != ad.devices().end()) g_hid->connectTo(it->second);
         std::fprintf(stderr, "xblued: %s %s: %d\n", op == Opcode::Pair ? "pair" : op == Opcode::Connect ? "connect" : "disconnect",
                      a.str().c_str(), r);

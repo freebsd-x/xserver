@@ -11,7 +11,7 @@
 
 namespace fbx::xserver::hid {
 
-inline constexpr uint16_t kDescriptorList = 0x0206;
+inline constexpr uint16_t kReconnectInitiate = 0x0205, kDescriptorList = 0x0206;
 inline constexpr uint8_t  kReportDescriptor = 0x22;
 
 struct Element { uint8_t type = 0; std::span<const uint8_t> body; };
@@ -48,6 +48,14 @@ struct Element { uint8_t type = 0; std::span<const uint8_t> body; };
             return {bytes->body.begin(), bytes->body.end()};
     }
     return {};
+}
+
+// Does it connect by itself when it's used again (HIDReconnectInitiate)? One that says no waits to
+// be called. (One that doesn't say isn't called: that takes the radio's time, for ever.)
+[[nodiscard]] inline bool connectsItself(std::span<const uint8_t> value) {
+    constexpr uint8_t kBool = 5;
+    const auto v = element(value);
+    return !v || v->type != kBool || v->body.size() != 1 || v->body[0] != 0;
 }
 
 }  // namespace fbx::xserver::hid
