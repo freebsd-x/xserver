@@ -281,7 +281,7 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     CHECK(k >= 0 && m >= 0 && ctl >= 0 && in >= 0);
     if (g_real) {
         char line[256] = {};
-        FILE* ps = ::popen("ps -axww -o user=,command= | grep -- '--inpu[t]'", "r");
+        FILE* ps = ::popen("ps -axww -o user= -o command= | grep -- '--inpu[t]'", "r");
         CHECK(ps && std::fgets(line, sizeof(line), ps) && std::strncmp(line, "nobody ", 7) == 0);
         std::fprintf(stderr, "the device's process: %s", line);
         if (ps) ::pclose(ps);
@@ -290,13 +290,17 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     CHECK(got(k) == "1:30:1 1:42:1 0:0:0");
     says(in, {0xA1, 2, 0x01, 5, 0xFD, 1});                                   // left button, 5 right, 3 up, wheel
     CHECK(got(m) == "1:272:1 2:0:5 2:1:-3 2:8:1 0:0:0");
-    input_event lamp{};
-    lamp.type = EV_LED;
-    lamp.code = LED_CAPSL;
-    lamp.value = 1;
-    CHECK((g_real ? ::write(k, &lamp, sizeof(lamp)) : ::send(k, &lamp, sizeof(lamp), MSG_EOR)) == static_cast<ssize_t>(sizeof(lamp)));
-    uint8_t b[64];
-    CHECK(readable(in, 5000) && ::recv(in, b, sizeof(b), 0) == 3 && b[0] == 0xA2 && b[1] == 1 && b[2] == 0x02);
+    // Caps Lock's lamp, all of them told at once as libinput does. (Read from uinput, each is
+    // the one before it: FreeBSD's uinput_enqueue_event writes a place too far on. So a lamp
+    // told last, and alone, would come with the next.)
+    input_event lamps[4] = {};
+    const uint16_t which[] = {LED_NUML, LED_CAPSL, LED_SCROLLL};
+    for (int i = 0; i < 3; ++i) { lamps[i].type = EV_LED; lamps[i].code = which[i]; lamps[i].value = which[i] == LED_CAPSL; }
+    CHECK((g_real ? ::write(k, lamps, sizeof(lamps)) : ::send(k, lamps, sizeof(lamps), MSG_EOR)) == static_cast<ssize_t>(sizeof(lamps)));
+    uint8_t b[64] = {};
+    while (b[2] != 0x02 && readable(in, 5000))                               // (it may hear of them one by one)
+        if (::recv(in, b, sizeof(b), 0) != 3 || b[0] != 0xA2 || b[1] != 1) break;
+    CHECK(b[0] == 0xA2 && b[1] == 1 && b[2] == 0x02);
     // Gone, with keys held: its input devices go too.
     emit(event(hci::ev::DisconnectionComplete, {0, 0x2B, 0x00, 0x13}));
     CHECK(closed(k) && closed(m) && closed(in));
