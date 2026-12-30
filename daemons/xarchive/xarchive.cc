@@ -7,6 +7,7 @@
 
 #include "xserver/archive_stream.h"
 
+#include <algorithm>
 #include <archive.h>
 #include <archive_entry.h>
 #include <cerrno>
@@ -177,7 +178,13 @@ int main(int argc, char** argv) {
             size_t n = 0;
             la_int64_t where = 0;
             const int got = archive_read_data_block(a, &p, &n, &where);
-            if (got == ARCHIVE_EOF) break;
+            if (got == ARCHIVE_EOF) {
+                // A hole at the end is in no block: the end is only said to be further on. (Left
+                // out, a disk image was cut short, and nothing said so.)
+                const auto size = static_cast<uint64_t>(std::clamp<la_int64_t>(where, 0, std::max<int64_t>(rec.size, 0)));
+                while (at < size) piece(kZeros, std::min<uint64_t>(sizeof(kZeros), size - at));
+                break;
+            }
             if (got < ARCHIVE_WARN) {
                 // In the middle of a file's pieces: an impossible one says it's over.
                 // An encrypted file that comes out garbled was opened with the wrong

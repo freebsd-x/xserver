@@ -280,6 +280,33 @@ TEST_F(ArchiveOps, PacksAndUnpacks) {
     }
 }
 
+TEST_F(ArchiveOps, AFileWithHolesIsAsLongAsItWas) {
+    // A disk image, as tar packs it: what's empty is only said, at its end too.
+    auto* a = archive_write_new();
+    archive_write_set_format_pax_restricted(a);
+    ASSERT_EQ(ARCHIVE_OK, archive_write_open_filename(a, (home + "/disk.tar").c_str()));
+    auto* e = archive_entry_new();
+    archive_entry_set_pathname(e, "disk.img");
+    archive_entry_set_perm(e, 0644);
+    archive_entry_set_filetype(e, AE_IFREG);
+    archive_entry_set_size(e, 3 << 20);
+    archive_entry_sparse_add_entry(e, 0, 4096);
+    archive_entry_sparse_add_entry(e, 1 << 20, 4096);
+    ASSERT_GE(archive_write_header(a, e), ARCHIVE_WARN) << archive_error_string(a);
+    std::string all(3 << 20, '\0');
+    all.replace(0, 4096, 4096, 'a');
+    all.replace(1 << 20, 4096, 4096, 'b');
+    ASSERT_GT(archive_write_data(a, all.data(), all.size()), 0) << archive_error_string(a);
+    archive_entry_free(e);
+    ASSERT_EQ(ARCHIVE_OK, archive_write_close(a));
+    archive_write_free(a);
+    ASSERT_LT(fs::file_size(home + "/disk.tar"), 100000u);
+    EXPECT_EQ(1u, out(home + "/disk.tar").done);
+    const std::string got = read(home + "/to/disk.img");
+    EXPECT_EQ(all.size(), got.size());
+    EXPECT_TRUE(got == all);
+}
+
 TEST_F(ArchiveOps, PackingAFolderIntoItself) {
     write(home + "/src/a", "1");
     EXPECT_EQ(1u, pack(*areas, home + "/src/self.zip", {home + "/src"}, quiet).done);
