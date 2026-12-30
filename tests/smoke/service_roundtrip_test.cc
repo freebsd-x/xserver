@@ -2323,23 +2323,39 @@ TEST_F(ServiceRoundtrip, ClipboardHistoryHasATextOnceAndWholeLetters) {
 TEST_F(ServiceRoundtrip, FontsAreInstalledWhateverTheirNameAndOnlyThoseRemoved) {
     namespace fs = std::filesystem;
     using fbx::FontManagerService;
-    const auto write = [](const std::string& to, const char* what) { std::ofstream(to) << what; };
-    const auto read = [](const std::string& from) { std::ifstream f(from); std::string s; std::getline(f, s); return s; };
+    const auto write = [](const std::string& to, const std::string& what) { std::ofstream(to, std::ios::binary) << what; };
+    const auto read = [](const std::string& from) { std::ifstream f(from, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); };
+    const std::string sans = read("/usr/local/share/fonts/dejavu/DejaVuSans.ttf"), serif = read("/usr/local/share/fonts/dejavu/DejaVuSerif.ttf");
+    ASSERT_FALSE(sans.empty() || serif.empty()) << "needs the dejavu package";
     const std::string from = home_ + "/나눔고딕.ttf", in = home_ + "/.fonts/나눔고딕.ttf";
-    write(from, "one");
+    write(from, sans);
     ASSERT_TRUE(FontManagerService::installFont(from));
-    EXPECT_EQ(read(in), "one");
+    EXPECT_TRUE(read(in) == sans);
     // Again: beside it and in its place, so whoever has the old one open still has it.
     const int open_one = ::open(in.c_str(), O_RDONLY | O_CLOEXEC);
-    write(from, "two");
+    write(from, sans + "newer");
     EXPECT_TRUE(FontManagerService::installFont(from));
-    EXPECT_EQ(read(in), "two");
-    char was[4] = {};
-    EXPECT_EQ(::read(open_one, was, 3), 3);
+    EXPECT_TRUE(read(in) == sans + "newer");
+    struct stat was{};
+    EXPECT_EQ(::fstat(open_one, &was), 0);
     ::close(open_one);
-    EXPECT_STREQ(was, "one");
+    EXPECT_EQ(static_cast<size_t>(was.st_size), sans.size());
     EXPECT_TRUE(FontManagerService::installFont(in));          // its own copy
-    EXPECT_EQ(read(in), "two");
+    EXPECT_TRUE(read(in) == sans + "newer");
+
+    // Another font in a file of the same name: beside it, never over it; its newer one over its own.
+    const std::string second = home_ + "/.fonts/나눔고딕 (2).ttf";
+    for (const std::string& what : {serif, serif + "newer"}) {
+        write(from, what);
+        EXPECT_TRUE(FontManagerService::installFont(from));
+        EXPECT_TRUE(read(second) == what && read(in) == sans + "newer");
+    }
+    EXPECT_FALSE(fs::exists(home_ + "/.fonts/나눔고딕 (3).ttf"));
+    // What isn't a font, whatever it's called.
+    write(home_ + "/not.ttf", "x");
+    EXPECT_FALSE(FontManagerService::installFont(home_ + "/not.ttf"));
+    write(home_ + "/packed.tar.gz", "x");
+    EXPECT_FALSE(FontManagerService::installFont(home_ + "/packed.tar.gz"));
 
     write(home_ + "/notes.txt", "x");
     EXPECT_FALSE(FontManagerService::installFont(home_ + "/notes.txt"));
@@ -2490,14 +2506,16 @@ TEST_F(ServiceRoundtrip, SshKeysListThenRemove) {
                   "ssh-ed25519 DDDD four@d\n");
     writeHomeFile(home_ + "/.ssh/known_hosts", "h1 ssh-ed25519 X\nh2 ssh-rsa Y\n");
     auto p = makePipe();
-    uint32_t page = 1;
-    XBusMessage req = makeReq("com.freebsdx.SshKeys", static_cast<uint32_t>(SshKeyOpcode::ListKeys),
-                              0x6b000001, &page, sizeof(page));
-    SshKeysService::handleMessage(req, p.svc);
-    XBusMessage rep = recvReply(p.peer, "com.freebsdx.SshKeys",
-                                static_cast<uint32_t>(SshKeyOpcode::ListKeys), 0x6b000001);
-    SshKeyPage pg{};
-    std::memcpy(&pg, rep.payload_, sizeof(pg));
+    const auto list = [&](uint32_t page) {
+        SshKeysService::handleMessage(makeReq("com.freebsdx.SshKeys", static_cast<uint32_t>(SshKeyOpcode::ListKeys),
+                                              0x6b000001, &page, sizeof(page)), p.svc);
+        const XBusMessage rep = recvReply(p.peer, "com.freebsdx.SshKeys",
+                                          static_cast<uint32_t>(SshKeyOpcode::ListKeys), 0x6b000001);
+        SshKeyPage pg{};
+        std::memcpy(&pg, rep.payload_, sizeof(pg));
+        return pg;
+    };
+    const SshKeyPage pg = list(1), first = list(0);
     expectPageInvariants(pg, 1);
     EXPECT_EQ(pg.total_, 4u);
     ASSERT_EQ(pg.count_, 1u);
@@ -2505,8 +2523,9 @@ TEST_F(ServiceRoundtrip, SshKeysListThenRemove) {
     EXPECT_EQ(pg.known_hosts_count_, 2u);
 
     SshKeyRemoveRequest rm{};
-    rm.key_id_ = 3;   // "two@b"
-    req = makeReq("com.freebsdx.SshKeys", static_cast<uint32_t>(SshKeyOpcode::RemoveKey),
+    for (const auto& e : first.entries_) if (std::string_view(e.comment_) == "two@b") rm.key_id_ = e.key_id_;
+    ASSERT_NE(rm.key_id_, 0u);
+    XBusMessage req = makeReq("com.freebsdx.SshKeys", static_cast<uint32_t>(SshKeyOpcode::RemoveKey),
                   0x6b000002, &rm, sizeof(rm));
     SshKeysService::handleMessage(req, p.svc);
     recvReply(p.peer, "com.freebsdx.SshKeys",

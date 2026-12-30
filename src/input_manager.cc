@@ -607,8 +607,6 @@ std::expected<std::vector<shared::InputMessage>, std::error_code> InputManager::
     return messages;
 }
 
-// One key, down or up, as the keyboard (after the key filters) gives it: the
-// modifiers and layout state, the compositor's own shortcuts, then a KeyPress.
 void InputManager::lightLamps() noexcept {
     const uint32_t now = keyLamps(xkb_state_.get());
     if (now == lamps_) return;
@@ -616,6 +614,8 @@ void InputManager::lightLamps() noexcept {
     for (libinput_device* d : devices_) libinput_device_led_update(d, static_cast<libinput_led>(now));   // (each keyboard's; no other has any)
 }
 
+// One key, down or up, as the keyboard (after the key filters) gives it: the
+// modifiers and layout state, the compositor's own shortcuts, then a KeyPress.
 void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::InputMessage>& messages) noexcept {
     const auto state = pressed ? LIBINPUT_KEY_STATE_PRESSED : LIBINPUT_KEY_STATE_RELEASED;
 
