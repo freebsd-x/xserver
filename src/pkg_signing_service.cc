@@ -5,6 +5,7 @@
 #include "xserver/ipc_socket.h"
 #include "xserver/xbus_dispatcher.h"
 #include "xserver/shell_util.h"
+#include "xserver/spawn_util.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -75,6 +77,31 @@ static std::pair<std::string,std::string> parsePubKey(const fs::path& p) noexcep
     return {fp, label};
 }
 
+// A package's GPG signature is by one of the keys imported here, and not by just any in the
+// person's own keyring: a key removed here was trusted still, as it was in that one too, and so
+// was anyone they had ever written to.
+static bool gpgTrusted(const fs::path& keys, const std::string& sig, const std::string& pkg) noexcept try {
+    std::error_code ec;
+    std::string at = (fs::temp_directory_path(ec) / "fbx-keys-XXXXXX").string();
+    if (ec || !::mkdtemp(at.data())) return false;
+    const std::string ring = at + "/key.gpg";
+    bool good = false;
+    for (fs::directory_iterator it(keys, ec), end; !ec && !good && it != end; it.increment(ec)) {
+        std::error_code no;
+        if (!it->is_regular_file(no) || it->path().extension() != ".asc") continue;
+        // (As text, or as it is already: gpgv takes only the latter.)
+        std::string first;
+        { std::ifstream f(it->path()); std::getline(f, first); }
+        const bool text = first.rfind("-----BEGIN", 0) == 0;
+        fs::remove(ring, no);
+        if (text ? spawnArgvRun({"gpg", "--quiet", "--batch", "--yes", "--dearmor", "-o", ring, "--", it->path().string()}, 30) != 0
+                 : !fs::copy_file(it->path(), ring, no)) continue;
+        good = spawnArgvRun({"gpgv", "--quiet", "--keyring", ring, "--", sig, pkg}, 30) == 0;
+    }
+    fs::remove_all(at, ec);
+    return good;
+} catch (...) { return false; }
+
 // ── VerifyPackage ─────────────────────────────────────────────────────────────
 
 PkgSigningService::VerifyResult
@@ -92,6 +119,7 @@ PkgSigningService::VerifyPackage(const std::string& xpkg_path) noexcept {
     std::string kdir = keysDir();
 
     if (has_minisig) {
+        if (spawn::firstExecutable({"/usr/local/bin/minisign", "/usr/bin/minisign"}).empty()) return {false, "it can't be checked: minisign isn't installed"};
         // Try each trusted .pub key
         try {
             if (fs::exists(kdir)) {
@@ -114,10 +142,8 @@ PkgSigningService::VerifyPackage(const std::string& xpkg_path) noexcept {
     }
 
     // GPG detached signature fallback
-    if (fbx::xserver::spawnArgvRun({"gpg", "--quiet", "--batch", "--verify", "--", gpgsig, xpkg_path}, 30) == 0) {
-        return {true, "verified via GPG"};
-    }
-    return {false, "GPG signature verification failed or key not in keyring"};
+    if (gpgTrusted(kdir, gpgsig, xpkg_path)) return {true, "verified via GPG"};
+    return {false, "GPG signature not trusted by any imported key"};
 }
 
 // ── GetPolicy ─────────────────────────────────────────────────────────────────
@@ -203,11 +229,6 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             break;
         }
 
-        // For GPG keys, also import into the GPG keyring so --verify works
-        if (is_gpg) {
-            (void)fbx::xserver::spawnArgvRun({"gpg", "--batch", "--import", "--", src}, 30);
-        }
-
         auto [fp, lbl] = is_minisign
                          ? parsePubKey(dest)
                          : std::make_pair(ts, fs::path(src).stem().string());
@@ -233,7 +254,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                     if (!e.is_regular_file()) continue;
                     std::string stem = e.path().stem().string();
                     auto [efp, lbl] = parsePubKey(e.path());
-                    if (stem == fp || efp == fp || efp.rfind(fp, 0) == 0) {
+                    if (!fp.empty() && (stem == fp || efp.rfind(fp, 0) == 0)) {
                         fs::remove(e.path());
                         removed = true;
                         break;
