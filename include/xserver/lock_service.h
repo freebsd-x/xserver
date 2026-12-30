@@ -51,6 +51,9 @@ private:
     static std::atomic<bool>     for_now_;         // it isn't the user's own: see HowLong
     static std::mutex            state_mutex_;
     static std::weak_ptr<IpcSocket> lockscreen_client_;
+    // Locked and its lock screen started are one step (spawn_mutex_): from the thread that
+    // locks before sleep, tick() came between, saw no lock screen and started a second one.
+    static std::mutex            spawn_mutex_;
     static pid_t                 lockscreen_pid_;
 };
 

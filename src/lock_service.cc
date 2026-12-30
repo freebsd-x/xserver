@@ -31,6 +31,7 @@ std::atomic<uint32_t> LockService::timeout_seconds_{10 * 60}; // 10 min default
 std::atomic<bool>     LockService::for_now_{false};
 std::mutex            LockService::state_mutex_;
 std::weak_ptr<IpcSocket> LockService::lockscreen_client_;
+std::mutex            LockService::spawn_mutex_;
 pid_t                 LockService::lockscreen_pid_{-1};
 
 // Whose session this is: the account the compositor (and all its apps) run as. Only
@@ -78,20 +79,24 @@ std::shared_ptr<IpcSocket> LockService::lockscreenClient() noexcept {
 }
 
 void LockService::lock(const char* why) noexcept {
-    if (locked_.load()) return;
-    locked_.store(true);
-    fbx::event::info(std::string("Screen locked (") + why + ")");
+    {
+        std::lock_guard<std::mutex> one(spawn_mutex_);
+        if (locked_.exchange(true)) return;
+        fbx::event::info(std::string("Screen locked (") + why + ")");
+        spawn_lockscreen();
+    }
     broadcastState();
-    spawn_lockscreen();
 }
 
 void LockService::unlock(const char* how) noexcept {
-    if (!locked_.load()) return;
-    locked_.store(false);
-    fbx::event::info(std::string("Screen unlocked (") + how + ")");
+    {
+        std::lock_guard<std::mutex> one(spawn_mutex_);
+        if (!locked_.exchange(false)) return;
+        fbx::event::info(std::string("Screen unlocked (") + how + ")");
 
-    // Kill the lock screen process
-    spawn::endLater(std::exchange(lockscreen_pid_, -1));
+        // Kill the lock screen process
+        spawn::endLater(std::exchange(lockscreen_pid_, -1));
+    }
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         lockscreen_client_.reset();
@@ -104,6 +109,8 @@ void LockService::unlock(const char* how) noexcept {
 // nothing and delivers nothing meanwhile).
 void LockService::tick() noexcept {
     if (!locked_.load()) return;
+    std::lock_guard<std::mutex> one(spawn_mutex_);
+    if (!locked_.load()) return;                                 // (unlocked just now)
     if (lockscreen_pid_ > 0) {
         const pid_t r = ::waitpid(lockscreen_pid_, nullptr, WNOHANG);
         if (r == 0) return;                                      // running
