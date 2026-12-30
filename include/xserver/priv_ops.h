@@ -235,7 +235,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
             constexpr std::string_view kNs = "nameserver ";
             if (line.substr(0, kNs.size()) != kNs) return false;       // only nameserver lines
             std::string_view ns = line.substr(kNs.size());
-            if (ns.empty() || !dnsresolver::validField(ns)) return false;
+            if (ns.empty() || !dnsresolver::validServer(ns)) return false;
         }
         return true;
     }

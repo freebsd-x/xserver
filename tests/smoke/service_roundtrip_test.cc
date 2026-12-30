@@ -574,6 +574,13 @@ TEST_F(ServiceRoundtrip, DnsConfigRejectsInjection) {
     (void)recvReply(p.peer, "com.freebsdx.DnsConfig",
                     static_cast<uint32_t>(DnsConfigOpcode::SetConfig), 0x74000003);
 
+    // A name is no server: kept, nothing on the network would be found any more.
+    DnsResolverConfig name{};
+    std::strncpy(name.primary_, "dns.example.com", sizeof(name.primary_) - 1);
+    DnsConfigService::handleMessage(makeReq("com.freebsdx.DnsConfig", static_cast<uint32_t>(DnsConfigOpcode::SetConfig), 0x74000013, &name, sizeof(name)), p.svc);
+    (void)recvReply(p.peer, "com.freebsdx.DnsConfig", static_cast<uint32_t>(DnsConfigOpcode::SetConfig), 0x74000013);
+    EXPECT_EQ(ConfigService::get("dnsconfig.primary"), "9.9.9.9");
+
     // A newline-injecting primary is acked but NOT persisted.
     DnsResolverConfig bad{};
     std::strncpy(bad.primary_, "1.1.1.1\nnameserver 6.6.6.6", sizeof(bad.primary_) - 1);

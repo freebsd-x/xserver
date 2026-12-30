@@ -6,16 +6,19 @@
 using namespace fbx::xserver::dnsresolver;
 
 TEST(DnsResolver, ValidFields) {
-    EXPECT_TRUE(validField(""));                  // empty secondary ok
-    EXPECT_TRUE(validField("1.1.1.1"));
-    EXPECT_TRUE(validField("2606:4700:4700::1111"));   // IPv6
-    EXPECT_TRUE(validField("dns.example.com"));
+    EXPECT_TRUE(validServer(""));                  // empty secondary ok
+    EXPECT_TRUE(validServer("1.1.1.1"));
+    EXPECT_TRUE(validServer("2606:4700:4700::1111"));   // IPv6
+    EXPECT_FALSE(validServer("dns.example.com"));     // (nothing to look it up with)
+    EXPECT_FALSE(validServer("9.9.9"));
+    EXPECT_FALSE(validServer("9.9.9.99999"));
+    EXPECT_FALSE(validServer(std::string_view("1.1.1.1\0\nx", 10)));
 }
 
 TEST(DnsResolver, RejectsInjection) {
-    EXPECT_FALSE(validField("1.1.1.1\nnameserver 9.9.9.9"));  // newline injection
-    EXPECT_FALSE(validField("1.1.1.1 extra"));                // space
-    EXPECT_FALSE(validField("1.1.1.1;reboot"));               // shell-ish
+    EXPECT_FALSE(validServer("1.1.1.1\nnameserver 9.9.9.9"));  // newline injection
+    EXPECT_FALSE(validServer("1.1.1.1 extra"));                // space
+    EXPECT_FALSE(validServer("1.1.1.1;reboot"));               // shell-ish
 }
 
 TEST(DnsResolver, ResolvConfBodyPrimaryOnly) {

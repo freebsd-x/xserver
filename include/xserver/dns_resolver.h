@@ -1,5 +1,8 @@
 #pragma once
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <string>
 #include <string_view>
 
@@ -8,16 +11,16 @@
 // net_config.h / netcfg.)
 namespace fbx::xserver::dnsresolver {
 
-// A resolver field (IPv4/IPv6/hostname) is valid when empty or composed only of
-// [0-9 a-z A-Z . : -] — rejects whitespace/newlines so a value can't inject
-// extra resolv.conf directives.
-inline bool validField(std::string_view s) noexcept {
-    for (char c : s) {
-        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-                  (c >= 'A' && c <= 'Z') || c == '.' || c == ':' || c == '-';
-        if (!ok) return false;
-    }
-    return true;
+// A server is an address, 9.9.9.9 or 2620:fe::fe, or "" for none. A name wouldn't do: without a
+// server there's nothing to look it up with, and nothing on the network would be found any more.
+// (Nothing else gets by either: a new line would be a directive of its own.)
+inline bool validServer(std::string_view given) noexcept {
+    char s[INET6_ADDRSTRLEN + 1]{};
+    if (given.empty()) return true;
+    if (given.size() >= sizeof(s) || given.find('\0') != std::string_view::npos) return false;
+    given.copy(s, given.size());
+    in6_addr to;                                                   // (room for either kind)
+    return ::inet_pton(AF_INET, s, &to) == 1 || ::inet_pton(AF_INET6, s, &to) == 1;
 }
 
 // The first line of a resolv.conf that has the user's own servers.

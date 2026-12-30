@@ -89,9 +89,10 @@ void DnsConfigService::handleMessage(const shared::XBusMessage& msg,
         req.secondary_[sizeof(req.secondary_) - 1] = '\0';
         req.doh_url_[sizeof(req.doh_url_) - 1]      = '\0';
 
-        if (!dnsresolver::validField(req.primary_) || !dnsresolver::validField(req.secondary_)) {
+        if (!dnsresolver::validServer(req.primary_) || !dnsresolver::validServer(req.secondary_)) {
             LOG_WARN("DnsConfigService: rejected invalid resolver '{}' / '{}'",
                      req.primary_, req.secondary_);
+            svc::tellUser("Network", "The name servers weren't changed", "One of them isn't a valid address.");
             ack(client, msg, static_cast<uint32_t>(O::SetConfig));   // ack, but don't persist
             break;
         }
