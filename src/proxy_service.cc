@@ -3,6 +3,7 @@
 #include "xserver/proxy_service.h"
 #include "xserver/net_config.h"
 #include "xserver/replace_file.h"
+#include "xserver/xbus_reply.h"
 #include "shared/logger.h"
 
 #include <cstdlib>
@@ -75,8 +76,10 @@ void ProxyService::handleMessage(const shared::XBusMessage& msg,
         cfg.http_host_[sizeof(cfg.http_host_) - 1] = '\0';
         cfg.no_proxy_[sizeof(cfg.no_proxy_) - 1]   = '\0';
 
-        if (!replaceFile(statePath(), netcfg::serializeProxy(cfg)))
+        if (!replaceFile(statePath(), netcfg::serializeProxy(cfg))) {
             LOG_WARN("ProxyService: the proxy couldn't be saved");
+            svc::tellUser("Network", "The proxy isn't saved", "Couldn't be saved. Is the disk full?");
+        }
         applyEnv(cfg);
         LOG_INFO("ProxyService: mode set to {}", cfg.mode_);
 
