@@ -1165,6 +1165,8 @@ void networkLoop() {
                 t->curl = c;
                 setOptions(c, t->job.url, &t->body);
                 if (t->job.web) setWebOptions(c);
+                // (Photos sent over a slow line take their time: at 64 KB a second at least.)
+                if (t->job.web && !t->job.body.empty()) curl_easy_setopt(c, CURLOPT_TIMEOUT, 120L + static_cast<long>(t->job.body.size() >> 16));
                 if (t->job.web && t->job.download) {
                     // Into its file, however big and however long it takes while it comes.
                     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onDownloadData);

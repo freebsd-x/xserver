@@ -59,7 +59,7 @@ struct Url {
 inline constexpr const char* kWebApp = "com.freebsdx.web";
 inline constexpr size_t kWebMaxBytes = 32 * kMiB;
 inline constexpr size_t kWebMaxUrl = 64 * 1024;   // (a sign-in's or an advert's can be many KB)
-inline constexpr size_t kWebMaxPost = 4 * kMiB;   // a form's whole request, address and body
+inline constexpr size_t kWebMaxPost = 32 * kMiB;  // a form's whole request, address and body (with a few photos)
 
 // A POST's content type: a form's, or a script's (fetch, XMLHttpRequest: JSON and the
 // like): a MIME type ("type/subtype", then parameters), printable, on one line.
@@ -81,7 +81,7 @@ inline bool formContentTypeAllowed(const std::string& type) {
 // A script's request (kFetchScript): the methods, and the headers a page may set (not
 // the ones the browser owns: Host, Cookie, the connection's own; Origin and Referer the
 // engine sets itself and are let through).
-inline constexpr size_t kWebMaxScriptRequest = 4 * kMiB;
+inline constexpr size_t kWebMaxScriptRequest = 32 * kMiB;
 inline constexpr size_t kWebMaxStorage = 12 * kMiB;   // what a page changed in its localStorage (shared/site_storage.h)
 inline constexpr size_t kWebMaxDatabase = 32 * kMiB;  // a request to its IndexedDB: all that one transaction changes
 inline bool scriptMethodAllowed(const std::string& m) {
