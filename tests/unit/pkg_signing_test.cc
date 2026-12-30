@@ -106,6 +106,25 @@ TEST_F(PkgSigning, OnlyByAKeyImportedAndNotRemoved) {
     EXPECT_FALSE(trusted()) << "its key was removed";
 }
 
+TEST_F(PkgSigning, KeysAreListedByTheirNames) {
+    import("maker.asc");
+    import("friend.asc");
+    import("binary.gpg");                                    // (all within a second)
+    auto p = keys();
+    ASSERT_EQ(p.total_, 3u);
+    const auto called = [&](const char* name) {
+        for (const auto& e : p.entries_) if (std::string(e.name_) == name) return std::string(e.fingerprint_);
+        return std::string();
+    };
+    EXPECT_NE(called("friend"), "");
+    EXPECT_NE(called("binary"), "");
+    ASSERT_NE(called("maker"), "");
+    remove(called("maker").c_str());                         // it alone, though the others' numbers start as its does
+    p = keys();
+    EXPECT_EQ(p.total_, 2u);
+    EXPECT_EQ(called("maker"), "");
+}
+
 TEST_F(PkgSigning, AKeyThatIsntText) {
     import("binary.gpg");
     EXPECT_TRUE(trusted());

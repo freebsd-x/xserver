@@ -1,5 +1,6 @@
 #include "xserver/fs_noexcept.h"
 #include "shared/app_data.h"
+#include "shared/personal_data.h"
 #include "xserver/pkg_signing_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/ipc_socket.h"
@@ -46,8 +47,13 @@ void PkgSigningService::broadcastChanged() noexcept {
 
 // Parse the first two lines of a minisign .pub file.
 // Returns {fingerprint, label}.
-// For GPG .asc files returns {stem, stem}.
+// For GPG .asc files returns {its number, the name}.
 static std::pair<std::string,std::string> parsePubKey(const fs::path& p) noexcept {
+    if (p.extension() == ".asc") {                   // "<its number>_<the name of the file imported>.asc"
+        const std::string stem = p.stem().string();
+        const size_t bar = stem.find('_');
+        return {stem.substr(0, bar), bar == std::string::npos ? stem : stem.substr(bar + 1)};
+    }
     std::ifstream f(p);
     if (!f) return {p.stem().string(), p.stem().string()};
 
@@ -218,8 +224,19 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         }
 
         // Unique filename: timestamp-based
-        std::string ts  = std::to_string(std::time(nullptr));
-        std::string dest_name = ts + (is_minisign ? ".pub" : ".asc");
+        // (Two within a second: the second was written over the first.)
+        std::string ts = std::to_string(std::time(nullptr));
+        const auto taken = [&](const std::string& number) {
+            std::error_code no;
+            for (fs::directory_iterator it(kdir, no), end; !no && it != end; it.increment(no)) {
+                const std::string stem = it->path().stem().string();
+                if (stem.substr(0, stem.find('_')) == number) return true;
+            }
+            return false;
+        };
+        if (const std::string first = ts; taken(ts))
+            for (int n = 2; taken(ts = first + "-" + std::to_string(n));) ++n;
+        std::string dest_name = is_minisign ? ts + ".pub" : ts + "_" + fs::path(src).stem().string().substr(0, 200) + ".asc";
         fs::path dest = fs::path(kdir) / dest_name;
 
         try {
@@ -229,9 +246,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             break;
         }
 
-        auto [fp, lbl] = is_minisign
-                         ? parsePubKey(dest)
-                         : std::make_pair(ts, fs::path(src).stem().string());
+        auto [fp, lbl] = parsePubKey(dest);
 
         std::cout << "[PkgSigning] Imported key: " << lbl << " (" << fp << ")\n";
         broadcastChanged();
@@ -254,7 +269,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
                     if (!e.is_regular_file()) continue;
                     std::string stem = e.path().stem().string();
                     auto [efp, lbl] = parsePubKey(e.path());
-                    if (!fp.empty() && (stem == fp || efp.rfind(fp, 0) == 0)) {
+                    if (!fp.empty() && (stem == fp || efp == fp)) {
                         fs::remove(e.path());
                         removed = true;
                         break;
@@ -300,7 +315,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
 
             PkgKeyEntry& ke = lp.entries_[lp.count_++];
             std::strncpy(ke.fingerprint_, fp.c_str(),  sizeof(ke.fingerprint_) - 1);
-            std::strncpy(ke.name_,        lbl.c_str(), sizeof(ke.name_)        - 1);
+            shared::personal::put(ke.name_, lbl);
             std::strncpy(ke.type_,        type,        sizeof(ke.type_)        - 1);
         }
 
