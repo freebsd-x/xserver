@@ -152,6 +152,11 @@ void acceptClient(CompositorContext& c) {
     // stall the whole event loop — freezing input, XBus and presentation.
     // Non-blocking sends return EAGAIN instead and simply drop that message.
     int c_fd = accept4(m_fd, (struct sockaddr*)&c_addr, &c_len, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (c_fd >= 0 && !peer::isOurUserOrRoot(c_fd)) {
+        std::cerr << "[xserver] IPC connection from another user of this computer: refused\n";
+        ::close(c_fd);
+        return;
+    }
     if (c_fd >= 0) {
         std::cout << "[xserver] IPC Connection ACCEPTED (FD: " << c_fd << ")\n" << std::flush;
         auto c_sock = std::make_shared<IpcSocket>(UniqueFd(c_fd));

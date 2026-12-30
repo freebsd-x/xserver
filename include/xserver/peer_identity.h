@@ -1,5 +1,6 @@
 #pragma once
 
+#include <unistd.h>
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -31,6 +32,17 @@ inline pid_t pid(int fd) {
     if (::getsockopt(fd, 0 /* SOL_LOCAL */, LOCAL_PEERCRED, &xu, &len) != 0 || xu.cr_version != XUCRED_VERSION || xu.cr_pid <= 0)
         return 0;
     return xu.cr_pid;
+}
+
+// Whose desktop it is may use it: the user the compositor runs as, and root (xsessiond). Where the
+// socket lies in a folder of the user's own nobody else gets as far as asking; started by hand
+// (startx) it lies in /tmp, and another user of the computer could have passed as Settings.
+inline bool mayUseTheDesktop(uid_t peer, uid_t ours) { return peer == ours || peer == 0; }
+inline bool isOurUserOrRoot(int fd) {
+    struct xucred xu{};
+    socklen_t len = sizeof(xu);
+    if (::getsockopt(fd, 0 /* SOL_LOCAL */, LOCAL_PEERCRED, &xu, &len) != 0 || xu.cr_version != XUCRED_VERSION) return false;
+    return mayUseTheDesktop(xu.cr_uid, ::geteuid());
 }
 
 // Whether one of the peer's arguments (past its program's name) starts with `prefix`.
