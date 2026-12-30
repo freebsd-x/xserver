@@ -241,7 +241,7 @@ public:
                 const auto& out = outputs[oi];
                 std::vector<Window*> bucket;
                 for (auto& w : windows_) {
-                    if (!w.is_shell_ && !w.is_minimized_ && w.layer_ < 0 && w.output_idx_ == oi)
+                    if (!w.is_shell_ && !w.is_subsurface_ && !w.is_minimized_ && w.layer_ < 0 && w.output_idx_ == oi)
                         bucket.push_back(&w);
                 }
                 if (bucket.empty()) continue;
@@ -259,7 +259,7 @@ public:
                 const auto& out = outputs[oi];
                 std::vector<Window*> bucket;
                 for (auto& w : windows_) {
-                    if (!w.is_shell_ && !w.is_minimized_ && w.layer_ < 0 && w.output_idx_ == oi)
+                    if (!w.is_shell_ && !w.is_subsurface_ && !w.is_minimized_ && w.layer_ < 0 && w.output_idx_ == oi)
                         bucket.push_back(&w);
                 }
                 if (bucket.empty()) continue;
@@ -523,16 +523,9 @@ public:
             w.size_ = {side(w.size_.width_, w.target_size_.width_, w.frame_w_), side(w.size_.height_, w.target_size_.height_, w.frame_h_)};
         };
 
-        // Build lookup of current animated positions for subsurface parent resolution.
-        std::unordered_map<uint32_t, xkit::Offset> parent_pos;
-        for (const auto& w : ws.windows_) {
-            if (!w.is_subsurface_)
-                parent_pos[w.surface_id_] = whole(w);
-        }
-
         // A window's scale, as it's drawn: about its middle (opening, closing), its top
         // left, or a point (minimizing into its taskbar button). Its menus go with it.
-        struct Shrink { xkit::Offset about; float scale, opacity; };
+        struct Shrink { xkit::Offset about; float scale; };
         std::unordered_map<uint32_t, Shrink> shrunk;
         const auto shrink = [&shrunk, x_off](Window& a, const Window& w) {
             if (std::abs(w.scale_ - 1.0f) < 0.0005f || w.is_shell_) return;
@@ -541,19 +534,21 @@ public:
             const xkit::Offset about = w.scale_about_ == Window::About::Point ? xkit::Offset{w.scale_point_.x_ - x_off, w.scale_point_.y_}
                                      : w.scale_about_ == Window::About::TopLeft ? a.position_
                                      : xkit::Offset{a.position_.x_ + cw * 0.5f, a.position_.y_ + ch * 0.5f};
-            shrunk[w.surface_id_] = {about, w.scale_, w.opacity_};
+            shrunk[w.surface_id_] = {about, w.scale_};
             scaleAbout(a, about, w.scale_);
         };
 
         std::vector<Window> result;
         result.reserve(ws.windows_.size() + fading_.size());
-        for (const auto& w : ws.windows_) {
+        for (const Window* one : stacked()) {
+            const Window& w = *one;
             if (w.is_subsurface_) {
-                auto pit = parent_pos.find(w.parent_id_);
-                if (pit == parent_pos.end()) continue; // parent not visible
+                const auto part = partOf(w);
+                if (!part) continue; // its window isn't here
+                const xkit::Offset at = whole(*part->window);
                 Window adjusted = w;
-                adjusted.position_.x_ = pit->second.x_ + w.sub_x_;
-                adjusted.position_.y_ = pit->second.y_ + w.sub_y_;
+                adjusted.position_ = {at.x_ + part->by.x_, at.y_ + part->by.y_};
+                adjusted.opacity_ *= part->window->opacity_;     // (gone with it to another workspace)
                 exact(adjusted);
                 result.push_back(std::move(adjusted));
                 continue;
@@ -570,38 +565,24 @@ public:
         }
         for (auto& sub : result) {
             if (!sub.is_subsurface_) continue;
-            if (auto it = shrunk.find(sub.parent_id_); it != shrunk.end()) {
+            const auto part = partOf(sub);
+            if (!part) continue;
+            if (auto it = shrunk.find(part->window->surface_id_); it != shrunk.end())
                 scaleAbout(sub, it->second.about, it->second.scale);
-                sub.opacity_ *= it->second.opacity;
-            }
         }
-        // Closed, still fading (their pictures are kept till then: VulkanCompositor::hold).
+        // Closed, still fading (their pictures are kept till then: VulkanCompositor::hold):
+        // above the windows, under all that's above those.
+        std::vector<Window> closed;
         for (const auto& w : fading_) {
             if (w.output_idx_ != output_idx) continue;
             Window adjusted = w;
             adjusted.position_.x_ -= x_off;
             adjusted.target_position_.x_ -= x_off;
             shrink(adjusted, w);
-            result.push_back(std::move(adjusted));
+            closed.push_back(std::move(adjusted));
         }
-        // Sort by z-order: background(0) → bottom(1) → normal(-1) → top(2) → shell → overlay(3)
-        const uint32_t cover = cover_;
-        std::stable_sort(result.begin(), result.end(), [cover](const Window& a, const Window& b) {
-            auto z = [cover](const Window& w) -> int {
-                if (w.is_fullscreen_ && w.surface_id_ == cover) return 45;   // over the shell
-                if (w.layer_ == 0) return 0;
-                if (w.layer_ == 1) return 10;
-                if (w.layer_ == 2) return 30;
-                // 998 = kLockSurfaceId: the lock screen sits above everything
-                // (desktop shell, apps, overlays) while locked.
-                // 997 = kDesktopSurfaceId: the desktop's icons, under every window (#39).
-                if (w.is_shell_)   return (w.surface_id_ == 998) ? 60 : w.surface_id_ == 997 ? 5 : 40;
-                if (w.layer_ == 3) return 50;
-                if (w.toplevel_parent_id_ != 0) return 21; // children above normal windows
-                return 20; // normal app window
-            };
-            return z(a) < z(b);
-        });
+        const auto over = std::find_if(result.begin(), result.end(), [this](const Window& w) { return level(w) > kWindowLevel; });
+        result.insert(over, std::make_move_iterator(closed.begin()), std::make_move_iterator(closed.end()));
         if (output_idx == 0 && !lifts_.empty()) addLifts(result);
         if (output_idx == 0 && !pictures_.empty()) addPictures(result);
         return result;
@@ -621,9 +602,78 @@ public:
     // shell / an unknown id (both are anchored at the origin).
     [[nodiscard]] xkit::Offset windowOrigin(uint32_t surface_id) const noexcept {
         const auto& ws = workspaces_[active_workspace_];
-        for (const auto& w : ws.windows_)
-            if (w.surface_id_ == surface_id) return w.position_;
+        for (const auto& w : ws.windows_) {
+            if (w.surface_id_ != surface_id) continue;
+            const auto part = partOf(w);
+            if (!part) break;
+            return {part->window->position_.x_ + part->by.x_, part->window->position_.y_ + part->by.y_};
+        }
         return {0.0f, 0.0f};
+    }
+
+    // ── What hangs on a window ──
+
+    // The window a part of one is in (a menu's, a submenu's: its parent may be a menu), and
+    // how far from that window's corner it is. A window is its own. None: it's gone.
+    struct PartOf { const Window* window; xkit::Offset by; };
+    [[nodiscard]] std::optional<PartOf> partOf(const Window& part) const noexcept {
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        const Window* w = &part;
+        xkit::Offset by{0.0f, 0.0f};
+        for (int deep = 0; w->is_subsurface_; ++deep) {
+            by = {by.x_ + w->sub_x_, by.y_ + w->sub_y_};
+            const auto up = std::ranges::find(wins, w->parent_id_, &Window::surface_id_);
+            if (up == wins.end() || deep == kDeepest) return std::nullopt;
+            w = &*up;
+        }
+        return PartOf{w, by};
+    }
+
+    // Everything here, the lowest first: how it's drawn, and so what a click is on. A
+    // window's menus are right above it, then its dialogs, each with its own; together they
+    // are as high as the one of these windows used last. (Drawn above every window but
+    // clicked as if below, a dialog under another window took none of its clicks.)
+    [[nodiscard]] std::vector<const Window*> stacked() const {
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        std::unordered_map<uint32_t, size_t> where;
+        for (size_t i = 0; i < wins.size(); ++i) where.emplace(wins[i].surface_id_, i);
+        const auto parent = [&](size_t i) -> std::optional<size_t> {
+            const uint32_t up = wins[i].is_subsurface_ ? wins[i].parent_id_ : wins[i].toplevel_parent_id_;
+            const auto it = up ? where.find(up) : where.end();
+            return it == where.end() || it->second == i ? std::nullopt : std::optional{it->second};
+        };
+        std::vector<std::vector<size_t>> menus(wins.size()), dialogs(wins.size());
+        std::vector<size_t> last(wins.size()), firsts;
+        for (size_t i = 0; i < wins.size(); ++i) last[i] = i;
+        for (size_t i = 0; i < wins.size(); ++i) {
+            size_t top = i;
+            for (int deep = 0; deep < kDeepest; ++deep) { if (const auto up = parent(top)) top = *up; else break; }
+            if (!wins[i].is_subsurface_) last[top] = std::max(last[top], i);
+            if (const auto up = parent(i)) (wins[i].is_subsurface_ ? menus : dialogs)[*up].push_back(i);
+            else firsts.push_back(i);
+        }
+        std::ranges::stable_sort(firsts, {}, [&](size_t i) { return last[i]; });
+
+        std::vector<const Window*> out;
+        std::vector<bool> in(wins.size(), false);
+        out.reserve(wins.size());
+        std::vector<size_t> todo;
+        const auto add = [&](size_t first) {
+            todo.push_back(first);
+            while (!todo.empty()) {
+                const size_t i = todo.back();
+                todo.pop_back();
+                if (in[i]) continue;
+                in[i] = true;
+                out.push_back(&wins[i]);
+                for (const auto* of : {&dialogs[i], &menus[i]})     // (the last put there is the next taken)
+                    todo.insert(todo.end(), of->rbegin(), of->rend());
+            }
+        };
+        for (const size_t i : firsts) add(i);
+        for (size_t i = 0; i < wins.size(); ++i) if (!in[i]) add(i);  // (each other's parents)
+        std::ranges::stable_sort(out, {}, [this](const Window* w) { return level(*w); });
+        return out;
     }
 
     [[nodiscard]] bool isResizing() const noexcept {
@@ -801,13 +851,12 @@ public:
     [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>>
     resizeHitTest(xkit::Offset mouse_pos) const noexcept {
         constexpr float kRH = 6.0f;   // resize handle hit zone (kResizeHandle)
-        const auto& ws = workspaces_[active_workspace_];
-        bool has_modal = std::any_of(ws.windows_.begin(), ws.windows_.end(),
-            [](const Window& w) { return w.is_modal_; });
-        for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
-            const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.is_subsurface_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;
-            if (has_modal && !w.is_modal_) continue;
+        for (const auto& [one, at, held] : pointable()) {
+            const Window& w = *one;
+            if (w.is_subsurface_) {              // (a menu over an edge covers it)
+                if (within(w, at, mouse_pos)) return std::nullopt;
+                continue;
+            }
 
             float wx = w.position_.x_;
             float wy = w.position_.y_;
@@ -819,7 +868,7 @@ public:
             bool in_y = (mouse_pos.y_ >= wy - w.barAbove() &&
                          mouse_pos.y_ <= wy + wh + kRH);
             if (!in_x || !in_y) continue;
-            if (w.is_fullscreen_) return std::nullopt;   // (it has no edges)
+            if (w.is_fullscreen_ || held) return std::nullopt;   // (it has no edges; its dialog is to be answered first)
 
             bool on_left   = (mouse_pos.x_ >= wx - kRH &&
                               mouse_pos.x_ <  wx + kRH * 0.5f);
@@ -1530,19 +1579,18 @@ public:
 
     // Returns the surface_id if the point is in a window's title bar (drag zone).
     [[nodiscard]] std::optional<uint32_t> hitTest(xkit::Offset mouse_pos) const noexcept {
-        const auto& ws = workspaces_[active_workspace_];
-        bool has_modal = std::any_of(ws.windows_.begin(), ws.windows_.end(),
-            [](const Window& w) { return w.is_modal_; });
-        for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
-            const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
-            if (has_modal && !w.is_modal_) continue;
-            if (w.is_fullscreen_) return std::nullopt;   // (no title bar, and over all below it)
+        for (const auto& [one, at, held] : pointable()) {
+            const Window& w = *one;
+            if (w.is_subsurface_ || w.is_fullscreen_) {  // (no title bar, and over all below it)
+                if (within(w, at, mouse_pos)) return std::nullopt;
+                continue;
+            }
             if (w.own_frame_) continue;                  // (its client moves it: WindowAsk::Move)
             if (mouse_pos.x_ >= w.position_.x_ &&
                 mouse_pos.x_ <= w.position_.x_ + w.content().width_ &&
                 mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
                 mouse_pos.y_ <= w.position_.y_ - w.barAbove() + w.barHeight()) {
+                if (held) return std::nullopt;
                 // (A control of its own in the bar: its content, there.)
                 const float x = mouse_pos.x_ - w.position_.x_;
                 if (x < w.size_.width_ - kButtonsWidth)
@@ -1554,22 +1602,11 @@ public:
         return std::nullopt;
     }
 
-    // Returns the surface_id if the point lands anywhere in the window (title bar + body).
+    // Returns the surface_id if the point lands anywhere in the window (title bar + body),
+    // or in one of its menus. A window with a dialog to be answered first: that dialog.
     [[nodiscard]] std::optional<uint32_t> bodyHitTest(xkit::Offset mouse_pos) const noexcept {
-        const auto& ws = workspaces_[active_workspace_];
-        bool has_modal = std::any_of(ws.windows_.begin(), ws.windows_.end(),
-            [](const Window& w) { return w.is_modal_; });
-        for (auto it = ws.windows_.rbegin(); it != ws.windows_.rend(); ++it) {
-            const auto& w = *it;
-            if (w.is_shell_ || w.is_minimized_ || w.layer_ >= 0 || w.target_opacity_ <= 0.0f) continue;   // (not one that isn't shown yet: holdBack)
-            if (has_modal && !w.is_modal_) continue;
-            if (mouse_pos.x_ >= w.position_.x_ &&
-                mouse_pos.x_ <= w.position_.x_ + w.content().width_ &&
-                mouse_pos.y_ >= w.position_.y_ - w.barAbove() &&
-                mouse_pos.y_ <= w.position_.y_ + w.content().height_) {
-                return w.surface_id_;
-            }
-        }
+        for (const auto& [w, at, held] : pointable())
+            if (within(*w, at, mouse_pos)) return held ? held : w->surface_id_;
         return std::nullopt;
     }
 
@@ -1578,6 +1615,12 @@ public:
         auto& wins = workspaces_[active_workspace_].windows_;
         auto it = std::find_if(wins.begin(), wins.end(),
             [surface_id](const Window& w) { return w.surface_id_ == surface_id; });
+        if (it != wins.end() && it->is_subsurface_) {                    // (its window, then)
+            const auto part = partOf(*it);
+            if (!part) return;
+            surface_id = part->window->surface_id_;
+            it = std::ranges::find(wins, surface_id, &Window::surface_id_);
+        }
         if (it != wins.end() && onDesks(*it)) goToDesk(it->desk_);       // (it's where it is)
         if (it != wins.end() && !it->is_shell_ && it->layer_ < 0) {
             Window win = std::move(*it);
@@ -2129,6 +2172,66 @@ public:
 
 private:
     uint32_t next_gen_ = 0;
+
+    static constexpr int kDeepest = 32;            // (menus of menus, dialogs of dialogs)
+    static constexpr int kWindowLevel = 20;
+    // How high it's drawn, whatever's been used last: background(0) → bottom(1) → normal(-1)
+    // → top(2) → shell → overlay(3). A window's parts are as high as it is.
+    [[nodiscard]] int level(const Window& one) const noexcept {
+        const auto part = partOf(one);
+        const Window& w = part ? *part->window : one;
+        if (cover_) {                              // over the shell, with its dialogs
+            const auto& wins = workspaces_[active_workspace_].windows_;
+            const Window* up = &w;
+            for (int deep = 0; up && deep < kDeepest; ++deep) {
+                if (up->is_fullscreen_ && up->surface_id_ == cover_) return 45;
+                const auto it = up->toplevel_parent_id_ ? std::ranges::find(wins, up->toplevel_parent_id_, &Window::surface_id_) : wins.end();
+                up = it == wins.end() ? nullptr : &*it;
+            }
+        }
+        if (w.layer_ == 0) return 0;
+        if (w.layer_ == 1) return 10;
+        if (w.layer_ == 2) return 30;
+        // 998 = kLockSurfaceId: the lock screen sits above everything (desktop shell, apps,
+        // overlays) while locked. 997: the desktop's icons, under every window (#39).
+        if (w.is_shell_)   return w.surface_id_ == 998 ? 60 : w.surface_id_ == kDesktopId ? 5 : 40;
+        if (w.layer_ == 3) return 50;
+        return kWindowLevel;
+    }
+
+    // What can be pointed at, the topmost first: app windows and what hangs on windows.
+    // `at`: its corner. `held`: the dialog of its own that's to be answered first (0: none).
+    struct Pointed { const Window* w; xkit::Offset at; uint32_t held; };
+    [[nodiscard]] std::vector<Pointed> pointable() const {
+        const auto shown = [](const Window& w) { return !w.is_minimized_ && w.target_opacity_ > 0.0f; };   // (not one that isn't shown yet: holdBack)
+        const auto& wins = workspaces_[active_workspace_].windows_;
+        std::vector<std::pair<uint32_t, uint32_t>> held;       // a window, its dialog
+        for (const auto& m : wins) {
+            if (!m.is_modal_ || !shown(m)) continue;
+            uint32_t up = m.toplevel_parent_id_;
+            for (int deep = 0; up && up != m.surface_id_ && deep < kDeepest; ++deep) {
+                held.emplace_back(up, m.surface_id_);
+                const auto it = std::ranges::find(wins, up, &Window::surface_id_);
+                up = it == wins.end() ? 0u : it->toplevel_parent_id_;
+            }
+        }
+        auto all = stacked();
+        std::vector<Pointed> out;
+        out.reserve(all.size());
+        for (auto it = all.rbegin(); it != all.rend(); ++it) {
+            const Window& w = **it;
+            const auto part = partOf(w);
+            if (!part || w.is_shell_ || w.layer_ >= 0 || !shown(w) || !shown(*part->window)) continue;
+            const auto by = std::ranges::find(held, part->window->surface_id_, &std::pair<uint32_t, uint32_t>::first);
+            out.push_back({&w, {part->window->position_.x_ + part->by.x_, part->window->position_.y_ + part->by.y_},
+                           by == held.end() ? 0u : by->second});
+        }
+        return out;
+    }
+    [[nodiscard]] static bool within(const Window& w, xkit::Offset at, xkit::Offset p) noexcept {
+        return p.x_ >= at.x_ && p.x_ <= at.x_ + w.content().width_ &&
+               p.y_ >= at.y_ - w.barAbove() && p.y_ <= at.y_ + w.content().height_;
+    }
 
     // As things of the shell's, right above it: the windows' own frames, drawn small.
     void addPictures(std::vector<Window>& drawn) const {

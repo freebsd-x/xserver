@@ -268,7 +268,7 @@ static void followFullscreen(DrmDevice* drm) {
     const bool shell_shows = shellPopupOpen();
     // (Only an app's window covers: not the shell's surfaces, nor the desktop's icons.)
     const bool app = focused_surface != 999u && focused_surface != 998u && focused_surface != shared::kDesktopSurfaceId;
-    if (window_stack.setCover(shell_shows || LockService::isLocked() || !app ? 0u : focused_surface)) g_scene_dirty = true;
+    if (window_stack.setCover(shell_shows || LockService::isLocked() || !app ? 0u : windowHolding(focused_surface))) g_scene_dirty = true;
 
     static std::set<uint32_t> told;
     std::set<uint32_t> now;
@@ -332,7 +332,7 @@ void renderTick(CompositorContext& c) {
         static uint32_t    spoken_surface = 0;
         static std::string spoken_title;
         if (focused_surface != 999u && focused_surface != 998u) {
-            std::string title = window_stack.windowTitle(focused_surface);
+            std::string title = window_stack.windowTitle(windowHolding(focused_surface));
             if (!title.empty() && (focused_surface != spoken_surface || title != spoken_title)) {
                 spoken_surface = focused_surface;
                 spoken_title = title;
@@ -477,7 +477,7 @@ void renderTick(CompositorContext& c) {
     idle_skip = 0;
     g_scene_dirty = false;
 
-    comp->setFocusedSurface(focused_surface);
+    comp->setFocusedSurface(windowHolding(focused_surface));
     (void)updateHoveredButton(c);
     comp->setLocked(LockService::isLocked());
     g_composing_secure = LockService::isLocked() || dark;

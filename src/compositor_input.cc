@@ -189,7 +189,7 @@ static void sayPointerHeld(uint32_t surface, bool on) {
 
 // The window a surface is in: a Wayland program draws some in parts, and a part is what's
 // pointed at.
-static uint32_t windowOf(uint32_t surface) noexcept {
+uint32_t windowHolding(uint32_t surface) noexcept {
     for (int deep = 0; deep < 8; ++deep) {
         const auto& all = window_stack.getWindows();
         const auto w = std::ranges::find(all, surface, &Window::surface_id_);
@@ -201,7 +201,7 @@ static uint32_t windowOf(uint32_t surface) noexcept {
 
 // Only the window in use can, with nothing of the desktop's over it.
 static bool mayHoldPointer(uint32_t surface) {
-    return windowOf(focused_surface) == windowOf(surface) && surface != 999u && surface != 998u && surface != shared::kDesktopSurfaceId &&
+    return windowHolding(focused_surface) == windowHolding(surface) && surface != 999u && surface != 998u && surface != shared::kDesktopSurfaceId &&
            g_surface_clients.contains(surface) && !LockService::isLocked() && !LoginService::isGreeterActive() && !shellPopupOpen();
 }
 
@@ -213,7 +213,7 @@ void holdPointer(uint32_t surface, bool on) noexcept {
         return;
     }
     // (Not in the middle of a drag, nor while the pointer's somewhere else.)
-    if (!mayHoldPointer(surface) || GetDnDState().active || window_stack.isDragging() || windowOf(pointerTarget({cursor_x, cursor_y}).value_or(999u)) != windowOf(surface)) {
+    if (!mayHoldPointer(surface) || GetDnDState().active || window_stack.isDragging() || windowHolding(pointerTarget({cursor_x, cursor_y}).value_or(999u)) != windowHolding(surface)) {
         sayPointerHeld(surface, false);
         return;
     }
@@ -252,7 +252,7 @@ void processPointerMotion(CompositorContext& c) noexcept {
             if (new_target == UINT32_MAX && g_surface_clients.contains(shared::kDesktopSurfaceId) &&
                 !(shellregion::contains(dpos.x_, dpos.y_)))
                 new_target = shared::kDesktopSurfaceId;
-            if (new_target == dnd.source_surface && !dnd.from_files)
+            if (windowHolding(new_target) == dnd.source_surface && !dnd.from_files)
                 new_target = UINT32_MAX;  // ignore drops back on the source (Files has places in its window)
             if (new_target != dnd.current_target || (new_target != UINT32_MAX && isBridges(new_target))) {
                 const bool moved = new_target == dnd.current_target;
@@ -264,11 +264,8 @@ void processPointerMotion(CompositorContext& c) noexcept {
                 }
                 if (new_target != UINT32_MAX &&
                     g_surface_clients.contains(new_target)) {
-                    const auto& wins = window_stack.getWindows();
-                    auto wit = std::find_if(wins.begin(), wins.end(),
-                        [new_target](const Window& w){ return w.surface_id_ == new_target; });
-                    float rx = cursor_x - (wit != wins.end() ? wit->position_.x_ : 0);
-                    float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
+                    const auto at = window_stack.windowOrigin(new_target);
+                    const float rx = cursor_x - at.x_, ry = cursor_y - at.y_;
                     DnDSendToClient(g_surface_clients[new_target],
                         shared::DnDOpcode::DragEnter, rx, ry, dnd.mime_type);
                     if (!moved) tellPointerOver(new_target, new_target);
@@ -520,7 +517,7 @@ static bool justOpenedSomething() noexcept {
 // the pointer is ours, till the button's let go (and the program is told it left). Only
 // while the button is down: nothing would end it.
 static bool takePointerFor(uint32_t id) noexcept {
-    if (!g_pointer_button_down || focused_surface != id || window_stack.isDragging() || window_stack.isResizing() ||
+    if (!g_pointer_button_down || windowHolding(focused_surface) != id || window_stack.isDragging() || window_stack.isResizing() ||
         window_stack.isFullscreen(id)) return false;
     tellPointerOver(g_pointer_over, 0);
     g_pointer_over = 0;
@@ -886,8 +883,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     auto wit = std::find_if(wins.begin(), wins.end(),
                         [&dnd](const Window& w){
                             return w.surface_id_ == dnd.current_target; });
-                    float rx = cursor_x - (wit != wins.end() ? wit->position_.x_ : 0);
-                    float ry = cursor_y - (wit != wins.end() ? wit->position_.y_ : 0);
+                    const auto at = window_stack.windowOrigin(dnd.current_target);
+                    const float rx = cursor_x - at.x_, ry = cursor_y - at.y_;
                     const UniqueFd file = DnDOpenDropped(dnd);
                     DnDSendToClient(g_surface_clients[dnd.current_target],
                         shared::DnDOpcode::Drop,
@@ -986,13 +983,13 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
             using D = fbx::xserver::layout::Dir;
             D d = msg.value_b_ == 0 ? D::Left : msg.value_b_ == 1 ? D::Right
                 : msg.value_b_ == 2 ? D::Up   : D::Down;
-            uint32_t nf = window_stack.focusDirection(focused_surface, d);
+            uint32_t nf = window_stack.focusDirection(windowHolding(focused_surface), d);
             if (nf != focused_surface) focused_surface = nf;
         } else if (msg.value_a_ == -5) {
             // Super+M: promote the focused window to master.
-            window_stack.swapWithMaster(focused_surface);
+            window_stack.swapWithMaster(windowHolding(focused_surface));
         } else if (msg.value_a_ == -6) {
-            goToWorkspace(static_cast<uint32_t>(msg.value_b_), focused_surface);    // Super+Shift+1..9
+            goToWorkspace(static_cast<uint32_t>(msg.value_b_), windowHolding(focused_surface));    // Super+Shift+1..9
         } else if (msg.value_a_ >= 0) {
             goToWorkspace(static_cast<uint32_t>(msg.value_a_), 0);   // Super+1..9
         }
@@ -1002,15 +999,16 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // it goes to that side's upper corner. (It did both, with two.) ---
     if (msg.type_ == InputEventType::MoveWindowToOutput
             && focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
+        const uint32_t moving = windowHolding(focused_surface);
         const auto& layout = window_stack.outputLayout();
-        if (layout.size() < 2) window_stack.snapWindowQuarter(focused_surface, msg.value_b_, -1);
-        uint32_t cur_oi = window_stack.getWindowOutput(focused_surface);
+        if (layout.size() < 2) window_stack.snapWindowQuarter(moving, msg.value_b_, -1);
+        uint32_t cur_oi = window_stack.getWindowOutput(moving);
         const uint32_t new_oi = window_stack.outputBeside(cur_oi, msg.value_b_ < 0 ? -1 : 1);
 
         if (new_oi != cur_oi) {
-            window_stack.moveWindowToOutput(focused_surface, new_oi);
+            window_stack.moveWindowToOutput(moving, new_oi);
             // Notify the moved app about its new display environment
-            if (g_surface_clients.contains(focused_surface)) {
+            if (g_surface_clients.contains(moving)) {
                 shared::XBusMessage disp_msg{};
                 std::strncpy(disp_msg.service_name_, "com.freebsdx.Display",
                              sizeof(disp_msg.service_name_) - 1);
@@ -1022,11 +1020,11 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                 wi.output_height_ = static_cast<uint32_t>(layout[new_oi].height_);
                 wi.x_offset_      = layout[new_oi].x_offset_;
                 std::memcpy(disp_msg.payload_, &wi, sizeof(wi));
-                (void)g_surface_clients[focused_surface]->sendSurely(
+                (void)g_surface_clients[moving]->sendSurely(
                     {reinterpret_cast<const uint8_t*>(&disp_msg),
                      sizeof(disp_msg)});
             }
-            std::cout << "[wm] Window " << focused_surface
+            std::cout << "[wm] Window " << moving
                       << " moved to output " << new_oi
                       << " via Super+Shift+"
                       << (msg.value_b_ < 0 ? "Left" : "Right") << "\n";
@@ -1113,14 +1111,14 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // --- Snap: maximize / half / quarter / restore ---
     if (msg.type_ == InputEventType::SnapWindow && focused_surface != 999u && focused_surface != shared::kDesktopSurfaceId) {
         switch (msg.value_a_) {
-        case 0: window_stack.maximizeWindow(focused_surface);          break;
-        case 1: window_stack.snapWindow(focused_surface, -1);          break; // left half
-        case 2: window_stack.restoreWindow(focused_surface);           break;
-        case 3: window_stack.snapWindow(focused_surface, +1);          break; // right half
-        case 4: window_stack.snapWindowQuarter(focused_surface,-1,-1); break; // top-left
-        case 5: window_stack.snapWindowQuarter(focused_surface,+1,-1); break; // top-right
-        case 6: window_stack.snapWindowQuarter(focused_surface,-1,+1); break; // bottom-left
-        case 7: window_stack.snapWindowQuarter(focused_surface,+1,+1); break; // bottom-right
+        case 0: window_stack.maximizeWindow(windowHolding(focused_surface));          break;
+        case 1: window_stack.snapWindow(windowHolding(focused_surface), -1);          break; // left half
+        case 2: window_stack.restoreWindow(windowHolding(focused_surface));           break;
+        case 3: window_stack.snapWindow(windowHolding(focused_surface), +1);          break; // right half
+        case 4: window_stack.snapWindowQuarter(windowHolding(focused_surface),-1,-1); break; // top-left
+        case 5: window_stack.snapWindowQuarter(windowHolding(focused_surface),+1,-1); break; // top-right
+        case 6: window_stack.snapWindowQuarter(windowHolding(focused_surface),-1,+1); break; // bottom-left
+        case 7: window_stack.snapWindowQuarter(windowHolding(focused_surface),+1,+1); break; // bottom-right
         default: break;
         }
     }
@@ -1205,7 +1203,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
     // fallback for the small title-bar close button). Never closes
     // the shell (999). Mirrors the title-bar close path. ---
     if (shortcut.id == shortcuts::kClose) {
-        closeWindow(focused_surface);
+        closeWindow(windowHolding(focused_surface));
         RebuildAndBroadcastWindowList(&window_stack);
     }
 

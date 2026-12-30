@@ -1068,18 +1068,128 @@ TEST_F(WindowStackTest, SubsurfacePositionUpdated) {
 TEST_F(WindowStackTest, ModalBlocksHitTestOnOtherWindows) {
     stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
     stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setToplevelParent(2, 1);
     stack_.setModal(2, true);
 
-    // With modal present, non-modal window 1 should not be hit-testable
+    // With its dialog to be answered first, window 1 isn't what's clicked
     const auto& wins = stack_.getWindows();   // (where it is; drawn smaller while it opens)
     float wx = wins[0].position_.x_;
     float wy = wins[0].position_.y_;
 
     auto hit = stack_.bodyHitTest({wx + 100.0f, wy + 100.0f});
-    // Either no hit or only the modal window (id=2)
-    if (hit.has_value()) {
-        EXPECT_EQ(*hit, 2u);
+    EXPECT_EQ(2u, hit.value_or(0));
+    EXPECT_FALSE(stack_.hitTest({wx + 100.0f, wy - 5.0f}));
+}
+
+// Another program's windows are none of its business, nor its own while it's put away.
+TEST_F(WindowStackTest, AModalDialogHoldsOnlyItsOwnWindow) {
+    stack_.setReduceMotion(true);
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setToplevelParent(2, 1);
+    stack_.setModal(2, true);
+    stack_.addWindow(3, VK_NULL_HANDLE, 800.0f, 600.0f);
+    const auto at = stack_.windowOrigin(3);
+    EXPECT_EQ(3u, stack_.bodyHitTest({at.x_ + 100, at.y_ + 100}).value_or(0));
+    EXPECT_EQ(3u, stack_.hitTest({at.x_ + 100, at.y_ - 5}).value_or(0));
+    stack_.minimizeWindow(1);
+    EXPECT_EQ(3u, stack_.bodyHitTest({at.x_ + 100, at.y_ + 100}).value_or(0));
+}
+
+// ── Menus and dialogs: what's clicked is what's drawn there ───────────────────
+
+namespace {
+std::vector<uint32_t> drawnOf(const WindowStack& ws) {
+    std::vector<uint32_t> ids;
+    for (const auto& w : ws.getWindowsForOutput(0)) ids.push_back(w.surface_id_);
+    return ids;
+}
+void frame(WindowStack& ws, uint32_t id, uint32_t w, uint32_t h) {
+    ws.updateSurface(id, VK_NULL_HANDLE, w, h);
+    for (auto& one : ws.getWindowsMutable()) if (one.surface_id_ == id) one.size_ = one.target_size_;
+}
+}  // namespace
+
+TEST_F(WindowStackTest, AMenuIsClickedWhereItsDrawn) {
+    stack_.setReduceMotion(true);
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addSubsurface(2, 1, 700.0f, 100.0f);            // it reaches out of its window
+    frame(stack_, 2, 200, 300);
+    stack_.addSubsurface(3, 2, 190.0f, 50.0f);             // its submenu
+    frame(stack_, 3, 100, 100);
+    const auto o = stack_.windowOrigin(1);
+    EXPECT_FLOAT_EQ(o.x_ + 700, stack_.windowOrigin(2).x_);
+    EXPECT_FLOAT_EQ(o.x_ + 890, stack_.windowOrigin(3).x_);
+    EXPECT_FLOAT_EQ(o.y_ + 150, stack_.windowOrigin(3).y_);
+    EXPECT_EQ(2u, stack_.bodyHitTest({o.x_ + 850, o.y_ + 200}).value_or(0));
+    EXPECT_EQ(3u, stack_.bodyHitTest({o.x_ + 950, o.y_ + 200}).value_or(0));
+    EXPECT_EQ(1u, stack_.bodyHitTest({o.x_ + 100, o.y_ + 100}).value_or(0));
+    EXPECT_FALSE(stack_.bodyHitTest({705, 105}).value_or(0) == 2u);
+    EXPECT_FALSE(stack_.resizeHitTest({o.x_ + 800, o.y_ + 200}));   // over its edge: the menu's
+    EXPECT_TRUE(stack_.resizeHitTest({o.x_ + 800, o.y_ + 50}));
+
+    const auto drawn = stack_.getWindowsForOutput(0);
+    ASSERT_EQ(3u, drawn.size());                            // the submenu too
+    for (const auto& w : drawn) {
+        const auto at = stack_.windowOrigin(w.surface_id_);
+        EXPECT_NEAR(at.x_, w.position_.x_, 1.0f) << w.surface_id_;
+        EXPECT_NEAR(at.y_, w.position_.y_, 1.0f) << w.surface_id_;
     }
+}
+
+TEST_F(WindowStackTest, AWindowsPartsStayWithIt) {
+    stack_.setReduceMotion(true);
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addSubsurface(2, 1, 10.0f, 10.0f);
+    stack_.addWindow(3, VK_NULL_HANDLE, 800.0f, 600.0f);
+    EXPECT_EQ((std::vector<uint32_t>{1, 2, 3}), drawnOf(stack_));
+    stack_.raiseToFocus(1);                                 // (it went over its own part)
+    EXPECT_EQ((std::vector<uint32_t>{3, 1, 2}), drawnOf(stack_));
+    stack_.raiseToFocus(3);
+    stack_.raiseToFocus(2);                                 // clicked on the part
+    EXPECT_EQ((std::vector<uint32_t>{3, 1, 2}), drawnOf(stack_));
+    stack_.minimizeWindow(1);
+    const auto o = stack_.windowOrigin(2);
+    frame(stack_, 2, 100, 100);
+    EXPECT_NE(2u, stack_.bodyHitTest({o.x_ + 5, o.y_ + 5}).value_or(0));
+}
+
+TEST_F(WindowStackTest, ADialogIsRightOverItsWindow) {
+    stack_.setReduceMotion(true);
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.addWindow(2, VK_NULL_HANDLE, 400.0f, 300.0f);
+    stack_.setToplevelParent(2, 1);
+    stack_.addSubsurface(5, 2, 10.0f, 10.0f);               // the dialog's menu
+    frame(stack_, 5, 50, 50);
+    const auto o = stack_.windowOrigin(2);
+    EXPECT_EQ(5u, stack_.bodyHitTest({o.x_ + 20, o.y_ + 20}).value_or(0));
+    stack_.addWindow(3, VK_NULL_HANDLE, 800.0f, 600.0f);
+    EXPECT_EQ((std::vector<uint32_t>{1, 2, 5, 3}), drawnOf(stack_));
+    EXPECT_EQ(3u, stack_.bodyHitTest({o.x_ + 100, o.y_ + 100}).value_or(0));
+    stack_.raiseToFocus(1);
+    EXPECT_EQ((std::vector<uint32_t>{3, 1, 2, 5}), drawnOf(stack_));
+    EXPECT_EQ(2u, stack_.bodyHitTest({o.x_ + 100, o.y_ + 100}).value_or(0));
+}
+
+// (Each other's dialogs, or its own: said wrongly, they're still there.)
+TEST_F(WindowStackTest, ParentsInARingAreStillDrawn) {
+    for (uint32_t id : {1u, 2u, 3u}) stack_.addWindow(id, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.setToplevelParent(1, 2);
+    stack_.setToplevelParent(2, 1);
+    stack_.setToplevelParent(3, 3);
+    EXPECT_EQ(3u, drawnOf(stack_).size());
+    EXPECT_TRUE(stack_.bodyHitTest({960, 540}));
+}
+
+// Full screen, over the shell: what hangs on it as well.
+TEST_F(WindowStackTest, AFullScreenWindowsMenuIsOverIt) {
+    stack_.addShellWindow(999, VK_NULL_HANDLE, 1920, 1080);
+    stack_.addWindow(1, VK_NULL_HANDLE, 800.0f, 600.0f);
+    stack_.setResizes(1);
+    ASSERT_TRUE(stack_.setFullscreen(1, true));
+    stack_.addSubsurface(2, 1, 10.0f, 10.0f);
+    stack_.setCover(1);
+    EXPECT_EQ((std::vector<uint32_t>{999, 1, 2}), drawnOf(stack_));
 }
 
 } // namespace fbx::xserver::testing

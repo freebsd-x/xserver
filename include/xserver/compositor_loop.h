@@ -59,6 +59,9 @@ void processPointerMotion(CompositorContext& c) noexcept;
 void holdPointer(uint32_t surface, bool on) noexcept;
 uint32_t pointerHeldBy() noexcept;
 
+// The window a surface is in: its own, or for a menu or another part of one, that one.
+uint32_t windowHolding(uint32_t surface) noexcept;
+
 // Lights the title button under the pointer: after it moves, and before each frame, as
 // windows come and go under a pointer that's still. Returns that button.
 TitleButton updateHoveredButton(CompositorContext& c, bool resizing = false) noexcept;

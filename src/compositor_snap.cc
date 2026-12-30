@@ -158,8 +158,8 @@ void snapPressedElsewhere() {
 }
 
 void snapLayoutsByKeys() {
-    if (g_panel.for_ == focused_surface) { hidePanel(); return; }
-    if (focused_surface != 999u && focused_surface != 998u && snapSetting("layouts")) showPanel(focused_surface, true);
+    if (g_panel.for_ == windowHolding(focused_surface)) { hidePanel(); return; }
+    if (focused_surface != 999u && focused_surface != 998u && snapSetting("layouts")) showPanel(windowHolding(focused_surface), true);
 }
 
 void snapPlaced(const shared::SnapPlace& p) {
