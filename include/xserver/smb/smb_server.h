@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <strings.h>
 #include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
@@ -35,7 +36,17 @@
 namespace fbx::xserver::smb {
 
 struct Account { std::string user; Key nt_hash{}; };
-struct ShareSpec { std::string name; int dir = -1; bool writable = false; };
+struct ShareSpec {
+    std::string name;
+    int dir = -1;
+    bool writable = false;
+    std::vector<std::string> only;   // who may open it, by name (empty: everyone who can sign in)
+    [[nodiscard]] bool opens(std::string_view user) const {
+        if (only.empty()) return true;
+        for (const std::string& u : only) if (u.size() == user.size() && ::strncasecmp(u.c_str(), user.data(), u.size()) == 0) return true;
+        return false;
+    }
+};
 
 class Server {
 public:
@@ -303,6 +314,7 @@ private:
         keys_ = sessionKeys(dialect_, exported, pre_);
         ::explicit_bzero(exported.data(), 16);
         signed_in_ = true;
+        user_ = checked_user_;
         seal_ = cipher_ != kNoCipher;
         Out o;
         const Bytes token = spnegoServerResponse(0, {}, false, our_mic);
@@ -356,6 +368,7 @@ private:
         const Account* acc = nullptr;
         for (const Account& x : accounts_) if (::strcasecmp(x.user.c_str(), who.c_str()) == 0) acc = &x;
         if (!acc) return false;
+        checked_user_ = acc->user;
         const Key k = ntowfv2FromHash(acc->nt_hash, who, where);
         Bytes in(challenge_.begin(), challenge_.end());
         in.insert(in.end(), nt.begin() + 16, nt.end());
@@ -406,6 +419,7 @@ private:
         size_t which = 0;
         while (!ipc && which < shares_.size() && ::strcasecmp(name.c_str(), shares_[which].name.c_str()) != 0) ++which;
         if (!ipc && which == shares_.size()) return fail(kStatusBadShare);
+        if (!ipc && !shares_[which].opens(user_)) return fail(kStatusAccessDenied);   // (a folder for some people only)
         share_ = ipc ? nullptr : &shares_[which];
         o.tree = ipc ? kPipeTree : static_cast<uint32_t>(which + 1);
         put16(o.body, 16);
@@ -1021,7 +1035,8 @@ private:
             }
             Bytes stub;
             std::vector<std::pair<std::string, uint32_t>> shares;
-            for (const ShareSpec& sh : shares_) shares.emplace_back(sh.name, 0);
+            for (const ShareSpec& sh : shares_)
+                if (sh.opens(user_)) shares.emplace_back(sh.name, 0);   // (and only those this person may open)
             shares.emplace_back("IPC$", 0x80000003);
             put32(stub, 1); put32(stub, 1); put32(stub, 0x20000);
             put32(stub, static_cast<uint32_t>(shares.size())); put32(stub, 0x20004);
@@ -1090,6 +1105,7 @@ private:
     Preauth pre_;
     SessionKeys keys_{};
     bool negotiated_ = false, challenged_ = false, signed_in_ = false, seal_ = false;
+    std::string user_, checked_user_;   // who signed in (as their account has it); whose proof was checked
     uint64_t session_ = 0;
     std::array<uint8_t, 8> challenge_{};
     Bytes negotiate_msg_, challenge_msg_, mechs_;

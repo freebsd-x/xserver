@@ -3,6 +3,7 @@
 #include "xserver/share_listener.h"
 #include "xserver/smb/smb_client.h"
 #include "xserver/smb/ntlm.h"
+#include "xserver/mdns_parse.h"
 
 #include <gtest/gtest.h>
 
@@ -43,10 +44,24 @@ TEST(Sharing, PasswordsAndNames) {
     EXPECT_EQ(sharing::computerName("zenbook.home.lan"), "ZENBOOK");
     EXPECT_EQ(sharing::computerName("a-very-long-computer-name"), "A-VERY-LONG-COM");
     EXPECT_EQ(sharing::computerName(""), "FREEBSDX");
-    sharing::Config c{1001, {{"A", "/a", false}, {"B", "/b", true}}};
-    EXPECT_EQ(sharing::serverArgs(c, "/x/xsmbd", "BOOK", 3),
+    sharing::Config c{1001, {{"A", "/a", false}, {"B", "/b", true, true}}};
+    EXPECT_EQ(sharing::serverArgs(c, "/x/xsmbd", "BOOK", 3, "anna"),
               (std::vector<std::string>{"/x/xsmbd", "--name", "BOOK", "--passwords-fd", "3", "--share", "A", "--folder", "/a",
-                                        "--read-only", "--share", "B", "--folder", "/b"}));
+                                        "--read-only", "--share", "B", "--folder", "/b", "--only", "anna"}));
+}
+
+TEST(Sharing, AFolderForItsOwnerAlone) {
+    const auto c = sharing::parseConfig("owner\t1001\n"
+                                        "share\tMine\trw\t/home/anna/Mine\tmine\n"
+                                        "share\tOdd\tro\t/home/anna/Odd\tyours\n"   // (only "mine" is known)
+                                        "share\tAll\tro\t/home/anna/All\n");
+    ASSERT_EQ(c.shares.size(), 2u);
+    EXPECT_TRUE(c.shares[0].mine);
+    EXPECT_FALSE(c.shares[1].mine);
+    EXPECT_EQ(sharing::configText(c), "owner\t1001\nshare\tMine\trw\t/home/anna/Mine\tmine\nshare\tAll\tro\t/home/anna/All\n");
+    EXPECT_EQ(sharing::parseConfig(sharing::configText(c)).shares, c.shares);
+    EXPECT_TRUE(sharing::readShares("share\tMine\trw\t/home/anna/Mine\tmine\n"));
+    EXPECT_FALSE(sharing::readShares("share\tOdd\tro\t/home/anna/Odd\tyours\n"));
 }
 
 TEST(Sharing, PasswordLines) {
@@ -124,9 +139,37 @@ TEST(Sharing, AConnectionIsServed) {
     p.server = server;
     p.port = static_cast<uint16_t>(20000 + ::getpid() % 20000);
     p.loopback = true;
+    // (And announced, by the built xannounce if there's one: on 127.0.0.1 alone, ports of its own.)
+    const char* announcer = std::getenv("XANNOUNCE");
+    p.announcer = announcer ? announcer : "";
+    p.mdns_port = static_cast<uint16_t>(p.port + 1);
+    p.wsd_port = static_cast<uint16_t>(p.port + 2);
+    p.http_port = static_cast<uint16_t>(p.port + 3);
+    p.llmnr_port = static_cast<uint16_t>(p.port + 4);
     sharing::Listener l(p);
     ASSERT_EQ(l.reload(), 0);
     ASSERT_FALSE(l.fds().empty());
+    if (announcer) {
+        EXPECT_TRUE(l.announced());
+        const int u = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        sockaddr_in m{};
+        m.sin_family = AF_INET;
+        m.sin_port = htons(p.mdns_port);
+        m.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const auto q = mdns::buildQuery({"_smb._tcp.local"}, 3);
+        std::vector<mdns::Instance> found;
+        for (int i = 0; i < 40 && found.empty(); ++i) {
+            ::sendto(u, q.data(), q.size(), 0, reinterpret_cast<sockaddr*>(&m), sizeof m);
+            pollfd w{u, POLLIN, 0};
+            uint8_t buf[2048];
+            if (::poll(&w, 1, 100) == 1)
+                if (const ssize_t n = ::recv(u, buf, sizeof buf, 0); n > 0)
+                    found = mdns::instances(mdns::parseResponse(buf, static_cast<size_t>(n)), {"_smb._tcp.local"});
+        }
+        ::close(u);
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(found[0].port, p.port);
+    }
 
     // The listener's side, as xsessiond's loop does it.
     std::atomic<bool> done{false};
@@ -170,6 +213,7 @@ TEST(Sharing, AConnectionIsServed) {
     loop.join();
     ASSERT_EQ(l.reload(), 0);
     EXPECT_TRUE(l.fds().empty());
+    EXPECT_FALSE(l.announced());
     const int again = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     EXPECT_NE(::connect(again, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
     ::close(again);

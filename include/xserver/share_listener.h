@@ -39,17 +39,27 @@ namespace fbx::xserver::sharing {
 inline constexpr const char* kSharingFile = "/usr/local/etc/freebsdx/sharing";
 inline constexpr const char* kPasswordsFile = "/var/db/freebsdx/sharing-passwords";
 inline constexpr const char* kServer = "/usr/local/libexec/xsmbd";
+// What says on the network that folders are shared (mDNS, WS-Discovery), while they are:
+// xannounce.cc.
+inline constexpr const char* kAnnouncer = "/usr/local/libexec/xannounce";
 inline constexpr size_t kMostShares = 64, kMostAtOnce = 16, kMostFromOne = 4;
 
 struct Shared {
     std::string name, path;
     bool writable = false;
+    bool mine = false;   // for its owner alone (the line ends "\tmine"); else for everyone with a sharing password
     bool operator==(const Shared&) const = default;
 };
 struct Config {
     uid_t owner = 0;
     std::vector<Shared> shares;
 };
+
+inline std::string sharesText(const std::vector<Shared>& shares) {
+    std::string out;
+    for (const Shared& s : shares) out += "share\t" + s.name + "\t" + (s.writable ? "rw" : "ro") + "\t" + s.path + (s.mine ? "\tmine" : "") + "\n";
+    return out;
+}
 
 inline bool goodShareName(std::string_view s) {
     if (s.empty() || s.size() > 80) return false;
@@ -95,10 +105,10 @@ inline Config parseConfig(std::string_view text) {
             bool digits = !f[1].empty() && f[1].size() <= 10;
             for (const char ch : f[1]) { digits = digits && ch >= '0' && ch <= '9'; uid = uid * 10 + static_cast<uid_t>(ch - '0'); }
             if (digits) c.owner = uid;
-        } else if (f.size() == 4 && f[0] == "share" && goodShareName(f[1]) && (f[2] == "ro" || f[2] == "rw") && goodPath(f[3])) {
+        } else if ((f.size() == 4 || (f.size() == 5 && f[4] == "mine")) && f[0] == "share" && goodShareName(f[1]) && (f[2] == "ro" || f[2] == "rw") && goodPath(f[3])) {
             const bool twice = std::any_of(c.shares.begin(), c.shares.end(),
                 [&](const Shared& s) { return ::strcasecmp(s.name.c_str(), std::string(f[1]).c_str()) == 0; });
-            if (!twice && c.shares.size() < kMostShares) c.shares.push_back({std::string(f[1]), std::string(f[3]), f[2] == "rw"});
+            if (!twice && c.shares.size() < kMostShares) c.shares.push_back({std::string(f[1]), std::string(f[3]), f[2] == "rw", f.size() == 5});
         }
     }
     return c;
@@ -106,7 +116,7 @@ inline Config parseConfig(std::string_view text) {
 
 inline std::string configText(const Config& c) {
     std::string out = "owner\t" + std::to_string(c.owner) + "\n";
-    for (const Shared& s : c.shares) out += "share\t" + s.name + "\t" + (s.writable ? "rw" : "ro") + "\t" + s.path + "\n";
+    out += sharesText(c.shares);
     return out;
 }
 
@@ -133,11 +143,6 @@ inline std::optional<std::vector<Shared>> readShares(std::string_view lines) {
     return c.shares;
 }
 
-inline std::string sharesText(const std::vector<Shared>& shares) {
-    std::string out;
-    for (const Shared& s : shares) out += "share\t" + s.name + "\t" + (s.writable ? "rw" : "ro") + "\t" + s.path + "\n";
-    return out;
-}
 
 // A folder that may be shared: inside the person's home (not the home itself), and nothing in
 // its path hidden (".ssh", ".config": what's kept there is never for other computers).
@@ -227,19 +232,22 @@ inline std::string computerName(std::string_view host) {
     return out.empty() ? "FREEBSDX" : out;
 }
 
-// The xsmbd command line for a config (argv[0] first).
-inline std::vector<std::string> serverArgs(const Config& c, const std::string& server, const std::string& name, int passwords_fd) {
+// The xsmbd command line for a config (argv[0] first); `owner`: the owner's login, for the
+// folders that are theirs alone.
+inline std::vector<std::string> serverArgs(const Config& c, const std::string& server, const std::string& name, int passwords_fd, const std::string& owner) {
     std::vector<std::string> a = {server, "--name", name, "--passwords-fd", std::to_string(passwords_fd)};
     for (const Shared& s : c.shares) {
         a.insert(a.end(), {"--share", s.name, "--folder", s.path});
         if (!s.writable) a.push_back("--read-only");
+        if (s.mine) a.insert(a.end(), {"--only", owner});
     }
     return a;
 }
 
 struct ListenerPaths {
     std::string sharing = kSharingFile, passwords = kPasswordsFile, server = kServer;
-    uint16_t port = 445;
+    std::string announcer = kAnnouncer;   // (empty: not announced)
+    uint16_t port = 445, mdns_port = 5353, wsd_port = 3702, http_port = 5357, llmnr_port = 5355;
     bool loopback = false;     // (tests: 127.0.0.1 and ::1 only)
 };
 
@@ -257,19 +265,30 @@ public:
     int reload() {
         config_ = parseConfig(read(paths_.sharing, 1 << 20));
         if (!on(config_)) { close(); return 0; }
-        if (!fds_.empty()) return 0;
-        int e = 0;
-        for (const bool six : {false, true}) {
-            const int fd = listenOn(six, e);
-            if (fd >= 0) fds_.push_back(fd);
+        if (fds_.empty()) {
+            int e = 0;
+            for (const bool six : {false, true}) {
+                const int fd = listenOn(six, e);
+                if (fd >= 0) fds_.push_back(fd);
+            }
+            if (fds_.empty()) return e ? e : EADDRNOTAVAIL;
         }
-        return fds_.empty() ? (e ? e : EADDRNOTAVAIL) : 0;
+        announce();
+        return 0;
     }
 
+    // Not listening, nor announced.
     void close() {
         for (const int fd : fds_) ::close(fd);
         fds_.clear();
+        if (announcer_ > 0) {
+            ::kill(announcer_, SIGTERM);   // (it says goodbye first: TTL 0)
+            int st = 0;
+            while (::waitpid(announcer_, &st, 0) < 0 && errno == EINTR) {}
+            announcer_ = 0;
+        }
     }
+    bool announced() const { return announcer_ > 0; }
 
     const std::vector<int>& fds() const { return fds_; }
     const Config& config() const { return config_; }
@@ -290,8 +309,10 @@ public:
         if (pid > 0) children_.emplace(pid, who);
     }
 
-    // The xsmbds that ended, collected.
+    // The xsmbds that ended, collected (and the announcer, if it did: started again at the
+    // next reload).
     void reap() {
+        if (int st = 0; announcer_ > 0 && ::waitpid(announcer_, &st, WNOHANG) == announcer_) announcer_ = 0;
         for (auto it = children_.begin(); it != children_.end();) {
             int st = 0;
             if (::waitpid(it->first, &st, WNOHANG) == it->first) it = children_.erase(it);
@@ -359,7 +380,7 @@ private:
         const std::string passwords = goodPasswords(read(paths_.passwords, 65536));
         char host[256] = "";
         ::gethostname(host, sizeof host - 1);
-        const auto args = serverArgs(config_, paths_.server, computerName(host), 3);
+        const auto args = serverArgs(config_, paths_.server, computerName(host), 3, user);
         int p[2];
         if (::pipe2(p, O_CLOEXEC) != 0) return -1;
         const pid_t pid = ::fork();
@@ -392,9 +413,38 @@ private:
         ::_exit(127);
     }
 
+    // xannounce, while listening. (It stops being root itself, before it reads the network.)
+    void announce() {
+        if (announcer_ > 0 || paths_.announcer.empty()) return;
+        char host[256] = "";
+        ::gethostname(host, sizeof host - 1);
+        std::vector<std::string> args = {paths_.announcer, "--name", computerName(host), "--host", host,
+                                         "--port", std::to_string(paths_.port), "--mdns-port", std::to_string(paths_.mdns_port),
+                                         "--wsd-port", std::to_string(paths_.wsd_port), "--http-port", std::to_string(paths_.http_port),
+                                         "--llmnr-port", std::to_string(paths_.llmnr_port)};
+        if (paths_.loopback) args.push_back("--loopback");
+        const pid_t pid = ::fork();
+        if (pid < 0) return;
+        if (pid > 0) { announcer_ = pid; return; }
+        for (const int sig : {SIGPIPE, SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2}) ::signal(sig, SIG_DFL);
+        sigset_t none;
+        sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        const int null = ::open("/dev/null", O_RDWR);
+        if (null >= 0) { ::dup2(null, 0); ::dup2(null, 1); if (null > 2) ::close(null); }
+        ::closefrom(3);
+        std::vector<char*> argv;
+        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        char* env[] = {const_cast<char*>("PATH=/usr/bin:/bin"), nullptr};
+        ::execve(argv[0], argv.data(), env);
+        ::_exit(127);
+    }
+
     Paths paths_;
     Config config_;
     std::vector<int> fds_;
+    pid_t announcer_ = 0;
     std::map<pid_t, std::string> children_;
 };
 

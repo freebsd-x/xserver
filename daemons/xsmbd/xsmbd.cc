@@ -1,6 +1,7 @@
 // xsmbd: one SMB connection to one shared folder of this computer (MIT, ours).
 //
-//   xsmbd [--share NAME --folder PATH [--read-only]]... (--passwords FILE | --passwords-fd N)
+//   xsmbd [--share NAME --folder PATH [--read-only] [--only USER]...]... (--passwords FILE | --passwords-fd N)
+//   (--only: that folder is for those people alone; without it, for everyone who can sign in)
 //         [--name COMPUTER]
 //
 // The connection is standard input (as from inetd, or xsessiond's listener on port 445). The
@@ -31,7 +32,7 @@ using namespace fbx::xserver::smb;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: xsmbd [--share NAME --folder PATH [--read-only]]... (--passwords FILE | --passwords-fd N) [--name COMPUTER]\n");
+    std::fprintf(stderr, "usage: xsmbd [--share NAME --folder PATH [--read-only] [--only USER]...]... (--passwords FILE | --passwords-fd N) [--name COMPUTER]\n");
     return 2;
 }
 
@@ -120,7 +121,7 @@ bool limit(int fd, const cap_rights_t& rights) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    struct Asked { std::string share, folder; bool read_only = false; };
+    struct Asked { std::string share, folder; bool read_only = false; std::vector<std::string> only; };
     std::vector<Asked> asked;
     std::string passwords, name = "FREEBSDX", fd_text;
     for (int i = 1; i < argc; ++i) {
@@ -129,6 +130,7 @@ int main(int argc, char** argv) {
         if (a == "--share") { asked.emplace_back(); if (!value(asked.back().share)) return usage(); }
         else if (a == "--folder") { if (asked.empty() || !asked.back().folder.empty() || !value(asked.back().folder)) return usage(); }
         else if (a == "--read-only") { if (asked.empty()) return usage(); asked.back().read_only = true; }
+        else if (a == "--only") { if (asked.empty() || asked.back().only.size() >= 64) return usage(); asked.back().only.emplace_back(); if (!value(asked.back().only.back()) || asked.back().only.back().empty()) return usage(); }
         else if (a == "--passwords") { if (!value(passwords)) return usage(); }
         else if (a == "--passwords-fd") { if (!value(fd_text)) return usage(); }
         else if (a == "--name") { if (!value(name)) return usage(); }
@@ -156,7 +158,7 @@ int main(int argc, char** argv) {
     for (const Asked& s : asked) {
         const int dir = ::open(s.folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dir < 0) { std::fprintf(stderr, "xsmbd: %s: %s\n", s.folder.c_str(), std::strerror(errno)); continue; }
-        shares.push_back({s.share, dir, !s.read_only});
+        shares.push_back({s.share, dir, !s.read_only, s.only});
     }
     if (shares.empty()) return 1;
     std::vector<Account> accounts;

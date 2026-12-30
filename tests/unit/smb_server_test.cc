@@ -186,3 +186,42 @@ TEST(SmbServer, NothingOutsideTheFolder) {
     EXPECT_FALSE(fs::exists(p.folder.root / "escaped.txt"));
     EXPECT_NE(p.client->remove(""), 0);   // (never the share itself)
 }
+
+TEST(SmbServer, AFolderForSomePeopleOnly) {
+    // Two people who may sign in; one folder for everyone, one for anna alone.
+    Folder all, hers;
+    hers.put("diary.txt", "dear diary");
+    const auto as = [&](const std::string& who, const std::string& password, std::vector<std::string>& listed, int& opened_hers, int& opened_all) {
+        int fds[2];
+        ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+        const int d1 = ::open(all.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const int d2 = ::open(hers.share().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        std::thread server([&] {
+            Server s(fds[1], std::vector<ShareSpec>{{"All", d1, false, {}}, {"Annas", d2, true, {"anna"}}},
+                     {{"anna", ntHash("right horse")}, {"bob", ntHash("bob's horse")}});
+            (void)s.run();
+            ::shutdown(fds[1], SHUT_RDWR);
+        });
+        {
+            Client c(fds[0], 5000);
+            ASSERT_EQ(c.signIn("FREEBSDX", who, password), 0);
+            ASSERT_EQ(c.shares(listed), 0);
+            opened_hers = c.share("annas");          // (any case: still hers)
+            opened_all = c.share("All");
+        }
+        ::shutdown(fds[0], SHUT_RDWR);
+        server.join();
+        ::close(fds[0]); ::close(fds[1]); ::close(d1); ::close(d2);
+    };
+    std::vector<std::string> listed;
+    int hers_opened = -1, all_opened = -1;
+    as("bob", "bob's horse", listed, hers_opened, all_opened);
+    EXPECT_EQ(listed, std::vector<std::string>{"All"});   // (hers isn't even listed for him)
+    EXPECT_NE(hers_opened, 0);
+    EXPECT_EQ(all_opened, 0);
+    listed.clear();
+    as("ANNA", "right horse", listed, hers_opened, all_opened);   // (her name in any case)
+    EXPECT_EQ(listed, (std::vector<std::string>{"All", "Annas"}));
+    EXPECT_EQ(hers_opened, 0);
+    EXPECT_EQ(all_opened, 0);
+}

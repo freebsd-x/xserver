@@ -85,13 +85,14 @@ void list(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& m
     const sh::Config c = now();
     const auto shares = mine(c);
     shared::SharingEntry e{};
-    e.total_ = static_cast<uint16_t>(shares.size());
+    e.total_ = static_cast<uint8_t>(shares.size());
     e.others_ = sh::on(c) && c.owner != ::getuid();
     e.result_ = index < shares.size() ? 0 : -ENOENT;
     if (index < shares.size()) {
         put(e.name_, shares[index].name);
         put(e.path_, shares[index].path);
         e.writable_ = shares[index].writable;
+        e.mine_ = shares[index].mine;
     }
     reply(*client, msg.transaction_id_, Op::List, e);
 }
@@ -119,9 +120,9 @@ int32_t change(const shared::XBusMessage& msg, bool stop) {
         const auto at = std::find_if(shares.begin(), shares.end(), [&](const sh::Shared& s) { return s.path == path; });
         if (std::any_of(shares.begin(), shares.end(), [&](const sh::Shared& s) { return same_name(s) && s.path != path; }))
             return -EEXIST;
-        if (at != shares.end()) { at->name = name; at->writable = f.writable_ != 0; }
+        if (at != shares.end()) { at->name = name; at->writable = f.writable_ != 0; at->mine = f.mine_ != 0; }
         else if (shares.size() >= sh::kMostShares) return -ENOSPC;
-        else shares.push_back({name, path, f.writable_ != 0});
+        else shares.push_back({name, path, f.writable_ != 0, f.mine_ != 0});
     }
     const int32_t r = runPrivilegedOp(privops::kSharingSet, sh::sharesText(shares));
     LOG_INFO("SharingService: {} {} shared folder(s): {}", stop ? "stop," : "share,", shares.size(), r);

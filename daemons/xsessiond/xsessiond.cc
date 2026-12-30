@@ -2975,6 +2975,17 @@ int main() {
         if (const char* w = ::getenv("XSESSIOND_SHARING_PASSWORDS"); w && w[0] == '/') sharing_paths.passwords = w;
         if (const char* x = ::getenv("XSESSIOND_XSMBD"); x && x[0] == '/') sharing_paths.server = x;
         if (const char* n = ::getenv("XSESSIOND_SHARING_PORT"); n) sharing_paths.port = static_cast<uint16_t>(std::atoi(n));
+        // (Announced only if a test names its own xannounce, which then answers on 127.0.0.1
+        // alone: mDNS on XSESSIOND_MDNS_PORT, WS-Discovery on the next port, its HTTP on the one
+        // after, LLMNR on the one after that.)
+        sharing_paths.announcer.clear();
+        if (const char* m = ::getenv("XSESSIOND_XANNOUNCE"); m && m[0] == '/') sharing_paths.announcer = m;
+        if (const char* n = ::getenv("XSESSIOND_MDNS_PORT"); n) {
+            sharing_paths.mdns_port = static_cast<uint16_t>(std::atoi(n));
+            sharing_paths.wsd_port = static_cast<uint16_t>(sharing_paths.mdns_port + 1);
+            sharing_paths.http_port = static_cast<uint16_t>(sharing_paths.mdns_port + 2);
+            sharing_paths.llmnr_port = static_cast<uint16_t>(sharing_paths.mdns_port + 3);
+        }
     }
     load_allowed_compositors();
     scrub_environment();
