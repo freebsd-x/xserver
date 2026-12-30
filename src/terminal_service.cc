@@ -413,7 +413,7 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             if (s.code == code) sorted.push_back(&s);
         std::sort(sorted.begin(), sorted.end(),
                   [](const Session* a, const Session* b){
-                      return a->created < b->created; });
+                      return a->id < b->id; });       // (two may be of one second)
 
         constexpr uint32_t kPageSize = 3;
         uint32_t total    = static_cast<uint32_t>(sorted.size());

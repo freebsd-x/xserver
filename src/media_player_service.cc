@@ -10,6 +10,7 @@
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
 using fbx::xserver::BroadcastXBusMessage;
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 
@@ -18,9 +19,15 @@ namespace fbx {
 using namespace shared;
 
 std::mutex               MediaPlayerService::mutex_;
-MediaPlayerState         MediaPlayerService::last_state_{};
-bool                     MediaPlayerService::has_state_ = false;
-std::weak_ptr<IpcSocket> MediaPlayerService::reporter_;
+std::vector<MediaPlayerService::Player> MediaPlayerService::players_;
+
+static void broadcastState(const MediaPlayerState& s) noexcept {
+    XBusMessage out{};
+    std::strncpy(out.service_name_, "com.freebsdx.MediaPlayer", sizeof(out.service_name_) - 1);
+    out.opcode_ = static_cast<uint32_t>(MediaPlayerOpcode::StateChanged);
+    std::memcpy(out.payload_, &s, sizeof(s));
+    BroadcastXBusMessage(out);
+}
 
 void MediaPlayerService::init() noexcept {
     std::cout << "[MediaPlayerService] ready\n";
@@ -37,8 +44,8 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
         MediaPlayerState s{};
         {
             std::lock_guard<std::mutex> lk(mutex_);
-            if (has_state_ && !reporter_.expired()) {
-                s = last_state_;
+            if (!players_.empty() && !players_.back().by.expired()) {
+                s = players_.back().state;
                 s.player_open_ = 1;
             }
         }
@@ -50,17 +57,30 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
 
     if (op == MediaPlayerOpcode::ReportState) {
         // Active player reporting its current state — store and rebroadcast.
+        MediaPlayerState s{};
+        std::memcpy(&s, msg.payload_, sizeof(s));
+        s.player_open_ = 0;
         {
             std::lock_guard<std::mutex> lk(mutex_);
-            std::memcpy(&last_state_, msg.payload_, sizeof(MediaPlayerState));
-            last_state_.player_open_ = 0;
-            has_state_ = true;
-            reporter_ = client;
+            std::erase_if(players_, [](const Player& p) { return p.by.expired(); });
+            const auto it = std::find_if(players_.begin(), players_.end(), [&](const Player& p) { return p.by.lock() == client; });
+            // The keys and the panel are for the one that began to play last. What another says
+            // of itself meanwhile (where it is, each second) doesn't take them.
+            const bool came = it == players_.end();
+            const bool begins = s.is_playing_ && (came || !it->state.is_playing_);
+            if (it != players_.end() && !begins) {
+                it->state = s;
+            } else {
+                if (it != players_.end()) players_.erase(it);
+                const bool behind = !begins && !players_.empty() && players_.back().state.is_playing_;   // (opened, and not playing yet)
+                players_.insert(behind ? players_.end() - 1 : players_.end(), {client, s});
+            }
+            if (players_.back().by.lock() != client) {
+                if (!came) return;
+                s = players_.back().state;               // (told whose they are)
+            }
         }
-        XBusMessage out = msg;
-        out.transaction_id_ = 0;   // (not the number of the sender's question: another app may be waiting for one like it)
-        out.opcode_ = static_cast<uint32_t>(MediaPlayerOpcode::StateChanged);
-        BroadcastXBusMessage(out);
+        broadcastState(s);
         return;
     }
 
@@ -69,6 +89,18 @@ void MediaPlayerService::handleMessage(const XBusMessage& msg,
     XBusMessage out = msg;
     out.transaction_id_ = 0;
     BroadcastXBusMessage(out);
+}
+
+void MediaPlayerService::onClientDisconnect(const std::shared_ptr<IpcSocket>& client) noexcept {
+    MediaPlayerState now{};
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        const bool heard_last = !players_.empty() && players_.back().by.lock() == client;
+        std::erase_if(players_, [&](const Player& p) { const auto by = p.by.lock(); return !by || by == client; });
+        if (!client || !heard_last) return;
+        if (!players_.empty()) now = players_.back().state;
+    }
+    broadcastState(now);
 }
 
 void MediaPlayerService::broadcastMediaKey(uint32_t key) noexcept {

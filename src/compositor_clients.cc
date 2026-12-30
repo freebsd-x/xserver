@@ -68,6 +68,7 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
 #include "xserver/files_service.h"
+#include "xserver/media_player_service.h"
 #include "xserver/consent_broker.h"
 #include "xserver/file_chooser_service.h"
 #include "xserver/print_service.h"
@@ -213,6 +214,7 @@ void acceptClient(CompositorContext& c) {
                 IdleService::onClientDisconnect(c_sock);
                 FilesService::onClientDisconnect(c_sock);
                 AudioService::getInstance().onClientDisconnect(c_sock);
+                MediaPlayerService::onClientDisconnect(c_sock);
                 return;
             }
             // `slot` is RAII — released back to the pool at end of scope.
