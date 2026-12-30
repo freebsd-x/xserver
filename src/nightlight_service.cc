@@ -1,3 +1,4 @@
+#include "xserver/replace_file.h"
 #include "xserver/nightlight_service.h"
 #include "xserver/toggle_store.h"
 
@@ -34,10 +35,8 @@ shared::NightLightState load() {
     return st;
 }
 void save(const shared::NightLightState& st) {
-    std::ofstream f(toggle::path("nightlight"));
-    if (f.is_open())
-        f << st.enabled_ << ' ' << st.temperature_k_ << ' ' << st.schedule_enabled_
-          << ' ' << st.from_time_ << ' ' << st.to_time_ << '\n';
+    (void)replaceFile(toggle::path("nightlight"), std::to_string(st.enabled_) + " " + std::to_string(st.temperature_k_) + " " + std::to_string(st.schedule_enabled_) +
+                                                      " " + st.from_time_ + " " + st.to_time_ + "\n");
 }
 void broadcast(const shared::NightLightState& st) {
     shared::XBusMessage b{};

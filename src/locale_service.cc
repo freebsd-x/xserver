@@ -1,3 +1,4 @@
+#include "xserver/replace_file.h"
 #include "xserver/locale_service.h"
 #include "xserver/computer_defaults.h"
 #include "shared/app_data.h"
@@ -105,7 +106,7 @@ void LocaleService::handleMessage(const shared::XBusMessage& msg,
         }
         if (wanted == locale_) break;
         locale_ = wanted;
-        if (std::ofstream f(path()); f.is_open()) f << locale_ << '\n';
+        (void)replaceFile(path(), locale_ + "\n");
         LOG_INFO("LocaleService: locale set to {}", locale_);
         xkit::Translator::global().setLocale(locale_);
         // Broadcast so running apps re-load catalogs (transaction_id_ 0).

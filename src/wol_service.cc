@@ -2,6 +2,7 @@
 #include "xserver/wol_service.h"
 #include "shared/app_data.h"
 #include "xserver/net_wol.h"
+#include "xserver/replace_file.h"
 #include "shared/logger.h"
 
 #include <cstdlib>
@@ -21,8 +22,6 @@ namespace fbx::xserver {
 
 namespace {
 std::string targetsPath() {
-    const char* home = std::getenv("HOME");
-    (void)home;
     return fbx::shared::appdata::desktop("wake-on-lan");
 }
 
@@ -38,9 +37,10 @@ std::vector<std::pair<std::string, std::string>> loadTargets() {
     return out;
 }
 
-void saveTargets(const std::vector<std::pair<std::string, std::string>>& t) {
-    std::ofstream f(targetsPath());
-    for (const auto& [name, mac] : t) f << name << '\t' << mac << '\n';
+bool saveTargets(const std::vector<std::pair<std::string, std::string>>& t) {
+    std::string all;
+    for (const auto& [name, mac] : t) all += name + '\t' + mac + '\n';
+    return replaceFile(targetsPath(), all);              // (written straight over it, a full disk left none)
 }
 
 // Broadcast the 102-byte magic packet to 255.255.255.255:9. Returns true on send.
@@ -126,8 +126,8 @@ void WakeOnLanService::handleMessage(const shared::XBusMessage& msg,
             bool found = false;
             for (auto& t : tg) if (t.first == req.name_) { t.second = req.mac_; found = true; break; }
             if (!found) tg.emplace_back(req.name_, req.mac_);
-            saveTargets(tg);
-            LOG_INFO("WakeOnLanService: saved target '{}' → {}", req.name_, req.mac_);
+            if (saveTargets(tg)) LOG_INFO("WakeOnLanService: saved target '{}' → {}", req.name_, req.mac_);
+            else svc::tellUser("Network", "The computer wasn't added", "Couldn't be saved. Is the disk full?");
         } else {
             LOG_WARN("WakeOnLanService: rejected target '{}' (bad name/MAC)", req.name_);
             svc::tellUser("Network", "The computer wasn't added", "It needs a name, and an address like 00:11:22:33:44:55.");
@@ -142,7 +142,7 @@ void WakeOnLanService::handleMessage(const shared::XBusMessage& msg,
         auto tg = loadTargets();
         std::vector<std::pair<std::string, std::string>> kept;
         for (auto& t : tg) if (t.first != req.name_) kept.push_back(std::move(t));
-        saveTargets(kept);
+        if (!saveTargets(kept)) svc::tellUser("Network", "The computer wasn't removed", "Couldn't be saved. Is the disk full?");
         ack(client.get(), msg.transaction_id_, O::RemoveTarget);
         break;
     }

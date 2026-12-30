@@ -1,3 +1,4 @@
+#include "xserver/replace_file.h"
 #include "xserver/aside.h"
 #include "shared/personal_data.h"
 #include "xkit/translator.h"
@@ -528,10 +529,7 @@ void LoadTheme() {
 }
 
 void SaveTheme() {
-    std::ofstream f(GetThemeConfigPath());
-    if (f.is_open()) {
-        f << (g_dark_mode ? 1 : 0) << " " << g_accent_idx;
-    }
+    (void)replaceFile(GetThemeConfigPath(), (g_dark_mode ? "1 " : "0 ") + std::to_string(g_accent_idx));
 }
 
 // Who hears about presented frames. Checked once, when it connects: this goes out
