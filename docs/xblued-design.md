@@ -225,3 +225,26 @@ xblued's part is the link and its key.
   plays, AudioService's default output is it (`bt:<address>`), then back.
 - Next: the T13 reconnecting itself (incoming links), AVRCP volume, the output in the UI;
   then HFP for the microphone (RFCOMM, SCO).
+
+## 13. Phase 3 as built: keyboards and mice (2026-12-30)
+
+Classic Bluetooth (HID over L2CAP). Tested with a stand-in device; not yet with a real one.
+
+- `include/xserver/hid_events.h`: reports to input events, by the device's own report
+  descriptor (libusbhid); `hid_sdp.h`: that descriptor out of its service record. Pure, and
+  tested with random bytes.
+- `daemons/xblued/hid_link.h`: a process for each device, `xblued --input`: root only to open
+  `/dev/uinput`, then nobody, then in capability mode before the first report is read. The
+  root daemon, which holds the link keys, never reads what a device sends (the descriptor
+  passes through it, as bytes to keep). A keyboard and a mouse in one get a device each.
+- `daemons/xblued/hid_host.h`: listens on the two HID channels. Paired from Settings, we
+  connect; later the device does by itself. Taken only from a paired device, and only once the
+  link is encrypted (`Adapter::secure` asks for it): a connection in a keyboard's name, with
+  no pairing, was how others were typed into (CVE-2023-45866).
+- Kept beside the device list: `hid-<address>`, the report descriptor.
+- Since xblued runs from boot, a paired keyboard works at the sign-in screen.
+- Forgetting a device now ends its link too.
+
+Not yet: the code to type when a keyboard asks for one (pairing is as a device with no screen,
+"Just Works"; a legacy one gets 0000); mice that wait to be called instead of calling; Low
+Energy, which most new mice are (phase 4; the iMac's adapter is 2.1 and has none).

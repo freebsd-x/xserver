@@ -103,6 +103,7 @@ inline constexpr uint8_t ExtendedInquiryResult     = 0x2F;
 inline constexpr uint8_t ConnectionComplete        = 0x03;
 inline constexpr uint8_t DisconnectionComplete     = 0x05;
 inline constexpr uint8_t AuthenticationComplete    = 0x06;
+inline constexpr uint8_t EncryptionChange          = 0x08;
 inline constexpr uint8_t PinCodeRequest            = 0x16;
 inline constexpr uint8_t LinkKeyRequest            = 0x17;
 inline constexpr uint8_t LinkKeyNotification       = 0x18;
@@ -393,6 +394,12 @@ inline std::optional<ConnectionComplete> parseConnectionComplete(const Event& e)
     return ConnectionComplete{e.params[0], static_cast<uint16_t>((e.params[1] | (e.params[2] << 8)) & 0x0FFF),
                               readAddr(e.params.subspan(3)), e.params[9]};
 }
+struct EncryptionChange { uint8_t status; uint16_t handle; bool on; };
+inline std::optional<EncryptionChange> parseEncryptionChange(const Event& e) {
+    if (e.code != ev::EncryptionChange || e.params.size() < 4) return std::nullopt;
+    return EncryptionChange{e.params[0], static_cast<uint16_t>((e.params[1] | (e.params[2] << 8)) & 0x0FFF), e.params[3] != 0};
+}
+
 struct HandleStatus { uint8_t status; uint16_t handle; uint8_t reason; };   // disconnection / authentication complete
 inline std::optional<HandleStatus> parseHandleStatus(const Event& e) {
     if ((e.code != ev::DisconnectionComplete && e.code != ev::AuthenticationComplete) || e.params.size() < 3) return std::nullopt;

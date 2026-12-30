@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace fbx::xserver;
@@ -87,11 +88,13 @@ struct Harness {
     int changed = 0, done = 0;
     std::vector<Device> found, device_changes;
     std::vector<std::pair<BdAddr, int32_t>> pairings;
+    std::vector<std::tuple<bool, bool, bool>> links;       // connected, encrypted, ours
     Adapter ad{io, Callbacks{[this] { ++changed; },
                              [this](const Device& d) { found.push_back(d); },
                              [this] { ++done; },
                              [this](const Device& d) { device_changes.push_back(d); },
-                             [this](const BdAddr& a, int32_t r) { pairings.emplace_back(a, r); }}};
+                             [this](const BdAddr& a, int32_t r) { pairings.emplace_back(a, r); },
+                             [this](const Device& d) { links.emplace_back(d.connected, d.encrypted, d.ours); }}};
 
     // Attach and answer the whole bring-up.
     void up() {
@@ -621,6 +624,40 @@ TEST(XbluedPairing, TheirOwnConnectionCarriesOn) {
     g.ad.onPacket(connComplete(kA, 0, 0x0B), 0);
     EXPECT_TRUE(g.pairings.empty());
     EXPECT_EQ(opcodeOf(g.io.sent.back()), hci::op::AuthenticationRequested);
+}
+
+// A paired keyboard connects by itself: it's asked to prove its key, once, and its link is
+// encrypted; one that can't is disconnected, and what's known of the real one stays.
+TEST(XbluedPairing, OneThatConnectsByItselfProvesItsKey) {
+    for (const uint8_t failed : {uint8_t{0x00}, uint8_t{0x05}, uint8_t{0x06}}) {
+        Harness h;
+        Device known;
+        known.addr = kA;
+        known.link_key = testKey();
+        h.ad.addKnown(known);
+        h.up();
+        h.ad.secure(kA, 0);                                     // (no link: nothing)
+        const size_t before = h.io.sent.size();
+        h.ad.onPacket(connComplete(kA, 5), 0);
+        EXPECT_EQ(h.io.sent.size(), before);
+        h.ad.secure(kA, 0);
+        h.ad.secure(kA, 0);
+        ASSERT_EQ(h.io.sent.size(), before + 1);
+        EXPECT_EQ(opcodeOf(h.io.sent.back()), hci::op::AuthenticationRequested);
+        ack(h);
+        h.ad.onPacket(event(hci::ev::AuthenticationComplete, {failed, 5, 0}), 0);
+        EXPECT_EQ(opcodeOf(h.io.sent.back()), failed ? hci::op::Disconnect : hci::op::SetConnectionEncryption);
+        EXPECT_TRUE(h.pairings.empty() && h.links.empty());
+        EXPECT_TRUE(h.ad.devices().at(kA).paired && h.ad.devices().at(kA).link_key);
+        if (failed) continue;
+        h.ad.onPacket(event(hci::ev::EncryptionChange, {0, 5, 0, 1}), 0);
+        ASSERT_EQ(h.links.size(), 1u);
+        EXPECT_EQ(h.links.back(), std::make_tuple(true, true, false));      // (it came by itself)
+        h.ad.onPacket(event(hci::ev::EncryptionChange, {0x0C, 5, 0, 1}), 0);
+        EXPECT_FALSE(std::get<1>(h.links.back()));
+        h.ad.onPacket(handleEvent(hci::ev::DisconnectionComplete, 5), 0);
+        EXPECT_EQ(h.links.back(), std::make_tuple(false, false, false));
+    }
 }
 
 TEST(XbluedPairing, LegacyPin) {

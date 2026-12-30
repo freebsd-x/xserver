@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -43,6 +44,8 @@ struct Device {
     std::optional<hci::LinkKey> link_key;
     uint8_t key_type = 0;
     std::optional<uint16_t> handle;
+    bool encrypted = false;          // the link, with its key: it's who it says it is
+    bool ours = false;               // we asked for this connection (it didn't come by itself)
 };
 
 class HciIo {
@@ -64,6 +67,7 @@ struct Callbacks {
     // -ETIMEDOUT, -ECONNRESET the link dropped, -ENODEV the adapter went, -EBUSY a
     // link to it that never went away).
     std::function<void(const hci::BdAddr&, int32_t)> pairing_done = nullptr;
+    std::function<void(const Device&)> link_changed = nullptr;     // up, down, or its encryption
 };
 
 class Adapter {
@@ -120,7 +124,8 @@ public:
         waiting_.reset();
         names_todo_.clear();
         name_in_flight_.reset();
-        for (auto& [a, d] : devices_) { d.connected = false; d.in_range = false; d.handle.reset(); }
+        for (auto& [a, d] : devices_) { d.connected = d.encrypted = d.ours = false; d.in_range = false; d.handle.reset(); }
+        securing_.clear();
         if (pairing_) finishPairing(-ENODEV);
         if (was) changed();
     }
@@ -220,6 +225,16 @@ public:
         return 0;
     }
 
+    // Have a paired device that connected by itself prove it has its key, and encrypt the link.
+    // (link_changed says when; one that can't is disconnected.)
+    void secure(const hci::BdAddr& a, int64_t now) {
+        const auto it = devices_.find(a);
+        if (it == devices_.end() || !it->second.handle || !it->second.link_key || it->second.encrypted || pairingWith(a)) return;
+        if (!securing_.insert(*it->second.handle).second) return;
+        enqueue(hci::authenticationRequested(*it->second.handle));
+        pump(now);
+    }
+
     [[nodiscard]] bool pairing() const { return pairing_.has_value(); }
 
     // Remember a paired device (from the device database).
@@ -268,6 +283,9 @@ public:
             break;
         case hci::ev::AuthenticationComplete:
             if (auto h = hci::parseHandleStatus(*e)) onAuthenticated(*h, now);
+            break;
+        case hci::ev::EncryptionChange:
+            if (auto c = hci::parseEncryptionChange(*e)) onEncryption(*c);
             break;
         case hci::ev::LinkKeyNotification:
             if (auto k = hci::parseLinkKeyNotification(*e)) onLinkKey(*k);
@@ -509,7 +527,10 @@ private:
         Device& d = devices_[c.addr];
         d.addr = c.addr;
         d.connected = true;
+        d.encrypted = false;
+        d.ours = asked;
         d.handle = c.handle;
+        securing_.erase(c.handle);
         deviceChanged(d);
         if (asked) {
             pairing_->handle = c.handle;
@@ -523,14 +544,21 @@ private:
         for (auto& [a, d] : devices_)
             if (d.handle == h.handle) {
                 d.handle.reset();
-                d.connected = false;
+                d.connected = d.encrypted = d.ours = false;
+                securing_.erase(h.handle);
                 deviceChanged(d);
+                if (cb_.link_changed) cb_.link_changed(d);
                 if (pairing_ && pairing_->handle == h.handle) finishPairing(-ECONNRESET);
                 return;
             }
     }
 
     void onAuthenticated(const hci::HandleStatus& h, int64_t now) {
+        if (securing_.erase(h.handle) && !(pairing_ && pairing_->handle == h.handle)) {
+            enqueue(h.status == 0 ? hci::setConnectionEncryption(h.handle, true) : hci::disconnect(h.handle));
+            pump(now);
+            return;
+        }
         if (!pairing_ || pairing_->handle != h.handle) return;
         const auto it = devices_.find(pairing_->addr);
         if (h.status == 0x06 && it != devices_.end() && it->second.link_key) {
@@ -545,9 +573,19 @@ private:
             finishPairing(-EACCES);
             return;
         }
+        it->second.ours = true;
         enqueue(hci::setConnectionEncryption(h.handle, true));
         pump(now);
         finishPairing(0);
+    }
+
+    void onEncryption(const hci::EncryptionChange& c) {
+        for (auto& [a, d] : devices_)
+            if (d.handle == c.handle) {
+                d.encrypted = c.status == 0 && c.on;
+                if (cb_.link_changed) cb_.link_changed(d);
+                return;
+            }
     }
 
     void onLinkKey(const hci::LinkKeyNote& k) {
@@ -606,6 +644,7 @@ private:
     int64_t name_deadline_ = 0;
     std::map<hci::BdAddr, Device> devices_;
     std::optional<Pairing> pairing_;
+    std::set<uint16_t> securing_;               // links asked to prove their key, by secure()
     std::vector<hci::BdAddr> rejoin_;           // linked when it was turned off
 };
 

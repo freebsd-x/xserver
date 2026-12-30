@@ -18,7 +18,11 @@
 //   XBLUED_DB          paired-device database (default /var/db/xblued/devices)
 //   XBLUED_NODE        HCI node (default ubt0hci)
 //   XBLUED_FAKE_HCI_FD test mode: use this inherited fd as the controller
+//   XBLUED_FAKE_HID    test mode too: a folder of sockets for keyboards, mice and /dev/uinput
+//
+// Keyboards and mice have a process each, "xblued --input" (hid_link.h), started by this one.
 
+#include "hid_host.h"
 #include "xserver/hci.h"
 #include "xserver/peer_identity.h"
 #include "xserver/xblued_adapter.h"
@@ -65,6 +69,8 @@ constexpr int64_t kRetryAdapterMs = 3000;
 std::string g_db_path = "/var/db/xblued/devices";
 std::string g_node = "ubt0hci";
 int g_fake_hci_fd = -1;
+std::string g_fake_hid;
+HidHost* g_hid = nullptr;
 std::vector<std::string> g_allowed;          // real paths of allowed compositors (at start)
 std::vector<std::string> g_allowed_given;    // as given: links resolved again at each check
 int g_sig_pipe[2] = {-1, -1};
@@ -320,6 +326,9 @@ bool dispatch(int fd, Client& c, Adapter& ad, const uint8_t* buf, size_t n) {
         std::memcpy(a.b.data(), payload, 6);
         const int32_t r = op == Opcode::Pair ? ad.pair(a, now) : op == Opcode::Connect ? ad.connect(a, now)
                                                                                        : ad.disconnect(a, now);
+        // (Paired anew, it's asked again what it is. Linked already, but not in use: now it is.)
+        if (r == 0 && op == Opcode::Pair) g_hid->forget(a);
+        if (const auto it = ad.devices().find(a); r == 0 && op == Opcode::Connect && it != ad.devices().end()) g_hid->connectTo(it->second);
         std::fprintf(stderr, "xblued: %s %s: %d\n", op == Opcode::Pair ? "pair" : op == Opcode::Connect ? "connect" : "disconnect",
                      a.str().c_str(), r);
         send_msg(fd, Reply::Result, h.serial, r);
@@ -330,6 +339,8 @@ bool dispatch(int fd, Client& c, Adapter& ad, const uint8_t* buf, size_t n) {
         hci::BdAddr a;
         std::memcpy(a.b.data(), payload, 6);
         const bool was_paired = ad.devices().contains(a) && ad.devices().at(a).paired;
+        g_hid->forget(a);
+        (void)ad.disconnect(a, now);       // (a link left up was still in use by one no longer known)
         if (!ad.forget(a)) { send_msg(fd, Reply::Result, h.serial, -ENOENT); break; }
         if (was_paired && !save_db(ad))
             std::fprintf(stderr, "xblued: can't write %s: %s\n", g_db_path.c_str(), std::strerror(errno));
@@ -350,7 +361,11 @@ std::string socket_path() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 5 && std::strcmp(argv[1], "--input") == 0) {
+        const auto a = hci::BdAddr::parse(argv[2]);
+        return a ? HidLink(*a, std::strcmp(argv[3], "came") == 0, argv[4]).run() : 1;
+    }
     const std::string path = socket_path();
     load_allowed(::getenv("XBLUED_COMPOSITOR"));
     if (const char* t = ::getenv("XBLUED_TRACE"); t && t[0] == '1') g_trace = true;
@@ -359,6 +374,7 @@ int main() {
     if (const char* p = ::getenv("XBLUED_FAKE_HCI_FD"); p && p[0]) {
         g_fake_hci_fd = std::atoi(p);
         g_node = "fake0hci";
+        if (const char* f = ::getenv("XBLUED_FAKE_HID"); f && f[0] == '/') g_fake_hid = f;
     }
     static char* empty_env[] = {nullptr};
     environ = empty_env;
@@ -402,10 +418,17 @@ int main() {
         },
         [&](const hci::BdAddr& a, int32_t result) {
             std::fprintf(stderr, "xblued: pairing with %s: %s\n", a.str().c_str(), result == 0 ? "done" : std::strerror(-result));
+            // (Its link was encrypted already: nothing more will be said of it.)
+            if (const auto it = ad.devices().find(a); result == 0 && g_hid && it != ad.devices().end()) g_hid->connectTo(it->second);
             for (const auto& [fd, c] : g_clients)
                 if (c.peer_ok) send_msg(fd, Reply::PairingDone, kPushSerial, result, a.b.data(), 6);
         },
+        [&](const Device& d) { if (g_hid) g_hid->onLink(d); },
     });
+    HidHost hid(ad, g_db_path.substr(0, g_db_path.rfind('/')), g_fake_hid);
+    g_hid = &hid;
+    // (With a made-up controller and no made-up devices, the computer's own radio isn't touched.)
+    const bool inputs = g_fake_hci_fd < 0 || !g_fake_hid.empty();
     load_db(ad);
     for (const auto& [a, d] : ad.devices()) if (d.paired) g_in_db.insert(a.str());
 
@@ -418,6 +441,7 @@ int main() {
         io.fd = s;
         std::fprintf(stderr, "xblued: adapter %s up\n", g_node.c_str());
         ad.attach(g_node, local_name(), now);
+        if (inputs) hid.open();
     };
     auto lose_adapter = [&] {
         if (io.fd < 0) return;
@@ -436,6 +460,7 @@ int main() {
             std::fprintf(stderr, "xblued: adapter %s gone%s%s\n", g_node.c_str(), why ? ": " : "", why ? std::strerror(why) : "");
         }
         ad.detach();
+        hid.close();
     };
 
     std::fprintf(stderr, "xblued: listening on %s\n", path.c_str());
@@ -445,6 +470,7 @@ int main() {
         const int64_t now = now_ms();
         try_adapter(now);
         ad.onTick(now);
+        hid.onTick(now);
         if (io.fd >= 0 && !ad.present()) lose_adapter();      // a send failed
 
         pfds.clear();
@@ -453,8 +479,12 @@ int main() {
         pfds.push_back({g_sig_pipe[0], POLLIN, 0});
         pfds.push_back({io.fd, POLLIN, 0});                   // -1 is ignored by poll
         for (const auto& [fd, c] : g_clients) { pfds.push_back({fd, POLLIN, 0}); conn_fds.push_back(fd); }
+        std::vector<int> hid_fds;
+        hid.fds(hid_fds);
+        for (const int fd : hid_fds) pfds.push_back({fd, POLLIN, 0});
 
         int timeout = ad.pollTimeoutMs(now);
+        if (const int h = hid.pollTimeoutMs(now); h >= 0) timeout = timeout < 0 ? h : std::min(timeout, h);
         if (io.fd < 0) {
             const int retry = static_cast<int>(std::max<int64_t>(0, next_try - now));
             timeout = (timeout < 0) ? retry : std::min(timeout, retry);
@@ -468,6 +498,7 @@ int main() {
 
         if (pfds[1].revents & POLLIN) {
             std::fprintf(stderr, "xblued: stopping\n");
+            hid.close();
             for (const auto& [fd, c] : g_clients) ::close(fd);
             if (io.fd >= 0) ::close(io.fd);
             ::unlink(path.c_str());
@@ -482,6 +513,13 @@ int main() {
                 ad.onPacket(std::span<const uint8_t>(pkt, static_cast<size_t>(n)), t);
             }
             else if (n == 0 || (errno != EAGAIN && errno != EINTR)) lose_adapter();
+        }
+
+        // (Looked up again each time: one that's ready may have ended another.)
+        for (size_t i = 0; i < hid_fds.size(); ++i) {
+            std::vector<int> still;
+            hid.fds(still);
+            if (pfds[3 + conn_fds.size() + i].revents && std::find(still.begin(), still.end(), hid_fds[i]) != still.end()) hid.ready(hid_fds[i], t);
         }
 
         for (size_t i = 0; i < conn_fds.size(); ++i) {

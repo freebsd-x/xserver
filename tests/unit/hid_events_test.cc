@@ -1,5 +1,6 @@
 // A Bluetooth keyboard's and mouse's reports as input events (hid_events.h).
 #include "xserver/hid_events.h"
+#include "xserver/hid_sdp.h"
 
 #include <gtest/gtest.h>
 
@@ -103,5 +104,19 @@ TEST(HidReader, AnythingAtAll) {
         }
         (void)r.lamps(true, true, true);
         (void)r.letGo();
+    }
+}
+
+TEST(HidSdp, TheDescriptorOfItsRecord) {
+    EXPECT_EQ(reportDescriptor(Bytes{0x35, 9, 0x35, 7, 0x08, 0x22, 0x25, 3, 7, 8, 9}), (Bytes{7, 8, 9}));
+    // Another kind first; longer sizes.
+    EXPECT_EQ(reportDescriptor(Bytes{0x36, 0, 15, 0x35, 5, 0x08, 0x23, 0x25, 1, 1, 0x35, 6, 0x08, 0x22, 0x26, 0, 1, 5}), (Bytes{5}));
+    for (const Bytes& b : {Bytes{}, Bytes{0x35}, Bytes{0x35, 200, 1}, Bytes{0x37, 0xFF, 0xFF, 0xFF, 0xFF}, Bytes{0x35, 4, 0x35, 2, 0x08, 0x22}})
+        EXPECT_TRUE(reportDescriptor(b).empty());
+    std::mt19937 rnd(3);
+    for (int i = 0; i < 50000; ++i) {
+        Bytes b(rnd() % 30);
+        for (auto& x : b) x = static_cast<uint8_t>(rnd() % 2 ? rnd() : 0x35);
+        EXPECT_LE(reportDescriptor(b).size(), b.size());
     }
 }
