@@ -1,6 +1,7 @@
 #include "xserver/refused.h"
 #include "xserver/sysadmin_services.h"
 #include "xserver/sysadmin_parse.h"
+#include "xserver/user_parse.h"
 #include "xserver/xbus_reply.h"
 #include "xserver/async_shell.h"
 #include "xserver/priv_broker.h"
@@ -193,6 +194,7 @@ void BootEnvService::handleMessage(const shared::XBusMessage& msg,
             [](shared::BeEntry& e, const sysadmin::BootEnv& b) {
                 std::strncpy(e.name_, b.name.c_str(), sizeof(e.name_) - 1);
                 std::strncpy(e.created_, b.created.c_str(), sizeof(e.created_) - 1);
+                e.entry_id_  = userdata::fileId(b.name);
                 e.active_    = b.active ? 1u : 0u;
                 e.next_boot_ = b.next_boot ? 1u : 0u;
             });
@@ -206,15 +208,20 @@ void BootEnvService::handleMessage(const shared::XBusMessage& msg,
         req.name_[sizeof(req.name_) - 1] = '\0';
         bool destroy = static_cast<O>(msg.opcode_) == O::DeleteBE;
         bool ok = false;
+        const auto all = sysadmin::parseBectlList(cachedCapture({"bectl", "list", "-H"}));
+        // (Its whole name: the list has the first letters of a long one, which may be another's.)
+        std::string name = req.name_;
+        if (req.entry_id_)
+            for (const auto& b : all) if (userdata::fileId(b.name) == req.entry_id_ && b.name.starts_with(req.name_)) name = b.name;
         if (destroy) {
             // Never destroy the booted BE (bectl refuses too; check up front).
             bool booted = false;
-            for (const auto& b : sysadmin::parseBectlList(cachedCapture({"bectl", "list", "-H"})))
-                if (b.name == req.name_ && b.active) booted = true;
-            if (booted) LOG_WARN("BootEnvService: refusing to destroy the booted BE '{}'", req.name_);
-            else ok = brokerOp("BootEnvService", privops::kBeDestroy, req.name_, {"{0} wasn't deleted", req.name_});
+            for (const auto& b : all)
+                if (b.name == name && b.active) booted = true;
+            if (booted) LOG_WARN("BootEnvService: refusing to destroy the booted BE '{}'", name);
+            else ok = brokerOp("BootEnvService", privops::kBeDestroy, name, {"{0} wasn't deleted", name});
         } else {
-            ok = brokerOp("BootEnvService", privops::kBeActivate, req.name_, {"{0} won't be used next", req.name_});
+            ok = brokerOp("BootEnvService", privops::kBeActivate, name, {"{0} won't be used next", name});
         }
         ack(msg, client, kName);
         if (ok) broadcast<char>(kName, static_cast<uint32_t>(O::BEChanged), nullptr);

@@ -62,7 +62,7 @@ std::vector<EnvRow> envRows() {
     std::vector<EnvRow> rows;
     auto user = readUserEnv();
     for (size_t i = 0; i < user.size(); ++i)
-        rows.push_back({user[i].key, user[i].value, false, static_cast<uint32_t>(i + 1)});
+        rows.push_back({user[i].key, user[i].value, false, userdata::fileId(user[i].key)});
     std::vector<EnvRow> inherited;
     for (char** e = environ; e && *e; ++e) {
         std::string_view kv(*e);
@@ -76,7 +76,7 @@ std::vector<EnvRow> envRows() {
     std::sort(inherited.begin(), inherited.end(),
               [](const EnvRow& a, const EnvRow& b) { return a.key < b.key; });
     for (size_t i = 0; i < inherited.size(); ++i) {
-        inherited[i].id = static_cast<uint32_t>(1000 + i);
+        inherited[i].id = userdata::fileId(inherited[i].key);
         rows.push_back(std::move(inherited[i]));
     }
     return rows;
@@ -191,11 +191,15 @@ void EnvVarsService::handleMessage(const shared::XBusMessage& msg,
         std::memcpy(&req, msg.payload_, sizeof(req));
         req.key_[sizeof(req.key_) - 1] = '\0';
         auto vars = readUserEnv();
+        // (Its whole name: the list has the first letters of a long one.)
+        std::string key = req.key_;
+        if (req.entry_id_)
+            for (const auto& v : vars) if (userdata::fileId(v.key) == req.entry_id_ && v.key.starts_with(key)) key = v.key;
         // Inherited vars aren't in the file, so they can't be unset.
-        const bool there = shared::userenv::unset(vars, req.key_);
+        const bool there = shared::userenv::unset(vars, key);
         bool ok = there && writeUserEnv(vars);
         if (!ok) {
-            LOG_WARN("EnvVarsService: '{}' wasn't removed ({})", req.key_, there ? "not saved" : "not a user variable");
+            LOG_WARN("EnvVarsService: '{}' wasn't removed ({})", key, there ? "not saved" : "not a user variable");
             svc::tellUser("System", "The variable wasn't removed", there ? "Couldn't be saved. Is the disk full?" : "It isn't in the list any more.");
         }
         ack(msg, client, kEnvName);

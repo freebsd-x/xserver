@@ -2613,6 +2613,29 @@ TEST_F(ServiceRoundtrip, EnvVarsSetListUnset) {
     EXPECT_EQ(readHomeFile(home_ + "/.config/freebsdx/environment").find("FBX_TEST_VAR"),
               std::string::npos);
     EXPECT_STREQ(std::getenv("HOME"), home_.c_str());
+
+    // Two whose names are longer than the list has room for, and begin the same: the one
+    // that's pressed goes. (None did: what the list had of its name was looked for.)
+    const std::string same = "FBX_A_NAME_LONGER_THAN_THE_LIST_HAS_ROOM_FOR_";
+    set((same + "ONE").c_str(), "1", 0x65000006);
+    set((same + "TWO").c_str(), "2", 0x65000006);
+    req = makeReq("com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::ListVars), 0x65000007, &page, sizeof(page));
+    EnvVarsService::handleMessage(req, p.svc);
+    rep = recvReply(p.peer, "com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::ListVars), 0x65000007);
+    std::memcpy(&pg, rep.payload_, sizeof(pg));
+    ASSERT_GE(pg.count_, 2u);
+    EXPECT_STREQ(pg.entries_[0].key_, pg.entries_[1].key_);
+    EnvUnsetRequest second{};
+    std::memcpy(second.key_, pg.entries_[1].key_, sizeof(pg.entries_[1].key_));
+    second.entry_id_ = pg.entries_[1].entry_id_;
+    (void)told();
+    req = makeReq("com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::UnsetVar), 0x65000008, &second, sizeof(second));
+    EnvVarsService::handleMessage(req, p.svc);
+    recvReply(p.peer, "com.freebsdx.EnvVars", static_cast<uint32_t>(EnvVarOpcode::UnsetVar), 0x65000008);
+    EXPECT_EQ(told(), "");
+    file = readHomeFile(home_ + "/.config/freebsdx/environment");
+    EXPECT_NE(file.find(same + "ONE=1\n"), std::string::npos);
+    EXPECT_EQ(file.find(same + "TWO"), std::string::npos);
 }
 
 // ── Batch 3: RemoteLogin / StartupItems / PrintQueue / InputDevice ────────────
