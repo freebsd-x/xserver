@@ -121,3 +121,17 @@ TEST(KeyFilters, AllThreeTogether) {
     t.press(kA); t.wait(250ms); t.release(kA);
     EXPECT_EQ(t.out, (std::vector<Key>{{kShift, true}, {kA, true}, {kA, false}, {kShift, false}}));
 }
+
+TEST(ModifierKeys, HeldTillBothAreLetGo) {
+    fbx::xserver::ModifierKeys m;
+    EXPECT_EQ(m.key(42, true), 1u);
+    EXPECT_EQ(m.key(54, true), 1u);
+    EXPECT_EQ(m.key(30, true), 1u);      // (another key changes nothing)
+    EXPECT_EQ(m.key(42, false), 1u) << "the right one is still down";
+    EXPECT_EQ(m.key(97, true), 3u);
+    EXPECT_EQ(m.key(54, false), 2u);
+    EXPECT_EQ(m.key(29, false), 2u);     // (never pressed here)
+    EXPECT_EQ(m.key(97, false), 0u);
+    EXPECT_EQ(m.key(100, true), 4u);
+    EXPECT_EQ(m.key(125, true), 12u);
+}

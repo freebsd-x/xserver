@@ -127,6 +127,7 @@ private:
     UniqueUdev udev_{nullptr};
 
     uint32_t modifiers_{0};
+    ModifierKeys modifier_keys_;
     KeyFilters key_filters_;
     WholeSteps pointer_x_, pointer_y_, wheel_x_, wheel_y_;
     SuperTap super_tap_;

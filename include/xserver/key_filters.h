@@ -22,6 +22,24 @@
 
 namespace fbx::xserver {
 
+// Shift 1, Ctrl 2, Alt 4 and Super 8, each held as long as either of its two keys is: with both
+// Shifts down, letting one go ended the capitals.
+class ModifierKeys {
+public:
+    uint32_t key(uint32_t code, bool pressed) noexcept {
+        static constexpr uint32_t kKeys[8] = {42, 54, 29, 97, 56, 100, 125, 126};   // left and right, in turn
+        for (unsigned i = 0; i < 8; ++i)
+            if (kKeys[i] == code) down_ = static_cast<uint8_t>(pressed ? down_ | (1u << i) : down_ & ~(1u << i));
+        uint32_t held = 0;
+        for (unsigned m = 0; m < 4; ++m)
+            if ((down_ >> (2 * m)) & 3u) held |= 1u << m;
+        return held;
+    }
+
+private:
+    uint8_t down_ = 0;
+};
+
 class KeyFilters {
 public:
     using Clock = std::chrono::steady_clock;

@@ -136,11 +136,13 @@ void InputManager::suspend() noexcept {
     // the other VT, where we don't see it: forget them, or every key after
     // coming back would be a Ctrl+Alt shortcut.
     modifiers_ = 0;
+    modifier_keys_ = {};
     super_tap_.cancel();
 }
 
 void InputManager::resume() noexcept {
     modifiers_ = 0;
+    modifier_keys_ = {};
     super_tap_.cancel();
     if (libinput_ && libinput_resume(libinput_.get()) != 0)
         std::cerr << "[input_manager] libinput_resume failed\n";
@@ -610,10 +612,7 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
     // Update global modifier state
     // Keycodes: Shift(42,54), Ctrl(29,97), Alt(56,100), Super(125,126)
     // (pressed: the parameter)
-    if (key == 42 || key == 54) { if (pressed) modifiers_ |= 1; else modifiers_ &= ~1; }
-    else if (key == 29 || key == 97) { if (pressed) modifiers_ |= 2; else modifiers_ &= ~2; }
-    else if (key == 56 || key == 100) { if (pressed) modifiers_ |= 4; else modifiers_ &= ~4; }
-    else if (key == 125 || key == 126) { if (pressed) modifiers_ |= 8; else modifiers_ &= ~8; }
+    modifiers_ = modifier_keys_.key(key, pressed);
 
     // XKB: look the character up before feeding the key to the state
     // (xkbcommon's order), and feed every key — including ones a
