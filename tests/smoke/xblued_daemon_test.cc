@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include <poll.h>
 #include <sstream>
 #include <string>
@@ -166,6 +168,20 @@ bool readable(int fd, int ms) {
     pollfd p{fd, POLLIN, 0};
     return ::poll(&p, 1, ms) == 1;
 }
+// XBLUED_TEST_UINPUT=1, as root in a virtual machine: the real /dev/uinput, and what the
+// desktop would read from it.
+const bool g_real = std::getenv("XBLUED_TEST_UINPUT") != nullptr;
+int eventDevice(const std::string& name) {
+    for (int t = 0; t < 250; ++t, ::usleep(20000))
+        for (int i = 0; i < 32; ++i) {
+            const int fd = ::open(("/dev/input/event" + std::to_string(i)).c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            char is[128] = {};
+            if (fd >= 0 && ::ioctl(fd, EVIOCGNAME(sizeof(is) - 1), is) >= 0 && name == is) return fd;
+            if (fd >= 0) ::close(fd);
+        }
+    std::fprintf(stderr, "no input device called %s\n", name.c_str());
+    return -1;
+}
 int accepted(int s) { return readable(s, 5000) ? ::accept4(s, nullptr, nullptr, SOCK_CLOEXEC) : -1; }
 // As a device connecting by itself; the first message is its address.
 int comes(const BdAddr& a, int psm) {
@@ -179,14 +195,18 @@ int comes(const BdAddr& a, int psm) {
 }
 bool closed(int fd, int ms = 5000) {
     char b[64];
-    return readable(fd, ms) && ::recv(fd, b, sizeof(b), MSG_DONTWAIT) <= 0;
+    (void)::fcntl(fd, F_SETFL, O_NONBLOCK);
+    for (int i = 0; i < 20 && readable(fd, ms); ++i)
+        if (::read(fd, b, sizeof(b)) <= 0) return true;
+        else if (!g_real) return false;                      // (the real one passes on the keys let go first)
+    return false;
 }
 void says(int fd, std::vector<uint8_t> b) { CHECK(::send(fd, b.data(), b.size(), MSG_EOR | MSG_NOSIGNAL) == static_cast<ssize_t>(b.size())); }
 // What came to an input device, as "type:code:value …" ("" within the time: nothing).
 std::string got(int fd, int ms = 5000) {
     if (!readable(fd, ms)) return "";
     input_event e[32];
-    const ssize_t n = ::recv(fd, e, sizeof(e), 0);
+    const ssize_t n = ::read(fd, e, sizeof(e));
     if (n <= 0) return "closed";
     std::string s;
     for (ssize_t i = 0; i < n / static_cast<ssize_t>(sizeof(e[0])); ++i)
@@ -215,7 +235,9 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
         f.write(reinterpret_cast<const char*>(head), sizeof(head));
         f.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
     }
-    const int control = listenAt("device-17"), interrupt = listenAt("device-19"), keys = listenAt("uinput-keyboard"), mouse = listenAt("uinput-mouse");
+    const int control = listenAt("device-17"), interrupt = listenAt("device-19"), keys = g_real ? -1 : listenAt("uinput-keyboard"), mouse = g_real ? -1 : listenAt("uinput-mouse");
+    const auto keyboardThere = [&] { return g_real ? eventDevice("Desk Keys Keyboard") : accepted(keys); };
+    const auto mouseThere = [&] { return g_real ? eventDevice("Desk Keys Mouse") : accepted(mouse); };
     const pid_t pid = start_daemon(daemon, me, sp[1]);
     ::close(sp[1]);
     uint16_t opc;
@@ -249,8 +271,15 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     status(hci::op::SetConnectionEncryption);
     CHECK(!readable(control, 300));
     emit(event(hci::ev::EncryptionChange, {0, 0x2B, 0x00, 1}));
-    int k = accepted(keys), m = accepted(mouse), ctl = accepted(control), in = accepted(interrupt);
+    int ctl = accepted(control), in = accepted(interrupt), k = keyboardThere(), m = mouseThere();
     CHECK(k >= 0 && m >= 0 && ctl >= 0 && in >= 0);
+    if (g_real) {
+        char line[256] = {};
+        FILE* ps = ::popen("ps -axww -o user=,command= | grep -- '--inpu[t]'", "r");
+        CHECK(ps && std::fgets(line, sizeof(line), ps) && std::strncmp(line, "nobody ", 7) == 0);
+        std::fprintf(stderr, "the device's process: %s", line);
+        if (ps) ::pclose(ps);
+    }
     says(in, {0xA1, 1, 0x02, 0x04, 0, 0, 0, 0, 0});                          // Shift and A
     CHECK(got(k) == "1:30:1 1:42:1 0:0:0");
     says(in, {0xA1, 2, 0x01, 5, 0xFD, 1});                                   // left button, 5 right, 3 up, wheel
@@ -259,7 +288,7 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     lamp.type = EV_LED;
     lamp.code = LED_CAPSL;
     lamp.value = 1;
-    CHECK(::send(k, &lamp, sizeof(lamp), MSG_EOR) == static_cast<ssize_t>(sizeof(lamp)));
+    CHECK((g_real ? ::write(k, &lamp, sizeof(lamp)) : ::send(k, &lamp, sizeof(lamp), MSG_EOR)) == static_cast<ssize_t>(sizeof(lamp)));
     uint8_t b[64];
     CHECK(readable(in, 5000) && ::recv(in, b, sizeof(b), 0) == 3 && b[0] == 0xA2 && b[1] == 1 && b[2] == 0x02);
     // Gone, with keys held: its input devices go too.
@@ -285,8 +314,8 @@ void keyboardsAndMice(const char* daemon, const std::string& me) {
     CHECK(nextCommand() == hci::op::SetConnectionEncryption);
     status(hci::op::SetConnectionEncryption);
     emit(event(hci::ev::EncryptionChange, {0, 0x2C, 0x00, 1}));
-    k = accepted(keys);
-    m = accepted(mouse);
+    k = keyboardThere();
+    m = mouseThere();
     says(in, {0xA1, 1, 0x00, 0x90, 0, 0, 0, 0, 0});                          // the Korean key
     CHECK(got(k) == "1:122:1 0:0:0");
     CHECK(!readable(control, 0));                                            // (not connected to as well)

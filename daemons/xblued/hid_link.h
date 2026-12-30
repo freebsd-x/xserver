@@ -56,7 +56,8 @@ inline int fakeSocket(const std::string& path) {
 
 class HidLink {
 public:
-    HidLink(const hci::BdAddr& a, bool came, std::string fake) : addr_(a), came_(came), fake_(std::move(fake)) {}
+    HidLink(const hci::BdAddr& a, bool came, std::string fake) : addr_(a), came_(came), fake_(std::move(fake)),
+        real_input_(fake_.empty() || ::access((fake_ + "/uinput-keyboard").c_str(), F_OK) != 0) {}
 
     int run() {
         ::signal(SIGPIPE, SIG_IGN);
@@ -103,7 +104,7 @@ private:
     }
 
     int openInput(const char* which) const {
-        return fake_.empty() ? ::open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC) : fakeSocket(fake_ + "/uinput-" + which);
+        return real_input_ ? ::open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC) : fakeSocket(fake_ + "/uinput-" + which);
     }
 
     int channel(uint16_t psm) const {
@@ -164,13 +165,13 @@ private:
     }
 
     bool make(int fd, const char* tail) const {
-        if (!fake_.empty()) return true;
+        if (!real_input_) return true;
         uinput_setup s{};
         s.id.bustype = BUS_BLUETOOTH;
         std::snprintf(s.name, sizeof(s.name), "%.60s%s", name_.empty() ? "Bluetooth" : name_.c_str(), tail);
         return ::ioctl(fd, UI_DEV_SETUP, &s) == 0 && ::ioctl(fd, UI_DEV_CREATE) == 0;
     }
-    bool set(int fd, unsigned long what, int bit) const { return !fake_.empty() || ::ioctl(fd, what, bit) == 0; }
+    bool set(int fd, unsigned long what, int bit) const { return !real_input_ || ::ioctl(fd, what, bit) == 0; }
 
     bool makeKeyboard(const hid::Reader& r) {
         bool ok = set(keyboard_, UI_SET_EVBIT, EV_KEY);
@@ -246,6 +247,7 @@ private:
     hci::BdAddr addr_;
     bool came_;
     std::string fake_, name_;
+    bool real_input_;             // (a test in a virtual machine may have the real one)
     int keyboard_ = -1, mouse_ = -1, control_ = -1, interrupt_ = -1;
     bool lamps_ = false;
 };
