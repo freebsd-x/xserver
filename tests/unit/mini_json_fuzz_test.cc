@@ -59,6 +59,22 @@ TEST(MiniJson, ReadsTheCatalogAndManifest) {
     EXPECT_EQ(types[1], "text/x-b");
 }
 
+// A description may have any sign in it: a } or a ] ended the program's entry, or the whole list.
+TEST(MiniJson, SignsWithinAStringArePartOfIt) {
+    auto pkgs = mj::objectArray(R"({"packages": [
+      {"identifier": "a", "description": "Sets {x} and [y], \"quoted\", C:\\dir\\", "size_kb": 7},
+      {"description":
+          "caf\u00e9 \ud55c \ud83d\ude00\nnext \u0000\ud800.", "identifier": "b"}, {"identifier": "c"}], "other": [{"identifier": "d"}]})", "packages");
+    ASSERT_EQ(pkgs.size(), 3u);
+    EXPECT_EQ(pkgs[0]["description"], "Sets {x} and [y], \"quoted\", C:\\dir\\");
+    EXPECT_EQ(pkgs[0]["size_kb"], "7");
+    EXPECT_EQ(pkgs[1]["description"], "café 한 😀\nnext .");
+    EXPECT_EQ(pkgs[1]["identifier"], "b");
+    EXPECT_EQ(pkgs[2]["identifier"], "c");
+    EXPECT_EQ(mj::value(R"({"name": "The \"Best\" App", "x": "y"})", "name"), "The \"Best\" App");
+    EXPECT_EQ(mj::array(R"({"t": ["a]b", "c\"d"], "u": ["e"]})", "t"), (std::vector<std::string>{"a]b", "c\"d"}));
+}
+
 TEST(MiniJson, HostileShapesDontEscapeTheirBounds) {
     for (const char* s : {"", "\"", "\"packages\"", "\"packages\":[", "\"packages\":[{", "\"packages\":[{\"a\"",
                           "\"packages\":[{\"a\":", "\"packages\":[{\"a\": 5", "\"packages\":[{\"a\":\"x}]",
@@ -79,6 +95,7 @@ TEST(MiniJson, LargeCatalogParsesInLinearTime) {
     std::string big = "{\"packages\": [";
     for (int i = 0; i < 200000; ++i)
         big += "{\"identifier\": \"com.x." + std::to_string(i) + "\", \"name\": \"n\"},";
+    for (int i = 0; i < 200000; ++i) big += "{},{1},";          // (nothing in them to find)
     big += "]}";
     auto t0 = std::chrono::steady_clock::now();
     auto pkgs = mj::objectArray(big, "packages");
