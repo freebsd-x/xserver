@@ -1553,6 +1553,22 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
         ::close(wfd);
         return (w == static_cast<ssize_t>(arg.size())) ? 0 : -EIO;
     }
+    if (verb == kResolvConfAuto) {
+        std::string now;
+        if (const int fd = ::open("/etc/resolv.conf", O_RDONLY | O_CLOEXEC); fd >= 0) {
+            char buf[256];
+            const ssize_t n = ::read(fd, buf, sizeof(buf));
+            ::close(fd);
+            if (n > 0) now.assign(buf, static_cast<size_t>(n));
+        }
+        // (resolvconf keeps what each network gave, also while the file is the user's own.)
+        switch (fbx::xserver::dnsresolver::backToNetwork(now, captureFixed("/sbin/resolvconf", {"resolvconf", "-l"}))) {
+        case fbx::xserver::dnsresolver::Back::NotOurs:   return 0;
+        case fbx::xserver::dnsresolver::Back::NoneGiven: return -ENOENT;
+        case fbx::xserver::dnsresolver::Back::Yes:       break;
+        }
+        return runFixed("/sbin/resolvconf", {"resolvconf", "-u"}) == 0 ? 0 : -EIO;
+    }
     if (verb == kFirewallEnable) {
         // FIXED argv — the (validated "0"/"1") arg only selects -d / -e; it never
         // becomes part of the command line. posix_spawn, no shell. Enabling

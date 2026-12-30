@@ -8,6 +8,7 @@
 #include "xserver/xbus_reply.h"
 #include "shared/logger.h"
 
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -93,6 +94,21 @@ void DnsConfigService::handleMessage(const shared::XBusMessage& msg,
                      req.primary_, req.secondary_);
             ack(client, msg, static_cast<uint32_t>(O::SetConfig));   // ack, but don't persist
             break;
+        }
+        if (!req.primary_[0] && !req.secondary_[0]) {
+            // None of one's own: the network's again. (Kept as they are if that can't be.)
+            if (const int r = runPrivilegedOp(privops::kResolvConfAuto, "1"); r != 0) {
+                LOG_WARN("DnsConfigService: the network's servers aren't back ({})", r);
+                svc::tellUser("Network", "The name servers weren't changed",
+                              r == kBrokerUnreachable ? kNoRootHelper
+                              : r == -ENOENT ? "The network hasn't given any. Connect to one first."
+                              : r == -EINVAL ? "The system service is an older version. Restart the computer, then try again."
+                                             : "FreeBSD refused. The system log may say why.");
+                ack(client, msg, static_cast<uint32_t>(O::SetConfig));
+                broadcastChanged();
+                break;
+            }
+            LOG_INFO("DnsConfigService: the network's own servers again");
         }
         ConfigService::set("dnsconfig.primary",     req.primary_);
         ConfigService::set("dnsconfig.secondary",   req.secondary_);

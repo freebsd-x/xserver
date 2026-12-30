@@ -23,6 +23,7 @@ namespace fbx::xserver::privops {
 
 // Allowlisted verbs. Anything not here is rejected.
 inline constexpr const char* kResolvConfWrite  = "resolvconf.write";   // arg = resolv.conf body
+inline constexpr const char* kResolvConfAuto   = "resolvconf.auto";    // arg = "1": the network's own servers again
 inline constexpr const char* kFirewallEnable   = "firewall.enable";    // arg = "1" (enable) / "0" (disable)
 inline constexpr const char* kKmodUnload       = "kmod.unload";        // arg = module name
 inline constexpr const char* kServiceStart     = "service.start";      // arg = rc script name
@@ -82,7 +83,7 @@ inline constexpr const char* kAccountAdd       = "account.add";        // arg = 
 inline constexpr const char* kAccountRemove    = "account.remove";     // arg = "login:0|1" (1: their files go too)
 
 inline bool knownVerb(std::string_view v) noexcept {
-    return v == kResolvConfWrite ||
+    return v == kResolvConfWrite || v == kResolvConfAuto ||
            v == kFirewallEnable  || v == kFirewallState || v == kKmodUnload ||
            v == kServiceStart    || v == kServiceStop ||
            v == kZfsScrub        || v == kBeActivate || v == kBeDestroy ||
@@ -182,6 +183,7 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
         {kRecoveryStart,   "repair the installed system"},
         {kRecoveryCancel,  "repair the installed system"},
         {kResolvConfWrite, "change the DNS servers"},
+        {kResolvConfAuto,  "change the DNS servers"},
         {kFirewallEnable,  "turn the firewall on or off"},
         {kFirewallBlockIn, "change the firewall"},
         {kAdBlockApply,    "block ads for the whole computer"},
@@ -237,6 +239,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
         }
         return true;
     }
+    if (verb == kResolvConfAuto) return arg == "1";
     if (verb == kFirewallEnable) {
         // Exactly "0" or "1" — the daemon maps this to a FIXED pfctl argv
         // (-d / -e); the arg never becomes part of the command line.
