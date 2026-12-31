@@ -3333,10 +3333,15 @@ TEST_F(ServiceRoundtrip, KoreanImeComposesAndCommits) {
     EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ')));   // space commits, passes through
     EXPECT_EQ(drainCommits(p.peer), "한글");
 
-    // Shift+Space toggles to Latin: letters pass through untouched.
-    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 1u)));
+    // Shift+Space is a space like any other: it ends the syllable, and Korean stays on.
+    for (char c : std::string("gks")) EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, c)));
+    EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(57, ' ', 1u)));
+    EXPECT_EQ(drainCommits(p.peer), "한");
+    EXPECT_EQ(ImeService::currentLocale(), 3u);
+    // 한/영 toggles to Latin: letters pass through untouched.
+    EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(122, 0)));
     EXPECT_FALSE(ImeService::FilterKeyPress(p.svc, key(30, 'a')));
-    // 한/영 key toggles back.
+    // And back.
     EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(122, 0)));
     EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, 'd')));
     EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, key(30, 'k')));
@@ -3419,7 +3424,7 @@ TEST_F(ServiceRoundtrip, CapsLockDoesNotDoubleKoreanLetters) {
 TEST_F(ServiceRoundtrip, AHeldLanguageKeySwitchesOnce) {
     auto p = makePipe();
     activate(p.svc, 0);
-    for (InputMessage k : {key(122, 0), key(57, ' ', 1u), key(57, ' ', 2u)}) {
+    for (InputMessage k : {key(122, 0), key(57, ' ', 2u)}) {
         const uint32_t before = ImeService::currentLocale();
         EXPECT_TRUE(ImeService::FilterKeyPress(p.svc, k));
         const uint32_t after = ImeService::currentLocale();

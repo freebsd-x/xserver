@@ -400,9 +400,10 @@ bool ImeService::FilterKeyPress(const std::shared_ptr<IpcSocket>& focused_client
         return true;
     }
 
-    // 한/영 or Shift+Space (and Ctrl+Space, above): toggle this field between Latin
-    // and the default method (Korean when the default is Latin).
-    if (active_client_ && (key == kKeyHangul || (key == kKeySpace && (msg.modifiers_ & 1u)))) {
+    // 한/영 (and Ctrl+Space, above): toggle this field between Latin and the default method
+    // (Korean when the default is Latin). Shift+Space is a space: in quick typing Shift is
+    // often still down.
+    if (active_client_ && key == kKeyHangul) {
         if (again) return true;
         toggleMethod();
         return true;
