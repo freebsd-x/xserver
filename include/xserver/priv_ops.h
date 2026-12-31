@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xserver/pin.h"
+#include "xserver/modem_ops.h"
 #include "xserver/dns_resolver.h"
 #include "xserver/disk_ops.h"
 #include "xserver/usb_eject.h"
@@ -101,13 +102,15 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kRecoveryLook    || v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart || v == kRecoveryCancel ||
            v == kFirstPerson     ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword || v == kAccountSharing || v == kAccountPin ||
-           v == kAccountAdd      || v == kAccountRemove;
+           v == kAccountAdd      || v == kAccountRemove ||
+           v == modemops::kModemPin || v == modemops::kModemConnect || v == modemops::kModemDisconnect;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
 inline bool carriesPassword(std::string_view v) noexcept {
     return v == kAccountPassword || v == kAccountSharing || v == kAccountPin || v == kDiskPassword || v == kAccountAdd || v == kInstallStart || v == kFirstPerson ||   // (a hash of one)
-           v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart;
+           v == kRecoveryDisk || v == kRecoveryUnlock || v == kRecoveryStart ||
+           v == modemops::kModemPin || v == modemops::kModemConnect;   // (a SIM's PIN, an APN's password)
 }
 
 // A name passed to a root command as its own argv element: 1..max chars from
@@ -210,6 +213,10 @@ inline std::string_view needsAdministrator(std::string_view verb) noexcept {
 }
 
 inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
+    // A modem (modem_ops.h): the person's at the screen, as Wi-Fi is.
+    if (verb == modemops::kModemPin)        return modemops::readPin(arg).has_value();
+    if (verb == modemops::kModemConnect)    return modemops::readConnect(arg).has_value();
+    if (verb == modemops::kModemDisconnect) return modemops::disconnectOk(arg);
     if (verb == kAccountPicture)  return accounts::validPictureArg(arg);
     if (verb == kAccountName)     return accounts::validFullName(arg);
     if (verb == kAccountPassword) return accounts::parsePasswordChange(arg).has_value();

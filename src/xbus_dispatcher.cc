@@ -104,6 +104,7 @@
 #include "xserver/micmute_service.h"
 #include "xserver/scrolldir_service.h"
 #include "xserver/gps_service.h"
+#include "xserver/modem_service.h"
 #include "xserver/timezone_service.h"
 #include "xserver/thermal_service.h"
 #include "xserver/screen_timeout_service.h"
@@ -216,6 +217,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return is(NightLightOpcode::GetState) || from({"settings"});
     if (svc == "com.freebsdx.VPN")
         return is(VpnOpcode::GetStatus) || from({"settings"});
+    if (svc == "com.freebsdx.Modem")           // (its SIM's PIN and going online: Settings and the shell)
+        return is(ModemOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.Bluetooth")
         return is(BluetoothOpcode::GetState) || is(BluetoothOpcode::ListDevices) || from({"settings"});
     if (svc == "com.freebsdx.Locale")         // the desktop's language: the user's, in Settings
@@ -1840,6 +1843,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.GPS") == 0) {
         GpsService::handleMessage(*msg, client);
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.Modem") == 0) {
+        ModemService::ProcessMessage(client, *msg);   // (what takes long goes to a worker there)
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Timezone") == 0) {

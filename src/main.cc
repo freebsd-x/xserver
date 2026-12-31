@@ -51,6 +51,7 @@
 #include "xserver/kbd_backlight_service.h"
 #include "xserver/mono_audio_service.h"
 #include "xserver/gps_service.h"
+#include "xserver/modem_service.h"
 #include "xserver/window_stack.h"
 #include "xserver/window_decorator.h"
 #include "xserver/vulkan_compositor.h"
@@ -1104,6 +1105,7 @@ int main(int argc, char** argv) {
     // GPS: start the NMEA receiver reader if a device is present. With no device
     // the service still answers from a manually-configured gps.lat/gps.lon.
     GpsService::init();
+    ModemService::init();
     // Apply the persisted scroll direction to input devices, and re-apply live
     // when com.freebsdx.ScrollDir changes. (No-op in headless: input is null.)
     ScrollDirService::init([in = input.get()](bool natural) {

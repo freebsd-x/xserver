@@ -270,6 +270,7 @@ xbus_service_srcs = files(
   '../src/micmute_service.cc',
   '../src/scrolldir_service.cc',
   '../src/gps_service.cc',
+  '../src/modem_service.cc',
   '../src/timezone_service.cc',
   '../src/thermal_service.cc',
   '../src/screen_timeout_service.cc',

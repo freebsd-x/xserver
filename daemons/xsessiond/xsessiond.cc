@@ -39,6 +39,8 @@
 #include "xserver/usb_eject.h"
 #include "xserver/usb_media.h"
 #include "xserver/vpn_conf.h"
+#include "xserver/modem_info.h"
+#include "xserver/modem_ops.h"
 #include "xserver/wifi_saved.h"
 #include "xserver/account_ops.h"
 #include "xserver/share_listener.h"
@@ -62,6 +64,10 @@
 #include <spawn.h>
 #include <sys/socket.h>
 #include <net/if.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/sockio.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -1235,6 +1241,122 @@ int32_t snapshotHome(uid_t caller_uid) {
 // (XSESSIOND_ACCOUNTS=<folder>) work on <folder>/etc, a made-up one: pw -V, homes in
 // <folder>/home, pictures in <folder>/faces, the current password checked by crypt(3)
 // there (PAM only knows the real accounts).
+// ── A modem (modem_ops.h, ROADMAP "Mobile internet") ──
+// umbctl for an MBIM one, given its words on stdin (never its command line); ifconfig; dhclient
+// for one that is a network card. Online means an address, a default route if there was none
+// (Wi-Fi, there first, stays the way out) and the DNS servers the modem gave. The programs are
+// the system's; a test gives its own folder of stand-ins (XSESSIOND_MODEM_TOOLS: root's
+// environment, as XSESSIOND_ACCOUNTS is).
+std::string g_modem_tools;           // (XSESSIOND_MODEM_TOOLS, read before the environment's wiped)
+std::string modemTool(const char* name, const char* real) {
+    return g_modem_tools.empty() ? std::string(real) : g_modem_tools + "/" + name;
+}
+
+// The interface's IPv4 address and the other end's (a point-to-point link's gateway).
+bool modemAddress(const std::string& iface, in_addr& addr, in_addr& peer) {
+    if (!g_modem_tools.empty()) {                                              // (a test's: a file)
+        std::ifstream in(g_modem_tools + "/" + iface + ".address");
+        std::string a, b;
+        return in >> a >> b && ::inet_pton(AF_INET, a.c_str(), &addr) == 1 && ::inet_pton(AF_INET, b.c_str(), &peer) == 1;
+    }
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return false;
+    bool found = false;
+    for (ifaddrs* i = all; i && !found; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || iface != i->ifa_name) continue;
+        addr = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr;
+        peer = i->ifa_dstaddr && i->ifa_dstaddr->sa_family == AF_INET ? reinterpret_cast<sockaddr_in*>(i->ifa_dstaddr)->sin_addr : in_addr{};
+        found = true;
+    }
+    ::freeifaddrs(all);
+    return found;
+}
+
+// The DNS servers an MBIM modem was given (the driver's status; its APN password wiped at once).
+std::string modemDns(const std::string& iface) {
+    if (!g_modem_tools.empty()) {
+        std::ifstream in(g_modem_tools + "/" + iface + ".dns");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    namespace mi = fbx::xserver::modem;
+    mi::UmbInfo info{};
+    ifreq ifr{};
+    std::strncpy(ifr.ifr_name, iface.c_str(), sizeof(ifr.ifr_name) - 1);
+    ifr.ifr_data = reinterpret_cast<caddr_t>(&info);
+    const int s = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return {};
+    const bool ok = ::ioctl(s, SIOCGUMBINFO, &ifr) == 0;
+    ::close(s);
+    mi::forget(info);
+    return ok ? fbx::xserver::modemops::resolvConf(info.ipv4dns, 2) : std::string{};
+}
+
+int32_t modemPin(const std::string& arg) {
+    namespace mo = fbx::xserver::modemops;
+    auto p = mo::readPin(arg);
+    if (!p) return -EINVAL;
+    std::string words = mo::umbctlPin(*p);
+    const std::string tool = modemTool("umbctl", "/sbin/umbctl");
+    const int rc = runFixed(tool.c_str(), {"umbctl", "-f", "/dev/stdin", p->iface.c_str()}, words.c_str());
+    ::explicit_bzero(words.data(), words.size());
+    ::explicit_bzero(p->pin.data(), p->pin.size());
+    std::fprintf(stderr, "xsessiond: a PIN given to %s's SIM%s\n", p->iface.c_str(), rc == 0 ? "" : ": umbctl refused it");
+    return rc == 0 ? 0 : -EIO;
+}
+
+int32_t modemConnect(const std::string& arg) {
+    namespace mo = fbx::xserver::modemops;
+    auto c = mo::readConnect(arg);
+    if (!c) return -EINVAL;
+    const std::string ifconfig = modemTool("ifconfig", "/sbin/ifconfig");
+    if (mo::isMbim(c->iface)) {
+        std::string words = mo::umbctlConnect(*c);
+        const std::string tool = modemTool("umbctl", "/sbin/umbctl");
+        const int rc = runFixed(tool.c_str(), {"umbctl", "-f", "/dev/stdin", c->iface.c_str()}, words.c_str());
+        ::explicit_bzero(words.data(), words.size());
+        ::explicit_bzero(c->password.data(), c->password.size());
+        if (rc != 0) return -EIO;
+    }
+    if (runFixed(ifconfig.c_str(), {"ifconfig", c->iface.c_str(), "up"}) != 0) return -EIO;
+    if (!mo::isMbim(c->iface)) {                       // (the dongle hands out its address)
+        const std::string dhclient = modemTool("dhclient", "/sbin/dhclient");
+        if (runFixed(dhclient.c_str(), {"dhclient", c->iface.c_str()}) != 0) return -EHOSTUNREACH;
+    }
+    in_addr addr{}, peer{};
+    bool got = false;
+    for (int i = 0; i < 60 && !(got = modemAddress(c->iface, addr, peer)); ++i) ::usleep(500000);
+    if (!got) {
+        std::fprintf(stderr, "xsessiond: %s got no address in 30 s\n", c->iface.c_str());
+        return -ETIMEDOUT;
+    }
+    if (mo::isMbim(c->iface)) {
+        const std::string route = modemTool("route", "/sbin/route");
+        char gw[INET_ADDRSTRLEN] = {};
+        ::inet_ntop(AF_INET, &peer, gw, sizeof(gw));
+        const bool has_default = runFixed(route.c_str(), {"route", "-n", "-q", "get", "default"}) == 0;
+        if (!has_default && peer.s_addr != 0) (void)runFixed(route.c_str(), {"route", "-q", "add", "default", gw});
+        if (const std::string dns = modemDns(c->iface); !dns.empty()) {
+            const std::string resolvconf = modemTool("resolvconf", "/sbin/resolvconf");
+            (void)runFixed(resolvconf.c_str(), {"resolvconf", "-a", c->iface.c_str()}, dns.c_str());
+        }
+        std::fprintf(stderr, "xsessiond: %s online%s\n", c->iface.c_str(), has_default ? " (the way out stays the one there was)" : "");
+    } else {
+        std::fprintf(stderr, "xsessiond: %s online\n", c->iface.c_str());
+    }
+    return 0;
+}
+
+int32_t modemDisconnect(const std::string& iface) {
+    namespace mo = fbx::xserver::modemops;
+    if (!mo::disconnectOk(iface)) return -EINVAL;
+    const std::string ifconfig = modemTool("ifconfig", "/sbin/ifconfig");
+    const std::string resolvconf = modemTool("resolvconf", "/sbin/resolvconf");
+    (void)runFixed(resolvconf.c_str(), {"resolvconf", "-d", iface.c_str()});
+    const int rc = runFixed(ifconfig.c_str(), {"ifconfig", iface.c_str(), "down"});
+    std::fprintf(stderr, "xsessiond: %s offline\n", iface.c_str());
+    return rc == 0 ? 0 : -EIO;
+}
+
 std::string g_accounts_test;
 std::mutex  g_accounts_mu;          // (one pw at a time)
 
@@ -1702,6 +1824,9 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == kPowerProfile) return setPowerProfile(arg);
     if (verb == kVpnImport)    return importVpn(arg);
     if (verb == kVpnUp)        return upVpn(arg);
+    if (verb == fbx::xserver::modemops::kModemPin)        return modemPin(arg);
+    if (verb == fbx::xserver::modemops::kModemConnect)    return modemConnect(arg);
+    if (verb == fbx::xserver::modemops::kModemDisconnect) return modemDisconnect(arg);
     if (verb == kVpnDown)      return downVpns(arg);
     if (verb == kZfsSnapshot)  return snapshotHome(caller_uid);
     if (verb == kPowerOff)     return shutDown("-p");
@@ -2985,6 +3110,11 @@ bool dispatch_datagram(int fd, Session& s, const unsigned char* buf, size_t n) {
                 ::explicit_bzero(arg.data(), arg.size());
                 break;
             }
+            if (verb.starts_with("modem.")) {      // (an address can take half a minute to come)
+                runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
+                ::explicit_bzero(arg.data(), arg.size());   // (a SIM's PIN, an APN's password)
+                break;
+            }
             if (verb == kDiskMount || verb == kDiskUnmount || verb == kDiskFormat || verb == kDiskErase || verb == kDiskName || verb == kVpnUp || verb == kVpnDown || verb == kZfsSnapshot ||
                 verb == kServiceStart || verb == kServiceStop || verb == kBeActivate || verb == kBeDestroy || verb == kJailRemove || verb == kKmodUnload) {
                 runBeside(fd, hdr.serial, [&] { return perform_privileged(verb, arg, peer_uid); });
@@ -3092,6 +3222,7 @@ int main() {
     }
     if (const char* p = ::getenv("XSESSIOND_VPN_DIR"); p && p[0] == '/') g_vpn_dir = g_vpn_run = p;
     if (const char* p = ::getenv("XSESSIOND_WIFI_CONF"); p && p[0] == '/') g_wifi_conf = p;
+    if (const char* p = ::getenv("XSESSIOND_MODEM_TOOLS"); p && p[0] == '/') g_modem_tools = p;
     if (const char* p = ::getenv("XSESSIOND_SHUTDOWN"); p && p[0] == '/') g_shutdown = p;
     if (const char* p = ::getenv("XSESSIOND_SERVICE"); p && p[0] == '/') g_service = p;
     if (const char* p = ::getenv("XSESSIOND_ACCOUNTS"); p && p[0] == '/') g_accounts_test = p;   // (tests: made-up accounts)   // (tests: never the real one)
