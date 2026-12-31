@@ -156,6 +156,9 @@ protected:
     void TearDown() override {
         drm.reset();
         xdrm_test_destroy_device();
+        // (Screens are switched off on threads that aren't waited for, each with the device open
+        // once more: what they hold is given back when they're done, a moment after this.)
+        for (int i = 0; i < 3000 && xdrm_test_allocations() != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         EXPECT_EQ(0, xdrm_test_allocations()) << "leaked buffers";
         EXPECT_TRUE(mapped().empty()) << "leaked mappings";
         EXPECT_EQ(0u, sim_bad_writes());
