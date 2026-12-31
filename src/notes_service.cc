@@ -1,5 +1,6 @@
 #include "xserver/notes_service.h"
 #include "shared/app_data.h"
+#include "shared/hangul_names.h"
 #include "shared/letter_case.h"
 #include "xserver/safe_store.h"
 #include "xserver/shared_text.h"
@@ -36,13 +37,15 @@ constexpr size_t kMostText = kMostNote * 2 + 4096;      // (escaped, a note is l
 uint32_t now() { return static_cast<uint32_t>(std::time(nullptr)); }
 std::string pathOf(const std::string& dir, uint32_t id) { return dir + "/" + std::to_string(id) + ".note"; }
 
-// Where `words` are in `text`, whatever their case; npos if nowhere.
+// Where `words` are in `text`, whatever their case; npos if nowhere. Both with whole letters
+// (what's pasted from a Mac may be in parts): the place is the one in wholeSyllables(text).
 size_t find(std::string_view text, std::string_view words) {
-    return shared::lowerCase(text).find(shared::lowerCase(words));     // (as long as they were: the place is the same)
+    return shared::lowerCase(shared::wholeSyllables(text)).find(shared::lowerCase(shared::wholeSyllables(words)));     // (as long as they were)
 }
 
 // The line of it to show in a list: the one found, else the first with something in it.
-std::string lineOf(const std::string& body, std::string_view words) {
+std::string lineOf(const std::string& as_written, std::string_view words) {
+    const std::string body = shared::wholeSyllables(as_written);
     size_t at = words.empty() ? std::string::npos : find(body, words);
     if (at == std::string::npos) at = body.find_first_not_of(" \t\r\n");
     if (at == std::string::npos) return {};
