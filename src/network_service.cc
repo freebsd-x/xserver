@@ -155,6 +155,22 @@ static bool isJoined(const std::string& wlan) noexcept {
     return wpa::request(wlan, "STATUS").find("wpa_state=COMPLETED") != std::string::npos;
 }
 
+// Is `ssid` heard now? What was heard last, else a fresh look (up to 4 seconds).
+static bool heardNow(const std::string& wlan, const std::string& ssid) {
+    const auto has = [&] {
+        return std::ranges::any_of(wifi::scanResults(wpa::request(wlan, "SCAN_RESULTS")), [&](const shared::WifiNetwork& w) {
+            return ssid == std::string(w.ssid_, strnlen(w.ssid_, sizeof(w.ssid_)));
+        });
+    };
+    if (has()) return true;
+    (void)wpa::request(wlan, "SCAN");
+    for (int i = 0; i < 8; ++i) {
+        ::usleep(500 * 1000);
+        if (has()) return true;
+    }
+    return false;
+}
+
 // An adapter that hears nothing, and is on no network: off and on again. At most once in 30
 // seconds, as there may be no network here at all. False where it wasn't done.
 static bool restartDeaf(const std::string& wlan) noexcept {
@@ -305,6 +321,18 @@ void NetworkService::connect(const shared::WifiConnectRequest& req) noexcept {
 
     std::cout << "[NetworkService] Connecting to \"" << ssid << "\"\n";
     { std::lock_guard<std::mutex> lk(g_power_mutex); startAdapter(wlan); }
+
+    // On a network, and the one chosen isn't heard: it stays on the one it's on. Joining left
+    // that first, looked 20 seconds for one that wasn't there and went back, offline all that
+    // time (an iwm card that had stopped hearing 2.4 GHz, 2026-12-31). The list may be old, so
+    // a fresh look first. (Hidden networks aren't joined here: one not heard can't be.)
+    if (isJoined(wlan) && !heardNow(wlan, ssid)) {
+        std::cout << "[NetworkService] \"" << ssid << "\" isn't heard; staying on the network it's on\n";
+        svc::tellUser("Wi-Fi", {"{0} isn't heard here", ssid},
+                      "You're still on the network you were on. Move closer, or turn Wi-Fi off and on, then try again.");
+        tellChanged();
+        return;
+    }
 
     // Over wpa_supplicant's control socket (wpa_ctrl.h): no wpa_cli, no
     // shell, no secret on a command line. ADD_NETWORK creates the network and
