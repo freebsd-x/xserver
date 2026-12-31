@@ -140,6 +140,57 @@ TEST(SmbServer, FilesInAndOut) {
     EXPECT_LE(room.free, room.total);
 }
 
+// To Windows a name is the same whatever its capitals.
+TEST(SmbServer, NamesWhateverTheCase) {
+    Pair p;
+    p.folder.put("Report.txt", "the one");
+    fs::create_directories(p.folder.share() / "Łódź/Photos");
+    p.folder.put("Łódź/Photos/One.txt", "1");
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+    const auto names = [&p](const std::string& in) {
+        std::string all;
+        std::vector<std::string> v;
+        for (const auto& e : fs::directory_iterator(p.folder.share() / in)) v.push_back(e.path().filename().string());
+        std::sort(v.begin(), v.end());
+        for (const auto& n : v) all += n + " ";
+        return all;
+    };
+    EXPECT_EQ(readAll(*p.client, "REPORT.TXT"), "the one");
+    EXPECT_EQ(readAll(*p.client, "łÓDŹ/photos/ONE.txt"), "1");
+    // Something new goes into the folder that's there; what's there but for its case isn't made twice.
+    ASSERT_EQ(writeAll(*p.client, "łódź/PHOTOS/Two.txt", "2"), 0);
+    EXPECT_EQ(names("Łódź/Photos"), "One.txt Two.txt ");
+    EXPECT_EQ(p.client->makeFolder("łódź"), EEXIST);
+    EXPECT_EQ(names(""), "Report.txt Łódź ");
+    // Its own name in other letters; never onto another one's.
+    ASSERT_EQ(p.client->rename("report.txt", "REPORT.txt", false), 0);
+    EXPECT_EQ(names(""), "REPORT.txt Łódź ");
+    EXPECT_EQ(p.client->rename("Łódź/Photos/two.txt", "report.TXT", false), EEXIST);
+    ASSERT_EQ(p.client->rename("Łódź/Photos/two.txt", "ŁÓDŹ/photos/TWO.txt", false), 0);
+    EXPECT_EQ(names("Łódź/Photos"), "One.txt TWO.txt ");
+    // Two that are two here: each is its own.
+    p.folder.put("a.txt", "small");
+    p.folder.put("A.txt", "large");
+    EXPECT_EQ(readAll(*p.client, "a.txt"), "small");
+    EXPECT_EQ(readAll(*p.client, "A.txt"), "large");
+    ASSERT_EQ(p.client->remove("ŁÓDŹ/PHOTOS/one.TXT"), 0);
+    EXPECT_EQ(names("Łódź/Photos"), "TWO.txt ");
+    int e = 0;
+    (void)readAll(*p.client, "łódź/nothing.txt", &e);
+    EXPECT_NE(e, 0);
+}
+
+TEST(SmbServer, NamesAsAskedForWithStars) {
+    EXPECT_TRUE(Server::matches("*.TXT", "one.txt"));
+    EXPECT_TRUE(Server::matches("łódź*", "ŁÓDŹ 1.txt"));
+    EXPECT_TRUE(Server::matches("??.txt", "사진.txt"));      // (two letters, six bytes)
+    EXPECT_FALSE(Server::matches("?.txt", "사진.txt"));
+    EXPECT_TRUE(Server::matches("*진.t?t", "사진.txt"));
+    EXPECT_FALSE(Server::matches("??????.txt", "사진.txt"));
+    EXPECT_FALSE(Server::matches("a?", "a"));
+}
+
 TEST(SmbServer, BigFileBothWays) {
     Pair p;
     ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);

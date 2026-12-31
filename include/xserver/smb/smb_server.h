@@ -15,6 +15,7 @@
 // opened beneath its descriptor (O_RESOLVE_BENEATH), so a link inside pointing out leads nowhere,
 // and the program can run in a sandbox that has only that descriptor and the socket.
 
+#include "shared/letter_case.h"
 #include "xserver/smb/ntlm.h"
 #include "xserver/smb/smb2.h"
 #include "xserver/smb/smb2_ops.h"
@@ -565,6 +566,37 @@ private:
         return ::openat(share_->dir, dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
     }
 
+    // A path as its names are written here. To Windows "report.docx" and "Report.docx" are one
+    // name, here two: a part that isn't there is looked for whatever the case (the exact one goes
+    // before). What's nowhere stays as it was asked for.
+    std::string asHere(const std::string& path) {
+        std::string out;
+        for (size_t from = 0; from < path.size();) {
+            const size_t end = std::min(path.find('/', from), path.size());
+            std::string part = path.substr(from, end - from);
+            const std::string folder = out;
+            if (!out.empty()) out += '/';
+            struct stat st{};
+            if (::fstatat(share_->dir, (out + part).c_str(), &st, AT_RESOLVE_BENEATH | AT_SYMLINK_NOFOLLOW) != 0) {
+                const int fd = ::openat(share_->dir, folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
+                DIR* dir = fd >= 0 ? ::fdopendir(fd) : nullptr;
+                if (!dir) { if (fd >= 0) ::close(fd); return out + path.substr(from); }
+                const std::string want = shared::lowerCase(part);
+                bool found = false;
+                while (const dirent* e = ::readdir(dir)) {      // (small letters are as long as capitals)
+                    if (std::strlen(e->d_name) != want.size() || shared::lowerCase(std::string_view(e->d_name)) != want) continue;
+                    if (!found || part > e->d_name) part = e->d_name;       // (of several, always the same one)
+                    found = true;
+                }
+                ::closedir(dir);
+                if (!found) return out + path.substr(from);
+            }
+            out += part;
+            from = end + 1;
+        }
+        return out;
+    }
+
     Out create(const Bytes& m) {
         using namespace wire;
         const uint8_t* r = m.data() + kHeader;
@@ -584,6 +616,10 @@ private:
         const bool can_write = share_->writable && (wants_write || maximum);
         struct stat st{};
         bool exists = path.empty() || ::fstatat(share_->dir, path.c_str(), &st, AT_RESOLVE_BENEATH | AT_SYMLINK_NOFOLLOW) == 0;
+        if (!exists && errno == ENOENT) {
+            path = asHere(path);
+            exists = ::fstatat(share_->dir, path.c_str(), &st, AT_RESOLVE_BENEATH | AT_SYMLINK_NOFOLLOW) == 0;
+        }
         if (!exists && errno != ENOENT) return fail(statusOf(errno));
         if (path.empty() && ::fstat(share_->dir, &st) != 0) return fail(statusOf(errno));
         if (exists && S_ISLNK(st.st_mode)) {   // (a link: followed only if it stays inside)
@@ -749,14 +785,18 @@ private:
 
     // ── QUERY_DIRECTORY (MS-FSCC 2.4: the classes clients use) ────────────────────────────────────
 
-    static bool matches(const std::string& pattern, const std::string& name) {
+public:
+    static bool matches(const std::string& pattern, const std::string& as_written) {
         if (pattern == "*" || pattern.empty()) return true;
         // '*' and '?' (and Windows' '<' '>' '"' as they mostly mean), case aside.
         std::string p;
-        for (char c : pattern) p += c == '<' ? '*' : c == '>' ? '?' : c == '"' ? '.' : c;
+        for (char c : shared::lowerCase(pattern)) p += c == '<' ? '*' : c == '>' ? '?' : c == '"' ? '.' : c;
+        const std::string name = shared::lowerCase(as_written);
         size_t pi = 0, ni = 0, star = std::string::npos, back = 0;
+        const auto more = [&name](size_t i) { return i < name.size() && (static_cast<unsigned char>(name[i]) & 0xC0) == 0x80; };
         while (ni < name.size()) {
-            if (pi < p.size() && (p[pi] == '?' || std::tolower(static_cast<unsigned char>(p[pi])) == std::tolower(static_cast<unsigned char>(name[ni])))) { ++pi; ++ni; }
+            if (pi < p.size() && p[pi] == '?') { ++pi; do ++ni; while (more(ni)); }                    // (a letter, not a byte of one)
+            else if (pi < p.size() && p[pi] == name[ni]) { ++pi; ++ni; }
             else if (pi < p.size() && p[pi] == '*') { star = pi++; back = ni; }
             else if (star != std::string::npos) { pi = star + 1; ni = ++back; }
             else return false;
@@ -764,6 +804,7 @@ private:
         while (pi < p.size() && p[pi] == '*') ++pi;
         return pi == p.size();
     }
+private:
 
     Out queryDirectory(const Bytes& m) {
         using namespace wire;
@@ -953,13 +994,19 @@ private:
             if (len < 20 || get32(d + 16) > len - 20) return fail(0xC000000D);
             std::string to;
             if (!cleanPath(utf8(d + 20, get32(d + 16)), to) || to.empty() || o->path.empty()) return fail(kStatusInvalidName);
+            // Its folder as it's written here; a name that's there but for the case is that file's,
+            // unless it's this very one ("a.txt" made "A.txt").
+            const size_t cut = to.rfind('/');
+            const std::string there_now = asHere(to);
+            const bool itself = there_now == o->path;
+            to = itself && cut != std::string::npos ? there_now.substr(0, cut + 1) + to.substr(cut + 1) : itself ? to : there_now;
             std::string from_base, to_base;
             const int pf = parentOf(o->path, from_base);
             const int pt = parentOf(to, to_base);
             int e = 0;
             struct stat there{};
             if (pf < 0 || pt < 0) e = errno ? errno : ENOENT;
-            else if (!d[0] && ::fstatat(pt, to_base.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0) e = EEXIST;
+            else if (!d[0] && !itself && ::fstatat(pt, to_base.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0) e = EEXIST;
             else if (::renameat(pf, from_base.c_str(), pt, to_base.c_str()) != 0) e = errno;
             if (pf >= 0) ::close(pf);
             if (pt >= 0) ::close(pt);
