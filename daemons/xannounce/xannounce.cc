@@ -332,7 +332,9 @@ void joinWsd6(int fd, const std::vector<Iface>& ifs) {
         ::inet_pton(AF_INET6, "ff02::c", &m.ipv6mr_multiaddr);
         m.ipv6mr_interface = i.index;
         if (::setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof m) == 0 || errno == EADDRINUSE) joined.push_back(i.index);
+        else std::fprintf(stderr, "xannounce: ff02::c not joined on interface %u: %s\n", i.index, std::strerror(errno));
     }
+    if (joined.empty()) std::fprintf(stderr, "xannounce: WS-Discovery over IPv6 on no interface\n");
 }
 
 int openWsd6(const Options& o, const std::vector<Iface>& ifs) {
@@ -347,7 +349,11 @@ int openWsd6(const Options& o, const std::vector<Iface>& ifs) {
     a.sin6_family = AF_INET6;
     a.sin6_port = htons(o.wsd_port);
     a.sin6_addr = in6addr_any;
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { ::close(fd); return -1; }
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+        std::fprintf(stderr, "xannounce: no WS-Discovery over IPv6 (port %u): %s\n", o.wsd_port, std::strerror(errno));
+        ::close(fd);
+        return -1;
+    }
     ::setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof hops);
     joinWsd6(fd, ifs);
     return fd;
