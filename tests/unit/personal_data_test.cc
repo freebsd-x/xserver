@@ -300,6 +300,18 @@ TEST(Vcf, CardsInTheOlderKoreanEncoding) {
     EXPECT_EQ(r[3].first, "A\xB1\xE8");
 }
 
+// One without a name is shown by its number or address, which isn't its name afterwards.
+TEST(Vcf, OneWithoutANameHasNone) {
+    Contact phone, mail;
+    phone.phones = {{"Mobile", "02 123 4567"}};
+    mail.emails = {{"Email", "ann@x.org"}};
+    const auto r = readVcf(writeVcf({phone, mail}));
+    ASSERT_EQ(r.size(), 2u);
+    for (const Contact& c : r) EXPECT_EQ(c.first + c.last, "");
+    EXPECT_EQ(r[0].name(), "02 123 4567");
+    EXPECT_EQ(r[1].name(), "ann@x.org");
+}
+
 TEST(Vcf, OtherPeoplesCards) {
     const auto r = readVcf(
         "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=EA=B9=80;=EB=AF=\r\n=BC;;;\r\nTEL;CELL;PREF:010\r\nTEL;WORK;FAX:02\r\nEND:VCARD\r\n"

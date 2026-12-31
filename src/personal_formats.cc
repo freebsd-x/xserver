@@ -584,7 +584,11 @@ std::vector<Contact> readVcf(std::string_view text) {
         }
         if (l.name == "END" && card && depth > 0) {
             if (--depth > 0) continue;
-            if (c.first.empty() && c.last.empty() && full_name != c.organization) {
+            // (One without a name is called by its number or address: that's no name.)
+            const auto calledBy = [&full_name](const std::vector<Contact::Labelled>& some) {
+                return std::any_of(some.begin(), some.end(), [&](const auto& x) { return x.second == full_name; });
+            };
+            if (c.first.empty() && c.last.empty() && full_name != c.organization && !calledBy(c.phones) && !calledBy(c.emails)) {
                 const size_t space = full_name.find(' ');
                 c.first = cut(full_name.substr(0, space), kMostName);
                 if (space != std::string::npos) c.last = cut(trimmed(full_name.substr(space)), kMostName);
