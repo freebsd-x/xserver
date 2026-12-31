@@ -546,6 +546,8 @@ private:
         const auto flush = [&]() {
             if (part.empty()) return true;
             if (part == "." || part == ".." || part.find(':') != std::string::npos || part.find('\0') != std::string::npos) return false;
+            part = nameFromWire(part);
+            if (part == "." || part == "..") return false;
             if (!out.empty()) out += '/';
             out += part;
             part.clear();
@@ -581,10 +583,11 @@ private:
                 const int fd = ::openat(share_->dir, folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
                 DIR* dir = fd >= 0 ? ::fdopendir(fd) : nullptr;
                 if (!dir) { if (fd >= 0) ::close(fd); return out + path.substr(from); }
-                const std::string want = shared::lowerCase(part);
+                const std::string want = shared::lowerCase(wireName(part));    // (written with the stand-ins themselves, too)
                 bool found = false;
                 while (const dirent* e = ::readdir(dir)) {      // (small letters are as long as capitals)
-                    if (std::strlen(e->d_name) != want.size() || shared::lowerCase(std::string_view(e->d_name)) != want) continue;
+                    const std::string seen = wireName(e->d_name);
+                    if (seen.size() != want.size() || shared::lowerCase(seen) != want) continue;
                     if (!found || part > e->d_name) part = e->d_name;       // (of several, always the same one)
                     found = true;
                 }
@@ -707,13 +710,16 @@ private:
         if (!o) return fail(kFileClosed);
         const bool post = get16(r + 2) & 1;
         struct stat st{};
-        const bool have = post && o->fd >= 0 && ::fstat(o->fd, &st) == 0;
+        const bool was = o->fd >= 0 && ::fstat(o->fd, &st) == 0, have = post && was;
         uint32_t status = kStatusOk;
         if (o->fd >= 0) ::close(o->fd);
         if (o->remove && !o->path.empty()) {
             std::string base;
             const int p = parentOf(o->path, base);
-            if (p < 0 || ::unlinkat(p, base.c_str(), o->dir ? AT_REMOVEDIR : 0) != 0) status = statusOf(errno);
+            // (Still the one that was opened? Another may have been put in its place meanwhile.)
+            struct stat there{};
+            if (p >= 0 && was && ::fstatat(p, base.c_str(), &there, 0) == 0 && (there.st_ino != st.st_ino || there.st_dev != st.st_dev)) status = kStatusOk;
+            else if (p < 0 || ::unlinkat(p, base.c_str(), o->dir ? AT_REMOVEDIR : 0) != 0) status = statusOf(errno);
             if (p >= 0) ::close(p);
         }
         opens_.erase(wire::get64(r + 16) == ~0ull && current_related_ ? last_file_.volatile_ : wire::get64(r + 16));
@@ -830,7 +836,7 @@ private:
             ::rewinddir(dir);
             while (const dirent* e = ::readdir(dir)) {
                 const std::string name = e->d_name;
-                if (!matches(pattern, name)) continue;
+                if (!matches(pattern, wireName(name))) continue;
                 if (o->path.empty() && name == "..") continue;   // (the share's top has no parent to show)
                 Entry en;
                 en.name = name;
@@ -854,7 +860,7 @@ private:
         bool any = false;
         while (o->pos < o->list.size()) {
             const Entry& e = o->list[o->pos];
-            const Bytes name = utf16le(e.name);
+            const Bytes name = utf16le(wireName(e.name));
             Bytes one;
             put32(one, 0); put32(one, 0);
             if (klass == 12) {   // FileNamesInformation
@@ -918,7 +924,7 @@ private:
             case 18: {   // FileAllInformation
                 basic(); standard(); put64(b, static_cast<uint64_t>(st.st_ino)); put32(b, 0);
                 put32(b, o->can_write ? 0x001F01FF : 0x001200A9); put64(b, 0); put32(b, 0); put32(b, 0);
-                const Bytes n = utf16le("\\" + o->path);
+                const Bytes n = utf16le("\\" + wirePath(o->path));
                 put32(b, static_cast<uint32_t>(n.size())); b.insert(b.end(), n.begin(), n.end());
                 can_cut = true;
                 break;

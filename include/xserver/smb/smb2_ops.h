@@ -55,6 +55,47 @@ inline std::string utf8(const uint8_t* p, size_t n) {
     return out;
 }
 
+// Names here can have what Windows doesn't allow in one: "12:45.png", "why?.txt". They travel with
+// letters of Unicode's private range in place of those, as Macs send them and Linux can ("Services
+// for Macintosh"): U+F020–F027 for these, and U+F028, U+F029 for a space or a dot at the end.
+inline constexpr std::string_view kNotInWindows = "\"*:<>?\\|";
+inline std::string wireName(std::string_view name) {
+    std::string out;
+    if (name == "." || name == "..") return std::string(name);
+    for (size_t i = 0; i < name.size(); ++i) {
+        const bool last = i + 1 == name.size();
+        size_t k = kNotInWindows.find(name[i]);
+        if (last && name[i] == ' ') k = 8;
+        if (last && name[i] == '.') k = 9;
+        if (k == std::string_view::npos) out += name[i];
+        else (out += "\xEF\x80") += static_cast<char>(0xA0 + k);
+    }
+    return out;
+}
+// Back again. (What comes of it may be "." or "..": whoever asks looks.)
+inline std::string nameFromWire(std::string_view name) {
+    std::string out;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const size_t k = name.substr(i, 2) == "\xEF\x80" && i + 2 < name.size() ? static_cast<size_t>(static_cast<unsigned char>(name[i + 2])) - 0xA0 : 99;
+        if (k < 8) out += kNotInWindows[k];
+        else if (k < 10 && i + 3 == name.size()) out += k == 8 ? ' ' : '.';
+        else { out += name[i]; continue; }
+        i += 2;
+    }
+    return out;
+}
+// Each part of a path of ours ("/" between).
+inline std::string wirePath(std::string_view path) {
+    std::string out;
+    for (size_t from = 0;;) {
+        const size_t end = std::min(path.find('/', from), path.size());
+        out += wireName(path.substr(from, end - from));
+        if (end == path.size()) return out;
+        out += '/';
+        from = end + 1;
+    }
+}
+
 // Windows' FILETIME (100 ns since 1601) → Unix seconds.
 inline int64_t unixTime(uint64_t ft) {
     if (ft < 116444736000000000ull) return 0;
@@ -194,7 +235,7 @@ struct Open {
 };
 inline Bytes create(const Open& o) {
     using namespace wire;
-    Bytes name = utf16le(o.path);
+    Bytes name = utf16le(wirePath(o.path));
     Bytes b;
     put16(b, 57);
     b.push_back(0);                // SecurityFlags
@@ -352,7 +393,7 @@ inline std::optional<Listing> queryDirectoryAnswer(const uint8_t* p, size_t n) {
         const uint32_t next = get32(e), name_len = get32(e + 60);
         if (name_len > len - off - 64) return std::nullopt;
         Entry en;
-        en.name = utf8(e + 64, name_len);
+        en.name = nameFromWire(utf8(e + 64, name_len));
         en.info.created = unixTime(get64(e + 8));
         en.info.accessed = unixTime(get64(e + 16));
         en.info.written = unixTime(get64(e + 24));
@@ -426,7 +467,7 @@ inline Bytes setInfo(const FileId& f, uint8_t klass, const Bytes& data) {
 }
 inline Bytes renameTo(std::string_view path, bool replace) {   // (the new path from the share's top)
     using namespace wire;
-    const Bytes name = utf16le(path);
+    const Bytes name = utf16le(wirePath(path));
     Bytes b;
     b.push_back(replace ? 1 : 0);
     b.insert(b.end(), 7, 0);

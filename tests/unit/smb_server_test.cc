@@ -181,6 +181,40 @@ TEST(SmbServer, NamesWhateverTheCase) {
     EXPECT_NE(e, 0);
 }
 
+// "12:45.png" is a name here and none in Windows: it travels in other letters, both ways.
+TEST(SmbServer, NamesWindowsDoesNotAllow) {
+    const std::string all = "a\"*:<>?\\|b.";
+    EXPECT_EQ(wireName(all), "a\xEF\x80\xA0\xEF\x80\xA1\xEF\x80\xA2\xEF\x80\xA3\xEF\x80\xA4\xEF\x80\xA5\xEF\x80\xA6\xEF\x80\xA7" "b\xEF\x80\xA9");
+    for (const std::string& n : {all, std::string("사진 12:45 "), std::string(".a"), std::string(" a. b"), std::string("...")}) EXPECT_EQ(nameFromWire(wireName(n)), n);
+    EXPECT_EQ(wireName(".."), "..");
+    EXPECT_EQ(wirePath("a:b/c d/e."), "a\xEF\x80\xA2" "b/c d/e\xEF\x80\xA9");
+    EXPECT_EQ(nameFromWire("\xEF\x80"), "\xEF\x80");
+
+    Pair p;
+    p.folder.put("Shot 12:45.png", "picture");
+    p.folder.put("kept\xEF\x80\xA2raw.txt", "as a Mac left it");
+    ASSERT_EQ(p.client->signIn("FREEBSDX", "anna", "right horse"), 0);
+    ASSERT_EQ(p.client->share("Papers"), 0);
+    std::vector<Entry> list;
+    ASSERT_EQ(p.client->list("", list), 0);
+    std::vector<std::string> names;
+    for (const auto& e : list) names.push_back(e.name);
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"Shot 12:45.png", "kept:raw.txt"}));
+    EXPECT_EQ(readAll(*p.client, "Shot 12:45.png"), "picture");
+    EXPECT_EQ(readAll(*p.client, "shot 12:45.PNG"), "picture");
+    EXPECT_EQ(readAll(*p.client, "kept:raw.txt"), "as a Mac left it");
+    ASSERT_EQ(writeAll(*p.client, "why?.txt", "new"), 0);
+    EXPECT_EQ(p.folder.get("why?.txt"), "new");
+    ASSERT_EQ(p.client->rename("why?.txt", "what|then.", false), 0);
+    EXPECT_EQ(p.folder.get("what|then."), "new");
+    ASSERT_EQ(p.client->remove("what|then."), 0);
+    // Never a way up.
+    Info info;
+    EXPECT_NE(p.client->stat("\xEF\x80\xA9", info), 0);
+    EXPECT_NE(p.client->stat(".\xEF\x80\xA9/share/x", info), 0);
+}
+
 TEST(SmbServer, NamesAsAskedForWithStars) {
     EXPECT_TRUE(Server::matches("*.TXT", "one.txt"));
     EXPECT_TRUE(Server::matches("łódź*", "ŁÓDŹ 1.txt"));
