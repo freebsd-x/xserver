@@ -8,6 +8,7 @@
 #include "xserver/aside.h"
 #include "xserver/fetch_broker.h"
 #include "shared/app_data.h"
+#include "shared/personal_data.h"
 #include "xserver/weather_service.h"
 #include "xserver/weather_parse.h"
 #include "xserver/weather_reports.h"
@@ -114,10 +115,10 @@ bool WeatherService::fetchAndStore() noexcept {
     const xserver::wttr::Report report = xserver::wttr::parse(json);
     std::string area = report.area;
     if (area.empty()) area = city == "auto" ? "Unknown" : city;
-    std::strncpy(cond.city_, area.c_str(), sizeof(cond.city_) - 1);
+    shared::personal::put(cond.city_, area);
 
     const std::string& desc = report.desc;
-    std::strncpy(cond.condition_, desc.c_str(),           sizeof(cond.condition_) - 1);
+    shared::personal::put(cond.condition_, desc);
     std::strncpy(cond.icon_,      xserver::wttr::iconFor(desc), sizeof(cond.icon_)      - 1);
     std::strncpy(cond.wind_dir_,  jsonStr(json, "winddir16Point").c_str(),
                  sizeof(cond.wind_dir_) - 1);
@@ -135,7 +136,7 @@ bool WeatherService::fetchAndStore() noexcept {
         if (forecast.size() == 3) break;
         WeatherForecastDay fd{};
         std::strncpy(fd.date_,      day.date.c_str(),         sizeof(fd.date_)      - 1);
-        std::strncpy(fd.condition_, day.desc.c_str(),         sizeof(fd.condition_) - 1);
+        shared::personal::put(fd.condition_, day.desc);
         std::strncpy(fd.icon_,      xserver::wttr::iconFor(day.desc), sizeof(fd.icon_)      - 1);
         try { fd.max_c_ = day.max_c.empty() ? 0 : std::stoi(day.max_c); } catch(...) {}
         try { fd.min_c_ = day.min_c.empty() ? 0 : std::stoi(day.min_c); } catch(...) {}

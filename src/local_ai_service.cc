@@ -1,6 +1,7 @@
 #include "xserver/local_ai_service.h"
 
 #include "shared/app_data.h"
+#include "shared/personal_data.h"
 #include "xserver/aside.h"
 #include "xserver/consent_broker.h"
 #include "xserver/desktop_services.h"
@@ -67,7 +68,7 @@ void reply(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     r.all_ = s.all;
     r.model_bytes_ = localai::model().bytes;
     r.speech_bytes_ = localai::speech().bytes;
-    std::strncpy(r.why_, s.why.c_str(), sizeof(r.why_) - 1);
+    shared::personal::put(r.why_, s.why);
     shared::XBusMessage m{};
     m.transaction_id_ = to.transaction_id_;
     std::strncpy(m.service_name_, kService, sizeof(m.service_name_) - 1);

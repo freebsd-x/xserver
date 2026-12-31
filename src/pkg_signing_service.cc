@@ -183,7 +183,7 @@ void PkgSigningService::ProcessMessage(std::shared_ptr<IpcSocket> client,
     auto send_status = [&](bool ok, const std::string& text) {
         PkgSigningStatusResponse sr{};
         sr.success_ = ok ? 1u : 0u;
-        std::strncpy(sr.message_, text.c_str(), sizeof(sr.message_) - 1);
+        shared::personal::put(sr.message_, text);
         std::memset(resp.payload_, 0, sizeof(resp.payload_));
         std::memcpy(resp.payload_, &sr, sizeof(sr));
         (void)client->sendSurely(

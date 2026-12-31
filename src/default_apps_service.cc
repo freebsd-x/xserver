@@ -3,6 +3,7 @@
 #include "xserver/mime_service.h"
 #include "xserver/xbus_reply.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <cstring>
@@ -110,7 +111,7 @@ bool DefaultAppsService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             r.total_ = static_cast<uint32_t>(handlers.size());
             if (r.index_ >= handlers.size()) break;
             std::strncpy(r.app_id_, handlers[r.index_].c_str(), sizeof(r.app_id_) - 1);
-            std::strncpy(r.name_, label(handlers[r.index_]).c_str(), sizeof(r.name_) - 1);
+            shared::personal::put(r.name_, label(handlers[r.index_]));
             r.chosen_ = handlers[r.index_] == MimeService::defaultHandler(c->mimes.front()) ? 1u : 0u;
         }
         reply(msg, client, kName, msg.opcode_, &r);

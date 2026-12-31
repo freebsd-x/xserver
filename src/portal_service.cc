@@ -6,6 +6,7 @@
 #include "xserver/path_policy.h"
 #include "xserver/priv_broker.h"
 #include "xserver/priv_ops.h"
+#include "shared/personal_data.h"
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <cerrno>
@@ -118,7 +119,7 @@ void PortalService::handleListDir(std::shared_ptr<IpcSocket> client, const share
 
     for (uint32_t i = 0; i < count; ++i) {
         const auto& e = all[start + i];
-        std::strncpy(listing.entries_[i].name_, e.name.c_str(), sizeof(listing.entries_[i].name_) - 1);
+        shared::personal::put(listing.entries_[i].name_, e.name);
         listing.entries_[i].is_dir_ = e.is_dir ? 1u : 0u;
     }
 
@@ -136,7 +137,7 @@ static void sendZfsResponse(std::shared_ptr<fbx::xserver::IpcSocket> client,
     fbx::shared::XBusMessage response = msg;
     fbx::shared::ZfsActionResponse resp{};
     resp.success_ = success ? 1u : 0u;
-    std::strncpy(resp.message_, message.c_str(), sizeof(resp.message_) - 1);
+    shared::personal::put(resp.message_, message);
     std::memcpy(response.payload_, &resp, sizeof(resp));
     (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
 }

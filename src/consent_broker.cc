@@ -1,6 +1,7 @@
 #include "xserver/consent_broker.h"
 #include "xserver/xbus_reply.h"
 #include "shared/logger.h"
+#include "shared/personal_data.h"
 
 #include <algorithm>
 #include <cstring>
@@ -64,9 +65,9 @@ void hold(const std::string& app, const std::string& display_name, uint32_t cap,
     bool ask = false;
     shared::AppSandboxConsentRequest req{};
     std::strncpy(req.identifier_, app.c_str(), sizeof(req.identifier_) - 1);
-    std::strncpy(req.display_name_, display_name.c_str(), sizeof(req.display_name_) - 1);
+    shared::personal::put(req.display_name_, display_name);
     req.permission_ = cap;
-    std::strncpy(req.detail_, detail.c_str(), sizeof(req.detail_) - 1);
+    shared::personal::put(req.detail_, detail);
     {
         std::lock_guard lk(g_mu);
         auto& q = g_held[{app, cap}];

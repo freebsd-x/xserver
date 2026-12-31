@@ -1,5 +1,6 @@
 #include "xserver/mounted_vol_service.h"
 #include "xserver/sys_inspect.h"
+#include "shared/personal_data.h"
 
 #include <cstring>
 #include <vector>
@@ -26,7 +27,7 @@ std::vector<shared::VolumeEntry> enumerate() {
         uint64_t bfree = s.f_bfree > 0 ? static_cast<uint64_t>(s.f_bfree) : 0;
         uint64_t blocks = static_cast<uint64_t>(s.f_blocks);
         e.used_kb_  = (blocks > bfree ? blocks - bfree : 0) * bsize / 1024;
-        std::strncpy(e.mount_,  s.f_mntonname,   sizeof(e.mount_) - 1);
+        shared::personal::put(e.mount_, s.f_mntonname);
         std::strncpy(e.fstype_, s.f_fstypename,  sizeof(e.fstype_) - 1);
         e.readonly_ = (s.f_flags & MNT_RDONLY) ? 1u : 0u;
         out.push_back(e);

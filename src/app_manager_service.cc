@@ -110,10 +110,10 @@ static shared::AppManagerRemotePage buildRemotePage(
         pg.valid_    = 1;
         pg.has_more_ = (page + 1 < entries.size()) ? 1 : 0;
         std::strncpy(pg.identifier_, e.identifier.c_str(), sizeof(pg.identifier_)-1);
-        std::strncpy(pg.name_,       e.name.c_str(),       sizeof(pg.name_)-1);
-        std::strncpy(pg.version_,    e.version.c_str(),    sizeof(pg.version_)-1);
-        std::strncpy(pg.category_,   e.category.c_str(),   sizeof(pg.category_)-1);
-        std::strncpy(pg.description_,e.description.c_str(),sizeof(pg.description_)-1);
+        shared::personal::put(pg.name_, e.name);
+        shared::personal::put(pg.version_, e.version);
+        shared::personal::put(pg.category_, e.category);
+        shared::personal::put(pg.description_, e.description);
         pg.size_kb_  = e.size_kb;
         pg.installed_ = 0; // AppManager UI can cross-reference with local list
     }
@@ -126,7 +126,7 @@ static void BroadcastInstallProgress(const std::string& id, uint32_t pct,
     std::strncpy(prog.identifier_, id.c_str(), sizeof(prog.identifier_)-1);
     prog.percent_ = pct;
     prog.status_  = status;
-    std::strncpy(prog.message_, msg_str.c_str(), sizeof(prog.message_)-1);
+    shared::personal::put(prog.message_, msg_str);
     shared::XBusMessage bmsg{};
     std::strncpy(bmsg.service_name_, "com.freebsdx.AppManager", sizeof(bmsg.service_name_)-1);
     bmsg.opcode_ = static_cast<uint32_t>(shared::AppManagerOpcode::InstallProgress);
@@ -170,8 +170,8 @@ static shared::AppInfo makeAppInfo(const fs::path& bundle_dir,
                                    const BundleMeta& m) noexcept {
     shared::AppInfo info{};
     std::strncpy(info.identifier_, m.identifier.c_str(), sizeof(info.identifier_) - 1);
-    std::strncpy(info.name_,       m.name.c_str(),       sizeof(info.name_)       - 1);
-    std::strncpy(info.version_,    m.version.c_str(),    sizeof(info.version_)    - 1);
+    shared::personal::put(info.name_, m.name);
+    shared::personal::put(info.version_, m.version);
 
     // Resolve icon path: prefer SVG, fall back to manifest value
     fs::path svg = bundle_dir / "Resources/icon.svg";
@@ -343,7 +343,7 @@ void AppManagerService::broadcastProgress(const std::string& identifier,
     std::strncpy(prog.identifier_, identifier.c_str(), sizeof(prog.identifier_) - 1);
     prog.percent_ = percent;
     prog.status_  = status;
-    std::strncpy(prog.message_, message.c_str(), sizeof(prog.message_) - 1);
+    shared::personal::put(prog.message_, message);
     std::memcpy(msg.payload_, &prog, sizeof(prog));
 
     BroadcastXBusMessage(msg);
@@ -659,14 +659,14 @@ void AppManagerService::ProcessMessage(std::shared_ptr<IpcSocket> client,
             const bool has_id = c.problem.empty() && appdata::fits(c.app.id);
             e.running_ = has_id && !PidsOfApp(c.app.id).empty() ? 1 : 0;
             std::strncpy(e.identifier_, c.app.id.size() < sizeof(e.identifier_) ? c.app.id.c_str() : "", sizeof(e.identifier_) - 1);
-            std::strncpy(e.name_, c.app.name.c_str(), sizeof(e.name_) - 1);
-            std::strncpy(e.version_, c.version.c_str(), sizeof(e.version_) - 1);
+            shared::personal::put(e.name_, c.app.name);
+            shared::personal::put(e.version_, c.version);
             if (has_id) {
                 e.data_bytes_ = bytesOf(appdata::dirOf(c.app.id, false));
                 e.cache_bytes_ = bytesOf(appdata::dirOf(c.app.id, true));
                 e.settings_bytes_ = bytesOf(AppSettingsService::store().fileOf(c.app.id));
             }
-            std::strncpy(e.problem_, c.problem.c_str(), sizeof(e.problem_) - 1);
+            shared::personal::put(e.problem_, c.problem);
             const std::string folder = fs::path(c.folder).filename().string();
             std::strncpy(e.folder_, folder.size() < sizeof(e.folder_) ? folder.c_str() : "", sizeof(e.folder_) - 1);
         }
