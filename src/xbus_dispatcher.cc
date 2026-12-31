@@ -403,6 +403,9 @@ static SerialWorker& recovery_worker  = *new SerialWorker;   // xrecoverd brings
 static SerialWorker& syslog_worker    = *new SerialWorker;   // /var/log/messages, read whole
 static SerialWorker& packages_worker  = *new SerialWorker;   // pkg, and the root service (110 ms)
 static SerialWorker& mixer_worker     = *new SerialWorker;   // the volume, read from the sound chip's mixer (0.4 s)
+// The battery, from the laptop's embedded controller, which can keep the reader waiting
+// (Power GetPowerState: 51 ms, the processor idle, on the ZenBook 2026-12-31).
+static SerialWorker& battery_worker   = *new SerialWorker;
 // Every app's folder read, or a small file saved: that waits for the disk (0.5 s on a busy one).
 static SerialWorker& files_worker     = *new SerialWorker;
 
@@ -1181,6 +1184,9 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
                               (peer::isOneOf(client->fd(), {"installer"}) || recoveryMayRestart(client->fd()));
         if (!client->isTrusted() && is_write && !restarts && !peer::isOneOf(client->fd(), {"settings"})) {
             std::cerr << "[XBusDispatcher] DENIED: an app attempted Power write\n";
+        } else if (msg->opcode_ == static_cast<uint32_t>(shared::PowerOpcode::GetPowerState)) {
+            // (Only reads the battery and a few files: nothing of the loop's.)
+            battery_worker.post([m = *msg, client] { PowerService::ProcessMessage(client, m); });
         } else {
             PowerService::ProcessMessage(client, *msg);
         }
