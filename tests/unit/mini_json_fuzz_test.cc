@@ -101,7 +101,9 @@ TEST(MiniJson, LargeCatalogParsesInLinearTime) {
     auto pkgs = mj::objectArray(big, "packages");
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     EXPECT_EQ(pkgs.size(), 200000u);
-    EXPECT_LT(ms, 5000) << "catalog scan is no longer linear";
+    // (Well under a second as it's built for use, seven with the sanitizers on a busy machine;
+    // searching to the end for each object would be many minutes.)
+    EXPECT_LT(ms, 60000) << "catalog scan is no longer linear";
 }
 
 TEST(ParserFuzz, MiniJsonSurvivesMutatedInput) {
