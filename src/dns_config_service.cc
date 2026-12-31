@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 
@@ -75,6 +76,13 @@ void broadcastChanged() {
 }
 }  // namespace
 
+std::function<int(const std::string&)> DnsConfigService::write_resolv_conf = [](const std::string& body) {
+    const int r = runPrivilegedOp(privops::kResolvConfWrite, body);
+    if (r != kBrokerUnreachable) return r;
+    std::ofstream f("/etc/resolv.conf");
+    return f && (f << body) && f.flush() ? 0 : r;
+};
+
 void DnsConfigService::handleMessage(const shared::XBusMessage& msg,
                                      std::shared_ptr<IpcSocket> client) noexcept {
     using O = shared::DnsConfigOpcode;
@@ -111,30 +119,23 @@ void DnsConfigService::handleMessage(const shared::XBusMessage& msg,
             }
             LOG_INFO("DnsConfigService: the network's own servers again");
         }
+        // The computer's own file first, by the root helper (xsessiond), or straight where
+        // that isn't running and it may be written: what's kept, and shown, is what's in use.
+        const std::string body = dnsresolver::resolvConfBody(req.primary_, req.secondary_);
+        if (!body.empty()) {
+            if (const int r = write_resolv_conf(body); r != 0) {
+                LOG_WARN("DnsConfigService: resolv.conf wasn't written ({})", r);
+                svc::tellUser("Network", "The name servers weren't changed",
+                              r == kBrokerUnreachable ? kNoRootHelper : "FreeBSD refused. The system log may say why.");
+                ack(client, msg, static_cast<uint32_t>(O::SetConfig));
+                broadcastChanged();
+                break;
+            }
+        }
         ConfigService::set("dnsconfig.primary",     req.primary_);
         ConfigService::set("dnsconfig.secondary",   req.secondary_);
         ConfigService::set("dnsconfig.doh_url",     req.doh_url_);
         ConfigService::set("dnsconfig.doh_enabled", req.doh_enabled_ ? "1" : "0");
-
-        // Apply resolv.conf via the root privilege broker (xsessiond); fall back
-        // to a direct best-effort write when the broker isn't running.
-        std::string body = dnsresolver::resolvConfBody(req.primary_, req.secondary_);
-        if (!body.empty()) {
-            int r = runPrivilegedOp(privops::kResolvConfWrite, body);
-            if (r == 0) {
-                LOG_INFO("DnsConfigService: resolv.conf applied via broker");
-            } else {
-                if (r != kBrokerUnreachable)
-                    LOG_WARN("DnsConfigService: broker refused resolv.conf write ({})", r);
-                std::ofstream f("/etc/resolv.conf");   // fallback (works only as root)
-                if (f) f << body;
-                else {
-                    LOG_INFO("DnsConfigService: resolv.conf not writable (persisted only)");
-                    svc::tellUser("Network", "The name servers weren't changed",
-                                  r == kBrokerUnreachable ? kNoRootHelper : "One of them isn't a valid address.");
-                }
-            }
-        }
         ack(client, msg, static_cast<uint32_t>(O::SetConfig));
         broadcastChanged();
         break;

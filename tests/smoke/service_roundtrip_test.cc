@@ -11,6 +11,7 @@
 // Services are driven directly (not through the dispatcher, which pulls in the
 // whole compositor); the dispatcher's strcmp routing is validated by its compile.
 
+#include "xserver/xsessiond_protocol.h"
 #include "xserver/media_player_service.h"
 #include "xserver/airplane_mode_service.h"
 #include "xserver/security_context_service.h"
@@ -205,6 +206,7 @@ protected:
         ASSERT_NE(dir, nullptr) << strerror(errno);
         home_ = dir;
         setenv("HOME", home_.c_str(), 1);
+        setenv(xsessiond::kSocketPathEnv, (home_ + "/no-xsessiond").c_str(), 1);   // (never this computer's own)
         // No test listens on a serial port of the machine it runs on: the location service takes the first it
         // can read (CI's machine has /dev/cuau0, which says nothing), and reads one at a time, so the test
         // with a receiver of its own never got to it there.
@@ -544,6 +546,8 @@ TEST_F(ServiceRoundtrip, FirewallSetEnabledAcks) {
 
 TEST_F(ServiceRoundtrip, DnsConfigSetThenGet) {
     auto p = makePipe();
+    std::string written;
+    DnsConfigService::write_resolv_conf = [&](const std::string& body) { written = body; return 0; };
     DnsResolverConfig cfg{};
     std::strncpy(cfg.primary_,   "1.1.1.1", sizeof(cfg.primary_) - 1);
     std::strncpy(cfg.secondary_, "8.8.8.8", sizeof(cfg.secondary_) - 1);
@@ -566,11 +570,20 @@ TEST_F(ServiceRoundtrip, DnsConfigSetThenGet) {
     EXPECT_STREQ(got.primary_, "1.1.1.1");
     EXPECT_STREQ(got.secondary_, "8.8.8.8");
     EXPECT_EQ(got.doh_enabled_, 1u);
+    EXPECT_NE(written.find("nameserver 1.1.1.1\nnameserver 8.8.8.8"), std::string::npos) << written;
+
+    // Others that can't be put in use aren't kept: Settings would show what isn't so.
+    DnsConfigService::write_resolv_conf = [](const std::string&) { return -EIO; };
+    std::strncpy(cfg.primary_, "9.9.9.9", sizeof(cfg.primary_) - 1);
+    DnsConfigService::handleMessage(makeReq("com.freebsdx.DnsConfig", static_cast<uint32_t>(DnsConfigOpcode::SetConfig), 0x74000021, &cfg, sizeof(cfg)), p.svc);
+    (void)recvReply(p.peer, "com.freebsdx.DnsConfig", static_cast<uint32_t>(DnsConfigOpcode::SetConfig), 0x74000021);
+    EXPECT_EQ(ConfigService::get("dnsconfig.primary"), "1.1.1.1");
 }
 
 TEST_F(ServiceRoundtrip, DnsConfigRejectsInjection) {
     auto p = makePipe();
     // Establish a known-good primary first (ConfigService is process-global).
+    DnsConfigService::write_resolv_conf = [](const std::string&) { return 0; };
     DnsResolverConfig good{}; std::strncpy(good.primary_, "9.9.9.9", sizeof(good.primary_) - 1);
     XBusMessage s1 = makeReq("com.freebsdx.DnsConfig",
                              static_cast<uint32_t>(DnsConfigOpcode::SetConfig),
