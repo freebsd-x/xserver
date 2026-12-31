@@ -14,6 +14,7 @@
 #include "xserver/fs_noexcept.h"
 #include "xserver/key_repeat.h"
 #include "xserver/fetch_broker.h"
+#include "xserver/compositor_loop.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
 #include "xserver/drm_device.h"
@@ -415,12 +416,104 @@ void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept {
     g_scene_dirty = true;
 }
 
+static uint32_t windowOf(const std::shared_ptr<IpcSocket>& s) noexcept {
+    for (const auto& [id, sock] : g_surface_clients)
+        if (sock == s && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return id;
+    return 0;
+}
+
+namespace {
+struct AskedTab {
+    std::weak_ptr<IpcSocket> socket;
+    bool window;
+    std::chrono::steady_clock::time_point by;
+};
+std::vector<AskedTab> g_asked_tabs;                       // not answered yet
+std::vector<std::weak_ptr<IpcSocket>> g_tabs_may_ask;     // (by connection: a window's id is used again)
+
+bool sameTab(const std::weak_ptr<IpcSocket>& a, const std::shared_ptr<IpcSocket>& b) noexcept { return a.lock() == b; }
+
+void tabWontAsk(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    std::erase_if(g_tabs_may_ask, [&](const auto& t) { return t.expired() || sameTab(t, tab); });
+    std::erase_if(g_asked_tabs, [&](const AskedTab& a) { return a.socket.expired() || sameTab(a.socket, tab); });
+}
+
+// The tab in front in `tab`'s window: itself, or the one it's behind.
+std::shared_ptr<IpcSocket> frontOf(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    for (const auto& t : FetchBroker::tabsOf(tab))
+        if (const uint32_t id = windowOf(t); id && !window_stack.isTabHidden(id)) return t;
+    return tab;
+}
+
+// Closes it without asking it (again), or its window, if no other tab of that asks.
+void closeAskedTab(const std::shared_ptr<IpcSocket>& tab, bool window) noexcept {
+    tabWontAsk(tab);
+    const uint32_t id = windowOf(tab);
+    if (!id) return;
+    if (window || !FetchBroker::closeTab(frontOf(tab), FetchBroker::tabId(tab))) closeWindow(id);
+}
+}   // namespace
+
+bool askTab(const std::shared_ptr<IpcSocket>& tab, bool window) noexcept {
+    const uint32_t id = windowOf(tab);
+    if (!id || std::ranges::none_of(g_tabs_may_ask, [&](const auto& t) { return sameTab(t, tab); })) return false;
+    const auto asked = std::ranges::find_if(g_asked_tabs, [&](const AskedTab& a) { return sameTab(a.socket, tab); });
+    if (asked != g_asked_tabs.end()) {        // (its time isn't made longer by clicking again)
+        asked->window = asked->window || window;
+        return true;
+    }
+    g_asked_tabs.push_back({tab, window, std::chrono::steady_clock::now() + std::chrono::seconds(2)});
+    ImeService::finishTyping(tab);
+    RenderMessage ask{};
+    ask.surface_id_ = id;
+    ask.status_ = RenderMessageStatus::CloseRequested;
+    ask.stride_ = window ? 1u : 0u;
+    (void)tab->sendSurely({reinterpret_cast<const uint8_t*>(&ask), sizeof(ask)});
+    return true;
+}
+
+void tabAnswered(uint32_t surface_id, shared::TabClosing what, bool window) noexcept {
+    const auto it = g_surface_clients.find(surface_id);
+    if (it == g_surface_clients.end() || !it->second) return;
+    const std::shared_ptr<IpcSocket> tab = it->second;
+    switch (what) {
+    case shared::TabClosing::GotIt:
+        // (Not an answer yet: its page is asked next, by a script that may never end.)
+        return;
+    case shared::TabClosing::WontAsk:
+        tabWontAsk(tab);
+        return;
+    case shared::TabClosing::MayAsk:
+        if (std::ranges::none_of(g_tabs_may_ask, [&](const auto& t) { return sameTab(t, tab); })) g_tabs_may_ask.push_back(tab);
+        return;
+    case shared::TabClosing::Asking:
+        std::erase_if(g_asked_tabs, [&](const AskedTab& a) { return a.socket.expired() || sameTab(a.socket, tab); });
+        if (const auto front = frontOf(tab); front != tab) (void)FetchBroker::showTab(front, FetchBroker::Go::Id, FetchBroker::tabId(tab));
+        return;
+    case shared::TabClosing::Close:
+        closeAskedTab(tab, window);
+        return;
+    }
+}
+
+void tabAsksOverdue() noexcept {
+    if (g_asked_tabs.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<AskedTab> late;
+    std::erase_if(g_asked_tabs, [&](const AskedTab& a) {
+        if (a.socket.expired()) return true;
+        if (now < a.by) return false;
+        late.push_back(a);
+        return true;
+    });
+    for (const AskedTab& a : late)
+        if (const auto tab = a.socket.lock()) {
+            std::fprintf(stderr, "[tabs] window %u didn't say whether it can close: closed\n", windowOf(tab));
+            closeAskedTab(tab, a.window);
+        }
+}
+
 void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept {
-    const auto windowOf = [](const std::shared_ptr<IpcSocket>& s) -> uint32_t {
-        for (const auto& [id, sock] : g_surface_clients)
-            if (sock == s && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return id;
-        return 0;
-    };
     const uint32_t old_id = windowOf(tab);
     // (One waiting to be shown in its place needn't any more, while there's a place.)
     if (old_id) doSwaps([&](const WaitingSwap& s) { return s.old_id == old_id; });

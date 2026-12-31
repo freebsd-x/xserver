@@ -936,7 +936,8 @@ int main(int argc, char** argv) {
         for (const auto& [id, sock] : g_surface_clients)
             if (sock.get() == c && !g_subsurface_ids.contains(id) && !g_layer_surface_ids.contains(id)) return window_stack.windowTitle(id);
         return std::string{};
-    }, [](const std::shared_ptr<IpcSocket>& tab) { endTab(tab); });
+    }, [](const std::shared_ptr<IpcSocket>& tab) { endTab(tab); },
+       [](const std::shared_ptr<IpcSocket>& tab) { return askTab(tab, false); });
 
     // HiDPI: a new scale goes to every window that draws at it (protocol.h's kScales),
     // with the logical size it's to draw at (the shell's: the screen's, which changed).
@@ -1933,6 +1934,7 @@ int main(int argc, char** argv) {
         FlushUnsentToClients();   // (a message the kernel took part of: the rest, if there's room)
         swapsOverdue();
         endsOverdue();
+        tabAsksOverdue();
         typeHeldKeys(ctx);
         renderTick(ctx);
         switchUserTick();

@@ -118,6 +118,12 @@ void swapsOverdue() noexcept;
 // one that hasn't after a while (its page's script never does).
 void endTab(const std::shared_ptr<IpcSocket>& tab) noexcept;
 void endsOverdue() noexcept;
+// A Browser tab whose page may ask to stay is asked before it's closed (shared::TabClosing):
+// true, and it's for it to say. `window`: its whole window is closing. One that doesn't
+// answer is closed after two seconds (tabAsksOverdue, each tick).
+[[nodiscard]] bool askTab(const std::shared_ptr<IpcSocket>& tab, bool window) noexcept;
+void tabAnswered(uint32_t surface_id, shared::TabClosing what, bool window) noexcept;
+void tabAsksOverdue() noexcept;
 // `tab` hung up, its windows still there: if it was the tab shown of several, the next
 // has its place (they were left hidden, with no window to reach them by).
 void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept;

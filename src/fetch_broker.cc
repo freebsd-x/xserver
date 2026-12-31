@@ -347,6 +347,7 @@ std::vector<std::vector<std::weak_ptr<IpcSocket>>> g_groups;
 std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> g_shower;
 std::function<std::string(const IpcSocket*)> g_titler;
 std::function<void(const std::shared_ptr<IpcSocket>&)> g_ender;
+std::function<bool(const std::shared_ptr<IpcSocket>&)> g_asker;
 
 std::vector<std::weak_ptr<IpcSocket>>* groupOfLocked(const IpcSocket* c) {
     for (auto& g : g_groups) std::erase_if(g, [](const std::weak_ptr<IpcSocket>& w) { return w.expired(); });
@@ -438,7 +439,8 @@ void saveSessionLocked() {
 }
 
 // Closes the tab `id` of the group `asker` is of (FetchOpcode::TabClose), without a word
-// from its own process, which may be busy or hang.
+// from its own process, which may be busy or hang; one whose page may ask to stay is asked
+// first (true too).
 bool closeTabLocked(const std::shared_ptr<IpcSocket>& asker, uint32_t id) {
     auto* g = groupOfLocked(asker.get());
     if (!g || g->size() < 2) return false;
@@ -450,6 +452,7 @@ bool closeTabLocked(const std::shared_ptr<IpcSocket>& asker, uint32_t id) {
             break;
         }
     if (!tab) return false;
+    if (g_asker && g_asker(tab)) return true;
     const std::shared_ptr<IpcSocket> next = (*g)[i + 1 < g->size() ? i + 1 : i - 1].lock();
     g->erase(g->begin() + static_cast<std::ptrdiff_t>(i));
     KeptTab* kept = keptTabLocked(tab.get());
@@ -499,11 +502,22 @@ void FetchBroker::onLanguage(std::function<std::string()> locale) noexcept { g_l
 
 void FetchBroker::onTabs(std::function<void(const IpcSocket*, const IpcSocket*, std::function<void()>)> shower,
                          std::function<std::string(const IpcSocket*)> titler,
-                         std::function<void(const std::shared_ptr<IpcSocket>&)> ender) noexcept {
+                         std::function<void(const std::shared_ptr<IpcSocket>&)> ender,
+                         std::function<bool(const std::shared_ptr<IpcSocket>&)> asker) noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
     g_shower = std::move(shower);
     g_titler = std::move(titler);
     g_ender = std::move(ender);
+    g_asker = std::move(asker);
+}
+
+std::vector<std::shared_ptr<IpcSocket>> FetchBroker::tabsOf(const std::shared_ptr<IpcSocket>& tab) noexcept {
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::vector<std::shared_ptr<IpcSocket>> tabs;
+    if (const auto* g = groupOfLocked(tab.get()))
+        for (const auto& w : *g)
+            if (auto s = w.lock()) tabs.push_back(std::move(s));
+    return tabs;
 }
 
 bool FetchBroker::closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id) noexcept {

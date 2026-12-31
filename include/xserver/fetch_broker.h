@@ -28,10 +28,14 @@ public:
 
     // The Browser's tabs: `shower` puts `to`'s window where `from`'s is and hides `from`'s
     // and calls `shown`, once it's done or can't be; `titler` gives a client's window title;
-    // `ender` closes a client's window and sees its process end. Called on the loop.
+    // `ender` closes a client's window and sees its process end; `asker` asks a tab that may
+    // want to stay instead (true: asked, and it's not to be closed now). Called on the loop.
     static void onTabs(std::function<void(const IpcSocket* from, const IpcSocket* to, std::function<void()> shown)> shower,
                        std::function<std::string(const IpcSocket*)> titler,
-                       std::function<void(const std::shared_ptr<IpcSocket>&)> ender) noexcept;
+                       std::function<void(const std::shared_ptr<IpcSocket>&)> ender,
+                       std::function<bool(const std::shared_ptr<IpcSocket>&)> asker) noexcept;
+    // The tabs of the window `tab` is in, itself too, from left to right.
+    [[nodiscard]] static std::vector<std::shared_ptr<IpcSocket>> tabsOf(const std::shared_ptr<IpcSocket>& tab) noexcept;
     // The user closed tab `id` of the group `shown`, the tab in front, is of. False if it's
     // not one of several: then it's the window to close.
     static bool closeTab(const std::shared_ptr<IpcSocket>& shown, uint32_t id) noexcept;

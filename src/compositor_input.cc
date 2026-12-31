@@ -369,6 +369,11 @@ void closeWindow(uint32_t id) {
     // A Browser window: every tab of it goes, those behind too, and their processes are
     // seen to end, whatever their pages are doing.
     if (const auto front = g_surface_clients[id]; front && !g_subsurface_ids.contains(id) && peer::isOneOf(front->fd(), {"browser", "xwebview"})) {
+        // (One at a time, the one in front first: each that says it can go closes the window
+        // again, until none asks.)
+        if (askTab(front, true)) return;
+        for (const auto& tab : FetchBroker::tabsOf(front))
+            if (askTab(tab, true)) return;
         const auto others = FetchBroker::windowClosed(front);
         for (const auto& tab : others) endTab(tab);
         endTab(front);

@@ -636,7 +636,11 @@ void acceptClient(CompositorContext& c) {
                                            {r->width_, {r->damage_x_, r->damage_y_}, {r->damage_width_, r->damage_height_}},
                                            r->stride_ == 0, r->buffer_index_ == 1, shared::kMaxBarTabs);
                 } else if (r->status_ == RenderMessageStatus::CloseRequested) {
-                    g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
+                    const auto it = g_surface_clients.find(r->surface_id_);
+                    if (it != g_surface_clients.end() && it->second == c_sock && peer::isOneOf(c_sock->fd(), {"browser", "xwebview"}))
+                        tabAnswered(r->surface_id_, static_cast<shared::TabClosing>(r->stride_), r->width_ == 1);
+                    else
+                        g_close_requests.answered(r->surface_id_);   // "got it": it isn't hanging
                 } else if (r->status_ == RenderMessageStatus::SurfaceClosed) {
                     g_scene_dirty = true;  // a window went away
                     // With it, what hangs on it (its menus, its dialogs) that's the same
