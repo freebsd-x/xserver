@@ -666,7 +666,7 @@ int main(int argc, char** argv) {
         if (arg == "--sign-in-only") { sign_in_only = true; skip_greeter = false; }
         if (arg == "--session") { g_own_session = true; skip_greeter = true; }
         if (arg == "--with-shell") with_shell = skip_greeter = true;   // --headless: and the shell, as after logging in
-        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); fbx::xserver::DnsConfigService::write_resolv_conf = [](const std::string&) { return 0; }; WeatherService::offline(); fbx::xserver::wpa::readsOnly(); ::setenv("FBX_NO_SYSLOG", "1", 1); }
+        if (arg == "--headless") { headless = true; virtual_boot = true; g_headless = true; fbx::xserver::FetchBroker::allowTestPorts(); fbx::xserver::UpdateService::withoutPkg(); fbx::xserver::DnsConfigService::write_resolv_conf = [](const std::string&) { return ::getenv("FBX_TEST_DNS_REFUSED") ? fbx::xserver::kBrokerUnreachable : 0; }; WeatherService::offline(); fbx::xserver::wpa::readsOnly(); ::setenv("FBX_NO_SYSLOG", "1", 1); }
         if (arg.starts_with("--remote-test=")) {   // a test runner's, on the real screen (remote_test.h)
             auto token = remote_test::takeToken(std::string(arg.substr(14)));
             if (token.empty()) {
