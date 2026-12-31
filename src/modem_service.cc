@@ -6,6 +6,7 @@
 #include "xserver/modem_info.h"
 #include "xserver/modem_ops.h"
 #include "xserver/priv_broker.h"
+#include "xserver/xbus_reply.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -286,6 +287,21 @@ void broadcast(const shared::ModemStatus& st) {
     BroadcastXBusMessage(b);
 }
 
+// A SIM that has just asked for its PIN (or its PUK): said once, until it's unlocked or the
+// modem goes. Clicked in the list, it opens Settings' Mobile Network, where the PIN is typed.
+void sayIfLocked(const shared::ModemStatus& was, const shared::ModemStatus& now) {
+    constexpr uint8_t kPin = static_cast<uint8_t>(modem::Sim::PinNeeded), kPuk = static_cast<uint8_t>(modem::Sim::PukNeeded);
+    if (!now.present_ || (now.sim_ != kPin && now.sim_ != kPuk)) return;
+    if (was.present_ && was.sim_ == now.sim_) return;
+    const bool here = now.sim_ == kPin && now.kind_ == static_cast<uint8_t>(modem::Kind::Mbim);
+    svc::tell({"Mobile network",
+               now.sim_ == kPuk ? "The SIM card is blocked" : "The SIM card is locked",
+               here ? "Type its PIN in Settings to use mobile data."
+                    : now.sim_ == kPuk ? "Unblock it with its PUK in a phone, then plug the modem in again."
+                                       : "Unlock it in a phone, or turn its PIN off there, then plug the modem in again.",
+               15000, true, "com.freebsdx.settings", "mobile"});
+}
+
 // Looked at again: kept, and told to everyone if it changed. The new state.
 shared::ModemStatus refresh() {
     const shared::ModemStatus now = look();
@@ -294,6 +310,7 @@ shared::ModemStatus refresh() {
         std::lock_guard<std::mutex> lk(g_mutex);
         changed = !same(now, g_now);
         if (changed) {
+            sayIfLocked(g_now, now);
             if (now.present_ && !g_now.present_) std::cerr << "[Modem] " << now.model_ << " (" << now.interface_ << ")\n";
             else if (!now.present_ && g_now.present_) std::cerr << "[Modem] " << g_now.interface_ << " gone\n";
             else if (now.connected_ != g_now.connected_) std::cerr << "[Modem] " << now.interface_ << (now.connected_ ? " online" : " offline") << "\n";

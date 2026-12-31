@@ -86,8 +86,15 @@ Page makePage(uint32_t page, const std::vector<Item>& items, Fill fill) {
 }
 
 // Puts up a notice, from any thread: for something asked for that couldn't be done. It's
-// said by NotificationService::sayTold, within a second. `kept`: it goes in the list too.
-struct Told { std::string app; Words title, why; uint32_t timeout_ms = 6000; bool kept = false; };
+// said by NotificationService::sayTold, within a second. `kept`: it goes in the list too, and
+// clicked there it opens `opens` ("com.freebsdx.settings") on `what` ("mobile"), if given.
+struct Told {
+    std::string app;
+    Words title, why;
+    uint32_t timeout_ms = 6000;
+    bool kept = false;
+    std::string opens, what;
+};
 inline std::mutex g_told_mu;
 inline std::vector<Told> g_told;
 inline void tell(Told t) {
