@@ -496,6 +496,33 @@ void tabAnswered(uint32_t surface_id, shared::TabClosing what, bool window) noex
     }
 }
 
+bool askProgram(pid_t pid) noexcept {
+    std::vector<uint32_t> ask;
+    for (const auto& [id, sock] : g_surface_clients) {
+        if (!sock || g_subsurface_ids.contains(id) || g_layer_surface_ids.contains(id) || peer::pid(sock->fd()) != pid) continue;
+        if (g_close_requests.wouldAsk(id) || std::ranges::any_of(g_tabs_may_ask, [&, s = sock](const auto& t) { return sameTab(t, s); })) ask.push_back(id);
+    }
+    bool asked = false;
+    for (const uint32_t id : ask) {
+        const auto it = g_surface_clients.find(id);
+        if (it == g_surface_clients.end()) continue;
+        const std::shared_ptr<IpcSocket> client = it->second;
+        const uint32_t front = windowOf(frontOf(client));       // (a tab behind another: it comes in front itself to ask)
+        if (const uint32_t shown = front ? front : id) {
+            window_stack.raiseToFocus(shown);
+            focused_surface = shown;
+        }
+        if (g_close_requests.wouldAsk(id)) closeWindow(id);
+        else (void)askTab(client, false);
+        asked = true;
+    }
+    if (asked) {
+        RebuildAndBroadcastWindowList(&window_stack);
+        g_scene_dirty = true;
+    }
+    return asked;
+}
+
 void tabAsksOverdue() noexcept {
     if (g_asked_tabs.empty()) return;
     const auto now = std::chrono::steady_clock::now();

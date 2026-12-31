@@ -14,6 +14,7 @@
 #include "xserver/key_repeat.h"
 #include "xserver/lid_state.h"
 #include "xserver/fetch_broker.h"
+#include "xserver/process_service.h"
 #include "xserver/install_service.h"
 #include "xserver/buffer_releases.h"
 #include "xserver/crash_handler.h"
@@ -781,6 +782,7 @@ int main(int argc, char** argv) {
         if (close) closeWindow(sid);
         else minimizeWindow(sid);
     });
+    ProcessService::onEnd([](pid_t pid) { return askProgram(pid); });
     // Before the person signs out, restarts or switches off: the shell asks who's left
     // until nobody is, and only then ends the desktop (every other way out is at once).
     XBusDispatcher::OnAskToClose([](bool begin) {

@@ -124,6 +124,9 @@ void endsOverdue() noexcept;
 [[nodiscard]] bool askTab(const std::shared_ptr<IpcSocket>& tab, bool window) noexcept;
 void tabAnswered(uint32_t surface_id, shared::TabClosing what, bool window) noexcept;
 void tabAsksOverdue() noexcept;
+// The program `pid` is to end, from the Task Manager: if a window of its asks before it's
+// closed, it comes to the front and is asked. False: none does, or it doesn't answer.
+[[nodiscard]] bool askProgram(pid_t pid) noexcept;
 // `tab` hung up, its windows still there: if it was the tab shown of several, the next
 // has its place (they were left hidden, with no window to reach them by).
 void tabGone(const std::shared_ptr<IpcSocket>& tab) noexcept;

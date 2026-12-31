@@ -100,10 +100,14 @@ void ProcessService::handleMessage(const shared::XBusMessage& msg,
         std::memcpy(&req, msg.payload_, sizeof(req));
         int sig = (req.signal_ == 9) ? SIGKILL : SIGTERM;
         const char* why = "";
+        bool asked = false;
         if (req.pid_ <= 1 || req.pid_ > static_cast<uint32_t>(INT_MAX)) {   // above: a process group
             why = "That process can't be ended.";
         } else if (static_cast<pid_t>(req.pid_) == ::getpid()) {
             why = "That's the desktop itself. Log out instead.";
+        } else if (sig == SIGTERM && asker_ && asker_(static_cast<pid_t>(req.pid_))) {
+            LOG_INFO("ProcessService: pid {} asked to close", req.pid_);
+            asked = true;
         } else if (::kill(static_cast<pid_t>(req.pid_), sig) == 0) {
             LOG_INFO("ProcessService: signalled pid {} ({})", req.pid_, sig);
         } else {
@@ -114,7 +118,7 @@ void ProcessService::handleMessage(const shared::XBusMessage& msg,
             LOG_WARN("ProcessService: cannot signal pid {} ({})", req.pid_, err);
         }
         shared::ProcessKillResult res{};
-        res.ok_ = *why == '\0' ? 1u : 0u;
+        res.ok_ = *why != '\0' ? 0u : asked ? 2u : 1u;
         std::strncpy(res.message_, why, sizeof(res.message_) - 1);
         shared::XBusMessage ack{};
         ack.transaction_id_ = msg.transaction_id_;

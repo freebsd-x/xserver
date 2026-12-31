@@ -22,6 +22,8 @@ public:
 
     // The window's app asks to be asked (said at SurfaceCreated).
     void asks(uint32_t id) { asks_.insert(id); unanswered_.erase(id); }
+    // It's one to ask, and it isn't hanging as far as is known.
+    [[nodiscard]] bool wouldAsk(uint32_t id) const { return asks_.contains(id) && !unanswered_.contains(id); }
     // The window is gone (or its id reused): nothing of it is kept.
     void forget(uint32_t id) { asks_.erase(id); unanswered_.erase(id); }
     // Its app answered a request.
