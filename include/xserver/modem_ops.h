@@ -7,6 +7,7 @@
 //   modem.connect     "umb0\napn\nuser\npassword\n1"    the APN and roaming, then online
 //                     "ue0\n\n\n\n0"                    a network-card modem: its address
 //   modem.disconnect  "umb0"                            offline
+//   modem.route       "umb0"                            the way out: Wi-Fi's while it has an address
 //
 // A PUK (the SIM blocked after three wrong PINs) isn't taken yet: umbctl sends no new PIN with
 // it, which the SIM needs. A phone unblocks the SIM meanwhile.
@@ -24,6 +25,7 @@ namespace fbx::xserver::modemops {
 inline constexpr const char* kModemPin        = "modem.pin";
 inline constexpr const char* kModemConnect    = "modem.connect";
 inline constexpr const char* kModemDisconnect = "modem.disconnect";
+inline constexpr const char* kModemRoute      = "modem.route";
 
 // "umb0" or "ue0" (up to three digits): the only interfaces these verbs touch.
 inline bool interfaceOk(std::string_view s) {

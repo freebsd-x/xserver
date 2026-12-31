@@ -59,6 +59,7 @@ int g_serial_port = -1;             // the port of a u3g modem that answered AT 
 constexpr auto kLookEvery = std::chrono::seconds(5);
 
 std::atomic<uint64_t> g_test_bytes{0};   // (a made-up modem's counters: its file's bytes=)
+std::atomic<bool> g_test_wifi{false};    // (and Wi-Fi with an address: wifi=1)
 
 std::string sysctlString(const std::string& oid) {
     char buf[512];
@@ -125,6 +126,7 @@ std::optional<shared::ModemStatus> fromTestFile(const char* path) {
     if (!in) return std::nullopt;
     mi::Status s;
     std::string iface = "umb0", model = "Test modem", address;
+    g_test_wifi = false;                    // (only while the file says so)
     for (std::string line; std::getline(in, line);) {
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -143,6 +145,7 @@ std::optional<shared::ModemStatus> fromTestFile(const char* path) {
         else if (k == "pin_tries") s.pin_tries = n;
         else if (k == "roaming") s.roaming_allowed = n != 0;
         else if (k == "bytes") g_test_bytes = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "wifi") g_test_wifi = n != 0;
     }
     return wire(s, iface, model, s.connected ? address : "", s.kind != mi::Kind::Serial);
 }
@@ -411,9 +414,36 @@ shared::ModemStatus refresh() {
     return now;
 }
 
+// Wi-Fi with an IPv4 address (anyone may look).
+bool wifiHasAddress() {
+    if (const char* f = std::getenv("FBX_TEST_MODEM"); f && *f) return g_test_wifi;
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return false;
+    bool found = false;
+    for (ifaddrs* i = all; i && !found; i = i->ifa_next)
+        found = i->ifa_addr && i->ifa_addr->sa_family == AF_INET && std::strncmp(i->ifa_name, "wlan", 4) == 0;
+    ::freeifaddrs(all);
+    return found;
+}
+
+// While the modem is online, Wi-Fi is the way out whenever it has an address (modem.route sets
+// it): asked as the modem comes online and each time Wi-Fi comes or goes. (The watch's alone.)
+void keepTheWayOut(const shared::ModemStatus& st) {
+    static bool was_on = false, had_wifi = false;
+    const bool on = st.present_ && st.connected_;
+    const bool wifi = on && wifiHasAddress();
+    if (on && (!was_on || wifi != had_wifi)) {
+        const std::string iface(st.interface_, ::strnlen(st.interface_, sizeof(st.interface_)));
+        if (const int32_t rc = runPrivilegedOp(mo::kModemRoute, iface); rc != 0)
+            std::cerr << "[Modem] the way out wasn't looked at (" << rc << ")\n";
+    }
+    was_on = on;
+    had_wifi = wifi;
+}
+
 void watch() {
     for (;;) {
-        try { (void)refresh(); } catch (...) {}
+        try { keepTheWayOut(refresh()); } catch (...) {}
         std::unique_lock<std::mutex> lk(g_wake_mutex);
         g_wake.wait_for(lk, kLookEvery, [] { return g_poked; });
         g_poked = false;

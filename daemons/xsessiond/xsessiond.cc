@@ -1357,6 +1357,66 @@ int32_t modemDisconnect(const std::string& iface) {
     return rc == 0 ? 0 : -EIO;
 }
 
+// Wi-Fi with an address, and the router its DHCP lease gave (dhclient's lease file: the last
+// "option routers"). A test's is a file: "wlan0 192.168.7.1".
+bool wifiWay(std::string& wlan, std::string& router) {
+    if (!g_modem_tools.empty()) {
+        std::ifstream in(g_modem_tools + "/wifi.way");
+        return static_cast<bool>(in >> wlan >> router);
+    }
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return false;
+    for (ifaddrs* i = all; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && std::strncmp(i->ifa_name, "wlan", 4) == 0) { wlan = i->ifa_name; break; }
+    ::freeifaddrs(all);
+    if (wlan.empty()) return false;
+    std::ifstream lease("/var/db/dhclient.leases." + wlan);
+    for (std::string line; std::getline(lease, line);) {
+        const size_t at = line.find("option routers ");
+        if (at == std::string::npos) continue;
+        std::string r = line.substr(at + 15);
+        r = r.substr(0, r.find_first_of(",; "));
+        in_addr a{};
+        if (::inet_pton(AF_INET, r.c_str(), &a) == 1) router = r;
+    }
+    return !router.empty();
+}
+
+// The way out, looked at again as Wi-Fi comes and goes while the modem is online. FreeBSD's
+// dhclient doesn't replace a default route that's there: Wi-Fi joined after the modem would
+// have left the computer on mobile data. While Wi-Fi has an address, its router is the way out
+// and an MBIM modem's DNS servers are taken away (a carrier's often answer only its own
+// network); without Wi-Fi, the modem's way and servers come back.
+int32_t modemRoute(const std::string& iface) {
+    namespace mo = fbx::xserver::modemops;
+    if (!mo::disconnectOk(iface)) return -EINVAL;
+    const std::string route = modemTool("route", "/sbin/route");
+    const std::string resolvconf = modemTool("resolvconf", "/sbin/resolvconf");
+    std::string via;                                       // (the interface the way out is on now)
+    std::istringstream out(captureFixed(route.c_str(), {"route", "-n", "get", "default"}));
+    for (std::string line; std::getline(out, line);)
+        if (const size_t at = line.find("interface: "); at != std::string::npos) via = line.substr(at + 11);
+    std::string wlan, router;
+    if (wifiWay(wlan, router)) {
+        if (via == wlan) return 0;
+        const int rc = via.empty() ? runFixed(route.c_str(), {"route", "-q", "add", "default", router.c_str()})
+                                   : runFixed(route.c_str(), {"route", "-q", "change", "default", router.c_str()});
+        if (mo::isMbim(iface)) (void)runFixed(resolvconf.c_str(), {"resolvconf", "-d", iface.c_str()});
+        std::fprintf(stderr, "xsessiond: the way out is %s's again, not %s's%s\n", wlan.c_str(), iface.c_str(), rc == 0 ? "" : ": route refused");
+        return rc == 0 ? 0 : -EIO;
+    }
+    if (!via.empty() || !mo::isMbim(iface)) return 0;     // (a network card's dhclient keeps its own)
+    in_addr addr{}, peer{};
+    if (!modemAddress(iface, addr, peer) || peer.s_addr == 0) return 0;
+    char gw[INET_ADDRSTRLEN] = {};
+    ::inet_ntop(AF_INET, &peer, gw, sizeof(gw));
+    const int rc = runFixed(route.c_str(), {"route", "-q", "add", "default", gw});
+    if (const std::string dns = modemDns(iface); !dns.empty())
+        (void)runFixed(resolvconf.c_str(), {"resolvconf", "-a", iface.c_str()}, dns.c_str());
+    std::fprintf(stderr, "xsessiond: no Wi-Fi: the way out is %s's%s\n", iface.c_str(), rc == 0 ? "" : ": route refused");
+    return rc == 0 ? 0 : -EIO;
+}
+
 std::string g_accounts_test;
 std::mutex  g_accounts_mu;          // (one pw at a time)
 
@@ -1827,6 +1887,7 @@ int32_t perform_privileged(const std::string& verb, const std::string& arg, uid_
     if (verb == fbx::xserver::modemops::kModemPin)        return modemPin(arg);
     if (verb == fbx::xserver::modemops::kModemConnect)    return modemConnect(arg);
     if (verb == fbx::xserver::modemops::kModemDisconnect) return modemDisconnect(arg);
+    if (verb == fbx::xserver::modemops::kModemRoute)      return modemRoute(arg);
     if (verb == kVpnDown)      return downVpns(arg);
     if (verb == kZfsSnapshot)  return snapshotHome(caller_uid);
     if (verb == kPowerOff)     return shutDown("-p");

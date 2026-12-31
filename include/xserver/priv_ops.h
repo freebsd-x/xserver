@@ -103,7 +103,8 @@ inline bool knownVerb(std::string_view v) noexcept {
            v == kFirstPerson     ||
            v == kAccountPicture  || v == kAccountName || v == kAccountPassword || v == kAccountSharing || v == kAccountPin ||
            v == kAccountAdd      || v == kAccountRemove ||
-           v == modemops::kModemPin || v == modemops::kModemConnect || v == modemops::kModemDisconnect;
+           v == modemops::kModemPin || v == modemops::kModemConnect || v == modemops::kModemDisconnect ||
+           v == modemops::kModemRoute;
 }
 
 // What carries a password: scrubbed once done, and never written anywhere.
@@ -217,6 +218,7 @@ inline bool validateOp(std::string_view verb, std::string_view arg) noexcept {
     if (verb == modemops::kModemPin)        return modemops::readPin(arg).has_value();
     if (verb == modemops::kModemConnect)    return modemops::readConnect(arg).has_value();
     if (verb == modemops::kModemDisconnect) return modemops::disconnectOk(arg);
+    if (verb == modemops::kModemRoute)      return modemops::disconnectOk(arg);
     if (verb == kAccountPicture)  return accounts::validPictureArg(arg);
     if (verb == kAccountName)     return accounts::validFullName(arg);
     if (verb == kAccountPassword) return accounts::parsePasswordChange(arg).has_value();
