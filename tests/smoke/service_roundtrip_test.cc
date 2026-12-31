@@ -1500,6 +1500,37 @@ TEST_F(ServiceRoundtrip, GpsNoFixWhenUnconfigured) {
     EXPECT_EQ(r.has_fix_, 0) << "no device + no manual config ⇒ no fix";
 }
 
+// A port that can be read and says nothing (a machine's serial port, found first) doesn't keep the
+// receiver beside it from being heard; and when the receiver goes, the place goes with it though the
+// silent port is still read.
+TEST_F(ServiceRoundtrip, ASilentPortDoesntHideTheGpsReceiver) {
+    const auto port = [] {
+        const int fd = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        EXPECT_GE(fd, 0);
+        EXPECT_EQ(::grantpt(fd) | ::unlockpt(fd) | ::fcntl(fd, F_SETFL, O_NONBLOCK), 0);
+        return fd;
+    };
+    const int silent = port(), receiver = port();
+    ::setenv("FREEBSDX_GPS_DEVICE", (std::string(::ptsname(silent)) + ":" + ::ptsname(receiver)).c_str(), 1);
+    auto p = makePipe();
+    GpsService::handleMessage(makeReq("com.freebsdx.GPS", GpsService::GetLocation, 0xABCD0201), p.svc);
+    EXPECT_FALSE(GpsService::currentFix().valid);
+    const std::string said = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
+    for (int i = 0; i < 100 && !GpsService::currentFix().valid; ++i) {
+        (void)::write(receiver, said.data(), said.size());
+        ::usleep(100'000);
+    }
+    EXPECT_TRUE(GpsService::currentFix().valid) << "the receiver beside a silent port wasn't heard";
+    EXPECT_NEAR(GpsService::currentFix().lat, 48.1173, 0.001);
+    ::close(receiver);
+    for (int i = 0; i < 300 && GpsService::currentFix().valid; ++i) ::usleep(10'000);
+    EXPECT_FALSE(GpsService::currentFix().valid) << "unplugged, and still where it was";
+    // The silent port's reader ends with it, so the next test starts with none.
+    ::close(silent);
+    ::usleep(200'000);
+    ::setenv("FREEBSDX_GPS_DEVICE", (home_ + "/no-receiver").c_str(), 1);
+}
+
 // A receiver plugged in after the start is found when the place is asked for, and unplugged it no
 // longer says where the computer is.
 TEST_F(ServiceRoundtrip, AGpsReceiverComesAndGoes) {

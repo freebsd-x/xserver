@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <string>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <atomic>
 #include <cerrno>
@@ -27,7 +28,10 @@ namespace {
 std::mutex          g_mutex;
 GpsService::Fix     g_nmea_fix;   // latest hardware fix (guarded by g_mutex)
 std::chrono::steady_clock::time_point g_nmea_at{};   // when it came
-std::atomic<bool>   g_reading{false};
+std::string         g_nmea_from;  // the receiver it came from (guarded by g_mutex)
+// The ports that are being read (guarded by g_mutex). Each has a reader of its own: a port that
+// can be read and says nothing (a machine's serial port) doesn't keep a receiver from being heard.
+std::set<std::string> g_reading;
 // A receiver says where it is each second: after this long without, it isn't known any more
 // (a tunnel, indoors). It was given as the place for as long as the desktop ran.
 constexpr auto kFixLasts = std::chrono::seconds(60);
@@ -95,22 +99,36 @@ void replyFix(std::shared_ptr<IpcSocket>& client, uint32_t tid, uint32_t opcode,
     client->sendMessage({reinterpret_cast<const uint8_t*>(&m), sizeof(m)});
 }
 
-// The receiver device, or "" if none is present.
-std::string devicePath() {
+// The ports a receiver may be at that can be read now. FREEBSDX_GPS_DEVICE names them instead
+// (several with ':' between), and then only those are looked at.
+std::vector<std::string> devicePaths() {
+    std::vector<std::string> out;
     if (const char* e = std::getenv("FREEBSDX_GPS_DEVICE"); e && e[0]) {
-        return (access(e, R_OK) == 0) ? std::string(e) : std::string();
+        std::string_view all(e);
+        while (!all.empty()) {
+            const size_t colon = all.find(':');
+            const std::string one(all.substr(0, colon));
+            if (!one.empty() && access(one.c_str(), R_OK) == 0) out.push_back(one);
+            all = colon == std::string_view::npos ? std::string_view() : all.substr(colon + 1);
+        }
+        return out;
     }
     for (const char* p : {"/dev/gps0", "/dev/cuau0", "/dev/ttyU0"})
-        if (access(p, R_OK) == 0) return p;
-    return {};
+        if (access(p, R_OK) == 0) out.emplace_back(p);
+    return out;
 }
 
 // Read NMEA sentences from a serial device till it's unplugged, publishing each new fix.
 // The port is read as-is (no baud change) so a correctly-configured tty is not
 // disturbed; garbage from a mismatched baud simply fails to parse.
 void readerLoop(std::string dev) {
+    const auto done = [&dev] {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        if (g_nmea_from == dev) { g_nmea_fix = {}; g_nmea_from.clear(); }     // (unplugged: no longer where the computer is)
+        g_reading.erase(dev);
+    };
     int fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0) { g_reading = false; return; }
+    if (fd < 0) { done(); return; }
     std::string acc;
     char buf[512];
     for (;;) {
@@ -128,6 +146,7 @@ void readerLoop(std::string dev) {
                         std::lock_guard<std::mutex> lk(g_mutex);
                         g_nmea_fix = {true, pf.lat, pf.lon, pf.accuracy_m, GpsService::Nmea};
                         g_nmea_at = std::chrono::steady_clock::now();
+                        g_nmea_from = dev;
                     }
                     if (LocationService::isEnabled()) broadcastLocation(pf.lat, pf.lon);
                 }
@@ -138,19 +157,19 @@ void readerLoop(std::string dev) {
         }
     }
     ::close(fd);
-    {
-        std::lock_guard<std::mutex> lk(g_mutex);
-        g_nmea_fix = {};
-    }
-    g_reading = false;
+    done();
 }
 
-// If there's one and it isn't read yet: at the start, and as someone asks for the place (it may
-// have been plugged in since).
+// Those that are there and aren't read yet: at the start, and as someone asks for the place (one
+// may have been plugged in since).
 void lookForReceiver() {
-    if (g_reading) return;
-    const std::string dev = devicePath();
-    if (!dev.empty() && !g_reading.exchange(true)) aside(readerLoop, dev);
+    for (const std::string& dev : devicePaths()) {
+        {
+            std::lock_guard<std::mutex> lk(g_mutex);
+            if (!g_reading.insert(dev).second) continue;
+        }
+        aside(readerLoop, dev);
+    }
 }
 
 }  // namespace
