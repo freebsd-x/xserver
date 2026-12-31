@@ -3,6 +3,9 @@
 #include "xserver/modem_service.h"
 
 #include "xserver/aside.h"
+#include "xserver/config_service.h"
+
+#include <ctime>
 #include "xserver/modem_info.h"
 #include "xserver/modem_ops.h"
 #include "xserver/priv_broker.h"
@@ -54,6 +57,8 @@ std::atomic<bool> g_started{false};
 int g_serial_port = -1;             // the port of a u3g modem that answered AT (g_look_mutex)
 
 constexpr auto kLookEvery = std::chrono::seconds(5);
+
+std::atomic<uint64_t> g_test_bytes{0};   // (a made-up modem's counters: its file's bytes=)
 
 std::string sysctlString(const std::string& oid) {
     char buf[512];
@@ -137,6 +142,7 @@ std::optional<shared::ModemStatus> fromTestFile(const char* path) {
         else if (k == "address") address = v;
         else if (k == "pin_tries") s.pin_tries = n;
         else if (k == "roaming") s.roaming_allowed = n != 0;
+        else if (k == "bytes") g_test_bytes = std::strtoull(v.c_str(), nullptr, 10);
     }
     return wire(s, iface, model, s.connected ? address : "", s.kind != mi::Kind::Serial);
 }
@@ -304,9 +310,91 @@ void sayIfLocked(const shared::ModemStatus& was, const shared::ModemStatus& now)
                15000, true, "com.freebsdx.settings", "mobile"});
 }
 
+// ── The data used ──
+// The interface's own counters (in and out, since it came), read by anyone. This month's total
+// is kept in the settings as "modem.used" = "2026-12 123456789": written at most once a minute,
+// and as the connection ends, not at every look.
+uint64_t bytesOf(const std::string& iface) {
+    if (const char* f = std::getenv("FBX_TEST_MODEM"); f && *f) return g_test_bytes;
+    ifaddrs* all = nullptr;
+    if (::getifaddrs(&all) != 0) return 0;
+    uint64_t n = 0;
+    for (ifaddrs* i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_LINK || !i->ifa_data || iface != i->ifa_name) continue;
+        const auto* d = static_cast<const if_data*>(i->ifa_data);
+        n = d->ifi_ibytes + d->ifi_obytes;
+        break;
+    }
+    ::freeifaddrs(all);
+    return n;
+}
+
+std::string thisMonth() {
+    const std::time_t t = std::time(nullptr);
+    std::tm local{};
+    ::localtime_r(&t, &local);
+    char b[16];
+    std::strftime(b, sizeof(b), "%Y-%m", &local);
+    return b;
+}
+
+constexpr uint64_t kMB = 1000000;
+uint64_t wholeMB(uint64_t b) { return b / kMB * kMB; }
+
+struct Used {
+    bool loaded = false, was_on = false;
+    std::string month, iface;
+    uint64_t total = 0, saved = 0;          // this month's
+    uint64_t last = 0, at_connect = 0;      // the counters, at the last look and as it connected
+    std::chrono::steady_clock::time_point saved_at{};
+};
+std::mutex g_used_mutex;
+Used g_used;
+
+void count(shared::ModemStatus& st) {
+    std::lock_guard<std::mutex> lk(g_used_mutex);
+    Used& u = g_used;
+    if (!u.loaded) {
+        u.loaded = true;
+        const std::string kept = ConfigService::get("modem.used", "");
+        if (const size_t sp = kept.find(' '); sp != std::string::npos) {
+            u.month = kept.substr(0, sp);
+            u.total = u.saved = std::strtoull(kept.c_str() + sp + 1, nullptr, 10);
+        }
+    }
+    if (const std::string m = thisMonth(); m != u.month) {     // (a new month: from nothing)
+        const bool had = u.total > 0;
+        u.month = m;
+        u.total = 0;
+        u.saved = had ? static_cast<uint64_t>(-1) : 0;          // (the old month's, replaced at the next chance)
+    }
+    const bool on = st.present_ && st.connected_;
+    const std::string iface(st.interface_, ::strnlen(st.interface_, sizeof(st.interface_)));
+    if (on) {
+        const uint64_t now = bytesOf(iface);
+        if (!u.was_on || iface != u.iface) { u.at_connect = u.last = now; u.iface = iface; }
+        if (now < u.last) u.at_connect = u.last = 0;            // (its counters began again)
+        u.total += now - u.last;
+        u.last = now;
+        st.used_now_ = wholeMB(now - u.at_connect);
+    }
+    const bool ended = u.was_on && !on;
+    u.was_on = on;
+    st.used_month_ = wholeMB(u.total);
+    const auto t = std::chrono::steady_clock::now();
+    const bool due = u.saved == static_cast<uint64_t>(-1) ||
+                     (u.total >= u.saved + kMB && t - u.saved_at >= std::chrono::minutes(1));
+    if (u.total != u.saved && (ended || due)) {
+        ConfigService::set("modem.used", u.month + " " + std::to_string(u.total));
+        u.saved = u.total;
+        u.saved_at = t;
+    }
+}
+
 // Looked at again: kept, and told to everyone if it changed. The new state.
 shared::ModemStatus refresh() {
-    const shared::ModemStatus now = look();
+    shared::ModemStatus now = look();
+    count(now);
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(g_mutex);
