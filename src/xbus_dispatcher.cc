@@ -660,6 +660,7 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
         r.window_ = r.surface_id_ = w->surface_id_;       // (each has the one surface, so far)
         r.minimized_ = w->is_minimized_ ? 1u : 0u;
         r.desk_ = w->desk_;
+        r.badge_ = static_cast<uint16_t>(std::min(w->badge_, shared::kMostBadge));
         r.screen_ = static_cast<uint8_t>(std::min<uint32_t>(w->output_idx_, 255));
         const bool geom = w->geom_w_ > 0 && w->geom_h_ > 0;
         const auto side = [](float v) { return static_cast<uint16_t>(std::clamp(v, 1.0f, 65535.0f)); };
@@ -2073,6 +2074,11 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
             if (redraw_cb_) redraw_cb_();   // its title bar shows it
             std::cout << "[WM] Surface " << req.surface_id_ << " title: " << req.title_ << "\n";
             RebuildAndBroadcastWindowList(stack); // title changed — refresh taskbar
+        }
+        else if (msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::SetBadge) && stack) {
+            shared::WindowBadgeRequest req{};
+            std::memcpy(&req, msg->payload_, sizeof(req));
+            if (stack->setWindowBadge(req.surface_id_, std::min(req.count_, shared::kMostBadge))) RebuildAndBroadcastWindowList(stack);
         }
         else if (msg->opcode_ == static_cast<uint32_t>(shared::WindowOpcode::Raise) && stack) {
             uint32_t sid = 0;

@@ -151,6 +151,7 @@ struct Window {
         bool maximized{false}, snapped{false}, fullscreen{false};
     } away_;
     std::string title_{""};   // window title bar text (UTF-8)
+    uint32_t badge_{0};       // how many things wait in it, as its app said: on the taskbar
     std::string app_{};       // the installed app it belongs to, for its place (""  = none)
     uint32_t born_{0};        // new when it's added, only (assistant_look.h)
     uint32_t gen_{0};         // new when it's added and when its title changes (assistant_look.h)
@@ -2018,6 +2019,13 @@ public:
         return {};
     }
 
+    // Whether that changed it.
+    bool setWindowBadge(uint32_t surface_id, uint32_t count) noexcept {
+        for (auto& ws : workspaces_)
+            for (auto& w : ws.windows_)
+                if (w.surface_id_ == surface_id) return std::exchange(w.badge_, count) != count;
+        return false;
+    }
     void setWindowTitle(uint32_t surface_id, const std::string& title) noexcept {
         for (auto& ws : workspaces_) {
             for (auto& w : ws.windows_) {
