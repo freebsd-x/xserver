@@ -39,6 +39,19 @@ struct Status {
     uint64_t up_bps = 0, down_bps = 0;
 };
 
+// What the SIM made of a PIN: umb(4) only passes it on, and umbctl is done before the SIM has
+// answered. `tries` were left before it was given; nothing while it hasn't said.
+enum class PinSaid : uint8_t { Nothing, Right, Wrong, Failed };
+inline PinSaid pinSaid(int tries, Sim now, int tries_now) {
+    switch (now) {
+    case Sim::Ready:     return PinSaid::Right;
+    case Sim::PukNeeded: return PinSaid::Wrong;
+    case Sim::None: case Sim::Failed: return PinSaid::Failed;
+    case Sim::PinNeeded: return tries >= 0 && tries_now >= 0 && tries_now < tries ? PinSaid::Wrong : PinSaid::Nothing;
+    default:             return PinSaid::Nothing;
+    }
+}
+
 // Signal bars, 0 to 4, as phones show them, from the received strength (dBm); -1 unknown.
 inline int bars(int dbm) {
     if (dbm == kUnknown || dbm > 0 || dbm < -140) return -1;
@@ -193,6 +206,14 @@ inline bool ok(std::string_view reply) {
     return line(reply, "OK").has_value() && !line(reply, "ERROR").has_value() && !line(reply, "+CME ERROR").has_value();
 }
 
+// Whether all of an answer has come: its last line, to the end. (A number may come in two pieces.)
+inline bool ended(std::string_view reply) {
+    const size_t last = reply.find_last_of("\r\n");
+    if (last == std::string_view::npos) return false;
+    reply = reply.substr(0, last + 1);
+    return line(reply, "OK") || line(reply, "ERROR") || line(reply, "+CME ERROR:");
+}
+
 // The leading number of `v` (and where it ended), or nothing.
 inline std::optional<int> number(std::string_view& v) {
     while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
@@ -207,10 +228,12 @@ inline std::optional<int> number(std::string_view& v) {
     return n;
 }
 
-// AT+CPIN? → +CPIN: READY | SIM PIN | SIM PUK; +CME ERROR: 10 is "no SIM".
+// AT+CPIN? → +CPIN: READY | SIM PIN | SIM PUK; +CME ERROR: 10 is "no SIM". (PIN2 and PUK2 are for
+// a few of the card's settings: it's open, and works.)
 inline Sim sim(std::string_view reply) {
     if (auto v = line(reply, "+CPIN:")) {
         if (v->starts_with("READY")) return Sim::Ready;
+        if (v->starts_with("SIM PIN2") || v->starts_with("SIM PUK2")) return Sim::Ready;
         if (v->starts_with("SIM PIN")) return Sim::PinNeeded;
         if (v->starts_with("SIM PUK")) return Sim::PukNeeded;
         return Sim::Failed;
@@ -233,7 +256,8 @@ inline int dbm(std::string_view reply) {
     return -113 + 2 * *n;
 }
 
-// AT+COPS? → +COPS: <mode>[,<format>,"<operator>"[,<AcT>]]; AcT 0 GSM, 1-3 and 4-6 UMTS/HSPA, 7 LTE.
+// AT+COPS? → +COPS: <mode>[,<format>,"<operator>"[,<AcT>]]; AcT 0 GSM, 1-3 and 4-6 UMTS/HSPA, 7 LTE
+// (9 its narrow kind; from 10 the 5G ones, shown as the LTE they come with).
 inline void operatorOf(std::string_view reply, Status& s) {
     auto v = line(reply, "+COPS:");
     if (!v) return;
@@ -249,12 +273,13 @@ inline void operatorOf(std::string_view reply, Status& s) {
     s.provider = clean.substr(0, 64);
     rest.remove_prefix(close + 1);
     if (!rest.empty() && rest.front() == ',') rest.remove_prefix(1);
-    if (const auto act = number(rest)) s.tech = *act == 7 ? Tech::G4 : *act == 0 || *act == 1 || *act == 3 ? Tech::G2 : Tech::G3;
+    if (const auto act = number(rest)) s.tech = *act == 7 || *act >= 9 ? Tech::G4 : *act == 0 || *act == 1 || *act == 3 || *act == 8 ? Tech::G2 : Tech::G3;
 }
 
 // AT+CREG? → +CREG: <n>,<stat>; stat 0 off, 1 home, 2 searching, 3 denied, 5 roaming.
-inline Reg reg(std::string_view reply) {
-    auto v = line(reply, "+CREG:");
+// AT+CEREG? is the same for LTE: a stick on LTE alone says 0 to the first.
+inline Reg reg(std::string_view reply, std::string_view what = "+CREG:") {
+    auto v = line(reply, what);
     if (!v) return Reg::Unknown;
     std::string_view rest = *v;
     auto first = number(rest);

@@ -196,7 +196,7 @@ std::string ask(int fd, const char* cmd, int ms = 1500) {
         const ssize_t n = ::read(fd, buf, sizeof(buf));
         if (n <= 0) break;
         got.append(buf, static_cast<size_t>(n));
-        if (mi::at::line(got, "OK") || mi::at::line(got, "ERROR") || mi::at::line(got, "+CME ERROR:")) return got;
+        if (mi::at::ended(got)) return got;
     }
     return {};
 }
@@ -238,6 +238,8 @@ std::optional<shared::ModemStatus> lookSerial() {
                 s.sim = mi::at::sim(ask(fd, "AT+CPIN?\r"));
                 s.dbm = mi::at::dbm(ask(fd, "AT+CSQ\r"));
                 s.reg = mi::at::reg(ask(fd, "AT+CREG?\r"));
+                if (s.reg != mi::Reg::Home && s.reg != mi::Reg::Roaming)
+                    if (const mi::Reg lte = mi::at::reg(ask(fd, "AT+CEREG?\r"), "+CEREG:"); lte != mi::Reg::Unknown && lte != mi::Reg::Off) s.reg = lte;
                 (void)ask(fd, "AT+COPS=3,0\r");                             // (the name in letters)
                 mi::at::operatorOf(ask(fd, "AT+COPS?\r", 3000), s);
                 ::close(fd);
@@ -338,11 +340,31 @@ void reply(const std::shared_ptr<IpcSocket>& client, shared::XBusMessage respons
     (void)client->sendSurely({reinterpret_cast<const uint8_t*>(&response), sizeof(response)});
 }
 
-// A root request on a worker, then the modem looked at again and that answered.
-void asRoot(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& response, const char* verb, std::string arg) {
-    auto work = [client, response, verb](std::string a) {
-        const int rc = runPrivilegedOp(verb, a);
+// What the SIM says to a PIN that was passed on, waited for (some seconds at most): 0, -EACCES
+// for a wrong one, -EIO with no answer. Without it a wrong PIN looked as if nothing had happened,
+// and typed again and again it blocks the card.
+int32_t pinAnswer(int tries) {
+    for (int i = 0; i < 24; ++i) {
+        const shared::ModemStatus now = refresh();
+        if (!now.present_) return -EIO;
+        switch (mi::pinSaid(tries, static_cast<mi::Sim>(now.sim_), now.pin_tries_)) {
+        case mi::PinSaid::Right:   return 0;
+        case mi::PinSaid::Wrong:   return -EACCES;
+        case mi::PinSaid::Failed:  return -EIO;
+        case mi::PinSaid::Nothing: break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    return -EIO;
+}
+
+// A root request on a worker, then the modem looked at again and that answered. (`tries`: those
+// left before a PIN that's given.)
+void asRoot(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& response, const char* verb, std::string arg, std::optional<int> tries = {}) {
+    auto work = [client, response, verb, tries](std::string a) {
+        int32_t rc = runPrivilegedOp(verb, a);
         ::explicit_bzero(a.data(), a.size());
+        if (rc == 0 && tries) rc = pinAnswer(*tries);
         reply(client, response, refresh(), rc < 0 ? rc : rc == 0 ? 0 : -EIO);
     };
     try {
@@ -392,7 +414,7 @@ void ModemService::ProcessMessage(std::shared_ptr<IpcSocket> client, const share
         std::string arg = std::string(req.interface_) + "\n" + req.pin_;
         ::explicit_bzero(&req, sizeof(req));
         if (!mo::readPin(arg)) reply(client, response, now, -EINVAL);
-        else asRoot(client, response, mo::kModemPin, arg);
+        else asRoot(client, response, mo::kModemPin, arg, now.pin_tries_);
         ::explicit_bzero(arg.data(), arg.size());
         break;
     }

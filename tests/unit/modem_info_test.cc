@@ -124,6 +124,8 @@ TEST(ModemAt, TheSim) {
     EXPECT_EQ(m::at::sim("\r\n+CME ERROR: SIM not inserted\r\n"), m::Sim::None);
     EXPECT_EQ(m::at::sim("\r\nERROR\r\n"), m::Sim::Unknown);
     EXPECT_EQ(m::at::sim(""), m::Sim::Unknown);
+    EXPECT_EQ(m::at::sim("+CPIN: SIM PIN2\r\nOK\r\n"), m::Sim::Ready);
+    EXPECT_EQ(m::at::sim("+CPIN: SIM PUK2\r\nOK\r\n"), m::Sim::Ready);
 }
 
 TEST(ModemAt, TheSignal) {
@@ -252,4 +254,33 @@ TEST(ModemOps, TheDnsServersGiven) {
     std::memcpy(&dns[0], a, 4);
     std::memcpy(&dns[1], b, 4);
     EXPECT_EQ(mo::resolvConf(dns, 2), "nameserver 168.126.63.1\nnameserver 8.8.4.4\n");
+}
+
+TEST(ModemInfo, AnAnswerIsWholeAtItsLinesEnd) {
+    EXPECT_FALSE(m::at::ended(""));
+    EXPECT_FALSE(m::at::ended("\r\n+CME ERROR: 1"));        // (a 10, with the 0 still to come)
+    EXPECT_TRUE(m::at::ended("\r\n+CME ERROR: 10\r\n"));
+    EXPECT_FALSE(m::at::ended("AT\r\r\nO"));
+    EXPECT_FALSE(m::at::ended("+CSQ: 20,99\r\n\r\nOK"));
+    EXPECT_TRUE(m::at::ended("+CSQ: 20,99\r\n\r\nOK\r"));
+}
+
+TEST(ModemInfo, OnLteAlone) {
+    EXPECT_EQ(m::at::reg("+CEREG: 0,1\r\nOK\r\n", "+CEREG:"), m::Reg::Home);
+    EXPECT_EQ(m::at::reg("+CEREG: 0,1\r\nOK\r\n"), m::Reg::Unknown);
+    m::Status s;
+    m::at::operatorOf("+COPS: 0,0,\"KT\",13\r\nOK\r\n", s);
+    EXPECT_EQ(s.tech, m::Tech::G4);
+}
+
+TEST(ModemInfo, WhatTheSimMadeOfAPin) {
+    using S = m::Sim;
+    using P = m::PinSaid;
+    EXPECT_EQ(m::pinSaid(3, S::Ready, -1), P::Right);
+    EXPECT_EQ(m::pinSaid(3, S::PinNeeded, 3), P::Nothing);
+    EXPECT_EQ(m::pinSaid(3, S::PinNeeded, 2), P::Wrong);
+    EXPECT_EQ(m::pinSaid(1, S::PukNeeded, 10), P::Wrong);
+    EXPECT_EQ(m::pinSaid(-1, S::PinNeeded, 2), P::Nothing);   // (not known before: no telling)
+    EXPECT_EQ(m::pinSaid(3, S::Unknown, -1), P::Nothing);
+    EXPECT_EQ(m::pinSaid(3, S::None, -1), P::Failed);
 }
