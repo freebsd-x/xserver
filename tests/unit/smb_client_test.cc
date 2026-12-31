@@ -79,6 +79,7 @@ public:
         }
     }
     std::map<std::string, std::pair<bool, Bytes>> files_;   // path → (folder, bytes)
+    std::map<std::string, std::string> links_;
     int reads_ = 0, writes_ = 0;
     uint64_t next_id_ = 0;
 
@@ -206,6 +207,7 @@ private:
             std::string path = utf8(m.data() + get16(r + 44), get16(r + 46));
             for (char& ch : path) if (ch == '\\') ch = '/';
             const uint32_t disposition = get32(r + 36), options = get32(r + 40);
+            if (const auto l = links_.find(path); l != links_.end() && !(options & kOpenLink)) path = l->second;   // (a junction)
             const bool exists = files_.count(path);
             const std::string parent = path.find('/') == std::string::npos ? "" : path.substr(0, path.rfind('/'));
             if (disposition == kCreateNew) {
@@ -485,6 +487,12 @@ TEST(SmbClient, AFolderUsed) {
     ASSERT_EQ(c.remove("여름"), 0);
     EXPECT_EQ(c.remove(""), EPERM);
     EXPECT_FALSE(p.server->files_.count("여름"));
+    // A junction goes itself, not the folder it points at.
+    p.server->files_["target"] = p.server->files_["link"] = {true, {}};
+    p.server->links_["link"] = "target";
+    ASSERT_EQ(c.remove("link"), 0);
+    EXPECT_FALSE(p.server->files_.count("link"));
+    EXPECT_TRUE(p.server->files_.count("target"));
     Room room;
     ASSERT_EQ(c.space("", room), 0);
     EXPECT_EQ(room.free, 300u * 4096);

@@ -223,7 +223,8 @@ enum : uint32_t {
 };
 enum : uint32_t { kShareRead = 1, kShareWrite = 2, kShareDelete = 4 };
 enum : uint32_t { kSupersede = 0, kOpen = 1, kCreateNew = 2, kOpenIf = 3, kOverwrite = 4, kOverwriteIf = 5 };
-enum : uint32_t { kDirectoryFile = 0x1, kNonDirectoryFile = 0x40 };
+// (kOpenLink: a link itself, a junction or the like, not what it points at.)
+enum : uint32_t { kDirectoryFile = 0x1, kNonDirectoryFile = 0x40, kOpenLink = 0x00200000 };
 enum : uint32_t { kAttrDirectory = 0x10, kAttrHidden = 0x2, kAttrNormal = 0x80 };
 
 struct Open {

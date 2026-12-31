@@ -234,11 +234,12 @@ public:
         return e;
     }
 
-    // A file, or an empty folder (ENOTEMPTY if it isn't).
+    // A file, or an empty folder (ENOTEMPTY if it isn't). A link (a junction) goes itself: opened
+    // as any other, it was the folder it points at that went.
     int remove(const std::string& path) {
         if (path.empty()) return EPERM;   // (never the shared folder itself)
         Opened o;
-        if (int e = open(path, kDelete | kReadAttributes | kSynchronize, kOpen, 0, o)) return e;
+        if (int e = open(path, kDelete | kReadAttributes | kSynchronize, kOpen, kOpenLink, o)) return e;
         Bytes in;
         int e = exchange(request(at(kSetInfo), setInfo(o.id, kFileDisposition, deleteOnClose())), in, true);
         if (const int c = closeOne(o.id); e == 0) e = c;
