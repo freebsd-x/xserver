@@ -21,6 +21,8 @@ public:
                               std::shared_ptr<IpcSocket> client) noexcept;
     // Its place and its reports forgotten (the Weather app was reset).
     static void forget() noexcept;
+    // Where this computer is was set or forgotten (GPS): "auto" is asked for again.
+    static void hereMoved() noexcept;
 
 private:
     static bool          fetchAndStore() noexcept;

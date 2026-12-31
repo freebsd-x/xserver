@@ -12,6 +12,8 @@
 #include "xserver/weather_service.h"
 #include "xserver/weather_parse.h"
 #include "xserver/weather_reports.h"
+#include "xserver/gps_service.h"
+#include "xserver/location_service.h"
 #include "xserver/safe_store.h"
 
 namespace fbx::xserver { void BroadcastXBusMessage(const shared::XBusMessage& msg); }
@@ -63,6 +65,18 @@ static int jsonInt(const std::string& json, const std::string& key) noexcept {
 }
 
 static std::atomic<bool> g_offline{false};
+
+// "auto" (Here) as asked of wttr.in: the position the GPS service has (a receiver's, or the one the
+// person set), to about a kilometre, if location is on; else "auto", which wttr.in guesses from
+// the connection's address (a provider's, often another town's). Other places as they are.
+static std::string here(const std::string& city) {
+    if (city != "auto" || !xserver::LocationService::isEnabled()) return city;
+    const auto f = xserver::GpsService::currentFix();
+    if (!f.valid) return city;
+    char at[48];
+    std::snprintf(at, sizeof at, "%.2f,%.2f", f.lat, f.lon);
+    return at;
+}
 // Another place was chosen: its weather is asked for now, not when the last one's was due.
 static uint32_t g_places = 0;                                                  // (under mutex_)
 static auto& g_chosen = *new std::condition_variable;                          // (never ends: its thread doesn't)
@@ -99,7 +113,7 @@ bool WeatherService::fetchAndStore() noexcept {
 
     // (From a few minutes ago, if the Weather app has just asked; from the disk, if
     // there's no connection.)
-    const auto got = reports().get(city, std::time(nullptr), 10 * 60);
+    const auto got = reports().get(here(city), std::time(nullptr), 10 * 60);
     const std::string& json = got.json;
 
     // (An old one kept on the disk is shown all the same, and asked for again soon.)
@@ -193,11 +207,20 @@ void WeatherService::init() noexcept {
 
     std::cout << "[WeatherService] init (city=" << city_ << ")\n";
 
+    xserver::GpsService::onMoved(&WeatherService::hereMoved);   // (Here set or forgotten: asked again)
+
     // Start background fetch thread
     xserver::aside([]() { WeatherService::backgroundThread(); });
 }
 
 void WeatherService::forget() noexcept { choose("auto"); }
+
+void WeatherService::hereMoved() noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (city_ != "auto") return;
+    ++g_places;                 // (the desktop's Here, asked for now)
+    g_chosen.notify_all();
+}
 
 void WeatherService::choose(const std::string& city) noexcept {
     {
@@ -280,7 +303,7 @@ void WeatherService::handleMessage(const XBusMessage& msg,
                 xserver::UniqueFd fd;
                 WeatherReportReply r{};
                 try {
-                    const auto got = reports().get(city, std::time(nullptr), fresh ? 60 : 30 * 60);
+                    const auto got = reports().get(here(city), std::time(nullptr), fresh ? 60 : 30 * 60);
                     if (!got.json.empty()) {
                         fd = xserver::UniqueFd(::memfd_create("weather", MFD_CLOEXEC));
                         if (fd.isValid() && ::pwrite(fd.get(), got.json.data(), got.json.size(), 0) == static_cast<ssize_t>(got.json.size())) r.when_ = got.when;

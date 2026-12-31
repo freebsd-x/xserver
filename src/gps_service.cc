@@ -4,6 +4,9 @@
 #include "xserver/location_service.h"
 #include "xserver/nmea_parse.h"
 
+#include <cmath>
+#include <cstdio>
+
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -181,6 +184,9 @@ void GpsService::init() noexcept {
 
 GpsService::Fix GpsService::currentFix() noexcept { return bestFix(); }
 
+namespace { void (*g_on_moved)() = nullptr; }
+void GpsService::onMoved(void (*told)()) noexcept { g_on_moved = told; }
+
 void GpsService::handleMessage(const shared::XBusMessage& msg,
                                std::shared_ptr<IpcSocket> client) noexcept {
     lookForReceiver();
@@ -193,6 +199,29 @@ void GpsService::handleMessage(const shared::XBusMessage& msg,
     }
     case GetLocation: {
         replyFix(client, msg.transaction_id_, GetLocation, bestFix());   // no broadcast
+        break;
+    }
+    case SetManual: {                       // (where the person says this computer is)
+        double lat = 0, lon = 0;
+        std::memcpy(&lat, msg.payload_, sizeof lat);
+        std::memcpy(&lon, msg.payload_ + 8, sizeof lon);
+        if (std::isnan(lat) && std::isnan(lon)) {
+            ConfigService::set("gps.lat", "");
+            ConfigService::set("gps.lon", "");
+        } else if (std::isfinite(lat) && std::isfinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+            char a[32], b[32];
+            std::snprintf(a, sizeof a, "%.6f", lat);
+            std::snprintf(b, sizeof b, "%.6f", lon);
+            ConfigService::set("gps.lat", a);
+            ConfigService::set("gps.lon", b);
+        } else {
+            replyFix(client, msg.transaction_id_, GetLocation, bestFix());
+            break;
+        }
+        const Fix f = bestFix();
+        if (f.valid && LocationService::isEnabled()) broadcastLocation(f.lat, f.lon);
+        if (g_on_moved) g_on_moved();
+        replyFix(client, msg.transaction_id_, GetLocation, f);
         break;
     }
     default:

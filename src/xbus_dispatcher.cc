@@ -217,6 +217,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
         return is(NightLightOpcode::GetState) || from({"settings"});
     if (svc == "com.freebsdx.VPN")
         return is(VpnOpcode::GetStatus) || from({"settings"});
+    if (svc == "com.freebsdx.GPS")             // (where the computer is said to be: Weather and Maps)
+        return op != fbx::xserver::GpsService::SetManual || from({"weather", "maps"});
     if (svc == "com.freebsdx.Modem")           // (its SIM's PIN and going online: Settings and the shell)
         return is(ModemOpcode::GetStatus) || from({"settings"});
     if (svc == "com.freebsdx.Bluetooth")

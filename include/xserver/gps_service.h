@@ -25,6 +25,8 @@ public:
         LocationUpdate  = 0x01,  // service → clients (broadcast): double lat, double lon
         RequestLocation = 0x02,  // client → service: refresh, reply GpsFixReply + broadcast
         GetLocation     = 0x03,  // client → service: reply last-known GpsFixReply (no refresh)
+        SetManual       = 0x04,  // Weather/Maps → service: double lat, double lon (two NaNs:
+                                 // forgotten); the manual location (gps.lat/gps.lon), replied as 0x03
     };
 
     enum Source : uint8_t { None = 0, Nmea = 1, Manual = 2 };
@@ -45,6 +47,9 @@ public:
         uint8_t  source = None;
     };
     [[nodiscard]] static Fix currentFix() noexcept;
+
+    // Told (on the loop) when the manual location is set or forgotten: the weather's Here.
+    static void onMoved(void (*told)()) noexcept;
 };
 
 // Wire payload for RequestLocation / GetLocation replies.
