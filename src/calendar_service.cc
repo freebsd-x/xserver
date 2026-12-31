@@ -87,6 +87,7 @@ void tidy(Event& e) {
     if (e.repeat == Repeat::Never) {
         e.every = 1;
         e.weekdays = 0;
+        e.week_from = 1;
         e.nth = 0;
         e.until = kNoDay;
         e.skipped.clear();

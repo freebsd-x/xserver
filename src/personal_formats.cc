@@ -297,6 +297,9 @@ bool setRule(Event& e, const std::string& value, int raw_day) {
         if (x.repeat == Repeat::Weekly) {
             if (nth || has("BYSETPOS")) return false;
             x.weekdays = days;
+            // (Google's in the US begin on Sunday. It's nothing to a rule of every week, or of one day.)
+            if (x.every > 1 && !one)
+                if (const int w = weekdayNamed(r["WKST"]); w >= 0) x.week_from = w;
         } else if (x.repeat == Repeat::Monthly) {
             if (has("BYSETPOS")) nth = static_cast<int>(intOr(r["BYSETPOS"], -1, 5, 0));
             if (!one || !nth || days != 1u << weekdayOf(raw_day) || has("BYMONTHDAY")) return false;
@@ -307,6 +310,7 @@ bool setRule(Event& e, const std::string& value, int raw_day) {
     if (const int by = e.day - raw_day; by != 0) {
         const int r7 = (by % 7 + 7) % 7;
         x.weekdays = static_cast<uint8_t>((x.weekdays << r7 | x.weekdays >> (7 - r7)) & 127);
+        if (x.every > 1 && (x.weekdays & (x.weekdays - 1))) x.week_from = (x.week_from + r7) % 7;   // (its weeks' edge too)
         if (x.nth) return false;
         // The 31st there is the 1st here, and not every month has a 31st: only a day that's
         // the same number of days from the 1st in each of them can be said.
@@ -550,6 +554,7 @@ std::string writeIcs(const std::vector<Event>& events) {
                 std::string on;
                 for (int i = 1; i <= 7; ++i) if (e.weekdays >> (i % 7) & 1) on += (on.empty() ? "" : ",") + std::string(kDay[i % 7]);
                 r += ";BYDAY=" + on;
+                if (e.week_from != 1) r += std::string(";WKST=") + kDay[e.week_from];
             }
             if (e.repeat == Repeat::Monthly && e.nth) r += ";BYDAY=" + std::to_string(e.nth) + kDay[weekdayOf(e.day)];
             if (e.until != kNoDay) r += ";UNTIL=" + (e.all_day ? date(e.until) : date(e.until) + "T235959");

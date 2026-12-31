@@ -145,6 +145,36 @@ TEST(PersonalData, RepeatsEndSkipAndMove) {
     EXPECT_EQ(back.skipped, w.skipped);
 }
 
+TEST(PersonalData, EveryOtherWeekHasTheWeeksItWasWrittenWith) {
+    const auto ruled = [](const std::string& rule, const char* start = "DTSTART:20261206T090000\r\n") {      // a Sunday
+        const auto all = readIcs("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nSUMMARY:X\r\n" + std::string(start) +
+                                 "RRULE:" + rule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").events;
+        return all.empty() ? Event{} : all[0];
+    };
+    const int from = D(2026, 12, 1), to = D(2027, 1, 10);
+    const Event us = ruled("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,WE");
+    EXPECT_EQ(days(us, from, to), "12-06 12-09 12-20 12-23 01-03 01-06");
+    EXPECT_EQ(days(ruled("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,WE"), from, to), "12-06 12-16 12-20 12-30 01-03");
+    // Kept, and written out again as it came.
+    EXPECT_EQ(days(eventFrom(fieldsOf(us)), from, to), days(us, from, to));
+    const std::string out = writeIcs({us});
+    EXPECT_NE(out.find("WKST=SU"), std::string::npos);
+    EXPECT_EQ(days(readIcs(out).events.at(0), from, to), days(us, from, to));
+    EXPECT_EQ(ruled("FREQ=WEEKLY;WKST=SU;BYDAY=SU,WE").week_from, 1);          // (every week: it's nothing)
+    // The whole of it moved by a day: its days stay as far apart.
+    Event e = event(D(2026, 12, 5), Repeat::Weekly);                         // Sat; on Sat and Sun
+    e.weekdays = 1 << 6 | 1;
+    e.every = 2;
+    EXPECT_EQ(days(e, from, to), "12-05 12-06 12-19 12-20 01-02 01-03");
+    moveSeries(e, 1);
+    EXPECT_EQ(days(e, from, to), "12-06 12-07 12-20 12-21 01-03 01-04");
+    // The last Friday, moved to a Wednesday that isn't the last.
+    Event last = event(D(2026, 12, 25), Repeat::Monthly);
+    last.nth = -1;
+    moveSeries(last, -2);
+    EXPECT_EQ(days(last, from, to), "12-23");
+}
+
 TEST(PersonalData, Birthdays) {
     Contact c;
     EXPECT_TRUE(setBirthday(c, "1985-03-02"));
