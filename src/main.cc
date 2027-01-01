@@ -113,6 +113,8 @@
 #include "xserver/locale_service.h"
 #include "xserver/keychain_service.h"
 #include "xserver/data_helper.h"
+#include "xserver/file_chooser_service.h"
+#include "xserver/open_files_service.h"
 #include "xserver/media_player_service.h"
 #include "xserver/weather_service.h"
 #include "xserver/wpa_ctrl.h"
@@ -1128,6 +1130,8 @@ int main(int argc, char** argv) {
     // What the services keep of an app in memory, read again once its data's deleted
     // (Settings > Apps > Reset, or uninstalled with its data).
     DataHelper::init(loop.get());
+    OpenFilesService::init();
+    FileChooserService::on_given = OpenFilesService::given;
     AppManagerService::onReset("com.freebsdx.notes", [] { DataHelper::reread("com.freebsdx.notes"); });
     AppManagerService::onReset("com.freebsdx.calendar", [] { DataHelper::reread("com.freebsdx.calendar"); });
     AppManagerService::onReset("com.freebsdx.contacts", [] { DataHelper::reread("com.freebsdx.contacts"); });
@@ -1908,6 +1912,7 @@ int main(int argc, char** argv) {
         RefreshRateService::poll();     // one nobody kept goes back
         ScreensService::poll();
         DataHelper::tick();
+        OpenFilesService::tick();
         PrintService::poll();           // how printing went
         NotificationService::sayTold(); // what couldn't be done
     });

@@ -217,6 +217,7 @@ xbus_service_srcs = files(
   '../src/camera_service.cc',
   '../src/tray_service.cc',
   '../src/file_chooser_service.cc',
+  '../src/open_files_service.cc',
   '../src/clipboard_history_service.cc',
   '../src/security_events_service.cc',
   '../src/permission_store.cc',

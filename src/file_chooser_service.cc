@@ -220,6 +220,7 @@ void FileChooserService::handleRespond(
         return;
     }
     out.count_ = 1;
+    if (on_given) on_given(*client, out.path_);
     sendResponse(*client, req.tid, out, fd.get());   // the kernel dups it for the app
     LOG_INFO("FileChooserService: request {} resolved with a descriptor", resp.request_id_);
 }
@@ -248,6 +249,7 @@ void FileChooserService::handOver(uint32_t id, uint32_t tid, const std::shared_p
     std::string error;
     const UniqueFd fd = openPicked(path.c_str(), false, error);
     if (!fd) LOG_WARN("FileChooserService: request {}: {}", id, error);
+    if (fd && on_given) on_given(*client, path);
     std::strncpy(out.path_, fd ? path.c_str() : error.c_str(), sizeof(out.path_) - 1);
     sendResponse(*client, tid, out, fd ? fd.get() : -1);
 }

@@ -50,7 +50,7 @@ inline constexpr std::string_view kAppServices[] = {
         "A11yPanel", "A11ySettings", "Accessibility", "AppManager", "AppSettings", "Audio", "Automation", "Backlight", "Bluetooth",
         "Calendar", "Camera", "Clipboard", "Clock", "Configuration", "Contacts", "Disk", "Display", "DnD", "Fetch",
         "FileChooser", "Files", "FontManager", "GPS", "Hardware", "Headless", "IME", "Idle", "Input", "LocalAi", "Locale",
-        "Lock", "MIME", "MediaFolder", "MicMute", "Modem", "Sticks", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "PackageSigning", "Ping",
+        "Lock", "MIME", "MediaFolder", "MicMute", "Modem", "Sticks", "MediaPlayer", "Network", "NightLight", "Notes", "Notification", "OpenFiles", "PackageSigning", "Ping",
         "Portal", "Power", "PowerProfile", "Print", "Process", "RemoteDesktop", "Sandbox", "ScreenLock",
         "ScreenTimeout", "Screencopy", "Seat", "SecurityContext", "Session", "Sharing", "Shell", "System", "Terminal",
         "Theme", "Timezone", "Update", "VPN", "Wallpaper", "Weather", "WebData", "Window",

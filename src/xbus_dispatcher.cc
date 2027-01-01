@@ -21,6 +21,7 @@
 #include "xserver/app_manager_service.h"
 #include "xserver/app_settings.h"
 #include "xserver/media_folder_service.h"
+#include "xserver/open_files_service.h"
 #include "xserver/sticks_service.h"
 #include "xserver/files_service.h"
 #include "xserver/audio_service.h"
@@ -251,6 +252,8 @@ static bool appMayCall(const shared::XBusMessage& m, int fd) noexcept {
     if (svc == "com.freebsdx.MediaFolder")  // a folder of the user's, to the players and Image Viewer; whose: Settings
         return is(MediaFolderOpcode::List) || is(MediaFolderOpcode::Revoke) ? from({"settings"})
                                                                             : from({"musicplayer", "videoplayer", "imageviewer", "code"});
+    if (svc == "com.freebsdx.OpenFiles")       // (its own list; whose others are, and giving: the shell)
+        return is(OpenFilesOpcode::Now);
     if (svc == "com.freebsdx.Timezone")        // (every app's clock follows it)
         return is(TimezoneOpcode::GetTZ) || from({"settings"});
     if (svc == "com.freebsdx.MIME")            // what opens what is the user's to say: in Settings,
@@ -1751,6 +1754,10 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.MediaFolder") == 0) {
         MediaFolderService::handleMessage(*msg, client);   // (who may do what: appMayCall)
+        return {true, std::nullopt};
+    }
+    else if (std::strcmp(msg->service_name_, "com.freebsdx.OpenFiles") == 0) {
+        OpenFilesService::handleMessage(*msg, client, std::move(fd_opt));   // (each app its own; the rest: the shell)
         return {true, std::nullopt};
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Sticks") == 0) {

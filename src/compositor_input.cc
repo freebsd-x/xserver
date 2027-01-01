@@ -2,6 +2,7 @@
 // compositor_loop.h says how the parts fit together.
 
 #include "xserver/window_switcher.h"
+#include "xserver/open_files_service.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
 #include <cstdio>
@@ -894,6 +895,7 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                     const auto at = window_stack.windowOrigin(dnd.current_target);
                     const float rx = cursor_x - at.x_, ry = cursor_y - at.y_;
                     const UniqueFd file = DnDOpenDropped(dnd);
+                    if (file && g_surface_clients[dnd.current_target]) OpenFilesService::given(*g_surface_clients[dnd.current_target], dnd.data);
                     DnDSendToClient(g_surface_clients[dnd.current_target],
                         shared::DnDOpcode::Drop,
                         rx, ry, dnd.mime_type, dnd.data.c_str(), file.get());

@@ -21,6 +21,8 @@ public:
     static UniqueFd openPicked(const char* path, bool save, std::string& error) noexcept;
 
     static void init() noexcept;
+    // Called for each file handed to an app (OpenFilesService's; tests go without).
+    static inline std::function<void(const IpcSocket& app, const std::string& path)> on_given;
 
     // Called by dispatcher for OpenFile/OpenFiles/SaveFile/OpenFd/SaveFd — assigns
     // request_id and asks the shell to show the picker. The path requests get an
