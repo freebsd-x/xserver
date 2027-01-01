@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <elf.h>
 #include <fcntl.h>
 #include <fstream>
 #include <map>
@@ -238,6 +239,24 @@ struct Read {
     bool operator==(const Read&) const = default;
 };
 
+// How much of a file, from its start, is used when it runs. A program or a library ends with
+// what only a debugger reads, and there can be far more of that than of the program (123 of the
+// desktop's own 128 MB): what's loaded comes before it. Any other file: all of it.
+inline std::uint64_t neededOf(int fd, std::uint64_t size) noexcept {
+    Elf64_Ehdr head;
+    if (::pread(fd, &head, sizeof head, 0) != static_cast<ssize_t>(sizeof head) || !IS_ELF(head)
+        || head.e_ident[EI_CLASS] != ELFCLASS64 || head.e_phentsize != sizeof(Elf64_Phdr)) return size;
+    std::uint64_t end = 0;
+    for (unsigned i = 0; i < head.e_phnum; ++i) {
+        Elf64_Phdr part;
+        if (head.e_phoff > size || ::pread(fd, &part, sizeof part, static_cast<off_t>(head.e_phoff + i * sizeof part)) != static_cast<ssize_t>(sizeof part)) return size;
+        if (part.p_type != PT_LOAD) continue;
+        if (part.p_offset > size || part.p_filesz > size - part.p_offset) return size;
+        end = std::max<std::uint64_t>(end, part.p_offset + part.p_filesz);
+    }
+    return end ? end : size;
+}
+
 // Reads each file through, so that it's in memory when it's needed. Only files as they are
 // (a pipe put in the list would be waited on for ever), none too big, and not too much in all.
 inline Read readAhead(const std::vector<Listed>& list, const std::atomic<bool>& stop,
@@ -250,9 +269,13 @@ inline Read readAhead(const std::vector<Listed>& list, const std::atomic<bool>& 
             const int fd = ::open(l.path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
             if (fd < 0) continue;
             struct stat st{};
-            if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<std::uint64_t>(st.st_size) <= biggest) {
+            const bool plain = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+            const std::uint64_t needed = plain ? neededOf(fd, static_cast<std::uint64_t>(st.st_size)) : 0;
+            if (plain && needed <= biggest) {
                 std::uint64_t got = 0;
-                for (ssize_t n; !stop.load() && (n = ::read(fd, piece.data(), piece.size())) > 0;) got += static_cast<std::uint64_t>(n);
+                for (ssize_t n; !stop.load() && got < needed
+                     && (n = ::read(fd, piece.data(), static_cast<std::size_t>(std::min<std::uint64_t>(piece.size(), needed - got)))) > 0;)
+                    got += static_cast<std::uint64_t>(n);
                 if (got) { ++read.files; read.bytes += got; }
             }
             ::close(fd);

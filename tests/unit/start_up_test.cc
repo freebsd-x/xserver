@@ -2,6 +2,7 @@
 // and how it ages, which files of a process are listed, and the reading itself.
 #include "xserver/start_up.h"
 #include <gtest/gtest.h>
+#include <cstring>
 #include <filesystem>
 
 namespace fbx::xserver::startup {
@@ -101,6 +102,39 @@ TEST(ReadAhead, FilesAreReadThroughButNoPipeNoneTooBigAndNotTooMuch) {
     EXPECT_EQ(readAhead(list, go, 60000), (Read{2, 8000}));
     EXPECT_EQ(readAhead(list, go, 60000, 2000), (Read{1, 3000}));     // (enough after the first)
     EXPECT_EQ(readAhead(list, stop), (Read{}));
+}
+
+TEST(ReadAhead, WhatOnlyADebuggerReadsIsLeftOut) {
+    Folder d;
+    Elf64_Ehdr head{};
+    std::memcpy(head.e_ident, ELFMAG, SELFMAG);
+    head.e_ident[EI_CLASS] = ELFCLASS64;
+    head.e_phoff = sizeof head;
+    head.e_phentsize = sizeof(Elf64_Phdr);
+    head.e_phnum = 3;
+    Elf64_Phdr parts[3]{};
+    parts[0].p_type = PT_LOAD; parts[0].p_offset = 0;    parts[0].p_filesz = 1000;
+    parts[1].p_type = PT_LOAD; parts[1].p_offset = 2000; parts[1].p_filesz = 3000;
+    parts[2].p_type = PT_NOTE; parts[2].p_offset = 8000; parts[2].p_filesz = 100;
+    const auto file = [&](const char* name) {
+        std::string s(90000, 'x');
+        std::memcpy(s.data(), &head, sizeof head);
+        std::memcpy(s.data() + sizeof head, parts, sizeof parts);
+        const std::string path = (d.at / name).string();
+        std::ofstream(path, std::ios::binary) << s;
+        return path;
+    };
+    const std::atomic<bool> go{false};
+    EXPECT_EQ(readAhead({{file("program"), 0}}, go, 60000), (Read{1, 5000}));    // (and it isn't too big for that)
+    // One that says it loads more than it has, or has its parts elsewhere: all of it, as any file.
+    parts[1].p_filesz = ~0ull;
+    EXPECT_EQ(readAhead({{file("lies"), 0}}, go), (Read{1, 90000}));
+    parts[1].p_filesz = 3000;
+    head.e_phoff = ~0ull - 8;
+    EXPECT_EQ(readAhead({{file("elsewhere"), 0}}, go), (Read{1, 90000}));
+    head.e_phoff = sizeof head;
+    head.e_phnum = 0;
+    EXPECT_EQ(readAhead({{file("nothing loaded"), 0}}, go), (Read{1, 90000}));
 }
 
 TEST(ReadAhead, AStartsFilesAreWrittenAndTheNextStartAddsToThem) {
