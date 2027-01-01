@@ -194,6 +194,18 @@ TEST(InstallPlan, InAnOrderThatWorks) {
     // A broken EFI partition doesn't stop the start. (Checked second: failok isn't looked at in the first pass.)
     EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p1\t/boot/efi\tmsdosfs\trw,failok\t2\t2\n"), std::string::npos);
     EXPECT_NE(p[at(p, "/etc/fstab")].text.find("/dev/nda0p3\tnone\tswap"), std::string::npos);
+    // /tmp in memory, not a dataset emptied at each start: 8 GB, so the most, 2 GB.
+    EXPECT_NE(p[at(p, "/etc/fstab")].text.find("tmpfs\t/tmp\ttmpfs\trw,mode=1777,nosuid,size=2048m\t0\t0\n"), std::string::npos);
+    EXPECT_EQ(at(p, "zroot/tmp"), -1);
+    EXPECT_GT(at(p, "chmod 1777 /tmp/fbx-target/tmp"), at(p, "mkdir -p /tmp/fbx-target/tmp"));
+}
+
+TEST(InstallPlan, TmpIsAQuarterOfTheMemoryBetweenHalfAndTwoGigabytes) {
+    EXPECT_EQ(tmpSize(0), "512m");
+    EXPECT_EQ(tmpSize(1 * kGiB), "512m");
+    EXPECT_EQ(tmpSize(4 * kGiB), "1024m");
+    EXPECT_EQ(tmpSize(6 * kGiB), "1536m");
+    EXPECT_EQ(tmpSize(64 * kGiB), "2048m");
 }
 
 // What "Reset this computer" goes back to: whole, able to start, and with nobody in it.

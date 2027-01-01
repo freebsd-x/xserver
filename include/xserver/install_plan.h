@@ -50,6 +50,14 @@ inline std::string diskWords(std::string_view s, size_t most) {
     return out;
 }
 
+// /tmp is in memory (it was a dataset on the disk, emptied at each start: 345,000 files took the
+// iMac's start minutes, 2026-12-31): a quarter of the memory, at least 512 MB and at most 2 GB, so
+// one program can't fill the memory with it. What's big and kept goes in /var/tmp.
+inline std::string tmpSize(uint64_t memory) {
+    const uint64_t mb = std::clamp<uint64_t>(memory / 4 / (1024 * 1024), 512, 2048);
+    return std::to_string(mb) + "m";
+}
+
 struct Answers {
     std::string disk;                 // Disk::name
     uint64_t disk_bytes = 0;          // ... and its size, model and serial number as they were
@@ -307,7 +315,6 @@ inline std::vector<Step> plan(const Answers& a) {
     fs({"mountpoint=none"}, "/ROOT");
     fs({"mountpoint=/"}, "/ROOT/default");
     fs({"mountpoint=/home"}, "/home");
-    fs({"mountpoint=/tmp", "exec=on", "setuid=off"}, "/tmp");
     fs({"mountpoint=/usr", "canmount=off"}, "/usr");
     fs({"setuid=off"}, "/usr/ports");
     fs({}, "/usr/src");
@@ -318,6 +325,7 @@ inline std::vector<Step> plan(const Answers& a) {
     fs({"atime=on"}, "/var/mail");
     fs({"setuid=off"}, "/var/tmp");
     run({"/sbin/zpool", "set", "bootfs=" + pool + "/ROOT/default", pool});
+    run({"/bin/mkdir", "-p", t + "/tmp"});                                  // (in memory: fstab's tmpfs)
     run({"/bin/chmod", "1777", t + "/tmp", t + "/var/tmp"});
     run({"/bin/mkdir", "-p", t + "/boot/efi", t + "/dev"});
     run({"/sbin/mount", "-t", "msdosfs", efi, t + "/boot/efi"});
@@ -352,7 +360,8 @@ inline std::vector<Step> plan(const Answers& a) {
     write("/etc/fstab", "# Device\tMountpoint\tFStype\tOptions\tDump\tPass\n" +
                             (usb ? "/dev/gpt/fbx-efi-" + a.mark : efi) + "\t/boot/efi\tmsdosfs\trw,failok\t2\t2\n" +
                             (usb ? "/dev/gpt/fbx-swap-" + a.mark : swap) + (locked ? ".eli" : "") +    // (a new key at each start)
-                            "\tnone\tswap\tsw\t0\t0\n");
+                            "\tnone\tswap\tsw\t0\t0\n" +
+                            "tmpfs\t/tmp\ttmpfs\trw,mode=1777,nosuid,size=" + tmpSize(a.memory) + "\t0\t0\n");
     // (Intel: its 3D engine on; the panel's link the driver's own, which sleep needs.)
     const bool intel = std::ranges::find(a.drivers, "xdrm_intel") != a.drivers.end();
     // One name for each partition, as FreeBSD's installer has it. With the names by the disk's serial number
