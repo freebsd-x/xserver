@@ -43,7 +43,8 @@ load_rc_config $name
 # stick. Anywhere else (no /etc/freebsdx-live) it does nothing. Empty: the
 # sign-in screen, as ever. Signing out brings the sign-in screen.
 : ${xsessiond_autologin:=""}
-xsessiond_env="XSESSIOND_COMPOSITOR=${xsessiond_compositor}"
+# XSESSIOND_EARLY_LOG: what it says before syslogd is up waits for it, with its times.
+xsessiond_env="XSESSIOND_COMPOSITOR=${xsessiond_compositor} XSESSIOND_EARLY_LOG=1"
 checkyesno xsessiond_desktop && xsessiond_env="${xsessiond_env} XSESSIOND_DESKTOP=1 XSESSIOND_DESKTOPS=${xsessiond_desktops}"
 [ -n "${xsessiond_autologin}" ] && xsessiond_env="${xsessiond_env} XSESSIOND_AUTOLOGIN=${xsessiond_autologin}"
 

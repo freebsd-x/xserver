@@ -43,6 +43,7 @@
 #include "xserver/modem_ops.h"
 #include "xserver/wifi_saved.h"
 #include "xserver/account_ops.h"
+#include "xserver/early_log.h"
 #include "xserver/share_listener.h"
 #include "xserver/smb/ntlm.h"
 
@@ -3243,6 +3244,8 @@ static bool signInUnasked(const std::string& user) {
 }
 
 int main() {
+    // Before syslogd, at a start by rc: its lines wait, with their times (early_log.h).
+    fbx::xserver::early_log::start();
     // Read env-provided config (socket path, device allowlist) BEFORE scrubbing
     // the environment — scrub_environment() wipes environ, so any getenv()
     // afterwards sees nothing.

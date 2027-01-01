@@ -931,3 +931,27 @@ Signing out brings the sign-in screen.
    `xsession who` prints both; e2e `switch-user` checks them.
 4. **A package for a live try** on the laptop with two people (needs the
    install and a restart).
+
+## Before the network (2027-01-01)
+
+rc starts xsessiond before netif (rc.d/xsessiond: REQUIRE FILESYSTEMS
+ldconfig kld devmatch hostname, BEFORE netif), so the sign-in screen
+doesn't wait for the network. Nothing in xsessiond, the greeter or the
+desktop's first second needs it: Wi-Fi is looked up afresh at each ask
+and the taskbar asks every second; the charger and sticks watchers look
+for devd again (devd comes after netif).
+
+syslogd comes after the network too (its REQUIRE: netif), and daemon -S
+loses what's said before it's up. So at a start by rc (XSESSIOND_EARLY_LOG=1
+in the rc script) with no /var/run/log yet, xsessiond's first act is to
+start a keeper (include/xserver/early_log.h): a process of its own, init's
+child, that reads xsessiond's stdout and stderr and keeps each line with the
+time it was written. When syslogd's socket takes lines it gets them all, in
+order, with those times and daemon -S's name and number, so they land in
+/var/log/freebsdx.log as ever; after that each line is passed on to
+daemon -S. Bounds: 2000 lines (the oldest go, and that's said), 1000 bytes
+a line, 5 minutes' wait for syslogd, 1 s for room in its socket (what it
+doesn't take is passed on without times): the keeper never holds
+xsessiond up. A restart when syslogd is up starts no keeper. The keeper is
+called xsessiond too: `pgrep -o -x xsessiond` is xsessiond itself (or the
+pidfile, /var/run/xsessiond.pid).
