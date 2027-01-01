@@ -90,8 +90,14 @@ int main(int argc, char** argv) {
     if (e != 0) { end(uid); return 1; }
 
     const std::string root = rootOf(uid), jail = nameOf(uid);
+    // What is typed isn't shown back from here on: only what the shell itself says is read.
+    // (Once the shell has read its profile and waits: what is typed before that is taken by
+    // the profile's own question to the terminal about its size.)
+    (void)readUntil(master, "\x01never", 2500);
+    const std::string quiet = "stty -echo; PS1=; PS2=\n";
+    (void)!::write(master, quiet.data(), quiet.size());
+    (void)readUntil(master, "\x01never", 1500);
     const std::string script =
-        "stty -echo; PS1=; PS2=\n"
         "echo ID=$(id -u):$(id -g):$(id -G | tr ' ' ,)\n"
         "echo ROOT=$(ls / | tr '\\n' ' ')\n"
         "echo HOMES=$(ls /home | tr '\\n' ' ')\n"
@@ -111,9 +117,10 @@ int main(int argc, char** argv) {
         "echo NET=$(nc -z -w 1 127.0.0.1 9 2>&1 | head -1)\n"
         "echo FBX-END\n";
     (void)!::write(master, script.data(), script.size());
-    const std::string said = readUntil(master, "FBX-END\r", 15000);
+    const std::string said = "\n" + readUntil(master, "\nFBX-END", 15000);
     std::printf("---- what the shell said ----\n%s\n-----------------------------\n", said.c_str());
-    const auto has = [&](const std::string& what) { return said.find(what) != std::string::npos; };
+    // (Only what begins a line counts: not a command that was shown back after a prompt.)
+    const auto has = [&](const std::string& what) { return said.find("\n" + what) != std::string::npos; };
     const auto line = [&](const std::string& key) {
         const size_t at = said.find("\n" + key + "=");
         if (at == std::string::npos) return std::string("?");
@@ -151,7 +158,8 @@ int main(int argc, char** argv) {
         if (at != root && !at.starts_with(root + "/")) continue;
         ++ours;
         const bool writable = at == root + "/tmp" || at == root + home || at == root + "/dev";
-        check((fs.f_flags & MNT_NOSUID) != 0, at + ": no setuid");
+        // (Nothing in /dev is a program, and devfs doesn't keep the flag.)
+        if (at != root + "/dev") check((fs.f_flags & MNT_NOSUID) != 0, at + ": no setuid");
         check(writable || (fs.f_flags & MNT_RDONLY) != 0, at + ": only read");
     }
     check(ours == static_cast<int>(mounts({login, uid, gid, "", "", home, ""}).size()), "every mount of the plan is there, and no other");

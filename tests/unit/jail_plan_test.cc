@@ -128,7 +128,7 @@ TEST(JailPlan, TheJailAllowsNothing) {
     EXPECT_EQ("2", value(off, "enforce_statfs"));
     for (const auto& s : off)
         if (s.name.starts_with("allow.")) EXPECT_EQ("false", s.value) << s.name;
-    for (const char* must : {"allow.mount", "allow.raw_sockets", "allow.chflags", "allow.suser", "allow.sysvipc", "allow.unprivileged_proc_debug"})
+    for (const char* must : {"allow.mount", "allow.raw_sockets", "allow.chflags", "allow.sysvipc", "allow.unprivileged_proc_debug"})
         EXPECT_EQ("false", value(off, must)) << must;
     const auto on = settings(kim(), true, "imac");
     EXPECT_EQ("inherit", value(on, "ip4"));

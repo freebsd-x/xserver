@@ -232,23 +232,35 @@ int make(const Account& a, bool network) {
     return jid;
 }
 
-// In the child that becomes the shell. Never returns.
-[[noreturn]] void become(const Account& a, const struct passwd& pw, int jid, int pty) {
-    if (::jail_attach(jid) != 0) ::_exit(70);
-    if (::setsid() < 0) ::_exit(71);
-    if (::ioctl(pty, TIOCSCTTY, 0) != 0) ::_exit(72);
-    if (::dup2(pty, 0) < 0 || ::dup2(pty, 1) < 0 || ::dup2(pty, 2) < 0) ::_exit(73);
-    ::closefrom(3);
+// In the child that becomes the shell. Never returns. `tell` is a pipe's end that closes by
+// itself when the shell is run: a step that fails is written to it first, with why.
+[[noreturn]] void become(const Account& a, const struct passwd& pw, int jid, int pty, int tell) {
+    const auto failed = [tell](int step) {
+        const int said[2] = {step, errno};
+        (void)!::write(tell, said, sizeof(said));
+        ::_exit(70);
+    };
+    if (::jail_attach(jid) != 0) failed(1);
+    if (::setsid() < 0) failed(2);
+    if (::ioctl(pty, TIOCSCTTY, 0) != 0) failed(3);
+    if (::dup2(pty, 0) < 0 || ::dup2(pty, 1) < 0 || ::dup2(pty, 2) < 0) failed(4);
+    if (tell != 3) {
+        if (::dup2(tell, 3) < 0) failed(4);
+        tell = 3;
+    }
+    (void)::fcntl(3, F_SETFD, FD_CLOEXEC);
+    ::closefrom(4);
     // The account's limits, umask and groups, as the jail's own /etc has them: its own
     // group alone. (Not its environment or path: those are the plan's.)
-    if (::setusercontext(nullptr, &pw, pw.pw_uid, LOGIN_SETALL & ~(LOGIN_SETENV | LOGIN_SETPATH)) != 0) ::_exit(74);
+    if (::setusercontext(nullptr, &pw, pw.pw_uid, LOGIN_SETALL & ~(LOGIN_SETENV | LOGIN_SETPATH | LOGIN_SETMAC)) != 0) failed(5);
     gid_t groups[NGROUPS_MAX + 1];
     const int n = ::getgroups(static_cast<int>(std::size(groups)), groups);
-    if (n < 0 || !asItShouldBe(a, ::getuid(), ::geteuid(), ::getgid(), ::getegid(), {groups, groups + n})) ::_exit(75);
-    if (::setuid(0) == 0 || ::seteuid(0) == 0) ::_exit(76);      // (root can't be had back)
+    errno = EPERM;
+    if (n < 0 || !asItShouldBe(a, ::getuid(), ::geteuid(), ::getgid(), ::getegid(), {groups, groups + n})) failed(6);
+    if (::setuid(0) == 0 || ::seteuid(0) == 0) failed(7);        // (root can't be had back)
     int on = PROC_NO_NEW_PRIVS_ENABLE;
     (void)::procctl(P_PID, 0, PROC_NO_NEW_PRIVS_CTL, &on);
-    if (::chdir(a.home.c_str()) != 0) ::_exit(77);
+    if (::chdir(a.home.c_str()) != 0) failed(8);
     for (const int sig : {SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD}) ::signal(sig, SIG_DFL);
     sigset_t none;
     ::sigemptyset(&none);
@@ -260,7 +272,8 @@ int make(const Account& a, bool network) {
     const std::string as = "-" + a.shell.substr(a.shell.rfind('/') + 1);   // a login shell: it reads the profile
     char* const argv[] = {const_cast<char*>(as.c_str()), nullptr};
     ::execve(a.shell.c_str(), argv, e.data());
-    ::_exit(78);
+    failed(9);
+    ::_exit(70);
 }
 
 std::map<uid_t, std::vector<int64_t>> g_starts;
@@ -301,18 +314,31 @@ int start(uid_t uid, int pty) noexcept try {
         if (jid < 0) return -jid;
         std::fprintf(stderr, "xsessiond: jailed shell: a jail for %s\n", a.login.c_str());
     }
-    // Forked twice, so that the shell is nobody's to wait for here.
+    // Forked twice, so that the shell is nobody's to wait for here. The pipe says whether it
+    // came to run: closed with nothing in it, it did.
+    int told[2];
+    if (::pipe2(told, O_CLOEXEC) != 0) return errno;
     const pid_t pid = ::fork();
-    if (pid < 0) return errno;
+    if (pid < 0) { const int e = errno; ::close(told[0]); ::close(told[1]); return e; }
     if (pid == 0) {
+        ::close(told[0]);
         const pid_t shell = ::fork();
         if (shell < 0) ::_exit(1);
-        if (shell == 0) become(a, pw, jid, pty);
+        if (shell == 0) become(a, pw, jid, pty, told[1]);
         ::_exit(0);
     }
+    ::close(told[1]);
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR) return errno;
+        if (errno != EINTR) break;
+    int said[2] = {0, 0};
+    ssize_t n = 0;
+    while ((n = ::read(told[0], said, sizeof(said))) < 0 && errno == EINTR) {}
+    ::close(told[0]);
+    if (n == static_cast<ssize_t>(sizeof(said))) {
+        std::fprintf(stderr, "xsessiond: jailed shell: step %d of starting it failed: %s\n", said[0], std::strerror(said[1]));
+        return said[1] ? said[1] : EIO;
+    }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : EIO;
 } catch (...) {
     return ENOMEM;

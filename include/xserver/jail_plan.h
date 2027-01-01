@@ -213,7 +213,9 @@ struct Setting { std::string name, value; };
         {"allow.reserved_ports", "false"},
         {"allow.read_msgbuf", "false"},
         {"allow.unprivileged_proc_debug", "false"},
-        {"allow.suser", "false"},
+        // (Not allow.suser=false: the shell's own start, as root for a moment inside the jail,
+        // needs to put root down. Nobody becomes root in there afterwards: no setuid program
+        // has its rights on any of the mounts, and the shell may gain none.)
     };
 }
 
