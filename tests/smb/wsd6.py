@@ -3,7 +3,7 @@
 with the link's IPv4 address, which gives the name; the same MessageID over IPv4 not answered
 twice. Free test ports; nothing leaves this computer. wsd6.py XANNOUNCE WSD_PROBE. Without IPv6 on
 lo0: skipped (77)."""
-import re, socket, struct, subprocess, sys, time, uuid
+import os, pwd, re, socket, struct, subprocess, sys, time, uuid
 try:
     _t = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); _t.bind(("fe80::1", 0, 0, socket.if_nametoindex("lo0"))); _t.close()
 except OSError:
@@ -27,7 +27,12 @@ lo0 = socket.if_nametoindex("lo0")
 # Listening for Hello and Bye on ff02::c, before it starts. Bound to the group's address, not "::":
 # a unicast Probe to ::1 on that port then can't come here instead of to xannounce (with
 # SO_REUSEPORT the kernel gives a unicast datagram to one of the two).
+# Made as "nobody" if this is root (CI): xannounce becomes that then, and a port is shared only
+# between sockets of one user.
+root = os.geteuid() == 0
+if root: os.seteuid(pwd.getpwnam("nobody").pw_uid)
 heard = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+if root: os.seteuid(0)
 heard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); heard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 heard.bind(("ff02::c", ports["wsd"], 0, lo0))
 heard.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, socket.inet_pton(socket.AF_INET6, "ff02::c") + struct.pack("@I", lo0))
