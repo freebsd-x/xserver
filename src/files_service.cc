@@ -320,6 +320,11 @@ void small(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& 
     shared::FilesList want{};
     std::memcpy(&want, msg.payload_, sizeof(want));
     const int e = op == FilesOpcode::List ? fileops::list(areas, text[0], entries, want.hidden_ != 0) : fileops::listTrash(areas, entries);
+    // Not one of its places, or one this account may not read: they are told apart.
+    if (e == EACCES && op == FilesOpcode::List && !areas.covers(text[0])) {
+        replyWhy(client, msg, e, "Files can look in your home folder, /tmp, snapshots and drives.");
+        return;
+    }
     if (e) { reply(client, msg, e); return; }
     std::string out;
     for (const auto& x : entries) {

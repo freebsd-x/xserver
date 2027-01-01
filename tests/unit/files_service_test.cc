@@ -1,5 +1,6 @@
 // com.freebsdx.Files as the Files app uses it, over a socket: lists, questions, a
 // stop, a window closed halfway. HOME is a folder made for it.
+#include "xserver/file_ops.h"
 #include "xserver/archive_ops.h"
 #include "xserver/files_service.h"
 #include "xserver/firewall_service.h"
@@ -147,7 +148,16 @@ TEST_F(FilesServiceTest, ListsALongFolder) {
         ++n;
     }
     EXPECT_EQ(3000u, n);
-    EXPECT_EQ(EACCES, w.ask(FilesOpcode::List, 0u, {"/etc"}).first.error_);
+    // The rest of the computer: looked at by one who administers it, and by nobody else.
+    const auto etc = w.ask(FilesOpcode::List, 0u, {"/etc"}).first;
+    if (fbx::xserver::fileops::administers()) {
+        EXPECT_EQ(0, etc.error_);
+        std::string name = "x";
+        EXPECT_EQ(EROFS, w.ask(FilesOpcode::NewFolder, 0u, {"/etc", name}).first.error_);
+    } else {
+        EXPECT_EQ(EACCES, etc.error_);
+        EXPECT_STREQ("Files can look in your home folder, /tmp, snapshots and drives.", etc.text_);
+    }
 }
 
 TEST_F(FilesServiceTest, AQuestionAndItsAnswer) {

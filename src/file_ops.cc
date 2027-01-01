@@ -668,17 +668,14 @@ Areas::Areas(std::string home, std::vector<Area> others) : home_(real(home)) {
     if (!home_.empty() && home_ != "/") areas_.push_back({home_, true, {}});
     for (auto& a : others) {
         a.path = real(a.path);
-        if (!a.path.empty() && a.path != "/") areas_.push_back(std::move(a));
+        // All of the computer is an area only to be read, whatever was asked for it.
+        if (a.path == "/") a.writable = false;
+        if (!a.path.empty()) areas_.push_back(std::move(a));
     }
 }
 
-Dir Areas::open(const std::string& path, bool write, int& error) const {
-    const std::string at = path.empty() || path[0] != '/' ? std::string{} : real(path);
-    if (at.empty()) {
-        error = path.empty() || path[0] != '/' ? EINVAL : errno ? errno : ENOENT;
-        return {};
-    }
-    const Area* in = nullptr;                                    // the innermost
+const Area* Areas::innermost(const std::string& at) const {
+    const Area* in = nullptr;
     for (const auto& a : areas_) {
         if (!pathpolicy::inside(at, a.path) || (in && a.path.size() <= in->path.size())) continue;
         if (!a.only.empty() && at != a.path) {                   // …/snapshot/<its name>/me…
@@ -687,11 +684,26 @@ Dir Areas::open(const std::string& path, bool write, int& error) const {
         }
         in = &a;
     }
+    return in;
+}
+
+bool Areas::covers(const std::string& path) const {
+    const std::string at = path.empty() || path[0] != '/' ? std::string{} : real(path);
+    return !at.empty() && innermost(at);
+}
+
+Dir Areas::open(const std::string& path, bool write, int& error) const {
+    const std::string at = path.empty() || path[0] != '/' ? std::string{} : real(path);
+    if (at.empty()) {
+        error = path.empty() || path[0] != '/' ? EINVAL : errno ? errno : ENOENT;
+        return {};
+    }
+    const Area* in = innermost(at);
     if (!in) { error = EACCES; return {}; }
     if (write && !in->writable) { error = EROFS; return {}; }
     UniqueFd fd(::open(in->path.c_str(), kFolder));
-    if (fd.isValid() && at != in->path)
-        fd = UniqueFd(::openat(fd.get(), at.c_str() + in->path.size() + 1, kFolder | O_RESOLVE_BENEATH));
+    if (fd.isValid() && at != in->path)   // ("/" has no "/" after it to step over)
+        fd = UniqueFd(::openat(fd.get(), at.c_str() + (in->path == "/" ? 1 : in->path.size() + 1), kFolder | O_RESOLVE_BENEATH));
     struct stat st{};
     if (!fd.isValid() || ::fstat(fd.get(), &st) != 0) { error = errno; return {}; }
     error = 0;
@@ -722,7 +734,16 @@ std::vector<Drive> drives() {
     return out;
 }
 
-Areas usersAreas() {
+bool administers() {
+    if (::geteuid() == 0 || ::getegid() == 0) return true;      // (wheel is group 0)
+    gid_t in[NGROUPS_MAX + 1];
+    const int n = ::getgroups(static_cast<int>(std::size(in)), in);
+    return std::any_of(in, in + std::max(0, n), [](gid_t g) { return g == 0; });
+}
+
+Areas usersAreas() { return usersAreas(administers()); }
+
+Areas usersAreas(bool everything) {
     const char* h = std::getenv("HOME");
     const std::string home = real(h ? h : "");
     std::vector<Area> others{{"/tmp", true, {}}};
@@ -732,6 +753,8 @@ Areas usersAreas() {
         const std::string on = std::strcmp(fs.f_mntonname, "/") == 0 ? "" : fs.f_mntonname;
         others.push_back({on + "/.zfs/snapshot", false, home.substr(on.size())});
     }
+    // What the account itself may read, and no more: every folder is opened as this user.
+    if (everything) others.push_back({"/", false, {}});
     return {home, std::move(others)};
 }
 

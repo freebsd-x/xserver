@@ -46,15 +46,22 @@ public:
     // The folder at `path`, if it's in an area (one that can be changed, for `write`);
     // else its fd is invalid and `error` says why.
     [[nodiscard]] Dir open(const std::string& path, bool write, int& error) const;
+    // Is `path` in an area at all? (Not: whether it may be read there.)
+    [[nodiscard]] bool covers(const std::string& path) const;
     [[nodiscard]] const std::string& home() const noexcept { return home_; }
     [[nodiscard]] const std::vector<Area>& all() const noexcept { return areas_; }
 private:
+    [[nodiscard]] const Area* innermost(const std::string& at) const;
     std::string home_;
     std::vector<Area> areas_;
 };
 
-// The user's, as they are now: home, /tmp, what's mounted in /media, the snapshots.
+// The user's, as they are now: home, /tmp, what's mounted in /media, the snapshots. And for
+// one who administers the computer, the rest of it, only to be read (`everything`).
+[[nodiscard]] Areas usersAreas(bool everything);
 [[nodiscard]] Areas usersAreas();
+// Does this desktop's user administer the computer (in the group wheel, or root)?
+[[nodiscard]] bool administers();
 struct Drive { std::string name, path; bool writable = true; };
 [[nodiscard]] std::vector<Drive> drives();   // (not one that was pulled out)
 void setTestDrives(std::vector<Drive> made_up);      // a headless test's, next to the real ones

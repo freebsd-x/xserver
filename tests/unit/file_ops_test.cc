@@ -451,6 +451,50 @@ TEST_F(FileOps, AReadOnlyPlaceIsOnlyRead) {
     fs::remove_all(snaps);
 }
 
+// One who administers the computer looks at all of it, and changes only what's theirs.
+TEST_F(FileOps, AllOfTheComputerIsOnlyRead) {
+    write(home + "/a", "a");
+    const Areas with(home, {{"/", true, {}}});                  // (asked for as one to be changed: it isn't)
+    std::vector<Entry> e;
+    EXPECT_EQ(0, list(with, "/", e));
+    EXPECT_TRUE(std::any_of(e.begin(), e.end(), [](const Entry& x) { return x.name == "etc" && x.kind == Kind::Folder; }));
+    e.clear();
+    EXPECT_EQ(0, list(with, "/etc", e));
+    EXPECT_FALSE(e.empty());
+    e.clear();
+    EXPECT_EQ(0, list(with, outside, e));                        // outside the home folder
+    EXPECT_EQ(1u, e.size());
+    EXPECT_TRUE(with.covers("/etc"));
+    EXPECT_FALSE(areas->covers("/etc"));
+    EXPECT_TRUE(areas->covers(home));
+    // Nothing there is changed: not made, renamed, moved, put in the Trash or copied to.
+    std::string n = "new";
+    EXPECT_EQ(EROFS, makeFolder(with, outside, n));
+    EXPECT_EQ(EROFS, makeFile(with, outside, n));
+    EXPECT_EQ(EROFS, rename(with, outside + "/secret", "x"));
+    EXPECT_EQ(EROFS, move(with, {outside + "/secret"}, home, quiet).error);
+    EXPECT_EQ(EROFS, trash(with, {outside + "/secret"}, quiet).error);
+    EXPECT_EQ(EROFS, erase(with, {outside + "/secret"}, quiet).error);
+    EXPECT_EQ(EROFS, copy(with, {home + "/a"}, outside, quiet).error);
+    EXPECT_EQ(EROFS, copy(with, {home + "/a"}, "/", quiet).error);
+    // A copy from there comes, and the home folder is as it was: changed as ever.
+    EXPECT_EQ(1u, copy(with, {outside + "/secret"}, home, quiet).done);
+    EXPECT_EQ("secret", read(home + "/secret"));
+    EXPECT_EQ(0, rename(with, home + "/a", "b"));
+    EXPECT_EQ(1u, trash(with, {home + "/b"}, quiet).done);
+    // What the account itself may not read stays unread.
+    if (::geteuid() != 0) {
+        fs::create_directories(outside + "/shut");
+        fs::permissions(outside + "/shut", fs::perms::none);
+        e.clear();
+        EXPECT_EQ(EACCES, list(with, outside + "/shut", e));
+        EXPECT_TRUE(with.covers(outside + "/shut"));
+        fs::permissions(outside + "/shut", fs::perms::owner_all);
+        fs::remove(outside + "/shut");
+    }
+    EXPECT_EQ(1u, emptyTrash(with, quiet).done);
+}
+
 // ── Undoing ──────────────────────────────────────────────────────────────────
 
 TEST_F(FileOps, HiddenNamesAreListedWhenAsked) {
