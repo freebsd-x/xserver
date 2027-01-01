@@ -21,7 +21,11 @@ namespace el = fbx::xserver::early_log;
 namespace {
 
 std::string tmpPath(const char* what) {
-    return std::string("/tmp/early_log_test.") + std::to_string(::getpid()) + "." + what;
+    // (TMPDIR's if set: on ZFS, not the small /tmp in memory. A socket's path is short, though.)
+    const char* d = std::getenv("TMPDIR");
+    std::string dir = d && d[0] == '/' && std::strlen(d) < 60 ? d : "/tmp";
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir + "/early_log_test." + std::to_string(::getpid()) + "." + what;
 }
 
 // A made-up syslogd: its socket, bound now.
