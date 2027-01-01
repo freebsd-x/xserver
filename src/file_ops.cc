@@ -737,7 +737,9 @@ std::vector<Drive> drives() {
 
 bool administers() { return fbx::xserver::administers(); }
 
-Areas usersAreas() { return usersAreas(administers()); }
+// All of the computer, only to be read, for every account on the desktop and laptop: what
+// the account may not read stays unread (the user, 2027-01-01).
+Areas usersAreas() { return usersAreas(true); }
 
 Areas usersAreas(bool everything) {
     const char* h = std::getenv("HOME");

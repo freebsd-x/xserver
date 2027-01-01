@@ -1,4 +1,3 @@
-#include "xserver/administers.h"
 #include "xserver/input_manager.h"
 #include "xserver/gesture_service.h"
 #include "xserver/in_time.h"
@@ -646,9 +645,6 @@ void InputManager::handleKey(uint32_t key, bool pressed, std::vector<shared::Inp
     // desktop that's stuck can still be ended. Ctrl+Alt+Del: the shell's menu
     // of Lock, Switch user, Sign out and Task Manager. Neither goes to the app.
     if ((key == 1 || key == 111) && pressed && (modifiers_ & 2) && (modifiers_ & 4)) {
-        // Ending the desktop by the keys is for one who administers the computer: anybody
-        // else has Ctrl+Alt+Del's menu (Lock, Switch user, Sign out).
-        if (key == 1 && !fbx::xserver::administers()) return;
         static std::chrono::steady_clock::time_point asked{};
         const auto now = std::chrono::steady_clock::now();
         if (key == 1 && asked != std::chrono::steady_clock::time_point{} && now - asked < std::chrono::seconds(5)) {

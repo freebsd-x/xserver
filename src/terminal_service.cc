@@ -1,5 +1,4 @@
 #include "xserver/aside.h"
-#include "xserver/administers.h"
 #include "xserver/terminal_service.h"
 #include "xserver/async_shell.h"
 #include "xserver/media_folder_service.h"
@@ -361,10 +360,10 @@ bool TerminalService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const std::string folder = code ? MediaFolderService::codeFolder() : std::string();
         if (code) MediaFolderService::on_code_folder_gone = [] { endCode(); };
         req.command_[sizeof(req.command_) - 1] = '\0';
-        // A shell here is the account's own, in no sandbox: for one who administers the
-        // computer. (Anybody else's is to be one in a jail, which isn't made yet.)
-        const bool allowed = fbx::xserver::administers();
-        if (!allowed) std::cerr << "[TerminalService] no shell for an account that isn't in the group wheel\n";
+        // A shell of the account's own, for every account on the desktop and laptop: FreeBSD's
+        // own permissions are the limit (the user, 2027-01-01). (why_ stays for a locked
+        // profile, which may give an ordinary account none.)
+        const bool allowed = true;
         const uint32_t id = !allowed || (code && folder.empty()) ? 0 : doCreate(req.name_, req.cols_, req.rows_, folder, code ? req.command_ : "");
 
         TerminalSessionReady ready{};

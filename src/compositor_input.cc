@@ -2,7 +2,6 @@
 // compositor_loop.h says how the parts fit together.
 
 #include "xserver/window_switcher.h"
-#include "xserver/administers.h"
 #include "xserver/open_files_service.h"
 #include "xserver/compositor_loop.h"
 #include "xserver/compositor_state.h"
@@ -702,9 +701,8 @@ void handleInput(CompositorContext& c, shared::InputMessage& msg) {
                      : (key == 87 || key == 88) ? key - 76          // KEY_F11, F12
                      : 0;
         if (vt) {
-            // A console is a shell in no sandbox: for one who administers the computer.
-            // (The sign-in screen's own, with nobody signed in, still goes: it asks who.)
-            if (!fbx::xserver::administers()) return;
+            // (For every account on the desktop and laptop: FreeBSD's own permissions are the
+            // limit, the user's choice of 2027-01-01. A locked profile may take it away.)
             if (auto r = g_native_vt->switchVt(vt); !r)
                 LOG_WARN("[seat] switch to VT {} failed: {}", vt, r.error().message());
             return;
