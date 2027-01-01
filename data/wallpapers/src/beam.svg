@@ -1,0 +1,25 @@
+<svg width="3840" height="2160" viewBox="0 0 3840 2160" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="75%">
+      <stop offset="0" stop-color="#12305c"/><stop offset="0.55" stop-color="#0a192f"/><stop offset="1" stop-color="#050b16"/>
+    </radialGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#7cc4ff"/><stop offset="1" stop-color="#0078d7"/>
+    </linearGradient>
+    <linearGradient id="b" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4aa8ff"/><stop offset="1" stop-color="#0050a8"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="90"/></filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
+  </defs>
+  <rect width="3840" height="2160" fill="url(#bg)"/>
+  <g transform="translate(1920 1080)">
+    <g filter="url(#glow)" opacity="0.75">
+      <path d="M-560 -620 L-300 -620 L560 620 L300 620 Z" fill="#2f8fff"/>
+      <path d="M300 -620 L560 -620 L-300 620 L-560 620 Z" fill="#0b5fd0"/>
+    </g>
+    <path d="M300 -620 L560 -620 L-300 620 L-560 620 Z" fill="url(#b)"/>
+    <path d="M-330 -560 L-250 -620 L610 620 L530 680 Z" fill="#020812" opacity="0.45" filter="url(#soft)"/>
+    <path d="M-560 -620 L-300 -620 L560 620 L300 620 Z" fill="url(#a)"/>
+  </g>
+</svg>
