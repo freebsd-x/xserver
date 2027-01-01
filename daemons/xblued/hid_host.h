@@ -95,6 +95,10 @@ public:
 
     // Its link came or went, or its encryption did.
     void onLink(const Device& d) {
+        if (isInput(d) && d.paired) {      // (said, so that one that doesn't work can be looked into)
+            if (d.connected) std::fprintf(stderr, "xblued: %s: link %s\n", d.addr.str().c_str(), d.encrypted ? "encrypted" : "not encrypted");
+            else std::fprintf(stderr, "xblued: %s: link ended (0x%02x)%s\n", d.addr.str().c_str(), d.gone_why, links_.contains(d.addr) ? "" : ", and it wasn't in use");
+        }
         if (const auto c = calls_.find(d.addr); c != calls_.end()) {
             // (Three links in a row that never got as far as its key: it's no use to go on.)
             if (d.encrypted) c->second = {.met = true};

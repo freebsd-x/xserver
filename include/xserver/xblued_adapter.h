@@ -45,6 +45,7 @@ struct Device {
     uint8_t key_type = 0;
     std::optional<uint16_t> handle;
     bool encrypted = false;          // the link, with its key: it's who it says it is
+    uint8_t gone_why = 0;            // why its last link ended (the HCI's reason: 0x08 out of range, 0x13 it did, 0x16 we did)
     bool ours = false;               // we asked for this connection (it didn't come by itself)
 };
 
@@ -588,6 +589,7 @@ private:
         for (auto& [a, d] : devices_)
             if (d.handle == h.handle) {
                 d.handle.reset();
+                d.gone_why = h.reason;
                 d.connected = d.encrypted = d.ours = false;
                 securing_.erase(h.handle);
                 deviceChanged(d);

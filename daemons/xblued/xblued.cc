@@ -419,6 +419,10 @@ int main(int argc, char** argv) {
         },
         [&](const hci::BdAddr& a, int32_t result) {
             std::fprintf(stderr, "xblued: pairing with %s: %s\n", a.str().c_str(), result == 0 ? "done" : std::strerror(-result));
+            if (const auto it = ad.devices().find(a); result == 0 && it != ad.devices().end())
+                std::fprintf(stderr, "xblued: %s (%s) is %s (class %06x)\n", a.str().c_str(), it->second.name.c_str(),
+                             HidHost::isInput(it->second) ? "a keyboard, mouse or the like" : Adapter::isAudio(it->second) ? "for sound" : "neither a keyboard, a mouse nor for sound",
+                             it->second.cod);
             // (Its link was encrypted already: nothing more will be said of it.)
             if (const auto it = ad.devices().find(a); result == 0 && g_hid && it != ad.devices().end()) g_hid->connectTo(it->second);
             for (const auto& [fd, c] : g_clients)
