@@ -2,7 +2,6 @@
 #
 # PROVIDE: freebsdx_wifi
 # REQUIRE: netif devmatch
-# BEFORE: xsessiond
 # KEYWORD: nojail
 #
 # Wi-Fi without anybody editing rc.conf. FreeBSD finds an adapter (iwm0) but makes no

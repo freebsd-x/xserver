@@ -105,7 +105,10 @@ TEST(InstallPlan, AUsbDriveHasNamesOfItsOwn) {
     EXPECT_NE(at(p, "efibootmgr"), -1);
     EXPECT_NE(at(p, "bootfs=zroot/ROOT/default zroot"), -1);
     EXPECT_NE(at(p, "-l fbx-system "), -1);
-    EXPECT_EQ(p[at(p, "/boot/loader.conf")].text.find("boot_delay"), std::string::npos);
+    EXPECT_EQ(p[at(p, "/boot/loader.conf")].text.find("kern.cam.boot_delay"), std::string::npos);
+    // The boot menu is there to be stopped, for 2 seconds, not FreeBSD's 10 (either disk).
+    for (const auto& a : {good(), onUsb()})
+        EXPECT_NE(plan(a)[at(plan(a), "/boot/loader.conf")].text.find("autoboot_delay=\"2\"\n"), std::string::npos);
     // On either, no second set of names for its partitions, which takes the first one away.
     for (const auto& a : {good(), onUsb()}) {
         const auto s = plan(a);

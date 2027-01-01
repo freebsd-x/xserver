@@ -1,10 +1,15 @@
 #!/bin/sh
 #
 # PROVIDE: xsessiond
-# REQUIRE: DAEMON
-# BEFORE: freebsdx
+# REQUIRE: FILESYSTEMS ldconfig kld devmatch hostname
+# BEFORE: netif freebsdx
 # KEYWORD: nojail
 #
+# The sign-in screen first: before the network, which took 15 s on the iMac and Wi-Fi more
+# (2027-01-01). It needs the file systems, the libraries, the display's driver (kld_list)
+# and what devmatch loads (the keyboard's and mouse's); nothing of the network's. What
+# starts after it: devd (the desktop looks for it again, charger and sticks) and syslogd,
+# so its first lines of a start aren't in /var/log/messages.
 # xsessiond — unified seat + session daemon (phase 1: authentication).
 # Runs as root so the unprivileged freebsdx compositor can verify passwords
 # (login greeter + screen unlock) over a socket instead of a setuid helper.
