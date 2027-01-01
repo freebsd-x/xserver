@@ -188,6 +188,33 @@ TEST(EarlyLog, ASyslogdThatTakesNothingHoldsNothingUpAndLosesNothing) {
     ::unlink(sock.c_str());
 }
 
+TEST(EarlyLog, ASocketLeftFromTheStartBeforeIsNotSyslogd) {
+    // cleanvar keeps /var/run/log across starts: there, but nobody reads it.
+    const std::string sock = tmpPath("stale");
+    const int old = bindLog(sock);
+    ::close(old);
+    struct stat st{};
+    ASSERT_EQ(::stat(sock.c_str(), &st), 0);
+    EXPECT_FALSE(el::syslogdUp(sock));
+    int in[2], out[2];
+    ASSERT_EQ(::pipe(in), 0);
+    ASSERT_EQ(::pipe(out), 0);
+    std::thread keeper([&] { el::keep(in[0], out[1], sock, "x", 1, 30, 20); ::close(out[1]); });
+    say(in[1], "early\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (kept: the old socket refuses)
+    const int log = bindLog(sock);                                  // (syslogd binds anew)
+    EXPECT_TRUE(el::syslogdUp(sock));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ::close(in[1]);
+    keeper.join();
+    const auto got = received(log);
+    ASSERT_GE(got.size(), 1u);
+    EXPECT_NE(got.back().find(": early"), std::string::npos) << got.back();
+    EXPECT_EQ(readAll(out[0]), "");
+    ::close(log), ::close(out[0]), ::close(in[0]);
+    ::unlink(sock.c_str());
+}
+
 TEST(EarlyLog, NotAskedForOrSyslogdUpItChangesNothing) {
     ::unsetenv("XSESSIOND_EARLY_LOG");
     struct stat before{}, after{};

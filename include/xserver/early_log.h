@@ -82,6 +82,15 @@ inline int connectTo(const std::string& path) {
     return fd;
 }
 
+// syslogd takes lines now. Not "its socket is there": cleanvar keeps /var/run/log from the
+// start before (it skips logging sockets), and that one refuses until syslogd binds anew.
+inline bool syslogdUp(const std::string& path) {
+    const int fd = connectTo(path);
+    if (fd < 0) return false;
+    ::close(fd);
+    return true;
+}
+
 inline void writeAll(int fd, std::string_view s) {
     while (!s.empty()) {
         const ssize_t n = ::write(fd, s.data(), s.size());
@@ -166,7 +175,7 @@ inline void start(const char* sock = kSocket) {
     const char* asked = ::getenv("XSESSIOND_EARLY_LOG");
     if (!asked || std::strcmp(asked, "1") != 0) return;
     if (const char* s = ::getenv("XSESSIOND_EARLY_LOG_SOCKET"); s && s[0] == '/') sock = s;   // (tests)
-    if (::access(sock, F_OK) == 0) return;                  // syslogd is up
+    if (syslogdUp(sock)) return;                            // syslogd is up
     int p[2];
     if (::pipe2(p, O_CLOEXEC) != 0) return;
     const int out = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
