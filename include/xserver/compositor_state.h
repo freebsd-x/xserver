@@ -98,6 +98,10 @@ void swapWhenDrawn(uint32_t new_id, uint32_t old_id, float w, float h, std::func
 [[nodiscard]] bool heldForHandoff(uint32_t surface_id) noexcept;
 // From each frame: `surface_id` drew one of that logical size.
 void noteDrawn(uint32_t surface_id, float w, float h) noexcept;
+// A stage of the start was reached (xserver/start_up.h): its first time is what counts.
+void startReached(const char* stage) noexcept;
+// Reading ahead what the last starts used, from now; and this start's list kept for the next.
+void startReadingAhead() noexcept;
 // Its title changed (a Browser window's "Loading..." gone: its page is shown).
 void noteTitled(uint32_t surface_id) noexcept;
 // A window from a Browser started to carry on another's browsing (its arguments say

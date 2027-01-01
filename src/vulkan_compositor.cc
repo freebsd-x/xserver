@@ -1,6 +1,7 @@
 #include "xserver/peer_identity.h"
 #include "shared/app_data.h"
 #include "xserver/vulkan_compositor.h"
+#include "xserver/aside.h"
 #include "xserver/window_decorator.h"
 #include "xserver/window_stack.h"
 #include "xserver/notification_service.h"
@@ -2177,6 +2178,7 @@ void VulkanCompositor::renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx
         GpuProfiler::kHistorySize, avg_ms, static_cast<unsigned long long>(frames));
 
     decorator_->setScreenSize(sw, sh);
+    if (title_fonts_->load() == kFontsAwaited) return;
     const auto renderLine = [&](const char* text, float x, float y) {   // green on dark, readable at a glance
         decorator_->drawLine(cmd, WindowDecorator::shapeLine(text), x, y, 12.0f, 0.20f, 1.0f, 0.45f, 1.0f);
     };
@@ -2188,6 +2190,11 @@ void VulkanCompositor::renderDebugOverlay(VkCommandBuffer cmd, size_t output_idx
 void VulkanCompositor::initTitleTextPipeline() noexcept {
     // The glyphs themselves come with the titles that need them (makeTitleGlyphs).
     xrender::FontManager::init();
+    aside([fonts = title_fonts_] {
+        (void)xrender::FontManager::getFace();
+        (void)xrender::FontManager::getEmojiFace();
+        fonts->store(kFontsRead);
+    });
     glyphs_ = xrender::GlyphCache::create();
     if (!glyphs_) {
         std::cerr << "[compositor] Font atlas creation failed — title text disabled\n";
@@ -2278,6 +2285,7 @@ void VulkanCompositor::initTitleTextPipeline() noexcept {
 
 void VulkanCompositor::makeTitleGlyphs(const std::vector<Window>& windows) noexcept {
     if (!title_pipeline_ || !glyphs_ || !decorator_) return;
+    if (title_fonts_->load() == kFontsAwaited) return;   // (still being read: the next frame, then)
     auto* face = xrender::FontManager::getFace();
     if (!face) return;
     const auto make = [&] {

@@ -186,6 +186,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
 void LoginService::startSession(const char* username) noexcept {
     std::cout << "[LoginService] Authentication succeeded for user: " << username << "\n";
     fbx::event::info(std::string("Signed in: ") + username);
+    compositor::startReached("signed in");
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         greeter_active_ = false;

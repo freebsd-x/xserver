@@ -645,6 +645,7 @@ int main(int argc, char** argv) {
     // is exactly when we most need to see how far it got.
     setvbuf(stdout, nullptr, _IONBF, 0);
     theAside().ready();
+    startReadingAhead();
 
     bool     enable_input = true;
     bool     virtual_boot = false;
@@ -1342,6 +1343,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::shared_ptr<VulkanCompositor> comp = std::move(comp_res.value());
+    startReached("graphics ready");
     // Software rendering: the display can't show our buffers, so frames are copied to it.
     if (drm && comp->isSoftware()) {
         drm->setCopyScanout(true);
@@ -2184,6 +2186,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "FreeBSD-X Master is up and running.\n" << std::flush;
+    startReached("running");
     {
         const std::size_t outs = drm_ptr ? drm_ptr->outputs().size() : comp->outputCount();
         fbx::event::info("Desktop started (" + peer::ownDirectory() + "; "

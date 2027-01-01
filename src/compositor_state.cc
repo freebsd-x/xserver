@@ -3,6 +3,15 @@
 
 #include "xserver/compositor_state.h"
 #include "shared/event_log.h"
+#include "shared/app_data.h"
+#include "xserver/start_up.h"
+#include "xserver/aside.h"
+#include "xserver/login_service.h"
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include "xserver/window_cover.h"
 #include <csignal>
@@ -342,7 +351,68 @@ bool heldForHandoff(uint32_t surface_id) noexcept { return g_handoff_holds.conta
 // When the desktop's process began: the taskbar's first frame is timed from it.
 static const auto g_process_start = std::chrono::steady_clock::now();
 
+static startup::Stages g_stages;
+static const time_t g_process_start_clock = ::time(nullptr);
+
+void startReached(const char* stage) noexcept {
+    try {
+        g_stages.reached(stage, static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - g_process_start).count()));
+    } catch (...) {}
+}
+
+static std::string startList() { return fbx::shared::appdata::cacheRoot() + "/start-files"; }
+static std::atomic<bool> g_no_more_ahead{false};
+
+// This start's files are looked for twice: with the sign-in screen up (it's gone later), and
+// a while after the taskbar, when the apps opened first are there too.
+static void keepStartList(long after_ms) noexcept {
+    if (const char* ms = std::getenv("FBX_TEST_START_LIST_MS")) after_ms = std::atol(ms);
+    aside([after_ms, of = ::getpid()] {
+        static std::mutex one;
+        static std::vector<std::string> seen;
+        std::this_thread::sleep_for(std::chrono::milliseconds(after_ms));
+        std::lock_guard lk(one);
+        const std::string path = startList();
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        const std::size_t n = startup::record(path, of, seen);
+        fbx::event::info("Start-up: " + std::to_string(n) + " programs, libraries and fonts listed for reading ahead next time");
+    });
+}
+
+void startReadingAhead() noexcept {
+    aside([] {
+        try {
+            const auto list = startup::parseList(startup::slurp(startList()));
+            if (list.empty()) return;
+            const auto from = std::chrono::steady_clock::now();
+            const startup::Read r = startup::readAhead(list, g_no_more_ahead);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+            fbx::event::info("Start-up: read ahead " + std::to_string(r.files) + " files, " + std::to_string(r.bytes >> 20)
+                             + " MB, in " + startup::seconds(static_cast<long>(ms)));
+        } catch (...) {}
+    });
+}
+
+// Once after each boot: what the system started before the desktop, and when.
+static void tellBoot() noexcept {
+    try {
+        const time_t kernel = startup::kernelStart();
+        if (kernel <= 0 || g_process_start_clock < kernel) return;
+        const std::string mark = fbx::shared::appdata::cacheRoot() + "/boot-told", boot = std::to_string(kernel);
+        if (startup::slurp(mark) == boot) return;
+        fbx::event::info("Start-up: " + startup::earlierLine(static_cast<long>(g_process_start_clock - kernel),
+                                                             startup::startedBefore(kernel, g_process_start_clock)));
+        std::ofstream(mark, std::ios::trunc) << boot;
+    } catch (...) {}
+}
+
 void noteDrawn(uint32_t surface_id, float w, float h) noexcept {
+    if (surface_id != shared::kShellSurfaceId && LoginService::isGreeterActive() && !g_stages.has("sign-in screen")) {
+        startReached("sign-in screen");
+        keepStartList(3000);
+    }
     // The taskbar's first frame, once: how long a start takes to a usable desktop (the
     // roadmap's "under 1 s", which the startup-time e2e holds it to).
     static bool taskbar_told = false;
@@ -351,6 +421,10 @@ void noteDrawn(uint32_t surface_id, float w, float h) noexcept {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - g_process_start).count();
         fbx::event::info("Taskbar drawn " + std::to_string(ms) + " ms after the desktop started");
+        startReached("taskbar");
+        fbx::event::info("Start-up: " + g_stages.line());
+        tellBoot();
+        keepStartList(20000);
     }
     g_drawn_size[surface_id] = {w, h};
     if (g_drawn_size.size() > 4096) g_drawn_size.clear();   // (ids gone; each is told again)

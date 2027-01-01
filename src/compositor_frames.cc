@@ -325,6 +325,7 @@ void renderTick(CompositorContext& c) {
     [[maybe_unused]] const bool headless = c.headless;
     [[maybe_unused]] float& last_cursor_x = c.last_cursor_x;
     [[maybe_unused]] float& last_cursor_y = c.last_cursor_y;
+    if (comp && comp->titleFontsCame()) g_scene_dirty = true;   // (titles, for windows there before their font)
     // Screen reader: say which window has focus ("Settings, window") when it
     // changes — also once its title arrives, since a new window is focused
     // before its app sets the title.

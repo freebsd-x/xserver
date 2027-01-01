@@ -259,6 +259,11 @@ public:
     // Enable for touchpad/tablet mode; disable to use DRM hardware cursor.
     void setGpuCursorEnabled(bool enabled) noexcept;
     [[nodiscard]] bool isGpuCursorEnabled() const noexcept { return gpu_cursor_enabled_; }
+    // The titles' fonts have just been read (once true): what's on the screen is to be drawn again.
+    [[nodiscard]] bool titleFontsCame() noexcept {
+        int read = kFontsRead;
+        return title_fonts_->compare_exchange_strong(read, kFontsUsed);
+    }
 
     // iOS-style GPU cursor — call these from the render/input loops.
     // These are no-ops when GPU cursor is disabled.
@@ -432,6 +437,11 @@ private:
     std::vector<GlyphPage> glyph_pages_;
     std::unique_ptr<xrender::GlyphCache> glyphs_;
     std::unordered_set<std::string> titles_made_;   // their glyphs are in the atlas
+    // The titles' fonts are read from the disk by a helper, from the start: read where frames
+    // are drawn, with the first window, the desktop stood still for it (2 s on a hard disk
+    // after a restart, seen 2027-01-01). Until they're there, titles aren't drawn.
+    static constexpr int kFontsAwaited = 0, kFontsRead = 1, kFontsUsed = 2;
+    std::shared_ptr<std::atomic<int>> title_fonts_ = std::make_shared<std::atomic<int>>(kFontsAwaited);
 
     // Makes and uploads the glyphs these windows' titles need and aren't there yet.
     // Not inside a render pass.
