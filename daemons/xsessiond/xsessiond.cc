@@ -3384,6 +3384,8 @@ int main() {
     ::chmod(path.c_str(), 0666);
 
     if (::listen(lfd, 16) != 0) { std::perror("xsessiond: listen"); return 1; }
+    // (When the start's screen came, for a boot's timings: kept until syslogd is up, early_log.h.)
+    std::fprintf(stderr, "xsessiond: started%s\n", g_desktop_on ? "; the sign-in screen next" : "");
     if (g_desktop_on && !autologin.empty() && signInUnasked(autologin)) g_desktop.startSignedIn(autologin, now_ms());
     else if (g_desktop_on) g_desktop.start(now_ms());
 
