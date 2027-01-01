@@ -128,7 +128,7 @@ TEST(JailPlan, TheJailAllowsNothing) {
     EXPECT_EQ("2", value(off, "enforce_statfs"));
     for (const auto& s : off)
         if (s.name.starts_with("allow.")) EXPECT_EQ("false", s.value) << s.name;
-    for (const char* must : {"allow.mount", "allow.raw_sockets", "allow.chflags", "allow.sysvipc", "allow.unprivileged_proc_debug"})
+    for (const char* must : {"allow.mount", "allow.raw_sockets", "allow.chflags", "allow.suser", "allow.sysvipc", "allow.unprivileged_proc_debug"})
         EXPECT_EQ("false", value(off, must)) << must;
     const auto on = settings(kim(), true, "imac");
     EXPECT_EQ("inherit", value(on, "ip4"));
@@ -148,13 +148,14 @@ TEST(JailPlan, NothingOfTheDesktopInItsEnvironment) {
 
 TEST(JailPlan, WhoItIsIsCheckedBeforeTheShell) {
     const Account a = kim();
-    EXPECT_TRUE(asItShouldBe(a, 1002, 1002, 1002, 1002, {1002}));
-    EXPECT_TRUE(asItShouldBe(a, 1002, 1002, 1002, 1002, {}));
-    EXPECT_FALSE(asItShouldBe(a, 0, 1002, 1002, 1002, {1002}));
-    EXPECT_FALSE(asItShouldBe(a, 1002, 0, 1002, 1002, {1002}));
-    EXPECT_FALSE(asItShouldBe(a, 1002, 1002, 0, 1002, {1002}));
-    EXPECT_FALSE(asItShouldBe(a, 1002, 1002, 1002, 0, {1002}));
-    for (const uint32_t g : {0u, 5u, 44u, 1003u}) EXPECT_FALSE(asItShouldBe(a, 1002, 1002, 1002, 1002, {1002, g})) << g;
+    EXPECT_TRUE(asItShouldBe(a, 1002, 1002, 1002, 1002, 1002, 1002, {1002}));
+    EXPECT_TRUE(asItShouldBe(a, 1002, 1002, 1002, 1002, 1002, 1002, {}));
+    for (int which = 0; which < 6; ++which) {                    // any one of the six still root's
+        uint32_t ids[6] = {1002, 1002, 1002, 1002, 1002, 1002};
+        ids[which] = 0;
+        EXPECT_FALSE(asItShouldBe(a, ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], {1002})) << which;
+    }
+    for (const uint32_t g : {0u, 5u, 44u, 1003u}) EXPECT_FALSE(asItShouldBe(a, 1002, 1002, 1002, 1002, 1002, 1002, {1002, g})) << g;
 }
 
 TEST(JailPlan, FewDevicesAndNoNetworkUnlessAllowed) {

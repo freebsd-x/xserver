@@ -116,10 +116,16 @@ int mountOne(const Mount& m) {
     case Mount::Kind::Devices: {
         // (Programs aren't run from it, but its devices are opened: not MNT_NODEV's business.)
         if (const int e = mountWith({{"fstype", "devfs"}, {"fspath", m.to}}, MNT_NOSUID | MNT_NOEXEC)) return e;
-        // Everything hidden, then the few of the plan shown.
-        if (run({"/sbin/devfs", "-m", m.to, "rule", "apply", "hide"}) != 0) return EIO;
+        // A ruleset of the plan's own: everything hidden, then its few shown. It is set on
+        // the mount, so it holds for what comes later too (a disk put in stays hidden), and
+        // applied to what is there now.
+        const std::string set = std::to_string(kDevRuleset);
+        (void)run({"/sbin/devfs", "rule", "-s", set, "delset"});   // (an older one of the same number)
+        if (run({"/sbin/devfs", "rule", "-s", set, "add", "hide"}) != 0) return EIO;
         for (const auto& d : devices())
-            if (run({"/sbin/devfs", "-m", m.to, "rule", "apply", "path", d, "unhide"}) != 0) return EIO;
+            if (run({"/sbin/devfs", "rule", "-s", set, "add", "path", d, "unhide"}) != 0) return EIO;
+        if (run({"/sbin/devfs", "-m", m.to, "ruleset", set}) != 0) return EIO;
+        if (run({"/sbin/devfs", "-m", m.to, "rule", "applyset"}) != 0) return EIO;
         return 0;
     }
     }
@@ -240,7 +246,6 @@ int make(const Account& a, bool network) {
         (void)!::write(tell, said, sizeof(said));
         ::_exit(70);
     };
-    if (::jail_attach(jid) != 0) failed(1);
     if (::setsid() < 0) failed(2);
     if (::ioctl(pty, TIOCSCTTY, 0) != 0) failed(3);
     if (::dup2(pty, 0) < 0 || ::dup2(pty, 1) < 0 || ::dup2(pty, 2) < 0) failed(4);
@@ -250,16 +255,28 @@ int make(const Account& a, bool network) {
     }
     (void)::fcntl(3, F_SETFD, FD_CLOEXEC);
     ::closefrom(4);
-    // The account's limits, umask and groups, as the jail's own /etc has them: its own
-    // group alone. (Not its environment or path: those are the plan's.)
-    if (::setusercontext(nullptr, &pw, pw.pw_uid, LOGIN_SETALL & ~(LOGIN_SETENV | LOGIN_SETPATH | LOGIN_SETMAC)) != 0) failed(5);
+    // It becomes the account out here, where root still has its rights: its own group and
+    // no other (not the computer's list for it, which may have video or operator), its
+    // limits, priority, umask and login class. Only the effective root stays, which going
+    // into the jail needs; in there root has no rights, and putting it down takes none.
+    const gid_t own = pw.pw_gid;
+    if (::setlogin(pw.pw_name) != 0) failed(5);
+    if (::setgroups(1, &own) != 0 || ::setresgid(own, own, own) != 0) failed(5);
+    if (::setusercontext(nullptr, &pw, pw.pw_uid, LOGIN_SETRESOURCES | LOGIN_SETPRIORITY | LOGIN_SETUMASK | LOGIN_SETLOGINCLASS) != 0) failed(5);
+    if (::setresuid(pw.pw_uid, 0, 0) != 0) failed(5);
+    if (::jail_attach(jid) != 0) failed(1);
+    if (::setresuid(pw.pw_uid, pw.pw_uid, pw.pw_uid) != 0) failed(6);
     gid_t groups[NGROUPS_MAX + 1];
     const int n = ::getgroups(static_cast<int>(std::size(groups)), groups);
+    uid_t ru = 0, eu = 0, su = 0;
+    gid_t rg = 0, eg = 0, sg = 0;
+    const bool known = ::getresuid(&ru, &eu, &su) == 0 && ::getresgid(&rg, &eg, &sg) == 0;
     errno = EPERM;
-    if (n < 0 || !asItShouldBe(a, ::getuid(), ::geteuid(), ::getgid(), ::getegid(), {groups, groups + n})) failed(6);
+    if (n < 0 || !known || !asItShouldBe(a, ru, eu, su, rg, eg, sg, {groups, groups + n})) failed(6);
     if (::setuid(0) == 0 || ::seteuid(0) == 0) failed(7);        // (root can't be had back)
+    // Nor any right by a program run from here on.
     int on = PROC_NO_NEW_PRIVS_ENABLE;
-    (void)::procctl(P_PID, 0, PROC_NO_NEW_PRIVS_CTL, &on);
+    if (::procctl(P_PID, 0, PROC_NO_NEW_PRIVS_CTL, &on) != 0) failed(10);
     if (::chdir(a.home.c_str()) != 0) failed(8);
     for (const int sig : {SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD}) ::signal(sig, SIG_DFL);
     sigset_t none;

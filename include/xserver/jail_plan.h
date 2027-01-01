@@ -29,7 +29,7 @@ inline constexpr std::string_view kRoots      = "/var/run/xsessiond/jails";   //
 inline constexpr std::string_view kNamePrefix = "fbx-shell-";                 // the jail's name, then the uid
 inline constexpr uint64_t         kRootBytes  = 16u << 20;                    // /etc and the mount points
 inline constexpr uint64_t         kTmpBytes   = 256u << 20;
-inline constexpr int              kDevRuleset = 4;                            // devfsrules_jail
+inline constexpr int              kDevRuleset = 4200;                         // devfs's ruleset for it, made of devices()
 inline constexpr uint32_t         kFirstPerson = 1000, kLastPerson = 65533;   // (login_people.h's)
 inline constexpr int              kShellsMost = 16;                           // at once, in one jail
 
@@ -132,7 +132,9 @@ struct Mount {
 }
 
 // What is left to be seen in its /dev, everything else hidden: no disk, no display, no
-// keyboard or mouse, no sound, no memory of the kernel's. (devfs(8)'s path patterns.)
+// keyboard or mouse, no sound, no memory of the kernel's. (devfs(8)'s path patterns.) They
+// are the rules of a ruleset set on the mount, so a device that comes later (a stick put in)
+// is hidden too, and a terminal that comes later is seen.
 [[nodiscard]] inline std::vector<std::string> devices() {
     return {"null", "zero", "random", "urandom", "fd", "fd/*", "stdin", "stdout", "stderr", "ptmx", "pts", "pts/*"};
 }
@@ -213,9 +215,10 @@ struct Setting { std::string name, value; };
         {"allow.reserved_ports", "false"},
         {"allow.read_msgbuf", "false"},
         {"allow.unprivileged_proc_debug", "false"},
-        // (Not allow.suser=false: the shell's own start, as root for a moment inside the jail,
-        // needs to put root down. Nobody becomes root in there afterwards: no setuid program
-        // has its rights on any of the mounts, and the shell may gain none.)
+        // Root has no rights in there. (The shell becomes the account before it goes in,
+        // keeping only the effective root that going in needs, and puts that down inside:
+        // which takes no right.)
+        {"allow.suser", "false"},
     };
 }
 
@@ -228,10 +231,10 @@ struct Setting { std::string name, value; };
 }
 
 // Checked in the jail, as the account, just before the shell is run: it is who it should
-// be, and in no group but its own.
-[[nodiscard]] inline bool asItShouldBe(const Account& a, uint32_t uid, uint32_t euid, uint32_t gid, uint32_t egid,
+// be (the saved ids too: root can't be had back), and in no group but its own.
+[[nodiscard]] inline bool asItShouldBe(const Account& a, uint32_t uid, uint32_t euid, uint32_t suid, uint32_t gid, uint32_t egid, uint32_t sgid,
                                        const std::vector<uint32_t>& groups) noexcept {
-    if (uid != a.uid || euid != a.uid || gid != a.gid || egid != a.gid) return false;
+    if (uid != a.uid || euid != a.uid || suid != a.uid || gid != a.gid || egid != a.gid || sgid != a.gid) return false;
     return std::all_of(groups.begin(), groups.end(), [&](uint32_t g) { return g == a.gid; });
 }
 

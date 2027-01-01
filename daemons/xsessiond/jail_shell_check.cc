@@ -148,6 +148,8 @@ int main(int argc, char** argv) {
     check(!network && setting(jail, "ip4") == "disable" && setting(jail, "ip6") == "disable",
           "no network (ip4 " + setting(jail, "ip4") + ", ip6 " + setting(jail, "ip6") + "; nc said: " + line("NET") + ")");
     check(setting(jail, "securelevel") == "3" && setting(jail, "children.max") == "0", "securelevel 3, no jails in it");
+    check(setting(jail, "allow.suser") == "false" || setting(jail, "allow.suser") == "0" || setting(jail, "allow.nosuser") == "true",
+          "root has no rights in it (allow.suser " + setting(jail, "allow.suser") + ")");
     int n = ::getfsstat(nullptr, 0, MNT_NOWAIT);
     std::vector<struct statfs> all(static_cast<size_t>(std::max(0, n)) + 16);
     n = ::getfsstat(all.data(), static_cast<long>(all.size() * sizeof(struct statfs)), MNT_NOWAIT);
