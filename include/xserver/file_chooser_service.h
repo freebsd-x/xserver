@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,12 @@ public:
     // The shell started again, and its picker went with the one before: shown once more.
     static void askAgain() noexcept;
 
+    // The windows as they are now: `top` is the one in front and `owner` whose it is (0 and
+    // none: no window shows), `has_window` whether a client has any. The picker goes with the
+    // one that asked; asked for from behind, it shows until another window comes to the front.
+    static void windowsNow(uint32_t top, const std::shared_ptr<IpcSocket>& owner,
+                           const std::function<bool(const std::shared_ptr<IpcSocket>&)>& has_window) noexcept;
+
     // Called by dispatcher for Respond (the shell sends the user's selection;
     // apps are refused before this) — answers the requester.
     static void handleRespond(const shared::FileChooserResponse& resp) noexcept;
@@ -67,6 +74,8 @@ private:
         std::function<void(bool, const std::string&)> done{};   // askForFolder's
         shared::FileChooserRequest shown{};                     // what the shell was told
         std::vector<std::string> several{};                     // OpenFds: picked so far
+        bool     away = false;                                  // the shell was told to put it away
+        std::optional<uint32_t> asked_over{};                   // the window in front when it was asked for, until that changes
     };
     // Picked, and not all handed over yet.
     struct Picked {

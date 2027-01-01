@@ -661,7 +661,15 @@ void RebuildAndBroadcastWindowList(const WindowStack* stack, bool again) {
     static uint32_t list = 0;
     std::vector<shared::WindowRow> rows;
     const bool groups_on = ConfigService::get("snap.groups", "1") != "0";
-    for (const Window* w : stack->allWindows()) {
+    const auto windows = stack->allWindows();
+    const auto client_of = [](const Window* w) {
+        const auto it = compositor::g_surface_clients.find(w->surface_id_);
+        return it == compositor::g_surface_clients.end() ? std::shared_ptr<IpcSocket>{} : it->second;
+    };
+    const auto front = std::ranges::find_if(windows, [](const Window* w) { return !w->is_minimized_; });
+    FileChooserService::windowsNow(front == windows.end() ? 0 : (*front)->surface_id_, front == windows.end() ? nullptr : client_of(*front),
+                                   [&](const std::shared_ptr<IpcSocket>& c) { return std::ranges::any_of(windows, [&](const Window* w) { return client_of(w) == c; }); });
+    for (const Window* w : windows) {
         shared::WindowRow r{};
         r.index_ = static_cast<uint32_t>(rows.size());
         r.window_ = r.surface_id_ = w->surface_id_;       // (each has the one surface, so far)

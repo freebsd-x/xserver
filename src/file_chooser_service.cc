@@ -144,12 +144,43 @@ void FileChooserService::askAgain() noexcept {
         // (The shell has one picker: the last asked for was the one shown.)
         if (pending_.empty() || pending_.back().shown.request_id_ == 0) return;
         req = pending_.back().shown;
+        pending_.back().away = false;       // (it shows it, and is told again if it's not to)
     }
     shared::XBusMessage show{};
     std::strncpy(show.service_name_, "com.freebsdx.FileChooser", sizeof(show.service_name_) - 1);
     show.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Show);
     std::memcpy(show.payload_, &req, sizeof(req));
     if (SendToShell(show)) LOG_INFO("FileChooserService: request {} shown again", req.request_id_);
+}
+
+void FileChooserService::windowsNow(uint32_t top, const std::shared_ptr<IpcSocket>& owner,
+                                    const std::function<bool(const std::shared_ptr<IpcSocket>&)>& has_window) noexcept {
+    using Now = shared::FileChooserAside::Now;
+    shared::FileChooserAside a{};
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        // (The shell has one picker: the last asked for.)
+        if (pending_.empty() || pending_.back().shown.request_id_ == 0) return;
+        PendingRequest& p = pending_.back();
+        a.request_id_ = p.id;
+        if (const auto asker = p.requester.lock(); !asker) {
+            a.now_ = Now::Gone;
+            pending_.pop_back();
+        } else {
+            if (!p.asked_over) p.asked_over = top;
+            const bool its_own = owner == asker;
+            if (its_own || top != *p.asked_over) p.asked_over = UINT32_MAX;      // (no window has that number)
+            const bool away = !its_own && top != *p.asked_over && has_window(asker);
+            if (away == p.away) return;
+            p.away = away;
+            a.now_ = away ? Now::Away : Now::Back;
+        }
+    }
+    shared::XBusMessage m{};
+    std::strncpy(m.service_name_, "com.freebsdx.FileChooser", sizeof(m.service_name_) - 1);
+    m.opcode_ = static_cast<uint32_t>(shared::FileChooserOpcode::Aside);
+    std::memcpy(m.payload_, &a, sizeof(a));
+    (void)SendToShell(m);
 }
 
 void FileChooserService::askForFolder(const std::string& title, const std::string& start, std::shared_ptr<IpcSocket> client,
