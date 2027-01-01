@@ -1,4 +1,5 @@
 #include "xserver/notification_service.h"
+#include "xserver/launch_policy.h"
 #include "shared/app_data.h"
 
 #include "shared/logger.h"
@@ -184,7 +185,9 @@ bool NotificationService::ProcessMessage(std::shared_ptr<IpcSocket> client, cons
         if (!own(o.id_)) break;
         Notice* n = g_book.find(o.id_);
         if (desktop) n->opens = wireString(o.app_);
-        n->what = wireString(o.what_);
+        const std::string what = wireString(o.what_);
+        if (!desktop && !launch_policy::opensItself(what)) break;      // (clicked, it would start with that file)
+        n->what = what;
         changed();
         done = 1;
         break;

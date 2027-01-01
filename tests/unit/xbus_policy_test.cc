@@ -3,6 +3,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include "xserver/launch_policy.h"
 #include "xserver/xbus_policy.h"
 
 using namespace fbx::xserver;
@@ -123,4 +124,46 @@ TEST(XBusPolicy, EveryNameFitsTheWireField) {
         EXPECT_LT(xbus_policy::kPrefix.size() + n.size(), sizeof(shared::XBusMessage::service_name_)) << n;
     for (auto n : xbus_policy::kShellOnly)
         EXPECT_LT(xbus_policy::kPrefix.size() + n.size(), sizeof(shared::XBusMessage::service_name_)) << n;
+}
+
+// Who may have which app started, and with what.
+TEST(LaunchPolicy, AppsAskOnlyForWhatTheyUse) {
+    const auto may = [](const char* who, const char* app, const char* what) {
+        return launch_policy::may(who, app, what, [](std::string_view f) { return f == "/mail/opened/a.pdf" || f == "/mail/opened/a.sh"; });
+    };
+    constexpr const char *kEditor = "com.freebsdx.texteditor", *kBrowser = "com.freebsdx.browser", *kTerminal = "com.freebsdx.terminal",
+                         *kAssistant = "com.freebsdx.assistant", *kSettings = "com.freebsdx.settings", *kPdf = "com.freebsdx.pdfviewer";
+    EXPECT_TRUE(may("files", kEditor, "/home/me/a.txt"));
+    EXPECT_TRUE(may("settings", kAssistant, "ask:answer=7:yes"));
+    EXPECT_TRUE(may("settings", "com.freebsdx.welcome", "again"));
+    EXPECT_TRUE(may("settings", kEditor, "/usr/local/share/licenses/x"));
+    EXPECT_TRUE(may("clock", kAssistant, "ask:list=9:07:30"));
+    EXPECT_TRUE(may("assistant", "com.freebsdx.maps", ""));
+    EXPECT_TRUE(may("assistant", kSettings, "ask:dark=1;reply=3"));
+    EXPECT_TRUE(may("mail", kBrowser, "https://example.com/"));
+    EXPECT_TRUE(may("mail", kPdf, "/mail/opened/a.pdf"));
+    EXPECT_TRUE(may("xwebview", kBrowser, "chromium:https://example.com/"));
+    EXPECT_TRUE(may("browser", kBrowser, "chromium:/home/me/page.html"));
+
+    EXPECT_FALSE(may("", kEditor, "/home/me/a.txt"));            // any other app
+    EXPECT_FALSE(may("", kBrowser, "https://example.com/"));
+    EXPECT_FALSE(may("", "com.freebsdx.calculator", ""));
+    EXPECT_FALSE(may("settings", kTerminal, "/home/me/a.sh"));
+    EXPECT_FALSE(may("clock", kAssistant, "/etc/passwd"));
+    EXPECT_FALSE(may("assistant", kEditor, "/home/me/.ssh/id_rsa"));
+    EXPECT_FALSE(may("assistant", "com.freebsdx.mail", "mailto:a@example.com"));
+    EXPECT_FALSE(may("mail", kPdf, "/home/me/.ssh/id_rsa"));
+    EXPECT_FALSE(may("mail", kTerminal, "/mail/opened/a.sh"));   // what came by mail isn't run
+    EXPECT_FALSE(may("mail", "file", "/mail/opened/a.sh"));
+    EXPECT_FALSE(may("mail", kBrowser, "chromium:/etc/passwd"));
+    EXPECT_FALSE(may("xwebview", kBrowser, "/home/me/a.html"));
+    EXPECT_FALSE(may("xwebview", kBrowser, "chromium:--load-extension=/tmp/x"));
+    EXPECT_FALSE(may("xwebview", kEditor, "chromium:/a"));
+    EXPECT_FALSE(may("mail", kBrowser, "https://example.com/\n/etc/passwd"));
+}
+
+TEST(LaunchPolicy, ANotificationOpensSomethingOfItsOwnApp) {
+    for (const char* ok : {"", "mail:me@example.com|12", "chat:!room/a:example.org", "note:12"}) EXPECT_TRUE(launch_policy::opensItself(ok)) << ok;
+    for (const char* no : {"/etc/passwd", "secret.txt", "../a:b", ":a", "file:/etc/passwd", "markup:/a.png", "chromium:/a", "ask:dark=1", "--x:1"})
+        EXPECT_FALSE(launch_policy::opensItself(no)) << no;
 }

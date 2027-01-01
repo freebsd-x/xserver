@@ -22,6 +22,8 @@
 #include "xserver/app_settings.h"
 #include "xserver/media_folder_service.h"
 #include "xserver/open_files_service.h"
+#include "xserver/shared_text.h"
+#include "xserver/launch_policy.h"
 #include "xserver/sticks_service.h"
 #include "xserver/files_service.h"
 #include "xserver/audio_service.h"
@@ -728,6 +730,40 @@ static void sendLaunchWithFile(const shared::XBusMessage& from_app, int path_fd)
     }
 }
 
+// An app asks for another (launch_policy.h). What's checked is what goes on: the text beside a
+// message is the app's own memory, and it could change after the look at it.
+static void launchForApp(const std::shared_ptr<IpcSocket>& client, const shared::XBusMessage& msg, int path_fd) {
+    std::string who;
+    for (const char* name : launch_policy::kAskers) if (peer::isOneOf(client->fd(), {name})) who = name;
+    // (A program that's no app and in no sandbox, as xopen in the Terminal, is the person's own:
+    // it could run the app itself.)
+    const std::string id = verifiedAppId(client->fd());
+    if (client->isTrusted() || who == "files" || (who.empty() && id.empty() && !client->isSandboxed()))
+        return sendLaunchWithFile(msg, path_fd);
+
+    shared::ShellLaunchRequest req{};
+    std::memcpy(&req, msg.payload_, sizeof(req));
+    const std::string app = wireString(req.app_id_);
+    std::string what = wireString(req.file_path_);
+    const bool beside = what.empty() && path_fd >= 0;
+    if (beside) {
+        const auto text = fromShared(path_fd, 8192);
+        if (!text) return;
+        what = text->substr(0, text->find('\0'));
+    }
+    const auto attachment = [](std::string_view file) {
+        const std::string out = shared::appdata::dataDir("com.freebsdx.mail") + "/mail/opened";
+        return !pathpolicy::resolveWithin(std::string(file), {out.c_str()}).empty();
+    };
+    if (!launch_policy::may(who, app, what, attachment)) {
+        std::cerr << "[XBusDispatcher] DENIED: LaunchWithFile of " << app << " by " << (id.empty() ? "a sandboxed program" : id) << "\n";
+        return;
+    }
+    const UniqueFd checked = beside ? toShared(what) : UniqueFd{};
+    if (beside && !checked) return;
+    sendLaunchWithFile(msg, checked.get());
+}
+
 bool SendToShell(const shared::XBusMessage& to_shell) {
     const shared::XBusMessage msg = unasked(to_shell);
     std::lock_guard<std::mutex> lock(g_clients_mutex);
@@ -1385,7 +1421,7 @@ XBusResult XBusDispatcher::ProcessMessage(std::shared_ptr<IpcSocket> client, con
     }
     else if (std::strcmp(msg->service_name_, "com.freebsdx.Shell") == 0) {
         if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::LaunchWithFile)) {
-            sendLaunchWithFile(*msg, fd_opt.get());
+            launchForApp(client, *msg, fd_opt.get());
         }
         // The shell asks for the keyboard while a popup that takes typing is open.
         else if (msg->opcode_ == static_cast<uint32_t>(shared::ShellOpcode::KeyboardGrab) && client->isTrusted()) {
