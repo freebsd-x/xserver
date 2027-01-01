@@ -429,6 +429,12 @@ bool BluetoothService::processWithXblued(const std::shared_ptr<IpcSocket>& clien
         const int32_t r = xb->forget(a->b.data());
         if (r == -EIO) return false;
         std::cout << "[BluetoothService] xblued: forget " << req.addr_.str_ << " (" << r << ")\n";
+        if (r == 0) {      // (it isn't xblued's to tell of any more: every list drops it, and its sound ends)
+            bluetoothaudio::deviceChanged(a->b.data(), 0, false, false, "");
+            BluetoothDevice gone{};
+            gone.addr_ = req.addr_;
+            broadcastDevice(BluetoothOpcode::DeviceChanged, gone);
+        }
         send();
         return true;
     }
