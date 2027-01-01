@@ -1,4 +1,5 @@
 #include "xserver/file_ops.h"
+#include "xserver/administers.h"
 #include "xserver/path_policy.h"
 #include <mutex>
 #include <algorithm>
@@ -734,12 +735,7 @@ std::vector<Drive> drives() {
     return out;
 }
 
-bool administers() {
-    if (::geteuid() == 0 || ::getegid() == 0) return true;      // (wheel is group 0)
-    gid_t in[NGROUPS_MAX + 1];
-    const int n = ::getgroups(static_cast<int>(std::size(in)), in);
-    return std::any_of(in, in + std::max(0, n), [](gid_t g) { return g == 0; });
-}
+bool administers() { return fbx::xserver::administers(); }
 
 Areas usersAreas() { return usersAreas(administers()); }
 
