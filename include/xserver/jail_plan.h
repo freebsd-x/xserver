@@ -131,6 +131,32 @@ struct Mount {
     return out;
 }
 
+// What is left to be seen in its /dev, everything else hidden: no disk, no display, no
+// keyboard or mouse, no sound, no memory of the kernel's. (devfs(8)'s path patterns.)
+[[nodiscard]] inline std::vector<std::string> devices() {
+    return {"null", "zero", "random", "urandom", "fd", "fd/*", "stdin", "stdout", "stderr", "ptmx", "pts", "pts/*"};
+}
+
+// Whom an administrator has allowed the network in their shell: one login on a line of
+// kNetworkFile (which only root writes). Nobody, unless it says so.
+inline constexpr std::string_view kNetworkFile = "/var/db/freebsd-x/shell-network";
+[[nodiscard]] inline bool networkAllowed(std::string_view text, std::string_view login) noexcept {
+    if (login.empty()) return false;
+    size_t at = 0;
+    while (at < text.size()) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        if (text.substr(at, end - at) == login) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+// No more shells are started for one account than this many in ten seconds: `starts` are
+// the times of those before, in seconds.
+[[nodiscard]] inline bool tooMany(const std::vector<int64_t>& starts, int64_t now) noexcept {
+    return std::count_if(starts.begin(), starts.end(), [now](int64_t t) { return now - t < 10; }) >= 8;
+}
+
 // The folders made in the root before anything is mounted on them (and /etc, /var/run).
 [[nodiscard]] inline std::vector<std::string> folders(const Account& a) {
     return {"/bin", "/sbin", "/lib", "/libexec", "/usr", "/dev", "/tmp", "/etc", "/var", "/var/run", "/home", a.home};

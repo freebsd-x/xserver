@@ -157,6 +157,22 @@ TEST(JailPlan, WhoItIsIsCheckedBeforeTheShell) {
     for (const uint32_t g : {0u, 5u, 44u, 1003u}) EXPECT_FALSE(asItShouldBe(a, 1002, 1002, 1002, 1002, {1002, g})) << g;
 }
 
+TEST(JailPlan, FewDevicesAndNoNetworkUnlessAllowed) {
+    for (const auto& d : devices())
+        for (const char* never : {"da", "ada", "nda", "mem", "kmem", "drm", "input", "bpf", "dsp", "ttyv", "console", "io", "mixer", "video", "uhid"})
+            EXPECT_FALSE(d.starts_with(never)) << d;
+    EXPECT_TRUE(has(devices(), "null"));
+    EXPECT_TRUE(has(devices(), "pts/*"));
+    EXPECT_FALSE(networkAllowed("", "kim"));
+    EXPECT_FALSE(networkAllowed("kimmy\nlee\n", "kim"));
+    EXPECT_FALSE(networkAllowed("kim\n", ""));
+    EXPECT_TRUE(networkAllowed("lee\nkim\n", "kim"));
+    EXPECT_TRUE(networkAllowed("kim", "kim"));
+    EXPECT_FALSE(tooMany({}, 100));
+    EXPECT_FALSE(tooMany({1, 2, 3, 80, 85, 91, 92, 93, 94, 95, 96}, 100));
+    EXPECT_TRUE(tooMany({91, 92, 93, 94, 95, 96, 97, 98}, 100));
+}
+
 TEST(JailPlan, OnlyItsOwnLeftoversAreCleaned) {
     EXPECT_EQ(1002, uidOfRoot("1002"));
     EXPECT_EQ(65533, uidOfRoot("65533"));
