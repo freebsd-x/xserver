@@ -18,6 +18,7 @@
 #include "shared/app_data.h"
 #include "shared/protocol.h"
 #include "shared/web_identity.h"
+#include "shared/fetch_stream.h"
 #include "shared/web_socket_stream.h"
 #include "xserver/crash_handler.h"
 #include "xserver/fetch_policy.h"
@@ -111,6 +112,7 @@ struct Job {
     bool navigate = false;       // a page gone to (web): a file to keep is answered Download
     // A download (web): the file it's written to, the compositor's (see kFetchDownload).
     std::shared_ptr<xserver::UniqueFd> download;
+    bool stream = false;         // a script's request whose answer may go as it arrives (kFetchStream)
 };
 const bool g_trace = std::getenv("FBX_FETCH_TRACE") != nullptr;   // per-request timing to the log
 std::mutex              g_jobs_mu;
@@ -435,6 +437,10 @@ struct Transfer {
     curl_off_t  told_total = 0;
     std::chrono::steady_clock::time_point looked;
     bool        write_failed = false;
+    // A script's answer going as it arrives (job.stream), once its body has begun; or
+    // not after all (a redirect's own body, no socket to be had).
+    std::shared_ptr<struct Stream> stream;
+    bool        stream_off = false;
 };
 
 // A page's file among the kept: what a reply holds depends on how it was asked for (a
@@ -600,6 +606,95 @@ int onDownloadProgress(void* ud, curl_off_t dltotal, curl_off_t, curl_off_t, cur
         if (::fstat(t->job.download->get(), &st) != 0 || st.st_nlink == 0) return 1;   // stops it
     }
     return 0;
+}
+
+// A script's answer sent as it arrives (kFetchStream, shared/fetch_stream.h): our end of
+// the stream, never waited on. What the reader hasn't taken yet is held here, and past
+// kStreamHeld the transfer is paused till it has; a reader that's gone stops it. All of
+// this is the network thread's.
+struct Stream {
+    xserver::UniqueFd fd;
+    std::string pending;        // framed, from `at` on not yet written
+    size_t      at = 0;
+    bool        broken = false; // the reader closed its end
+    bool        ended = false;  // 'E' or 'F' is in: closed once it's written
+    CURL*       paused = nullptr;
+    [[nodiscard]] size_t held() const noexcept { return pending.size() - at; }
+};
+constexpr size_t kStreamHeld = 4u << 20, kStreamResume = 1u << 20;
+std::vector<std::shared_ptr<Stream>> g_streams;   // those with a transfer going, or bytes still to write
+
+void flushStream(Stream& s) {
+    while (!s.broken && s.at < s.pending.size()) {
+        const ssize_t n = ::send(s.fd.get(), s.pending.data() + s.at, s.pending.size() - s.at, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n <= 0) {
+            s.broken = true;
+            break;
+        }
+        s.at += static_cast<size_t>(n);
+    }
+    if (s.broken || s.at == s.pending.size()) {
+        s.pending.clear();
+        s.at = 0;
+    } else if (s.at > (1u << 20)) {
+        s.pending.erase(0, s.at);
+        s.at = 0;
+    }
+}
+
+// The stream made and handed over with the reply, the response's head first on it.
+bool openStream(Transfer& t, long code) {
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    xserver::UniqueFd ours(pair[0]), theirs(pair[1]);
+    const int room = 1 << 20;
+    (void)::setsockopt(ours.get(), SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
+    (void)::setsockopt(theirs.get(), SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
+    cap_rights_t rights;
+    cap_rights_init(&rights, CAP_READ, CAP_EVENT, CAP_FCNTL, CAP_FSTAT, CAP_GETSOCKOPT, CAP_SETSOCKOPT, CAP_SHUTDOWN);
+    (void)cap_rights_limit(theirs.get(), &rights);   // the page's process reads it, and no more
+    char* final_url = nullptr;
+    char* content_type = nullptr;
+    curl_easy_getinfo(t.curl, CURLINFO_EFFECTIVE_URL, &final_url);
+    curl_easy_getinfo(t.curl, CURLINFO_CONTENT_TYPE, &content_type);
+    auto s = std::make_shared<Stream>();
+    s->fd = std::move(ours);
+    s->pending = shared::fetch_stream::frame('H', std::string(final_url ? final_url : t.job.url.c_str()) + "\n" + (content_type ? content_type : "") + "\n" +
+                                                      std::to_string(t.response_headers.size()) + "\n" + t.response_headers);
+    shared::FetchReply r{};
+    r.status_ = static_cast<int32_t>(shared::FetchStatus::Ok);
+    r.http_status_ = static_cast<uint32_t>(code);
+    r.streamed_ = 1;
+    reply(t.job.txn, r, theirs.get());
+    t.stream = s;
+    g_streams.push_back(std::move(s));
+    return true;
+}
+
+// A streamed answer's body as it comes (the whole answer's limit holds for it too).
+size_t onStreamData(char* p, size_t sz, size_t n, void* ud) {
+    auto* t = static_cast<Transfer*>(ud);
+    if (!t->stream && !t->stream_off) {
+        long code = 0;
+        curl_easy_getinfo(t->curl, CURLINFO_RESPONSE_CODE, &code);
+        // (A redirect followed here, a step at a time: its own body is no answer yet.)
+        if ((!t->job.cookie_site.empty() && code >= 300 && code < 400) || !openStream(*t, code)) t->stream_off = true;
+    }
+    if (!t->stream) return onData(p, sz, n, &t->body);
+    Stream& s = *t->stream;
+    flushStream(s);
+    if (s.broken) return 0;   // aborts the transfer
+    if (s.held() > kStreamHeld) {
+        s.paused = t->curl;
+        return CURL_WRITEFUNC_PAUSE;   // (given again once there's room)
+    }
+    if (t->written + sz * n > t->body.limit) return 0;
+    t->written += sz * n;
+    shared::fetch_stream::appendData(s.pending, std::string_view(p, sz * n));
+    flushStream(s);
+    return s.broken ? 0 : sz * n;
 }
 
 // A response header line, for a script's request. A redirect's headers are dropped
@@ -1181,6 +1276,9 @@ void networkLoop() {
                 } else if (t->job.web && t->job.navigate && !t->job.script) {
                     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, onPageHeader);
                     curl_easy_setopt(c, CURLOPT_HEADERDATA, t);
+                } else if (t->job.web && t->job.script && t->job.stream) {
+                    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onStreamData);
+                    curl_easy_setopt(c, CURLOPT_WRITEDATA, t);
                 }
                 if (t->job.app_host) curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, openPublicSocket);
                 if (!t->job.cookie_site.empty()) curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
@@ -1259,6 +1357,25 @@ void networkLoop() {
             r.http_status_ = static_cast<uint32_t>(code);
             long hops = t->job.hops;
             if (long followed = 0; curl_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &followed) == CURLE_OK) hops += followed;
+            if (t->stream) {
+                // Its head and what's come have gone already: how it ended goes after them.
+                Stream& s = *t->stream;
+                s.pending += shared::fetch_stream::frame(rc == CURLE_OK ? 'E' : 'F', rc == CURLE_OK ? "" : curl_easy_strerror(rc));
+                s.ended = true;
+                s.paused = nullptr;
+                flushStream(s);
+                if (rc != CURLE_OK && !s.broken)
+                    LOG_INFO("{} → stopped after {} bytes: {}", xserver::toldUrl(t->job.url, true), t->written, curl_easy_strerror(rc));
+                if (g_trace)
+                    LOG_INFO("trace {} streamed {} bytes, took {} ms", t->job.url, t->written,
+                             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t->started).count());
+                curl_multi_remove_handle(multi, c);
+                if (t->job.cookies) g_cookies_dirty = true;
+                curl_easy_cleanup(c);
+                if (t->headers) curl_slist_free_all(t->headers);
+                delete t;
+                continue;
+            }
             if (rc == CURLE_OK && code == 304 && t->kept) {
                 if (hops == 0) {
                     // Still good, its server says, and for how long now.
@@ -1387,7 +1504,20 @@ void networkLoop() {
         // request (curl_multi_wakeup).
         writeCookies();
         g_site_storage.save();
-        curl_multi_poll(multi, nullptr, 0, 1000, nullptr);
+        // Streamed answers: what their readers have room for now, and woken when there's more.
+        std::vector<curl_waitfd> waits;
+        for (auto it = g_streams.begin(); it != g_streams.end();) {
+            Stream& s = **it;
+            flushStream(s);
+            if (s.paused && (s.broken || s.held() < kStreamResume)) curl_easy_pause(std::exchange(s.paused, nullptr), CURLPAUSE_CONT);
+            if (s.broken || (s.ended && s.held() == 0)) {
+                it = g_streams.erase(it);
+                continue;
+            }
+            if (s.held() != 0) waits.push_back({s.fd.get(), CURL_WAIT_POLLOUT, 0});
+            ++it;
+        }
+        curl_multi_poll(multi, waits.empty() ? nullptr : waits.data(), static_cast<unsigned>(waits.size()), 1000, nullptr);
     }
 }
 
@@ -1514,6 +1644,7 @@ int main() {
             job.body = request.substr(std::min(at, request.size()));
             const auto referer = [](const std::string& h) { return h.starts_with("Referer:"); };
             if (job.method != "GET" || !job.body.empty() || !std::ranges::all_of(job.headers, referer)) job.keep_for.clear();
+            job.stream = (req.flags_ & shared::kFetchStream) && job.keep_for.empty();
         } else if ((req.flags_ & shared::kFetchPost) && job.web) {
             // The compositor's own copy, already checked: "<url>\n<content type>\n<body>".
             struct stat st{};

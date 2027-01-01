@@ -1272,6 +1272,8 @@ void FetchBroker::ProcessMessage(std::shared_ptr<IpcSocket> client,
         if (!web) req.flags_ &= ~shared::kFetchNavigate;
         if (!web || post || doc_cookie || (req.flags_ & shared::kFetchNavigate)) req.flags_ &= ~shared::kFetchKeep;
         if (!web) req.flags_ &= ~(shared::kFetchUrlInFd | shared::kFetchPost | shared::kFetchCookies | shared::kFetchScript);
+        // An answer as it arrives: a script's request's only, and not one that may be kept.
+        if (!script || (req.flags_ & shared::kFetchKeep)) req.flags_ &= ~shared::kFetchStream;
         if (doc_cookie) {
             // "<page url>\nR", "<page url>\nW<cookie, or changes>" or "<page url>\nI<request>" (IndexedDB): the page's address checked like
             // any other, and below, that it's this process's site; xfetch checks the rest.
