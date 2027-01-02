@@ -9,7 +9,8 @@
 # What startx does for a desktop, without the console's part: the log in
 # the state folder, timed by xlogd (freebsdx.log, the five before kept), the
 # desktop started again on 75 (xsession restart) and in software on 76 (the
-# GPU stopped). Ends with the compositor's own status; xsessiond then brings
+# GPU stopped), or when it doesn't come up with the computer's Vulkan driver
+# (below). Ends with the compositor's own status; xsessiond then brings
 # the sign-in screen back.
 
 [ $# -ge 1 ] || { echo "usage: freebsdx-session COMPOSITOR [ARGS...]" >&2; exit 2; }
@@ -31,27 +32,115 @@ fi
 XLOGD="$BIN_DIR/xlogd"
 [ -x "$XLOGD" ] || XLOGD="$(command -v xlogd 2>/dev/null || true)"
 
+# Which Vulkan driver draws the desktops of this computer. The loader picks (the
+# software driver, where no other is installed) unless root has named one in
+#     /usr/local/etc/freebsdx/vulkan-driver
+# one line, the full path of the driver's .json (its ICD manifest): for the iMac's
+# Radeon, Terakan's. Used only if the manifest, the library it names and a card are
+# there. The sign-in screen never uses it: a driver that fails mustn't keep people out.
+# A test's desktops (--headless) don't either, unless the test names one.
+DRIVER=""
+DRIVER_FILE=/usr/local/etc/freebsdx/vulkan-driver
+CARDS=/dev/dri/renderD
+START_SECONDS=30
+for a in "$@"; do
+    case "$a" in
+    --sign-in-only) DRIVER_FILE="" ;;
+    --headless*) DRIVER_FILE="${DRIVER_FILE:+${FBX_TEST_VULKAN_DRIVER:-}}"
+        CARDS="${FBX_TEST_CARDS:-$CARDS}"
+        START_SECONDS="${FBX_TEST_START_SECONDS:-$START_SECONDS}" ;;
+    esac
+done
+if [ -n "$DRIVER_FILE" ] && [ -r "$DRIVER_FILE" ] && [ -z "$VK_ICD_FILENAMES" ] && [ -z "$VK_DRIVER_FILES" ]; then
+    read -r DRIVER < "$DRIVER_FILE"
+    LIB="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$DRIVER" 2>/dev/null | head -n 1)"
+    case "$LIB" in
+        /*) ;;
+        */*) LIB="$(dirname "$DRIVER")/$LIB" ;;          # (a bare name is the loader's to find)
+    esac
+    why=""
+    if [ ! -r "$DRIVER" ]; then why="it isn't there"
+    elif [ -z "$LIB" ]; then why="it names no library"
+    elif [ "${LIB#*/}" != "$LIB" ] && [ ! -r "$LIB" ]; then why="its library $LIB isn't there"
+    elif ! ls "$CARDS"* > /dev/null 2>&1; then why="there is no card"
+    fi
+    if [ -n "$why" ]; then
+        echo "freebsdx-session: not using the Vulkan driver $DRIVER: $why" >&2
+        DRIVER=""
+    else
+        export VK_ICD_FILENAMES="$DRIVER" VK_DRIVER_FILES="$DRIVER"
+    fi
+fi
+
+# On without the named driver, if one is in use: the loader picks again.
+driver_off() {
+    [ -n "$DRIVER" ] || return 1
+    DRIVER=""
+    unset VK_ICD_FILENAMES VK_DRIVER_FILES
+}
+
+# With a named driver: has the desktop come up? It makes its socket once it can draw.
+# Notes that it did; ends one that hasn't in START_SECONDS (a driver that hangs).
+# (The compositor stays the script's foreground program: in the background, sh would
+# have it and everything it starts ignore Ctrl+C.)
+SOCKET="${XBUS_SOCKET:-/tmp/freebsdx.sock}"
+STARTED="$LOG_DIR/.started"
+CAME_UP="$LOG_DIR/.came-up"
+watch_start() {
+    tries=$((START_SECONDS * 5))
+    while [ "$tries" -gt 0 ]; do
+        if [ -S "$SOCKET" ] && [ "$SOCKET" -nt "$STARTED" ]; then : > "$CAME_UP"; return; fi
+        sleep 0.2
+        tries=$((tries - 1))
+    done
+    read -r pid < "$STARTED" && [ -n "$pid" ] && kill -KILL "$pid"
+}
+# The compositor, its process id noted for watch_start.
+compositor() {
+    if [ -n "$WATCH" ]; then
+        sh -c 'echo $$ > "$0"; exec "$@"' "$STARTED" "$FREEBSDX" "$@"
+    else
+        "$FREEBSDX" "$@"
+    fi
+}
+
 while :; do
+    WATCH=""
+    if [ -n "$DRIVER" ]; then
+        rm -f "$CAME_UP"
+        : > "$STARTED"
+        watch_start &
+        WATCH=$!
+    fi
     LOG_FIFO="$LOG_DIR/.freebsdx.log.pipe"
     rm -f "$LOG_FIFO"
     if [ -n "$XLOGD" ] && [ -x "$XLOGD" ] && mkfifo -m 600 "$LOG_FIFO"; then
         export FBX_XLOGD_SESSION=1
         "$XLOGD" -k 5 "$LOG_DIR/freebsdx.log" < "$LOG_FIFO" &
-        "$FREEBSDX" "$@" > "$LOG_FIFO" 2>&1
+        compositor "$@" > "$LOG_FIFO" 2>&1
         RC=$?
     else
         unset FBX_XLOGD_SESSION
         [ -s "$LOG_DIR/freebsdx.log" ] && mv -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.1"
-        "$FREEBSDX" "$@" > "$LOG_DIR/freebsdx.log" 2>&1
+        compositor "$@" > "$LOG_DIR/freebsdx.log" 2>&1
         RC=$?
     fi
+    [ -z "$WATCH" ] || kill "$WATCH" 2>/dev/null
     wait                           # (xlogd, once it has written the last lines)
     rm -f "$LOG_FIFO"
     case "$RC" in
     75) continue ;;                # xsession restart: the same person's desktop again
     76) cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
+        driver_off
         export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
         continue ;;                # the GPU stopped: on without it
     esac
+    # It never came up with the named driver: once more without it.
+    if [ "$RC" -ne 0 ] && [ -n "$DRIVER" ] && [ ! -e "$CAME_UP" ]; then
+        echo "freebsdx-session: the desktop didn't start with $DRIVER (status $RC): in software" >&2
+        cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
+        driver_off
+        continue
+    fi
     exit "$RC"
 done
