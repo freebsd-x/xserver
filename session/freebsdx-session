@@ -9,8 +9,8 @@
 # What startx does for a desktop, without the console's part: the log in
 # the state folder, timed by xlogd (freebsdx.log, the five before kept), the
 # desktop started again on 75 (xsession restart) and in software on 76 (the
-# GPU stopped), or when it doesn't come up with the computer's Vulkan driver
-# (below). Ends with the compositor's own status; xsessiond then brings
+# GPU stopped), or when it doesn't come up with the computer's Vulkan driver, or
+# crashes soon after (below). Ends with the compositor's own status; xsessiond then brings
 # the sign-in screen back.
 
 [ $# -ge 1 ] || { echo "usage: freebsdx-session COMPOSITOR [ARGS...]" >&2; exit 2; }
@@ -43,12 +43,14 @@ DRIVER=""
 DRIVER_FILE=/usr/local/etc/freebsdx/vulkan-driver
 CARDS=/dev/dri/renderD
 START_SECONDS=30
+SOON=60                            # a crash this soon after coming up is the driver's
 for a in "$@"; do
     case "$a" in
     --sign-in-only) DRIVER_FILE="" ;;
     --headless*) DRIVER_FILE="${DRIVER_FILE:+${FBX_TEST_VULKAN_DRIVER:-}}"
         CARDS="${FBX_TEST_CARDS:-$CARDS}"
-        START_SECONDS="${FBX_TEST_START_SECONDS:-$START_SECONDS}" ;;
+        START_SECONDS="${FBX_TEST_START_SECONDS:-$START_SECONDS}"
+        SOON="${FBX_TEST_SOON:-$SOON}" ;;
     esac
 done
 if [ -n "$DRIVER_FILE" ] && [ -r "$DRIVER_FILE" ] && [ -z "$VK_ICD_FILENAMES" ] && [ -z "$VK_DRIVER_FILES" ]; then
@@ -80,7 +82,8 @@ driver_off() {
 }
 
 # With a named driver: has the desktop come up? It makes its socket once it can draw.
-# Notes that it did; ends one that hasn't in START_SECONDS (a driver that hangs).
+# Notes that it did; ends one that hasn't in START_SECONDS (a driver that hangs; one
+# stuck in the kernel stays, and then only ssh or a restart helps).
 # (The compositor stays the script's foreground program: in the background, sh would
 # have it and everything it starts ignore Ctrl+C.)
 SOCKET="${XBUS_SOCKET:-/tmp/freebsdx.sock}"
@@ -102,6 +105,15 @@ compositor() {
     else
         "$FREEBSDX" "$@"
     fi
+}
+
+# It ended with status $1: was that the named driver, as far as can be told? It never
+# came up, or a signal ended it (a crash) soon after. Otherwise whoever's driver crashes at
+# the first window would be back at the sign-in screen each time.
+driver_failed() {
+    [ -n "$DRIVER" ] && [ "$1" -ne 0 ] || return 1
+    [ -e "$CAME_UP" ] || return 0
+    [ "$1" -gt 128 ] && [ $(($(date +%s) - $(stat -f %m "$CAME_UP"))) -lt "$SOON" ]
 }
 
 while :; do
@@ -135,9 +147,8 @@ while :; do
         export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
         continue ;;                # the GPU stopped: on without it
     esac
-    # It never came up with the named driver: once more without it.
-    if [ "$RC" -ne 0 ] && [ -n "$DRIVER" ] && [ ! -e "$CAME_UP" ]; then
-        echo "freebsdx-session: the desktop didn't start with $DRIVER (status $RC): in software" >&2
+    if driver_failed "$RC"; then   # once more without it
+        echo "freebsdx-session: the desktop failed with $DRIVER (status $RC): in software" >&2
         cp -f "$LOG_DIR/freebsdx.log" "$LOG_DIR/freebsdx.log.gpu" 2>/dev/null
         driver_off
         continue

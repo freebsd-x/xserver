@@ -63,7 +63,7 @@ one() {
     # shellcheck disable=SC2086  # args: words
     env -u VK_ICD_FILENAMES -u VK_DRIVER_FILES -u VK_LOADER_DRIVERS_SELECT T="$T" HOME="$T/home" \
         XDG_STATE_HOME="$T/state" XBUS_SOCKET="$T/sock" FBX_TEST_VULKAN_DRIVER="$T/setting" \
-        FBX_TEST_CARDS="$T/card" FBX_TEST_START_SECONDS=5 \
+        FBX_TEST_CARDS="$T/card" FBX_TEST_START_SECONDS=5 FBX_TEST_SOON="${SOON:-60}" \
         sh "$SESSION" "$BIN/freebsdx" $args > "$T/said" 2>&1
     got=$?
     if [ "$got" -ne "$status" ] || ! cmp -s "$T/starts" "$T/want"; then
@@ -83,7 +83,10 @@ expect "the GPU stopped: in software, with no driver named" 0 "up:76 0" "$D" wit
 expect "it never came up: once more without" 0 "1 up:0" "$D" with without; failed=$n
 expect "nor without it: ended, not tried for ever" 3 "1 3 0" "$D" with without
 expect "it hangs: ended, and once more without" 0 "hang 0" "$D" with without
-expect "a crash after it came up ends the session" 5 "up:5 0" "$D" with
+expect "an error after it came up ends the session" 5 "up:5 0" "$D" with
+expect "a signal soon after it came up: once more without" 0 "up:139 0" "$D" with without
+SOON=1; expect "a signal later on ends the session" 139 "up:139 0" "$D" with; SOON=60
+expect "and in software too" 139 "up:139 up:139 0" "$D" with without
 expect "signed out at once: not started again" 0 "0 0" "$D" with
 expect "no card" 0 "0" "$D" -card without
 expect "no library" 0 "0" "$D" -library without
