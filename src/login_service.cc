@@ -2,6 +2,7 @@
 #include "xserver/peer_identity.h"
 #include "xserver/xbus_socket_path.h"
 #include "xserver/login_service.h"
+#include "xserver/desktop_owner.h"
 #include "xserver/locale_service.h"
 #include "xserver/end_later.h"
 #include "xserver/spawn_util.h"
@@ -124,6 +125,12 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
 
     // (Headless tests list made-up people, never this computer's: FBX_TEST_PASSWD.)
     const char* test_passwd = compositor::g_headless ? std::getenv("FBX_TEST_PASSWD") : nullptr;
+    // A desktop started by hand is offered to the one who started it alone (desktop_owner.h).
+    // (A test's made-up people are all shown, or those of the number it says: FBX_TEST_OWNER.
+    // What a password opens is not the test's to say, see Authenticate.)
+    const char* test_owner = test_passwd ? std::getenv("FBX_TEST_OWNER") : nullptr;
+    const bool everybody = test_passwd && !test_owner;
+    const uint32_t mine = test_owner ? static_cast<uint32_t>(std::strtoul(test_owner, nullptr, 10)) : static_cast<uint32_t>(::geteuid());
     FILE* fp = fopen(test_passwd ? test_passwd : "/etc/passwd", "r");
     if (fp) {
         char line[512];
@@ -136,6 +143,7 @@ void LoginService::listUsers(std::shared_ptr<IpcSocket> client) noexcept {
             f.emplace_back(rest);
             if (f.size() < 7 || f[0].empty() || f[0][0] == '#') continue;
             if (!signsIn(f[2], f[6])) continue;
+            if (!everybody && !owner::isOffered(static_cast<bool>(hand_over_), f[2], mine)) continue;
             std::string display = f[4].substr(0, f[4].find(','));   // (GECOS: the name, then more)
             users.push_back({f[0], display.empty() ? f[0] : display});
         }
@@ -367,7 +375,13 @@ bool LoginService::ProcessMessage(std::shared_ptr<IpcSocket> client,
         const auto now = std::chrono::steady_clock::now();
         auto gate = throttle.check(saved_user, now);
         bool ok = false, too_many = false;
-        if (gate.allowed) {
+        // Another account than the one this desktop runs as: it isn't theirs to open, even
+        // with the right password, which isn't looked at.
+        const bool theirs = owner::mayOpen(static_cast<bool>(hand_over_), owner::numberOf(saved_user), static_cast<uint32_t>(::geteuid()));
+        if (!theirs) {
+            fbx::event::warn(std::string("Sign-in refused for ") + saved_user + ": this desktop was started by another account");
+            SecurityEventsService::record("fail", saved_user, "local", false);
+        } else if (gate.allowed) {
             // The sign-in screen of xsessiond's: the password checked by it, and
             // the desktop started by it (as that person), not here.
             const int launched = hand_over_ ? launchViaXsessiond(req.username_, req.password_) : 0;
